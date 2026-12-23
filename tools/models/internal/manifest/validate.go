@@ -38,7 +38,6 @@ var theorem = regexp.MustCompile(`(?m)^\s*(?:private\s+)?theorem\s+([^\s\[({:]+)
 var quintComments = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"`)
 var quintTokens = regexp.MustCompile(Ident + `(?:::` + Ident + `)*|[{}]`)
 
-// quintImport finds the file of each Quint import or export, outside comments: `... from "./file"`.
 var quintImport = regexp.MustCompile(`//[^\n]*|/\*[\s\S]*?\*/|\bfrom\s+"([^"]+)"`)
 
 func IsIdent(s string) bool { return identPattern.matches(s) }
@@ -54,7 +53,7 @@ func LeanTheoremName(line string) string {
 type validator struct {
 	prefix, root, git string
 	record            func(string)
-	workUses          func() ([]string, error) // the root go.work's use paths, read once per load
+	workUses          func() ([]string, error)
 }
 
 func (v validator) error(field, reason string) *Error {
@@ -133,11 +132,6 @@ func relative(value any) bool {
 	return ok && s != "" && !filepath.IsAbs(s) && !strings.ContainsAny(s, "\x00\n\r") && !slices.Contains(strings.Split(s, "/"), "..")
 }
 
-// resolve follows symlinks as the kernel and the scratch copy do: one component at a time, a link
-// where the walk meets it, so a `..` after a link leaves the link's target, not the directory that
-// holds the link. A component that does not exist yet is taken as it is, and the rest of the path
-// applies to it. Where visit is not nil, it is called with each symlink the resolution follows,
-// those in the parent directories included.
 func resolve(path string, visit func(string)) (string, error) {
 	start, links := ".", 0
 	if filepath.IsAbs(path) {
@@ -146,7 +140,6 @@ func resolve(path string, visit func(string)) (string, error) {
 	return resolveFrom(start, path, &links, visit)
 }
 
-// resolveFrom applies the components of path to dir, which holds no symlink.
 func resolveFrom(dir, path string, links *int, visit func(string)) (string, error) {
 	for name := range strings.SplitSeq(path, string(filepath.Separator)) {
 		switch name {
@@ -286,7 +279,6 @@ func (v validator) quintMain(entry QuintEntry, field, dir string) (map[string]st
 }
 
 func quintDefinitions(source []byte, module string) map[string]string {
-	// This is an offline declaration read, not a substitute for Quint's parser or typechecker.
 	tokens := quintTokens.FindAllString(quintComments.ReplaceAllString(string(source), " "), -1)
 	scope := 0
 	var defs map[string]string
@@ -521,8 +513,6 @@ func (v validator) goTests(ctx context.Context, m object, kind string) (set, int
 			return nil, 0, v.error(field+".postgres", "expected true")
 		}
 		if test.has("parallel") {
-			// positive() accepts [1-9][0-9]* alone, so only a value too large
-			// for an int is left to refuse here.
 			if _, err := strconv.Atoi(number(test, "parallel").String()); !positive(test.get("parallel")) || err != nil {
 				return nil, 0, v.error(field+".parallel", "expected a positive integer")
 			}
@@ -865,8 +855,6 @@ func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
 	return imports, nil
 }
 
-// quintImports refuses a Quint import from outside the model's directory that no inputs entry
-// names, since a check's scratch tree holds the directory and those files alone.
 func (v validator) quintImports(m object, dir string) error {
 	declared := make(set)
 	inputs, _ := m.get("inputs").([]any)

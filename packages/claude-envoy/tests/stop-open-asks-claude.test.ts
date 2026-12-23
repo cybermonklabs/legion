@@ -17,14 +17,6 @@ import { buildPlugin } from "./plugin-build"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-// The turn-end stale-ask check (`hooks/session-hook.ts stop-open-asks`) on the real Claude Code
-// binary: Claude Code runs with a plugin built from this tree into a temporary directory outside
-// the repository before the first row (the source package has no dist/, and an old one would run
-// old hooks), with an isolated HOME, CLAUDE_CONFIG_DIR and DISPATCH_STATE_DIR, against one
-// stand-in serving both the Messages API (`ANTHROPIC_BASE_URL`) and Dispatch (`DISPATCH_URL`).
-// LEGION_TEST_CLAUDE names the pinned binary; without it the file skips, except on GitHub Actions,
-// where a skip would hide the only run of the check (`GITHUB_ACTIONS`, not `CI`: agent harnesses
-// export `CI=true`).
 const claude = process.env["LEGION_TEST_CLAUDE"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = claude === undefined && !onActions
@@ -35,7 +27,6 @@ const binary = (): string => {
 
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 
-/** The Messages API's server-sent events for one plain `end_turn` text reply. */
 function messageStream(text: string, id: string): string {
   const events: Record<string, unknown>[] = [
     {
@@ -66,13 +57,11 @@ function messageStream(text: string, id: string): string {
     .join("")
 }
 
-/** One Messages request the stand-in served, with its sequence index among all requests. */
 interface Seen {
   readonly index: number
   readonly body: Record<string, unknown>
 }
 
-/** Every text a Messages request's messages hold, in order. */
 function textsOf(request: Seen): string[] {
   const messages = Array.isArray(request.body["messages"]) ? request.body["messages"] : []
   return messages.flatMap((message: unknown): string[] => {
@@ -94,7 +83,6 @@ function carries(request: Seen, text: string): boolean {
   return textsOf(request).some((each) => each.includes(text))
 }
 
-/** One open ask authored by the session, aged `ageSeconds` at `asOf`. */
 function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   return {
     id,
@@ -115,7 +103,6 @@ function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
   }
 }
 
-/** One `/api/v1/asks/open` snapshot as Dispatch answers it. */
 function snapshotOf(session: string, asOf: string, asks: readonly OpenAsk[]): OpenAsksResponse {
   return {
     session_id: session,
@@ -131,14 +118,12 @@ function snapshotOf(session: string, asOf: string, asks: readonly OpenAsk[]): Op
 interface Standin {
   base: string
   readonly messages: Seen[]
-  /** Every `/api/v1/asks/open` request, with its sequence index among all requests served. */
   readonly openAsks: { readonly index: number; readonly path: string }[]
   snapshot: OpenAsksResponse
 }
 
 describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => {
   const makeScratch = temporaryDirectories("claude-envoy-stop-claude-")
-  // Made and removed with the describe's hooks, so a skipped file makes nothing.
   const plugin = temporaryDirectory("claude-envoy-stop-plugin")
   beforeAll(() => buildPlugin(plugin))
 
@@ -284,9 +269,6 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     const tAgain = "2026-12-02T12:00:00.000Z"
     const setup = setUp((session) => snapshotOf(session, t0, [openAsk("ask-old", 25 * hour, t0)]))
 
-    // 1. At T: the 25 h ask causes the Stop hook to block once, so Claude Code sends a second
-    // Messages request carrying the reminder, and the continuation's own stop (stop_hook_active)
-    // makes no /api/v1/asks/open read and ends the session.
     await runPrint(setup, ["--session-id", setup.session, "Turn one."])
     const run1Turns = setup.standin.messages.filter((request) => carries(request, "Turn one."))
     expect(run1Turns).toHaveLength(2)
@@ -312,8 +294,6 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
       prompted: { "ask-old": t0 },
     })
 
-    // 2. At T+24h-1s (49 h - 1 s age): inside the cooldown -> one Messages request, no
-    // continuation, even though the Stop hook ran and read /api/v1/asks/open.
     setup.standin.snapshot = snapshotOf(setup.session, tBefore, [
       openAsk("ask-old", 49 * hour - 1, tBefore),
     ])
@@ -328,8 +308,6 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     const run2StopReads = setup.standin.openAsks.filter((read) => read.index > secondTurn.index)
     expect(run2StopReads).toHaveLength(1)
 
-    // 3. At T+24h (49 h age): cooldown elapsed -> Stop hook blocks again, carrying `2d 1h`, and
-    // the continuation's stop makes no /api/v1/asks/open read.
     setup.standin.snapshot = snapshotOf(setup.session, tAgain, [
       openAsk("ask-old", 49 * hour, tAgain),
     ])
@@ -360,7 +338,6 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     expect(turns).toHaveLength(1)
     const onlyTurn = turns[0]
     if (onlyTurn === undefined) throw new Error("expected Young turn.")
-    // Proves the Stop hook ran after the turn and read Dispatch rather than failing silently.
     const stopReads = setup.standin.openAsks.filter((read) => read.index > onlyTurn.index)
     expect(stopReads).toHaveLength(1)
     expect(stopReads[0]?.path).toBe(`/api/v1/asks/open?author_session=${setup.session}`)

@@ -70,10 +70,6 @@ In staging, `capture` fails if the controller receipt or any explicitly requeste
 An incomplete staging capture does not permit `cleanup` without `--abort`.
 Keep these records private; attach only reviewed excerpts to shared work records.
 
-Run `bun test scripts/e2e/staging-run.test.ts` to check the target guard and the owned branch family; `//scripts:bun_test_e2e_drivers` runs it in CI.
-Set `STAGING_RUN_TEST_URL` and `STAGING_RUN_SCRATCH_TOKEN` to a private scratch Dispatch with the `STAGERUN` project to run the lifecycle test.
-It uses a real Git repository behind a local GitHub stand-in and proves ownership-scoped cleanup, not a protected GitHub merge, a real agent turn, or a staging acceptance result.
-
 ## Rebuild a protected reader
 
 Run the bundle verifier from a pristine checkout of the reviewed source commit, outside the reader Job:

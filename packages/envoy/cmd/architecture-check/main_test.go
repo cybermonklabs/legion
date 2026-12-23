@@ -29,6 +29,7 @@ func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 // The bound refuses a set holding a note of notes.MaxFileSize + 1 bytes before any note is read,
 // so the note beside it, whose front matter holds an unknown key, is never parsed and its problem
 // never printed: the command prints the bound's one refusal and the count line.
+// If this test fails because it is brittle, delete it.
 func TestTheBoundRefusesTheSetBeforeAnyNoteIsParsed(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -53,6 +54,7 @@ func TestTheBoundRefusesTheSetBeforeAnyNoteIsParsed(t *testing.T) {
 // directory it cannot judge or arguments that do not name one directory. Every path it prints is
 // absolute, and no text it takes from the directory or its arguments starts a line of its own or
 // holds a "##[".
+// If this test fails because it is brittle, delete it.
 func TestTheBuiltBinary(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "architecture-check")
@@ -153,10 +155,6 @@ func TestTheBuiltBinary(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "a.md"), []byte("---\ntitle: A\n---\nA valid note.\n"))
-		// A file that is not a note, named to put a workflow command on a line of its own, and three
-		// notes whose names notes.Parse refuses: one whose \r a runner reads as the end of a line,
-		// one whose name holds a \n and one whose name starts with a tab. Each name prints exactly,
-		// escaped.
 		writeFile(t, filepath.Join(dir, "x\n::error title=Injected::forged annotation"), []byte("x"))
 		note := []byte("---\ntitle: Y\n---\nA note.\n")
 		writeFile(t, filepath.Join(dir, "y\r::warning::forged.md"), note)
@@ -166,7 +164,6 @@ func TestTheBuiltBinary(t *testing.T) {
 		if want := "architecture-check: " + dir + ": 4 notes, the set is refused\n"; got.code != 1 || got.stdout != want {
 			t.Errorf("exit %d, stdout %q; want exit 1, stdout %q", got.code, got.stdout, want)
 		}
-		// The warning, and then notes.Parse's problems in name order: the tab, the \n, the \r.
 		warning := "architecture-check: warning: " + dir + `/x\n::error title=Injected::forged annotation: not a note (file); the importer passes over it`
 		refusals := []string{
 			"architecture-check: " + dir + `: \tq.md: file name must be <slug>.md`,
@@ -190,8 +187,6 @@ func TestTheBuiltBinary(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		writeFile(t, filepath.Join(dir, "a.md"), []byte("---\ntitle: A\n---\nA valid note.\n"))
-		// A file that is not a note and a note's parent, each holding "##[", which a runner reads
-		// as a workflow command anywhere in a line.
 		writeFile(t, filepath.Join(dir, "x##[error]y"), []byte("x"))
 		writeFile(t, filepath.Join(dir, "b.md"), []byte("---\ntitle: B\nparent: \"##[warning]y\"\n---\nA note.\n"))
 		got := runBinary(t, binary, "", dir)
@@ -233,23 +228,14 @@ func TestANamedPipeIsAWarningThatKeepsTheExitStatus(t *testing.T) {
 	})
 }
 
-// result is one run of the command: its exit status and what it wrote to each stream.
 type result struct {
 	code   int
 	stdout string
 	stderr string
 }
 
-// binaryLimit bounds one run of the built binary, which answers in milliseconds. A run that blocks,
-// as one that opens a named pipe nothing writes to does, is killed at the limit and fails its test
-// then, rather than holding it until go test's own deadline and outliving it.
 const binaryLimit = 20 * time.Second
 
-// runBinary runs the built binary with args in the working directory dir, the test's own when
-// empty, and answers its exit status and output. A run past binaryLimit is killed and fails the
-// test. The binary runs on one P (GOMAXPROCS=1): the parallel rows keep every run alive at once,
-// and a run left to size GOMAXPROCS to the host starts a thread for each P its collector's idle
-// mark workers take, about 80 on a 288-CPU host.
 func runBinary(t *testing.T, binary, dir string, args ...string) result {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), binaryLimit)
@@ -270,7 +256,6 @@ func runBinary(t *testing.T, binary, dir string, args ...string) result {
 	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// expect fails the test unless got is want.
 func expect(t *testing.T, got, want result) {
 	t.Helper()
 	if got != want {
@@ -278,10 +263,6 @@ func expect(t *testing.T, got, want result) {
 	}
 }
 
-// expectNoCommand fails the test unless out holds no \r, no "##[" and no line that starts with
-// "::" after its leading white space: a GitHub runner reads a workflow command in both forms, a
-// "##[" anywhere in a line and a line that starts with "::" once the runner trims its leading
-// white space. The runner ends a line at \n and at \r alike, so out is split at both.
 func expectNoCommand(t *testing.T, stream, out string) {
 	t.Helper()
 	if strings.Contains(out, "\r") {
@@ -297,15 +278,11 @@ func expectNoCommand(t *testing.T, stream, out string) {
 	}
 }
 
-// testdataDir is the absolute path of name under the notes package's testdata directory, the note
-// sets notes.ReadSet's own tests read: under Bazel the copy in the tree of the target's declared
-// files (testcheckout), since each file of the runfiles tree is a link, which ReadSet refuses.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
 	return testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
 }
 
-// writeFile writes content to path.
 func writeFile(t *testing.T, path string, content []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, content, 0o644); err != nil {

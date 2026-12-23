@@ -1,10 +1,3 @@
-// The rows on the retry a session owes after a registration that reached no listener, because
-// the listener's name did not resolve or nothing took the connection, whichever path sent it: the
-// heartbeat, a reconnect, a session switch, or a registration while a pass is under way. They
-// have a file of their own, beside `heartbeat-registration.test.ts`, which holds the rest of the
-// registration a heartbeat sends and stays under 1,000 lines. Their `describe` is "envoy OMP
-// extension", the one `envoy.test.ts` uses, so a row's full name is the same in every file. The
-// files share one harness (`../test/extension-harness`).
 import { describe, expect, spyOn, test } from "bun:test";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -29,7 +22,6 @@ import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
 
-/** What Bun's fetch throws for a name that does not resolve (measured on Bun 1.4.4). */
 const unresolved = () =>
   Object.assign(new TypeError("getaddrinfo ENOTFOUND envoy.test"), {
     code: "ENOTFOUND",
@@ -38,10 +30,7 @@ const unresolved = () =>
 
 describe("envoy OMP extension", () => {
   describe("registrations while the listener's name does not resolve", () => {
-    // The resolver outage of these rows, on the row's own clock: as long as a whole machine's
-    // resolver failed for, and longer than the 20 s a failed tick's one extra call can wait.
     const OUTAGE_MS = 35_000;
-    // The longest wait of the backoff a registration that reached no listener is retried on.
     const WITHIN_MS = 15_000;
 
     interface Sent {
@@ -50,21 +39,10 @@ describe("envoy OMP extension", () => {
       readonly accepted: boolean;
     }
 
-    /** What a row's event can do beside a NATS status (`pushNatsStatus`). */
     interface OutageHost {
-      /** Moves the host to session `id`, and answers once the move's pass has ended. */
       readonly switchTo: (id: string) => Promise<unknown>;
     }
 
-    /**
-     * One session whose listener's name does not resolve from 0 to `OUTAGE_MS` on a clock the row
-     * drives: the host's heartbeat interval, its one-shot timers and `events` run in time order on
-     * it, each once what the one before it started has ended. The session starts one interval
-     * before its tick at `tickAtMs`. Answers each registration, when it was sent, for which session
-     * and whether it was accepted, until one whole interval after the first one accepted once the
-     * name resolves again, so a retry still owed after that one shows; and the notes the pane was
-     * shown. Every draw is 0, so the waits are the low ends of their ranges.
-     */
     async function registrationsThroughOutage(
       query: string,
       tickAtMs: number,
@@ -76,11 +54,7 @@ describe("envoy OMP extension", () => {
       globalThis.fetch = standInFetch(async (input, init) => {
         const registering = new URL(input.toString()).pathname === "/v1/interests/subscribe";
         const sessionID = registering ? String(JSON.parse(String(init?.body)).session_id) : "";
-        // Only a registration meets the outage: the rows read when one is sent again, and a pass's
-        // other calls, which a resolver outage fails too, would hold the pass in their retry waits
-        // on the real clock while the row's clock runs ahead of it.
         if (registering && now >= 0 && now < OUTAGE_MS) {
-          // Each registration makes its attempts, and the first of them is the one recorded.
           if (failedAttempts++ % LISTENER_CALL_ATTEMPTS === 0) {
             sent.push({ atMs: now, sessionID, accepted: false });
           }
@@ -96,7 +70,6 @@ describe("envoy OMP extension", () => {
         let hostID = `ses_${query.replaceAll("-", "_")}`;
         const notifications: string[] = [];
         const base = sessionContext(hostID);
-        // One context throughout, as the host's: its session manager names the session it is on.
         const context: SessionContext = {
           ...base,
           sessionManager: { ...base.sessionManager, getSessionId: () => hostID },
@@ -147,8 +120,6 @@ describe("envoy OMP extension", () => {
       return sent.find((each) => each.accepted && each.atMs >= OUTAGE_MS)?.atMs;
     }
 
-    /** When each registration after the first one accepted once the name resolves again was
-     *  sent: the plain heartbeat's alone, unless a retry was still owed. */
     function sentAfterRestored(sent: readonly Sent[]): number[] {
       const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY;
       return sent.filter((each) => each.atMs > restored).map(({ atMs }) => atMs);
@@ -186,7 +157,6 @@ describe("envoy OMP extension", () => {
     test(
       "a reconnect's registration that reached no listener is retried within 15 s, not left to the next heartbeat",
       inRow(async () => {
-        // The last tick was accepted just before the outage, so the next is 89 s into it.
         const { sent } = await registrationsThroughOutage("unreached-reconnect", -1_000, [
           { atMs: 34_000, run: () => pushNatsStatus("reconnect") },
         ]);
@@ -218,9 +188,6 @@ describe("envoy OMP extension", () => {
     test(
       "registrations that reach no listener share one retry, whichever path sent them",
       inRow(async () => {
-        // The tick fails at 0 and the session owes the retry; the reconnect's registration at 2 s
-        // is sent while that retry waits. A second retry beside the first would show as two
-        // registrations closer together than the one before them.
         const { sent } = await registrationsThroughOutage("unreached-one-retry", 0, [
           { atMs: 2_000, run: () => pushNatsStatus("reconnect") },
         ]);
@@ -239,14 +206,12 @@ describe("envoy OMP extension", () => {
     test(
       "a session whose first registration at its start reaches no listener keeps one retry schedule, which ends once a registration is accepted",
       inRow(async () => {
-        // The session starts at 0, inside the outage, so its start's pass fails as well.
         const { sent } = await registrationsThroughOutage(
           "unreached-at-start",
           SESSION_HEARTBEAT_MS
         );
         expect(sent[0]).toMatchObject({ atMs: 0, accepted: false });
         expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
-        // Nothing but the heartbeat after that: the start's own loop registers nothing more.
         expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS]);
       })
     );
@@ -254,8 +219,6 @@ describe("envoy OMP extension", () => {
     test(
       "a registration a reconnect has accepted drops the retry the session owed, and the heartbeat alone follows",
       inRow(async () => {
-        // The tick at 30 s fails, and its retries until the one due at 37.5 s; the reconnect at
-        // 36 s, after the name resolves again, is accepted first.
         const { sent } = await registrationsThroughOutage("unreached-accepted-elsewhere", 30_000, [
           { atMs: 36_000, run: () => pushNatsStatus("reconnect") },
         ]);
@@ -273,7 +236,6 @@ describe("envoy OMP extension", () => {
         globalThis.fetch = standInFetch(async (input, init) => {
           if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
             attempted += 1;
-            // The listener under load: the registration's deadline passes with no answer.
             if (timingOut) throw new DOMException("The operation timed out.", "TimeoutError");
             accepted += 1;
           }
@@ -321,13 +283,6 @@ describe("envoy OMP extension", () => {
       })
     );
 
-    /**
-     * One session on a listener the row answers registration by registration: `answer` says how
-     * each attempt that arrives is answered, by the session it registers, and "hold" keeps it
-     * until the row answers it (`held`). Answers the host's one-shot timers, its pane notes, the
-     * sessions of the registrations accepted, the attempts made, and the host's move to another
-     * session, which answers once that move's pass has ended.
-     */
     async function answeredListener(query: string, firstID: string) {
       type Answer = "accept" | "unreached" | "unavailable";
       const listener = {
@@ -389,8 +344,6 @@ describe("envoy OMP extension", () => {
       inRow(async () => {
         const session = await answeredListener("switch-race", "ses_race_a");
         const { listener } = session;
-        // A's tool registration is held by the listener when it stops taking connections and the
-        // host moves to B.
         listener.answer = (id) => (id === "ses_race_a" ? "hold" : "unreached");
         const subscribing = session.fixture.tools
           .find((tool) => tool.name === "envoy_subscribe")
@@ -405,7 +358,6 @@ describe("envoy OMP extension", () => {
           "the retry B's registration owes",
           rowProbe(() => session.timers.length > owedBefore)
         );
-        // A is answered now, while no registration of B is under way.
         listener.held[0]?.("accept");
         await subscribing;
         await switching;
@@ -415,7 +367,6 @@ describe("envoy OMP extension", () => {
           []
         );
 
-        // B's retry is still owed, and registers B once the listener answers.
         listener.answer = () => "accept";
         session.timers.at(-1)?.();
         await until(
@@ -430,15 +381,12 @@ describe("envoy OMP extension", () => {
       inRow(async () => {
         const session = await answeredListener("queued-retry", "ses_queued_a");
         const { listener } = session;
-        // B's switch pass registers, and the listener holds that registration.
         listener.answer = () => "hold";
         const switching = session.switchTo("ses_queued_b");
         await until(
           "B's registration held",
           rowProbe(() => listener.held.length === 1)
         );
-        // NATS reconnects as the listener stops taking connections: the new epoch's registration
-        // reaches no listener and owes the short retry, whose tick queues behind B's pass.
         listener.answer = () => "unreached";
         const owedBefore = session.timers.length;
         pushNatsStatus("reconnect");
@@ -449,15 +397,12 @@ describe("envoy OMP extension", () => {
         session.timers.at(-1)?.();
         await settle();
 
-        // The listener comes back under load: B's held registration is answered 503.
         listener.answer = () => "unavailable";
         const attemptsBefore = listener.attempts;
         const timersBefore = session.timers.length;
         listener.held[0]?.("unavailable");
         await switching;
         for (let turn = 0; turn < 4; turn += 1) await settle();
-        // B's registration made its second attempt, and nothing else was sent: the extra call
-        // took the retry's place.
         expect(listener.attempts - attemptsBefore).toBe(LISTENER_CALL_ATTEMPTS - 1);
         expect(session.timers.length).toBe(timersBefore + 1);
       })
@@ -483,7 +428,6 @@ describe("envoy OMP extension", () => {
             }
             if (url.pathname === "/v1/roles/set") {
               claims += 1;
-              // The first claim meets this session's own id under another process; the next lands.
               if (claims === 1) {
                 return Response.json(
                   { error: `role ${role} is held by ${sessionID}`, role, holder: sessionID },
@@ -526,8 +470,6 @@ describe("envoy OMP extension", () => {
           await fixture.handlers.get("session_start")?.({}, context);
           expect(claims).toBe(1);
 
-          // The heartbeat's pass registers, claims the role, and registers its topics again:
-          // that second registration reaches no listener, and the pass settles.
           intervals[0]?.();
           await until(
             "the pass's claim",
@@ -553,13 +495,6 @@ describe("envoy OMP extension", () => {
       })
     );
 
-    /**
-     * One session that holds a role, whose heartbeat's pass registered and is parked in its read
-     * of the role, when the listener's name stops resolving and a reconnect's registration
-     * reaches no listener. Answers the host's one-shot timers from that registration on, what
-     * moves the row on (the pass's read answered, so the pass settles; the name resolving again),
-     * and how many registrations the listener has accepted.
-     */
     async function retryOwedDuringPass(query: string) {
       const role = "legion-controller";
       const sessionID = `ses_${query.replaceAll("-", "_")}`;
@@ -573,7 +508,6 @@ describe("envoy OMP extension", () => {
         const url = new URL(input.toString());
         if (url.pathname === `/v1/roles/${role}`) {
           if (parkRoleRead) {
-            // The pass's read of its role, as a listener that has not answered yet leaves it.
             parkRoleRead = false;
             parked.resolve();
             await answered.promise;
@@ -623,9 +557,7 @@ describe("envoy OMP extension", () => {
       );
       await settle();
       return {
-        /** The host's one-shot timers set since the reconnect's registration failed. */
         owed: () => timers.slice(owedFrom),
-        /** Answers the pass's read of its role, and waits for the pass to settle. */
         settlePass: async () => {
           answered.resolve();
           await settle();
@@ -666,7 +598,6 @@ describe("envoy OMP extension", () => {
           const session = await retryOwedDuringPass("unreached-during-pass");
           try {
             expect(session.owed()).toHaveLength(1);
-            // The retry comes while the pass holds the queue: its tick sends nothing.
             session.owed()[0]?.();
             await settle();
             await session.settlePass();

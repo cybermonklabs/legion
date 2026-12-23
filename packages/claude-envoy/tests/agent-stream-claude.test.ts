@@ -1,13 +1,3 @@
-/**
- * What a viewer of the Agents page sees of a Claude Code session: the mapper from the mod's
- * events onto the shared publisher (`../src/agent-stream-claude`), driven here by the events a
- * real Claude Code 2.1.310 session sent (`./fixtures`, recorded by the link's own harness) and by
- * the few shapes a recording cannot reach.
- *
- * Every assertion is over the replay a viewer would be answered with, never over which function
- * called which.
- */
-
 import { expect, jest, test } from "bun:test"
 import { join } from "node:path"
 import {
@@ -79,8 +69,6 @@ interface HarnessOptions {
   readonly noteRow?: (row: ClaudeRowIdentity) => void
 }
 
-/** A publisher a viewer is already watching, with a clock the test moves itself: a real one would
- *  make a step's allocated timestamp unpredictable, and the slot is the timestamp. */
 function harness(options: HarnessOptions = {}): Harness {
   let clock = 1_000
   const now = (): number => clock
@@ -163,17 +151,6 @@ function appendRow(
   }
 }
 
-/** The echo row Claude Code writes of a slash command, as 2.1.310 records it: one text block
- *  naming the command, the message it carries and its arguments, newline-separated, with every
- *  tag after the first indented (the transcripts `COMMAND_OUTPUT_TAGS` names in
- *  `../src/claude-rows`).
- *
- *  `origin` says nothing about who ran it, and the default is what a terminal writes: measured
- *  on live Claude Code 2.1.310 (INFRA-1026), a `/config` a person typed and the `/usage` echo
- *  of a run this session made both carried `{"kind":"engine"}`, a run's echo in a Legion pane
- *  carried `{"kind":"plugin"}`, and the pane's own seeded command carried
- *  `{"kind":"unclassified"}`. The row Claude Code writes carries `type: "system"` and
- *  `name: "local_command"` with it. */
 function commandEcho(
   name: string,
   args: string,
@@ -197,9 +174,6 @@ function commandEcho(
   })
 }
 
-/** The output row Claude Code writes behind a command's echo: one text block wrapped in
- *  `<local-command-stdout>`, `type: "system"`, `name: "local_command"`, measured on live
- *  Claude Code 2.1.310 beside the echo above (INFRA-1026). */
 function commandStdout(
   text: string,
   uuid: string,
@@ -231,7 +205,6 @@ test("a streaming step's snapshots stay one message, and its text grows", () => 
   expect(textOf(kept[0] as AgentStreamMessage)).toBe("Hello there.")
   expect(kept[0]?.streaming).toBe(false)
   expect(kept[0]?.model).toBe("anthropic/claude-sonnet-5")
-  // Three frames on the wire, all of them the same message: the viewer replaces it in place.
   const ids = new Set(
     live.published.flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : [])),
   )
@@ -378,20 +351,12 @@ test("a person's message shows as their own, and the prompt pointing at a row it
   const annotations: ClaudeRowIdentity[] = []
   const live = harness({
     noteRow: (row) => void annotations.push(row),
-    // The session claims the row of the prompt it submitted at the row that turn never read
-    // (`../src/mod-session`, `runsUnreadPrompt`), which is how this view knows the row from a
-    // person's own prompt.
     runsUnreadPrompt: (row) => row === "row-nudge",
     tagFor: (row) => (row === "row-sent" ? "msg-7" : undefined),
   })
-  // What Claude Code puts in front of the text a plugin submitted without `asUser`, measured on
-  // 2.1.310. Such a prompt quotes rows of the conversation this view has already drawn, so
-  // nothing is drawn for the prompt itself (`unreadRowPrompt`, `../hooks/mod-protocol`).
   const framed = (text: string): string => `The claude-envoy plugin sent a message:\n${text}`
   const nudge = unreadRowPrompt([{ kind: "person", messageId: "msg-7", text: "ship it" }])
   live.feed(
-    // Measured on 2.1.310: a submit with `asUser` carries it on the row's origin, and the
-    // plugin's own prompt is framed as the plugin speaking.
     appendRow("prompt", [{ text: "ship it", type: "text" }], {
       origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
       uuid: "row-sent",
@@ -411,8 +376,6 @@ test("a person's message shows as their own, and the prompt pointing at a row it
   expect(kept.every((message) => message.role === "user" && !message.id.startsWith("e:"))).toBe(
     true,
   )
-  // Tagged with the Dispatch message it is, so the page shows it once rather than beside the
-  // copy Dispatch stored.
   expect(kept[0]?.dispatchMessageId).toBe("msg-7")
   expect(annotations).toMatchObject([
     { uuid: "row-sent", visible: true },
@@ -421,24 +384,6 @@ test("a person's message shows as their own, and the prompt pointing at a row it
   ])
 })
 
-// An Envoy card reaches the conversation in one of two shapes, and the view draws each of them
-// once.
-//
-// During a turn it is the row `$.session.append` writes: by the `note` door, `isMeta: true`,
-// which the engine sets on a row a plugin appends (`SessionAppendArgs`,
-// `../hooks/claude-mod.d.ts`), reported by the mod itself because Claude Code does not re-enter
-// a mod's own `session.append` hook for it (`../hooks/mod.ts`), under the mod's plugin origin.
-// (`/legion/scratch/tmp/t-term-uz/config/projects/-legion-scratch-tmp-t-term-uz-cwd/9bdfebc9-06e5-496a-ad93-06105d0af932.jsonl:167`,
-// the HAZEL card delivered while a turn ran). That row is all such a card ever becomes - no
-// prompt of its own carries it - so a view that drew nothing of an `isMeta` row showed the
-// model answering a message the viewer never saw (INFRA-1026 review). The session says which
-// `isMeta` row is its own by the uuid its append answered with (`appendedRow`).
-//
-// While the session is idle it is the prompt itself, submitted without `asUser` and stored
-// nowhere else (`../src/mod-session`, `show`), which reaches the view as a `prompt`-door row
-// under Claude Code's own framing. Drawn, because it is the card; the prompt at rows a turn
-// never read is the one such prompt that is not, and the session claims that row by its uuid
-// too (`runsUnreadPrompt`, the test above).
 test("an Envoy card names its sender both during a turn and while idle", () => {
   const live = harness({
     appendedRow: (row) => row === "row-card",
@@ -463,8 +408,6 @@ test("an Envoy card names its sender both during a turn and while idle", () => {
       [{ text: `The claude-envoy plugin sent a message:\n${submitted}`, type: "text" }],
       { origin: { kind: "plugin", name: "claude-envoy" }, uuid: "row-card-prompt" },
     ),
-    // The prompt at a row a turn never read quotes rows this view has already drawn, so it
-    // draws nothing, though it comes by the same door under the same origin.
     appendRow(
       "prompt",
       [
@@ -534,9 +477,6 @@ test("a Claude Dispatch event keeps its entire rendered card live and on replay"
   ).toEqual(kept)
 })
 
-/** The card the mod wrote as row `uuid` for the Dispatch message `card` delivers, stamped with
- *  that message (`ModEvent`'s `dispatchMessageId`), as Claude Code frames a prompt the plugin
- *  submitted. */
 function stampedCard(uuid: string, card: string, dispatchMessageId = "dispatch-sent"): ModEvent {
   return appendRow(
     "prompt",
@@ -545,8 +485,6 @@ function stampedCard(uuid: string, card: string, dispatchMessageId = "dispatch-s
   )
 }
 
-/** A Dispatch message card as `renderInbound` writes it, by `actor`, on `issue` where it has one,
- *  holding `body`; `cut` says the event carried only that first part of it. */
 function dispatchCard(
   body: string,
   actor: { readonly id: string; readonly kind: string; readonly origin?: object },
@@ -585,9 +523,6 @@ function dispatchCard(
   ).content
 }
 
-// The card the mod wrote as a row and stamped with the Dispatch message it delivers is that
-// message's tagged frame, whoever wrote it: the heading naming who wrote it, then the body, each a
-// part of its own, and the sender beside the tag, as Oh My Pi and Codex publish it.
 test.each([
   ["a person's", { id: "alice", kind: "user" }, null, "alice"],
   [
@@ -623,8 +558,6 @@ test.each([
   expect(messages({ ...live.replay(), frames: live.published })).toEqual(kept)
 })
 
-// A card whose body the session could not read whole still delivers the message: its body part is
-// the part the event carried, and the note that says so travels as a part of its own.
 test("a stamped card of a cut body is tagged with the cut words, its note a part of its own", () => {
   const live = harness({
     appendedRow: (row) => row === "row-card",
@@ -649,8 +582,6 @@ test("a stamped card of a cut body is tagged with the cut words, its note a part
   })
 })
 
-// The row hands the publisher the delivered message whole, never laid out as text blocks for the
-// publisher to read back by position (`HostMessage.delivered` in `@legion/pi-shared/agent-stream`).
 test("a stamped card's row carries its delivered message whole", () => {
   const live = harness({ tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined) })
   const row = stampedCard(
@@ -679,8 +610,6 @@ test("a stamped card's row carries its delivered message whole", () => {
   ])
 })
 
-// A row an earlier live view drew as an event keeps that sender when the transcript is read: its
-// delivered message's words become the event's words.
 test("a stamped card's row whose identity records an event sender is that event in the message's words", () => {
   const live = harness({ tagFor: (row) => (row === "row-card" ? "dispatch-sent" : undefined) })
   const row = stampedCard(
@@ -707,8 +636,6 @@ test("a stamped card's row whose identity records an event sender is that event 
   ])
 })
 
-/** The stand-in Dispatch's outbox publishes for a message the bus refused whole, as
- *  `renderInbound` writes its card: the message's id and author, and no body. */
 function standInCard(actor: {
   readonly id: string
   readonly kind: string
@@ -748,10 +675,6 @@ const ARCHITECT = {
   origin: { session_title: "Architect" },
 }
 
-// A card that names its Dispatch message but holds none of its body has nothing the page can
-// check against its stored copy, so it is the card it is, under the sender its heading names, as
-// Oh My Pi and Codex draw it: never a tagged user row, which the page draws as the viewer's own.
-// A read of the transcript draws it from the sender the live view recorded.
 test.each([
   ["an empty body", dispatchCard("", ARCHITECT, "CORE-1")],
   ["a stand-in with no body", standInCard(ARCHITECT)],
@@ -774,8 +697,6 @@ test.each([
     expect(drawn?.sender).toBeUndefined()
     expect(drawn?.parts[0]).toEqual({ text: "Envoy message from architect-session:", type: "text" })
 
-    // After a restart the session's claim of the row is gone; the router's record of the message
-    // and the row's identity are what a read of the transcript has.
     const [identity] = annotations
     if (identity === undefined || row.kind !== "append") throw new Error("the row was not drawn")
     const restarted = harness({
@@ -798,10 +719,6 @@ test.each([
   },
 )
 
-// The card the mod wrote as a row and stamped with the Dispatch message it delivers is read twice:
-// for the card the row's one text block holds (`writtenCardText`), and for what that card says
-// (`agentStreamCard`, which every host shares). Both read a row of a million characters within a
-// second, and the row is the message's tagged card frame.
 test("a stamped card of a million characters is its message's tagged row within a second", () => {
   const live = harness({
     appendedRow: (row) => row === "row-card",
@@ -834,16 +751,7 @@ test("a stamped card of a million characters is its message's tagged row within 
   expect(took).toBeLessThan(1_000)
 })
 
-// A card's text is whatever Envoy delivered, and a card can carry the words the prompt at
-// unread rows is built from: a review of this plugin's code, or a message quoting one, holds
-// them (`../hooks/mod-protocol`, `unreadRowPrompt`). The rule before this one read those words off
-// the row, so such a card reached the model and was drawn for nobody, and the prompt's wording
-// was a contract with this mapper that no test of the wording could keep (INFRA-1026 review,
-// round ten). The session says which prompt row is its own prompt at unread rows by the uuid
-// Claude Code wrote the row under, and claims no other.
 test("a card carrying the unread prompt's own words is drawn for the person", async () => {
-  // The mod answers with the prompt the idle session took, which is what the card's frame
-  // rests on (`../hooks/mod-protocol`, `ModCallResults["session.message"]`).
   const session = modSession({
     link: {
       connected: () => true,
@@ -865,8 +773,6 @@ test("a card carrying the unread prompt's own words is drawn for the person", as
   const row = appendRow("prompt", [{ text: framed, type: "text" }], {
     origin: { kind: "plugin", name: "claude-envoy" },
     uuid: "row-card-prompt",
-    // The stamp the mod puts on the row it wrote for one message, which is not the stamp it
-    // puts on the prompt at unread rows (`../hooks/mod-protocol`, `ModEvent`'s `wrote`).
     wrote: "message",
   })
   session.observe(row)
@@ -999,7 +905,6 @@ test("a long Claude plugin notice keeps all its words live and in replay", () =>
       ],
     }),
   ])
-  // Only a live send carries `publishedAt`.
   expect(live.replay().frames).toEqual(
     live.published.map((frame) => {
       if (frame.kind !== "message" && frame.kind !== "tool-result") return frame
@@ -1009,16 +914,6 @@ test("a long Claude plugin notice keeps all its words live and in replay", () =>
   )
 })
 
-// The order of the live stack, which the test above cannot show: the row's event and the result
-// of the call that wrote the row cross — the mod holds an event behind a post already in flight
-// while a result goes out on a fetch of its own (`../hooks/mod.ts`, `flush`) — so the server can
-// read the row while that call is still unanswered, and a claim made from its answer is not
-// there yet. Driven live on real Claude
-// Code 2.1.310 against this stack, a card delivered into a running turn reached the model and
-// was drawn nowhere in the view at all (INFRA-1026 k2, session
-// 1cdb849c-cfa4-458f-91a9-6f2c09653222). The session claims the row as it handles the row's
-// own event, and the server hands it every event before the view records it
-// (`../src/envoy-channel-server`), so the claim is in place when the mapper asks.
 test("a card appended during a turn is drawn when its row arrives before the append answers", async () => {
   const appending = Promise.withResolvers<ModCallResults["session.message"]>()
   const session = modSession({
@@ -1038,7 +933,6 @@ test("a card appended during a turn is drawn when its row arrives before the app
   }
   const card = "Dispatch message from alice: the migration is approved."
 
-  // A turn is running, so the card is a row of the conversation rather than a prompt.
   feed({ kind: "turn-start", turnId: "turn-1" })
   const showing = session.show({ content: [{ text: card, type: "text" }], text: card })
   feed(
@@ -1081,12 +975,6 @@ test("a command stays personal and a model note names its model", () => {
   ])
 })
 
-// One command a person ran writes three rows by the `command` door: the caveat saying the
-// command's output went to the person rather than to the model, the echo of what was typed, and
-// the output itself (measured on 2.1.310 with this plugin's own mod running `/usage`). Recorded
-// as they stand, the caveat and the output draw a person the raw tags inside the agent's
-// conversation. The output is words Claude Code wrote itself, which the model reads: they show
-// under Claude Code without their tags, and the caveat shows nowhere.
 test("a command's caveat row records nothing and its output shows as Claude Code's words", () => {
   const live = harness()
   const caveat =
@@ -1103,8 +991,6 @@ test("a command's caveat row records nothing and its output shows as Claude Code
       origin: { kind: "plugin", name: "claude-envoy" },
       uuid: "row-caveat",
     }),
-    // The output row's own type is `user` in some runs and `system` in others, so the tag its
-    // text starts with is the only thing that says it is the command's output.
     appendRow("command", [{ text: stdout, type: "text" }], {
       message: {
         content: [{ text: stdout, type: "text" }],
@@ -1138,9 +1024,6 @@ test("a command a person ran shows as the plain command line they typed", () => 
   expect(kept[0]?.parts).toEqual([{ text: "/usage", type: "text" }])
 })
 
-// A slash command's output is words Claude Code writes itself and the model reads, by stdout or
-// stderr, under no origin of its own (`unclassified`): `/model haiku` writes `Set model to …`
-// this way. It shows under Claude Code, without its tags.
 test.each([
   [
     "stdout",
@@ -1179,17 +1062,10 @@ test.each([
   },
 )
 
-/** A row of a `!` command as the mod relays it: door `command`, a `user` row whose one text block
- *  is what Claude Code wrote (`processBashCommand`, measured in the 2.1.310 bundle). Claude Code
- *  writes both rows of a `!` command with no origin of their own, which the `command` door relays
- *  as `unclassified`, and calls no `prompt.submit` for either (measured on 2.1.311). */
 function bashRow(text: string, uuid: string): ModEvent {
   return appendRow("command", [{ text, type: "text" }], { origin: { kind: "unclassified" }, uuid })
 }
 
-// A `!` command a person runs in bash mode writes their line and then Claude Code's own row of
-// what it printed. Words a person typed that hold the same tags by another door stay their own
-// message as they wrote it.
 test("a person's `!` command shows as the line they typed and its output under Claude Code", () => {
   const live = harness()
   const quoted = "Why does <bash-stdout>ok</bash-stdout> show here?"
@@ -1218,12 +1094,6 @@ test("a person's `!` command shows as the line they typed and its output under C
   ])
 })
 
-// Claude Code files a prompt whose text starts with one of its command tags by the `command`
-// door, so a person's words of the whole shape of one of its own rows reach the view by the door
-// and, for an SDK client's prompt, the origin of that row. What tells them apart is who caused the
-// row: the composer's origin, or the `prompt.submit` the mod saw for it (`submitted`), which no
-// row of Claude Code's own has. Those words are the sender's, every one of them; the same words
-// Claude Code wrote itself show as its row.
 const commandShapes = [
   ["a `!` command's line", "<bash-input>ls</bash-input>", ["u", "!ls"]],
   [
@@ -1263,9 +1133,6 @@ test.each(commandShapes)(
   },
 )
 
-// In a Legion pane the bridge hands Claude Code its tasks, and the input it relays, as SDK
-// prompts, which the view names Legion; one that starts with a command tag comes by the
-// `command` door, and is still Legion's, with every word.
 test("a pane's submitted prompt of a `!` command's output's shape shows under Legion with all of its words", () => {
   const pane = harness({ isPane: true })
   const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
@@ -1292,14 +1159,6 @@ test("a pane's submitted prompt of a `!` command's output's shape shows under Le
   ])
 })
 
-// Each other row Claude Code writes of what a `!` command printed, measured in the 2.1.310
-// bundle: stderr alone where the command failed or was not run, and an exit code after stdout
-// and stderr where the command came from outside the terminal. Measured in the 2.1.311 bundle,
-// `&`, `<` and `>` in each value are written as entities, which Claude Code's own view turns
-// back once; an output too long for the row is saved to a file, and stdout is the path and
-// a preview as printed, in `<persisted-output>`, which that view shows without those tags; and a
-// command sent as pasted text has each value that holds words in `<pasted_content id="…">`, which
-// that view takes off first.
 test.each([
   [
     "a command that failed",
@@ -1382,11 +1241,6 @@ test.each([
   },
 )
 
-// Claude Code's own view reads a value that starts with a pasted block for each whole block in
-// it, and leaves the rest as written (`withoutPastedContent`): an open tag whose id is not four
-// lowercase hex digits, or that no line break follows, is read on past; a block with no close
-// tag ends the reading; and each whole block stands as its words, with up to two line breaks
-// on either side of it taken off, so blocks and the words between them join.
 test.each([
   [
     "an open tag whose id is not four hex digits, before a whole block",
@@ -1436,10 +1290,6 @@ test.each([
   },
 )
 
-// A `!` command can print far more than a row of the page holds, and the row Claude Code writes
-// of it is as long. It is still that command's output, shown under Claude Code up to the page's
-// limit, and never drawn as a message of the person's; and the reader runs in the session's Envoy
-// server, live and again at each replay, so it reads the row in time that grows with its length.
 test("a `!` command's output of 1,500,000 characters shows under Claude Code within 1,000 ms", () => {
   const live = harness()
   const printed = "build step done\n".repeat(93_750)
@@ -1466,8 +1316,6 @@ test("a `!` command's output of 1,500,000 characters shows under Claude Code wit
   expect(took).toBeLessThan(1_000)
 })
 
-// The pasted blocks of a `!` command's output are read in one pass, each search starting where
-// the last one ended, so an output of many blocks is read in time that grows with its length.
 test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks shows under Claude Code within 1,000 ms", () => {
   const live = harness()
   const words = "y".repeat(44)
@@ -1498,10 +1346,6 @@ test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks sho
   expect(took).toBeLessThan(1_000)
 })
 
-// The reader of a `!` command's output runs in the session's Envoy server, live and again at each
-// replay, over every row of the `command` door that no person or client submitted, so its time
-// grows with the row's length and no faster. A row that starts with `<bash-stdout>` and holds its
-// close tag, each followed by `<bash-stderr>`, many times over is no output of Claude Code's.
 test("a pasted row of 656,014 characters of nested output tags is read within 1,000 ms", () => {
   const live = harness()
   const pasted = `<bash-stdout>${"</bash-stdout><bash-stderr>".repeat(16_000)}${"</bash-stderr>".repeat(16_000)}x`
@@ -1517,9 +1361,6 @@ test("a pasted row of 656,014 characters of nested output tags is read within 1,
   expect(took).toBeLessThan(1_000)
 })
 
-// The escape-code strip runs over every word of a command's output, so its time grows with the
-// output's length and no faster: an output that opens many 8-bit device control strings (U+0090)
-// and ends none is read as fast as one that opens one.
 test("a command output of 1,020,045 characters that opens 20,000 control strings is read within 1,000 ms", () => {
   const live = harness()
   const printed = `\u0090${"x".repeat(50)}`.repeat(20_000)
@@ -1545,12 +1386,6 @@ test("a command output of 1,020,045 characters that opens 20,000 control strings
   expect(took).toBeLessThan(1_000)
 })
 
-// Claude Code files any user row whose last text starts with one of its command tags by the
-// `command` door, under the row's own origin: `composer` for words a person typed, a plugin's
-// `asUser` for a Dispatch Send. Only a row whose whole text is the shape Claude Code writes is
-// its row - all but the echo of a slash command, whose tags are read wherever they are in its
-// text (`claudeEchoedCommandLine`) - and a tag whose value holds that tag's own open or close tag
-// is a person's words between two tags they quoted.
 const quotedTags = [
   ["a `!` command's line", "<bash-input>ls</bash-input> explain this"],
   ["a `!` command's output", "<bash-stderr>ENOENT</bash-stderr> what does this mean?"],
@@ -1581,8 +1416,6 @@ test.each(quotedTags)(
         origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
         uuid: "row-sent",
       }),
-      // A row that no person or client submitted is read as Claude Code's only where its whole
-      // text is one of Claude Code's own shapes, and this one is not.
       appendRow("command", [{ text: words, type: "text" }], { uuid: "row-unsubmitted" }),
     )
 
@@ -1601,8 +1434,6 @@ test.each(quotedTags)(
   },
 )
 
-// A Send's row is tagged with the Dispatch message it is (`tagFor`), so whatever its words look
-// like, a person sent it: even text that is all the shape of Claude Code's own output row.
 test("a Dispatch Send whose whole text is a `!` command's output stays the person's tagged row", () => {
   const live = harness({ tagFor: (row) => (row === "row-sent" ? "dispatch-sent" : undefined) })
   const words = "<bash-stderr>ENOENT</bash-stderr>"
@@ -1623,21 +1454,14 @@ test("a Dispatch Send whose whole text is a `!` command's output stays the perso
   ).toEqual([["u:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]]])
 })
 
-/** Any control byte a terminal acts on rather than prints, but a newline and a tab. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control bytes are what it looks for.
 const CONTROL_BYTE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/
 
-/** Every string `value` holds, at any depth. */
 function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value]
   return typeof value === "object" && value !== null ? Object.values(value).flatMap(stringsIn) : []
 }
 
-// What a terminal command printed carries the terminal's escape codes: colours, its title, links
-// in OSC 8, a character set, a saved cursor, a device's reply, each in its 7-bit or 8-bit form
-// (a terminal's `/context` row holds its drawing of the table, `../src/mod-session`,
-// `resultOutput`). A reader of the page is shown the words without them, and without any
-// control byte a terminal acts on rather than prints.
 test.each([
   [
     "a slash command's output",
@@ -1724,11 +1548,6 @@ test.each([
   },
 )
 
-// Claude Code writes a `!` command's line after whatever the person put before it in the
-// prompt, such as a pasted picture (`processBashCommand`'s `precedingInputBlocks`, measured in
-// the 2.1.310 bundle), by the command door under origin `unclassified`, as it writes every
-// `!` line (measured on 2.1.311). The person's row keeps the picture, as every other row of
-// theirs does.
 test("a `!` command with a picture put before it shows the picture, then the line typed", () => {
   const live = harness()
   live.feed(
@@ -1753,17 +1572,6 @@ test("a `!` command with a picture put before it shows the picture, then the lin
   ])
 })
 
-// A former rule told a person's own terminal command from the echo of a run this
-// session asked for by `origin.kind`, taking `unclassified` for the person's. Driven on a real
-// Claude Code 2.1.310 terminal session, that value never appears: a `/config` the person typed
-// while a Dispatch `/cost` was outstanding carried `{"kind":"engine"}`, the same as the `/usage`
-// echo of the run itself, and so did a `/config` typed at an idle terminal and a plugin-run
-// `/context` echo (read at the mod event, the one place the value exists, with one logging line
-// added to a copy of the built plugin; the view's consequences reproduced on the untouched
-// build). So that rule hid the person's command and drew the run's echo in its place, which is
-// the defect it set out to remove, and the person's `/cost` reply carried the other command's
-// output. Whatever tells the two apart, the person's own command must reach the view
-// (INFRA-1026).
 test("a command typed at the terminal shows although its origin is the run's own", async () => {
   const ran = Promise.withResolvers<ModCallResults["command.run"]>()
   const session = modSession({
@@ -1787,7 +1595,6 @@ test("a command typed at the terminal shows although its origin is the run's own
   ran.resolve({ text: "Total cost:            $0.0993" })
   expect(await printed).toBe("Total cost:            $0.0993")
 
-  // Both rows carry the origin a 2.1.310 terminal really writes.
   feed(commandEcho("usage", "", "row-usage", { kind: "engine" }))
   feed(commandEcho("config", "", "row-config", { kind: "engine" }))
 
@@ -1873,8 +1680,6 @@ test.each(["ordinary", "recovered"] as const)(
         feed(commandEcho("config", "", "row-terminal-after"))
 
         expect(session.runsCommandRow("row-recovered-usage")).toBe(true)
-        // The run's output is Claude Code's own row, which the model reads, so it shows under
-        // Claude Code although the run's echo does not.
         expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
           ["user", "/help"],
           ["user", "/config"],
@@ -1889,12 +1694,6 @@ test.each(["ordinary", "recovered"] as const)(
   },
 )
 
-// A run whose `$.command.run` has not been answered has written no row of its own yet, so a row
-// that arrives while it waits belongs to whoever typed it. Measured on live Claude Code 2.1.310
-// (INFRA-1026): a Dispatch `/cost` asked at 08:09:56.390 opened a dialog at the terminal and
-// had written no row 36 seconds later, when the person typed `/config` there - and the rule
-// before this one handed that run the person's echo and output rows, so their command vanished
-// from the view.
 test("a command typed at the terminal shows while a command this session ran is still waiting", () => {
   const waiting = Promise.withResolvers<ModCallResults["command.run"]>()
   const session = modSession({
@@ -1924,13 +1723,6 @@ test("a command typed at the terminal shows while a command this session ran is 
   ])
 })
 
-// A `/rename` typed at a terminal leaves three rows, measured on live Claude Code 2.1.310
-// (INFRA-1026) at 08:29:23: the echo by the `command` door (`{"kind":"engine"}`,
-// `type: "system"`, `name: "local_command"`) at .018, its `<local-command-stdout>` row at .048,
-// and at .070 a row by the `note` door - `{"kind":"engine"}`, `type: "user"`, `isMeta: true` -
-// whose whole text is the `<system-reminder>` naming the session. Drawn, that reminder is
-// model-facing XML under the person's name: the live view showed it as a message of theirs
-// beside the command they typed.
 test("a terminal rename keeps its command echo and the separate engine note's words", () => {
   const live = harness()
   const reminder =
@@ -1963,14 +1755,6 @@ test("a terminal rename keeps its command echo and the separate engine note's wo
   ])
 })
 
-// A Legion pane is named before anything else happens in it: the daemon's bridge types
-// `/rename <title>` into the session's input
-// (`packages/daemon/internal/claudebridge/bridge.go`, lines 210-213), and Claude Code runs it
-// as the command it is. Measured on live 2.1.310 in a pane (INFRA-1026): the caveat row
-// (`{"kind":"unclassified"}`, `isMeta: true`), the echo (`{"kind":"unclassified"}`) and the
-// `<local-command-stdout>` row (`{"kind":"engine"}`), and no prompt row at all. The pane being
-// named is no message of a person's: neither its caveat nor its echo is drawn, and its output,
-// which Claude Code wrote itself and the model reads, shows under Claude Code.
 test("a pane's seeded rename draws only Claude Code's output of it", () => {
   const caveat =
     "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>"
@@ -2054,12 +1838,6 @@ test("an unclassified pane prompt with a direct inbox picture keeps its ordinary
   ])
 })
 
-// A person's message that carries a picture reaches the session as the person's own text and the
-// picture beside it. The page hides Dispatch's stored copy of that message only where the row the
-// session streamed says what the person wrote, so the person's text has to stay a part of its
-// own, as it does by every other door: flattened with the picture into one
-// "Look at this\n[image]" part it matches no stored message, and the message shows twice
-// (INFRA-1026).
 test("a person's message with a picture keeps the person's text as a part of its own", () => {
   const live = harness({ tagFor: () => "m1" })
   live.feed(
@@ -2082,11 +1860,6 @@ test("a person's message with a picture keeps the person's text as a part of its
   ])
 })
 
-// The pinned 2.1.311 binary's `T5` (byte 248159044) writes one note per picture a person sent,
-// and `hs` (byte 257666393) writes all of a prompt's notes as one user row, a text block each,
-// with `isMeta`; `uvr` (byte 260368404) forwards that flag but not `turnCompanion` to the live
-// hook. `Ie` (byte 253267248) gives the row no `promptId`, `promptSource` or `origin`, so `H`
-// (byte 272852530) files it by the `note` door and `I` (byte 272851714) under the engine's origin.
 const PATH_NOTE = "[Image: source: /work/picture.png]"
 const SIZED_PATH_NOTE =
   "[Image: source: /work/second.png, original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]"
@@ -2096,9 +1869,6 @@ const SIZE_NOTE =
 const OTHER_SIZE_NOTE =
   "[Image: original 1000x750, displayed at 800x600. Multiply coordinates by 1.25 to map to original image.]"
 
-/** A person's Send of a picture for each of `notes`, which `tagFor` names as `row-picture`, and
- *  the row of Claude Code's notes beside those pictures, a text block each, by `door` under
- *  `origin`. */
 function pictureRows(
   notes: readonly string[],
   door: Extract<ModEvent, { kind: "append" }>["door"],
@@ -2134,8 +1904,6 @@ test.each([
   expect(JSON.stringify(live.published)).not.toContain("/work/")
 })
 
-// The person's origin by the prompt door is one case, to show that what the row's blocks are
-// decides, not the door or origin the row arrives by.
 test.each([
   ["a note of a picture's sizes alone", [SIZE_NOTE], "note", { kind: "engine" }, SIZE_NOTE],
   [
@@ -2232,10 +2000,6 @@ test.each([
   },
 )
 
-// The picture-note check reads the whole text of each block of every untagged `isMeta` row, live
-// and again at each replay, so its time grows with the row's length and no faster. A row that
-// opens a note's shape and never closes it is no note, and the view draws it: this checks that it
-// shows, and not as whose row.
 test.each([
   ["1,000,017", "a picture note", "[Image: source: /", "a"],
   ["1,000,016", "a picture note without sizes", "[Image source: /", "a"],
@@ -2264,22 +2028,12 @@ test.each([
     const took = performance.now() - started
 
     expect(shown).toHaveLength(1)
-    // A row's words are its last text part, whoever's row the view draws it as: a person's row
-    // holds no other part, and Claude Code's names its source in a part before them.
     const said = shown[0]?.parts.findLast((part) => part.type === "text")
     expect(said?.type === "text" ? said.text.slice(0, 20) : "").toBe(words.slice(0, 20))
     expect(took).toBeLessThan(1_000)
   },
 )
 
-// A line a person types at the terminal while a turn is running reaches the view by the
-// `delivery` door, inside framing Claude Code wrote for the model (`../src/claude-rows`,
-// `claudeMidTurnMessage`). Measured on 2.1.310, where typing one sentence mid-turn wrote
-// `origin.kind: "composer"`, `type: "attachment"`, `name: "queued_command"` and that one text
-// block
-// (`/legion/scratch/tmp/t-term-h1/config/projects/-legion-scratch-tmp-t-term-h1-cwd/b6411755-7568-4608-93a5-1db3c839e038.jsonl:70`).
-// Recorded as it stands, it draws the tags and Claude Code's note to the model where the person
-// wrote one sentence (INFRA-1026).
 test("a line typed while a turn runs shows the person's words and none of the wrapper", () => {
   const live = harness({ tagFor: () => "m1" })
   const typed = "TYPED-AT-TERMINAL-h1: say the word CEDAR when you can."
@@ -2310,11 +2064,6 @@ test("a line typed while a turn runs shows the person's words and none of the wr
   expect(kept[0]?.parts).toEqual([{ text: typed, type: "text" }])
 })
 
-// A `<system-reminder>` of any other kind is not that wrapper, and the view draws it as it draws
-// any other text row. Measured on 2.1.310: a peer session's message comes by the same `delivery`
-// door (`origin.kind: "peer"`), carrying an announcement of its own
-// (`/legion/scratch/tmp/infra-1026-spike/logs/mod3-q1q3q5.jsonl:223`). This pins the behaviour
-// the mid-turn reader leaves alone (INFRA-1026).
 test("a peer session's delivery keeps its words and has its own source", () => {
   const live = harness()
   const peer =
@@ -2336,8 +2085,6 @@ test("a peer session's delivery keeps its words and has its own source", () => {
   ])
 })
 
-/** A task notification as Claude Code's builder writes one, with `inside` before its close tag
- *  and `after` after it. */
 function notificationText(inside: string, after = ""): string {
   return [
     "<task-notification>",
@@ -2348,7 +2095,6 @@ function notificationText(inside: string, after = ""): string {
   ].join("\n")
 }
 
-/** A task notification Claude Code delivers mid-turn as a queued command, by the delivery door. */
 function queuedNotification(
   text: string,
   overrides: Partial<Extract<ModEvent, { kind: "append" }>> = {},
@@ -2456,9 +2202,6 @@ test("a row with nothing to show records nothing, and the rows around it still p
   const live = harness()
   live.feed(
     appendRow("prompt", [{ text: "is 391 prime?", type: "text" }], { uuid: "row-prompt" }),
-    // What Claude Code's engine writes after every turn: a system row by the `notice` door,
-    // named `turn_duration`, carrying no content blocks (measured on 2.1.310). Published, it is
-    // an empty bubble per turn.
     appendRow("notice", [], {
       message: { content: [], name: "turn_duration", type: "system" },
       origin: { kind: "engine" },
@@ -2580,8 +2323,6 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
   const replay = live.replay()
   const kept = messages(replay)
 
-  // The prompt, then one assistant message per step. Each response block annotates the
-  // step that was streaming when it arrived, without publishing a separate message.
   expect(kept.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -2598,7 +2339,6 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
   expect(textOf(kept[3] as AgentStreamMessage)).toBe(
     "No, 391 is not prime, because it equals 17 × 23.",
   )
-  // Claude Code sent both thinking blocks without text, so each step that thought says why once.
   expect(reasoningOf(kept[1] as AgentStreamMessage)).toEqual([CLAUDE_THINKING_HIDDEN])
   expect(reasoningOf(kept[3] as AgentStreamMessage)).toEqual([CLAUDE_THINKING_HIDDEN])
 
@@ -2688,9 +2428,6 @@ test("a thinking pick is the level the header shows at once, until a step report
   if (!ran.reported) throw new Error("the settings were not reported")
   expect(ran.thinking).toEqual({ level: "max", levels: CLAUDE_EFFORT_LEVELS })
 
-  // A person picks low. Claude Code reports an effort only on a request of its own and the
-  // session is idle, so the pick is what the header shows, from now rather than from the next
-  // turn.
   live.stream.pickedEffort("low")
   const picked = live.stream.settings("claude-opus-5-5", rows)
   if (!picked.reported) throw new Error("the settings were not reported")
@@ -2711,17 +2448,11 @@ test("a thinking pick is the level the header shows at once, until a step report
   expect(reported.thinking).toEqual({ level: "low", levels: CLAUDE_EFFORT_LEVELS })
 })
 
-// The mod puts the effort it was last told to set on every later request that names an effort of
-// its own (`../hooks/mod`, `turn.step`), and only another pick changes it. So a person who picks
-// a model after picking a level is still thinking at that level until a step of that model says
-// otherwise, and the header says so: falling back to the model's default would tell the person a
-// level the requests do not carry (INFRA-1026).
 test("a model pick keeps the effort the mod puts on every later request in the header", async () => {
   const recorded = await fixture("claude-2.1.310-turn")
   const live = harness()
   const rows = recorded.answers["config.list"]
 
-  // The session ran at max on claude-opus-5-5; a person picked low, and the next step reported it.
   for (const event of recorded.events) live.feed(event)
   live.stream.pickedEffort("low")
   live.feed(
@@ -2735,8 +2466,6 @@ test("a model pick keeps the effort the mod puts on every later request in the h
     }),
   )
 
-  // The person now picks another model. No step of that model has run, and the mod still sets
-  // low on a request that names an effort of its own, so low is the level in force.
   const switched = live.stream.settings("claude-sonnet-4-5", rows)
   if (!switched.reported) throw new Error("the settings were not reported")
   expect(switched.thinking).toEqual({ level: "low", levels: CLAUDE_EFFORT_LEVELS })
@@ -2756,10 +2485,6 @@ test("a model that reports no effort has no thinking to adjust", async () => {
   expect(settings.thinking).toBeNull()
 })
 
-// Measured live on 2.1.310 and rejected by the tester: after a thinking pick of `low` with
-// `claude-haiku-4-5` in force the header read `low` while the session's next request carried no
-// effort at all. A step tells the truth about the request it ran, so a step whose own effort is
-// not the picked one - another level, or none at all - ends the pick (INFRA-1026).
 test("a step of a model that reports no effort ends a thinking pick", async () => {
   const recorded = await fixture("claude-2.1.310-no-effort")
   const live = harness()
@@ -2800,7 +2525,6 @@ test("the commands frame maps each source, drops an untypable name and marks not
   expect(listed.some((command) => command.terminalOnly === true)).toBe(false)
   expect(listed.find((command) => command.name === "slashed")?.source).toBe("prompt")
   expect(listed.find((command) => command.name === "server:prompt")?.source).toBe("prompt")
-  // The recording's own list: 52 of Claude Code's own and 7 this plugin registers.
   expect(listed.find((command) => command.name === "compact")?.source).toBe("builtin")
   expect(listed.find((command) => command.name === "claude-envoy:dispatch")?.source).toBe(
     "extension",
