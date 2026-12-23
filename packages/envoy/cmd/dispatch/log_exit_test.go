@@ -104,8 +104,8 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 	if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Fatalf("Dispatch exited %d after SIGTERM, want 0 from its ordered stop:\n%s", code, p.Output.String())
 	}
-	if exited < heldLinesGrace-time.Second {
-		t.Fatalf("Dispatch exited %s after SIGTERM, before the last second of its grace of %s: its Log's drain did not wait on the held writer:\n%s",
+	if exited < heldLinesGrace-500*time.Millisecond {
+		t.Fatalf("Dispatch exited %s after SIGTERM, before the last half second of its grace of %s: its Log's drain did not wait on the held writer:\n%s",
 			exited, heldLinesGrace, p.Output.String())
 	}
 	if exited >= heldLinesGrace {
