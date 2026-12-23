@@ -25,14 +25,14 @@ private theorem fleetKeepsAnswers {s t : Fleet.State} {p e} (move : Fleet.Step s
   case engine =>
     exact coreKeepsAnswers (by assumption) (fun _ h => notAnswer _ (congrArg Fleet.Action.engine h))
   case work =>
-    cases ‹WorkStep _ _ _ _› <;> first | rfl | contradiction
+    cases ‹WorkStep _ _ _ _› <;> first | rfl | contradiction | skip
     expose_names
     cases duty <;> cases commit <;> rfl
   case terminal =>
-    cases ‹TerminalStep _ _ _ _› <;> first | rfl | contradiction
+    cases ‹TerminalStep _ _ _ _› <;> first | rfl | contradiction | skip
     cases ‹TerminalCommit _ _ _› <;> rfl
   case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> first | rfl | contradiction
+    cases ‹Admission.Step _ _ _ _› <;> first | rfl | contradiction | skip
     expose_names
     change ((s.admission.answer r).2).dispatch.personAnswers = s.engine.world.dispatch.personAnswers
     unfold Admission.State.answer
@@ -138,7 +138,7 @@ private theorem nativeAnswerFrame {s t : RuleRunner.State} {p e}
       · subst actual
         exact ⟨obligation, payload, rfl, openAsk⟩
       · change put (world s).dispatch.personAnswers actual (some ()) ask = some () at written
-        rw [put, if_neg same, absent] at written
+        rw [put, ite_eq_right same, absent] at written
         cases written
 
 /-- In a configured composed run, the matching typed answer is the only
