@@ -413,8 +413,20 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+// deferredIndexVersion is whether version is an optional index migration: one concurrent build no
+// read needs to answer, so a step-off boot serves before it (MigrateForServing) and builds it in
+// the background (MigrateDeferredIndexes), where a build at boot would hold startup behind every
+// older snapshot. Besides the thread and tree-walk indexes, they are the build announcer's indexes
+// of unpublished announcements (20261222175303) and of heartbeats (20261222175310) and the task
+// progress loop's index of stamps by rule (20261222175305), whose reads answer the same without
+// them.
 func deferredIndexVersion(version int) bool {
-	return version == 20261221100612 || version == 20261221120305 || version == 20261221211037
+	switch version {
+	case 20261221100612, 20261221120305, 20261221211037,
+		20261222175303, 20261222175305, 20261222175310:
+		return true
+	}
+	return false
 }
 
 // "INBOXIDX" serializes optional builds among runners that defer these versions

@@ -6,7 +6,7 @@ body: >-
   held that read to the run's entry as well. No read could pass both, so the worker got
   ATTESTATION_STALE_READ on every retry until a turn confirmed the queued task of the new entry; a
   claim that serves no entry was refused the same way. The route now builds the read with the entry
-  of the completing role's run, and the core and its Lean copy hold the read to that run alone, so
+  of the completing role's run, and the core holds the read to that run alone, so
   an entry raised between the route's read and the fact is still refused.
 time: 2026-12-20T01:07:09Z
 custom:
