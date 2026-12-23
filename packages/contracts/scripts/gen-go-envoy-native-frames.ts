@@ -85,13 +85,6 @@ import {
   ORIGIN_PROJECT_HEADER,
   ORIGIN_SUBJECT_HEADER,
   PROJECT_KEY_MAX_BYTES,
-  REFUSAL_COUNT_HEADER,
-  REFUSAL_FIRST_HEADER,
-  REFUSAL_LAST_HEADER,
-  REFUSAL_LIMIT_HEADER,
-  REFUSAL_LIMITS,
-  REFUSAL_MARKER_TTL,
-  REFUSAL_TIME_MAX_MS,
   REPUBLISH_HEADER_GROWTH_BYTES,
   RESTORED_THROUGH_FIELD,
   ROLE_COPY_HEADER_MAX_BYTES,
@@ -244,28 +237,20 @@ ${constBlock(
     ["HeaderGapContext", GAP_CONTEXT_HEADER],
     ["HeaderGapLoss", GAP_LOSS_HEADER],
     ["HeaderSessionContexts", SESSION_CONTEXTS_HEADER],
-    ["HeaderRefusalCount", REFUSAL_COUNT_HEADER],
-    ["HeaderRefusalFirst", REFUSAL_FIRST_HEADER],
-    ["HeaderRefusalLast", REFUSAL_LAST_HEADER],
-    ["HeaderRefusalLimit", REFUSAL_LIMIT_HEADER],
   ]
 )}
-${constBlock(
-  "// The age and the Nats-Msg-Id prefix of each writer's copies, and the age of a refusal marker.",
-  [
-    ["FanoutCopyTTL", FANOUT_COPY_TTL],
-    ["RoleCopyTTL", ROLE_COPY_TTL],
-    ["RefusalMarkerTTL", REFUSAL_MARKER_TTL],
-    ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
-    ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
-  ]
-)}
+${constBlock("// The age and the Nats-Msg-Id prefix of each writer's copies.", [
+  ["FanoutCopyTTL", FANOUT_COPY_TTL],
+  ["RoleCopyTTL", ROLE_COPY_TTL],
+  ["FanoutMsgIDPrefix", FANOUT_MSG_ID_PREFIX],
+  ["RoleCopyMsgIDPrefix", ROLE_COPY_MSG_ID_PREFIX],
+])}
 // SessionContextsSeparator stands between two context ids of an Envoy-Session-Contexts value.
 // Generated from SESSION_CONTEXTS_SEPARATOR.
 const SessionContextsSeparator = ${JSON.stringify(SESSION_CONTEXTS_SEPARATOR)}
 
 ${constBlock(
-  "// The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's\n// kind and form, a refusal's reason, and the limit a refusal marker names.",
+  "// The words of a frame: its kind, its mailbox's kind, its item's type, a marker's kind, a gap's\n// kind and form, and a refusal's reason.",
   [
     ...words("FrameKind", FRAME_KINDS),
     ...words("MailboxKind", MAILBOX_KINDS),
@@ -274,7 +259,6 @@ ${constBlock(
     ...words("GapKind", GAP_KINDS),
     ...words("GapForm", GAP_FORMS),
     ...words("Refusal", FRAME_REFUSAL_REASONS),
-    ...words("RefusalLimit", REFUSAL_LIMITS),
   ]
 )}
 var (
@@ -285,8 +269,6 @@ ${wordList("sessionGapKinds", "GapKind", SESSION_GAP_KINDS)}
 ${wordList("roleGapKinds", "GapKind", ROLE_GAP_KINDS)}
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
-	// refusalLimits are the limits a refusal marker names in Envoy-Refusal-Limit.
-${wordList("refusalLimits", "RefusalLimit", REFUSAL_LIMITS)}
 	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
 ${wordList("coveredCopyStates", "CoveredCopy", COVERED_COPY_STATES)}
 ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
@@ -303,7 +285,6 @@ ${constBlock(
     ["ProjectKeyMaxBytes", PROJECT_KEY_MAX_BYTES],
     ["JetStreamHeaderMaxBytes", JETSTREAM_HEADER_MAX_BYTES],
     ["JSONSequenceMax", JSON_SEQUENCE_MAX],
-    ["RefusalTimeMaxMs", REFUSAL_TIME_MAX_MS],
     ["FanoutCopyHeaderBaseBytes", FANOUT_COPY_HEADER_BASE_BYTES],
     ["RoleCopyHeaderMaxBytes", ROLE_COPY_HEADER_MAX_BYTES],
     ["SessionContextsMaxIDs", SESSION_CONTEXTS_MAX_IDS],

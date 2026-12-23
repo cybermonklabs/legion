@@ -367,18 +367,18 @@ func checkCopyCommon(originSubject, originProject, mailboxStreamID string) error
 }
 
 // appendFanoutWriterHeaders appends to headers the lines every fan-out write opens with, the lines
-// NATS reads, in this order: Nats-TTL ttl (FanoutCopyTTL, or RefusalMarkerTTL on a refusal
-// marker), Nats-Msg-Id FanoutMsgIDPrefix and id (with ":" and the nonce on a retry under a nonce),
-// and the mailbox fence's Nats-Expected-Last-Subject-Sequence (fenceSeq) and
-// Nats-Expected-Last-Subject-Sequence-Subject (MailboxFenceSubject of fencePartition). A copy and
-// a marker share them, so both carry them in one order and form.
-func appendFanoutWriterHeaders(headers Headers, ttl, id, nonce string, fencePartition, fenceSeq uint64) Headers {
+// NATS reads, in this order: Nats-TTL FanoutCopyTTL, Nats-Msg-Id FanoutMsgIDPrefix and id (with
+// ":" and the nonce on a retry under a nonce), and the mailbox fence's
+// Nats-Expected-Last-Subject-Sequence (fenceSeq) and Nats-Expected-Last-Subject-Sequence-Subject
+// (MailboxFenceSubject of fencePartition). A copy and a marker share them, so both carry them in
+// one order and form.
+func appendFanoutWriterHeaders(headers Headers, id, nonce string, fencePartition, fenceSeq uint64) Headers {
 	msgID := FanoutMsgIDPrefix + id
 	if nonce != "" {
 		msgID += ":" + nonce
 	}
 	return append(headers,
-		HeaderField{HeaderNatsTTL, ttl},
+		HeaderField{HeaderNatsTTL, FanoutCopyTTL},
 		HeaderField{HeaderNatsMsgID, msgID},
 		HeaderField{HeaderNatsExpectedLastSubjectSequence, FormatSequence(fenceSeq)},
 		HeaderField{HeaderNatsExpectedLastSubjectSequenceSubject, MailboxFenceSubject(fencePartition)},
@@ -424,7 +424,7 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 	if err != nil {
 		return nil, err
 	}
-	headers := appendFanoutWriterHeaders(make(Headers, 0, 11), FanoutCopyTTL, id, in.Nonce, in.FencePartition, in.FenceSeq)
+	headers := appendFanoutWriterHeaders(make(Headers, 0, 11), id, in.Nonce, in.FencePartition, in.FenceSeq)
 	return append(headers,
 		HeaderField{HeaderPublicationDigest, digest.String()},
 		HeaderField{HeaderOriginSubject, in.SourceSubject},
@@ -441,9 +441,9 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 // sequence names no input.
 type FanoutMarker struct {
 	// Kind is MarkerRegistration, MarkerRebuildComplete, MarkerTerm, the content-free marker of an
-	// owner term's first write to the mailbox, MarkerRefusal, or a session gap kind
-	// (GapKindRetention, GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown),
-	// which a gap marker carries in Envoy-Gap-Kind under Envoy-Marker MarkerGap.
+	// owner term's first write to the mailbox, or a session gap kind (GapKindRetention,
+	// GapKindStreamReplaced, GapKindRepositoryWithheld, GapKindContextUnknown), which a gap marker
+	// carries in Envoy-Gap-Kind under Envoy-Marker MarkerGap.
 	Kind            string
 	MailboxSubject  string
 	MailboxStreamID string
@@ -470,15 +470,6 @@ type FanoutMarker struct {
 	// carries in Envoy-Gap-Context and Envoy-Gap-Loss.
 	GapContext string
 	GapLoss    string
-	// RefusalCount and RefusalFirstMs are a refusal marker's count of refused copies and the time of
-	// the first of them, in milliseconds since the Unix epoch, which its id derives from;
-	// RefusalLastMs and RefusalLimit are the time of the latest of them and the limit it hit. It
-	// carries the four in Envoy-Refusal-Count, Envoy-Refusal-First, Envoy-Refusal-Last and
-	// Envoy-Refusal-Limit; a time of 0 is the epoch.
-	RefusalCount   uint64
-	RefusalFirstMs int64
-	RefusalLastMs  int64
-	RefusalLimit   string
 	// FencePartition is the partition whose mailbox fence the publish checks, at FenceSeq, for
 	// every kind but MarkerTerm, which names neither.
 	FencePartition uint64
@@ -501,10 +492,9 @@ func checkFanoutMarker(m FanoutMarker) error {
 	rebuild := m.RecoveryID != ""
 	gap := m.GapStreamID != "" || m.GapFirstSeq != 0
 	loss := m.GapContext != "" || m.GapLoss != ""
-	refusal := m.RefusalCount != 0 || m.RefusalFirstMs != 0 || m.RefusalLastMs != 0 || m.RefusalLimit != ""
 	if m.Kind == MarkerTerm {
-		if registration || rebuild || gap || loss || refusal || m.FencePartition != 0 || m.FenceSeq != 0 {
-			return errors.New("native: a term marker names no registration record, recovery, gap, loss, refusal or fence: its one condition is its own mailbox subject's last sequence")
+		if registration || rebuild || gap || loss || m.FencePartition != 0 || m.FenceSeq != 0 {
+			return errors.New("native: a term marker names no registration record, recovery, gap, loss or fence: its one condition is its own mailbox subject's last sequence")
 		}
 		return nil
 	}
@@ -513,28 +503,24 @@ func checkFanoutMarker(m FanoutMarker) error {
 	}
 	switch {
 	case m.Kind == MarkerRegistration:
-		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss || refusal {
-			return errors.New("native: a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap, loss or refusal")
+		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
+			return errors.New("native: a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
 		}
 	case m.Kind == MarkerRebuildComplete:
 		// A recovery id is one word of characters that print, with no white space.
 		printable := utf8.ValidString(m.RecoveryID) && !strings.ContainsFunc(m.RecoveryID, func(r rune) bool {
 			return unicode.IsSpace(r) || !unicode.IsGraphic(r)
 		})
-		if m.RecoveryID == "" || !printable || registration || gap || loss || refusal {
-			return errors.New("native: a rebuild_complete marker names its recovery id, and no registration record, gap, loss or refusal")
-		}
-	case m.Kind == MarkerRefusal:
-		if m.RefusalCount < 1 || m.RefusalFirstMs < 0 || m.RefusalLastMs < m.RefusalFirstMs || m.RefusalLastMs > RefusalTimeMaxMs || !slices.Contains(refusalLimits, m.RefusalLimit) || registration || rebuild || gap || loss {
-			return errors.New("native: a refusal marker names a count from 1 to the largest sequence, the times of its first and its latest refusal from 0 to RefusalTimeMaxMs, the latest no earlier than the first, and a limit of refusalLimits, and no registration record, recovery, gap or loss")
+		if m.RecoveryID == "" || !printable || registration || gap || loss {
+			return errors.New("native: a rebuild_complete marker names its recovery id, and no registration record, gap or loss")
 		}
 	case m.Kind == GapKindContextUnknown:
-		if !ValidGapContextHeader(m.GapContext) || !ValidGapLossHeader(m.GapLoss) || registration || rebuild || gap || refusal {
-			return errors.New("native: a context_unknown marker names its context id and its loss identity, each 64 lowercase hex characters, and no registration record, recovery, gap position or refusal")
+		if !ValidGapContextHeader(m.GapContext) || !ValidGapLossHeader(m.GapLoss) || registration || rebuild || gap {
+			return errors.New("native: a context_unknown marker names its context id and its loss identity, each 64 lowercase hex characters, and no registration record, recovery or gap position")
 		}
 	case slices.Contains(sessionGapKinds, m.Kind):
-		if !ValidStreamID(m.GapStreamID) || m.GapFirstSeq < 1 || registration || rebuild || loss || refusal {
-			return errors.New("native: a gap marker names its stream identity and a first sequence above 0, and no registration record, recovery, loss or refusal")
+		if !ValidStreamID(m.GapStreamID) || m.GapFirstSeq < 1 || registration || rebuild || loss {
+			return errors.New("native: a gap marker names its stream identity and a first sequence above 0, and no registration record, recovery or loss")
 		}
 	default:
 		return fmt.Errorf("native: %q is no kind of fan-out marker", m.Kind)
@@ -547,16 +533,13 @@ func checkFanoutMarker(m FanoutMarker) error {
 // (SourceStreamID and SourceSeq), the identity of ENVOY_NOTIFICATIONS under which fan-out resolved
 // that pair and its mailbox subject. Every other marker's is SHA-256 over FanoutMarkerIDTag, the
 // marker's kind, the inputs of its kind and its mailbox subject: a rebuild_complete marker's
-// recovery id, a refusal marker's count and first time, each as a sequence, a context_unknown
-// marker's loss identity, as its 32 bytes in one length-prefixed field, as CopyID takes a
-// publication digest, any other gap marker's stream identity and first sequence, and none for a
-// term marker. Each is framed as every native digest is. So a retried registration, rebuild,
-// refusal marker or gap writes the same id into the same mailbox, and the duplicate window stores
-// it once, while each mailbox's marker has an id of its own, a change of a registration's pair, a
-// refusal marker that counts more refusals or a later loss of one context another; each publish of
-// a term marker takes a nonce of its own. A refusal marker's frame carries each input of its id,
-// republished or in a catch-up frame, so a library computes the id from the frame. Fan-out stores
-// the marker under Nats-Msg-Id FanoutMsgIDPrefix and this id.
+// recovery id, a context_unknown marker's loss identity, as its 32 bytes in one length-prefixed
+// field, as CopyID takes a publication digest, any other gap marker's stream identity and first
+// sequence, and none for a term marker. Each is framed as every native digest is. So a retried
+// registration, rebuild or gap writes the same id into the same mailbox, and the duplicate window
+// stores it once, while each mailbox's marker has an id of its own, a change of a registration's
+// pair or a later loss of one context another; each publish of a term marker takes a nonce of its
+// own. Fan-out stores the marker under Nats-Msg-Id FanoutMsgIDPrefix and this id.
 func FanoutMarkerID(m FanoutMarker) (string, error) {
 	if err := checkFanoutMarker(m); err != nil {
 		return "", err
@@ -577,9 +560,6 @@ func FanoutMarkerID(m FanoutMarker) (string, error) {
 	case MarkerTerm:
 	case MarkerRebuildComplete:
 		w.text(m.RecoveryID)
-	case MarkerRefusal:
-		w.seq(m.RefusalCount)
-		w.seq(uint64(m.RefusalFirstMs))
 	case GapKindContextUnknown:
 		loss, _ := hex.DecodeString(m.GapLoss)
 		w.raw(loss)
@@ -592,19 +572,18 @@ func FanoutMarkerID(m FanoutMarker) (string, error) {
 }
 
 // BuildFanoutMarkerHeader is the header block fan-out writes on a marker, in this order: the lines
-// BuildFanoutCopyHeader opens a copy with (Nats-TTL FanoutCopyTTL, or RefusalMarkerTTL on a refusal
-// marker, Nats-Msg-Id FanoutMsgIDPrefix and the marker's id, FanoutMarkerID, with ":" and the nonce
-// on a re-store under a nonce, and the mailbox fence's Nats-Expected-Last-Subject-Sequence and
+// BuildFanoutCopyHeader opens a copy with (Nats-TTL FanoutCopyTTL, Nats-Msg-Id FanoutMsgIDPrefix
+// and the marker's id, FanoutMarkerID, with ":" and the nonce on a re-store under a nonce, and the
+// mailbox fence's Nats-Expected-Last-Subject-Sequence and
 // Nats-Expected-Last-Subject-Sequence-Subject), then Envoy-Mailbox-Stream-Id, Envoy-Marker, and a
-// registration marker's Envoy-Source-Stream-Id and Envoy-Source-Seq, a refusal marker's
-// Envoy-Refusal-Count, Envoy-Refusal-First, Envoy-Refusal-Last and Envoy-Refusal-Limit, or a gap
-// marker's Envoy-Gap-Kind, which a context_unknown marker follows with Envoy-Gap-Context and
-// Envoy-Gap-Loss. A term marker carries its nonce on every publish, and its condition is its own
-// mailbox subject's last sequence, ExpectedSeq, in place of the fence's. It carries no
-// Envoy-Publication-Digest, origin or Envoy-Session-Contexts line, so DecodeFrame takes it as the
-// marker it is, republished or in a service frame, and its block keeps CopyHeaderMaxBytes of every
-// context cap. It refuses a marker checkFanoutMarker refuses, a mailbox stream id that is no stream
-// id, a nonce that is no random id and a term marker with no nonce before it writes a line.
+// registration marker's Envoy-Source-Stream-Id and Envoy-Source-Seq or a gap marker's
+// Envoy-Gap-Kind, which a context_unknown marker follows with Envoy-Gap-Context and Envoy-Gap-Loss.
+// A term marker carries its nonce on every publish, and its condition is its own mailbox subject's
+// last sequence, ExpectedSeq, in place of the fence's. It carries no Envoy-Publication-Digest,
+// origin or Envoy-Session-Contexts line, so DecodeFrame takes it as the marker it is, republished
+// or in a service frame, and its block keeps CopyHeaderMaxBytes of every context cap. It refuses a
+// marker checkFanoutMarker refuses, a mailbox stream id that is no stream id, a nonce that is no
+// random id and a term marker with no nonce before it writes a line.
 func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 	id, err := FanoutMarkerID(m)
 	if err != nil {
@@ -623,11 +602,7 @@ func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 	if slices.Contains(sessionGapKinds, m.Kind) {
 		marker = MarkerGap
 	}
-	ttl := FanoutCopyTTL
-	if m.Kind == MarkerRefusal {
-		ttl = RefusalMarkerTTL
-	}
-	headers := appendFanoutWriterHeaders(make(Headers, 0, 10), ttl, id, m.Nonce, m.FencePartition, m.FenceSeq)
+	headers := appendFanoutWriterHeaders(make(Headers, 0, 9), id, m.Nonce, m.FencePartition, m.FenceSeq)
 	if m.Kind == MarkerTerm {
 		headers[2] = HeaderField{HeaderNatsExpectedLastSubjectSequence, FormatSequence(m.ExpectedSeq)}
 		headers[3] = HeaderField{HeaderNatsExpectedLastSubjectSequenceSubject, m.MailboxSubject}
@@ -641,13 +616,6 @@ func BuildFanoutMarkerHeader(m FanoutMarker) (Headers, error) {
 		headers = append(headers,
 			HeaderField{HeaderSourceStreamID, m.SourceStreamID},
 			HeaderField{HeaderSourceSeq, FormatSequence(m.SourceSeq)},
-		)
-	case m.Kind == MarkerRefusal:
-		headers = append(headers,
-			HeaderField{HeaderRefusalCount, FormatSequence(m.RefusalCount)},
-			HeaderField{HeaderRefusalFirst, strconv.FormatInt(m.RefusalFirstMs, 10)},
-			HeaderField{HeaderRefusalLast, strconv.FormatInt(m.RefusalLastMs, 10)},
-			HeaderField{HeaderRefusalLimit, m.RefusalLimit},
 		)
 	case marker == MarkerGap:
 		headers = append(headers, HeaderField{HeaderGapKind, m.Kind})
