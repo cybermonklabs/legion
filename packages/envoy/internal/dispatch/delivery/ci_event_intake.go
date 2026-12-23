@@ -867,6 +867,11 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
 	}
+	if !finding.coverageUnknownSince.IsZero() {
+		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "reason", cievents.CIReceiptWindowIncomplete,
+			"stream_epoch", checked.epoch, "coverage_unknown_since", finding.coverageUnknownSince,
+			"receipt_cutoff", checked.ruleNow.Add(-contracts.GitHubCIReceiptTTL))
+	}
 	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
 		c.open.forgetLostHandbacks()
 	}

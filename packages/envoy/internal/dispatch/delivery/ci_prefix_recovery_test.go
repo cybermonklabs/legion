@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -473,14 +474,19 @@ func TestStepFReceiptCoverageOfInteriorOutage(t *testing.T) {
 		name       string
 		unobserved time.Duration
 		lostBoth   bool
+		active     bool
 		wantAlarms int
 	}{
-		{"receipt_window_elapsed", 25 * time.Hour, true, 1},
-		{"recent_quiet_watch", time.Hour, false, 0},
+		{"receipt_window_elapsed", 25 * time.Hour, true, true, 1},
+		{"recent_quiet_watch", time.Hour, false, true, 0},
+		{"copying_not_active", 25 * time.Hour, true, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStepFRig(t, "2m", true)
+			if tc.active {
+				cieventstest.ActivateLongAgo(t, r.pool)
+			}
 			if tc.lostBoth {
 				receipt := r.missedRun(73003, "step-f-expired-interior-receipt")
 				// Scale 12h and 24h to 3s and 6s for the messages, not the shared stream.
@@ -491,6 +497,7 @@ func TestStepFReceiptCoverageOfInteriorOutage(t *testing.T) {
 					return err, errors.Is(err, natsgo.ErrMsgNotFound)
 				})
 			}
+			r.publish(stepFPush("step-f-retained-after-outage"))
 			state := r.stream()
 			oldest, err := r.js.GetMsg(bus.Stream, state.FirstSeq)
 			if err != nil || state.Epoch != r.epoch || state.FirstSeq >= r.floor ||
@@ -523,6 +530,14 @@ func TestStepFReceiptCoverageOfInteriorOutage(t *testing.T) {
 			stop()
 			if got := r.coverageAlarms(); got != tc.wantAlarms {
 				t.Errorf("coverage-unknown alerts after resume: got %d, want %d", got, tc.wantAlarms)
+			}
+			var gaps, repairs int
+			if err := r.pool.QueryRow(t.Context(), `select (select count(*) from ci_event_gaps),
+				(select count(*) from ci_loss_recovery)`).Scan(&gaps, &repairs); err != nil {
+				t.Fatal(err)
+			}
+			if gaps != 0 || repairs != 0 {
+				t.Errorf("time alone cannot prove loss or queue recovery: %d gap rows, %d recovery rows", gaps, repairs)
 			}
 			r.step.Run(t.Context(), time.Now().Add(20*time.Second))
 			if strings.Contains(r.stepLogs.String(), "dispatch ci loss recovery: pass failed") {
