@@ -5,9 +5,17 @@ import (
 	"testing"
 )
 
-// The issue pod's entry settles field by field over its default, as a role's did: a raised limit
-// alone is requested in full, a lower request beside its limit is kept, and the disk bound's two
-// sides settle apart. A request past its limit is refused naming both keys of the pod's entry.
+// A custom role name is not a reservation key. Only the issue pod and controller have one.
+func TestAReservationKeyNamedForACustomRoleIsRefused(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {checker: {cpu: 1}}\n"), noEnv)
+	if want := `runtime.kubernetes.resources key "checker" must be issue or controller`; err == nil || err.Error() != want {
+		t.Fatalf("LoadForValidation = %v, want %q", err, want)
+	}
+}
+
+// The issue pod's entry settles field by field over its default: a raised limit alone is requested
+// in full, a lower request beside its limit is kept, and the disk bound's two sides settle apart. A
+// request past its limit is refused naming both keys of the pod's entry.
 func TestTheIssuePodsReservationSettlesFieldByField(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {issue: {cpu: 4, memory: 32Gi, memory_request: 20Gi, ephemeral_storage: 10Gi, ephemeral_storage_request: 10Gi}}\n"), noEnv)
 	if err != nil {

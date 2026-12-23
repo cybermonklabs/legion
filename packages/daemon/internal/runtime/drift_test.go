@@ -33,7 +33,7 @@ func TestDriftReasonsAreReadByKind(t *testing.T) {
 			mixed.String(), Breaks(mixed.String()), draining.String(), Breaks(draining.String()))
 	}
 	if BreakingDrift != "[breaks the pod] " {
-		t.Errorf("BreakingDrift = %q, want the marker INFRA-3271's R7 reads, %q", BreakingDrift, "[breaks the pod] ")
+		t.Errorf("BreakingDrift = %q, want the marker the round's terms read, %q", BreakingDrift, "[breaks the pod] ")
 	}
 }
 

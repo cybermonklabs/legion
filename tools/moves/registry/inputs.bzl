@@ -39,7 +39,6 @@ def _registry_inputs_impl(rctx):
 def _project(rctx, workspace, environment):
     source = rctx.path(rctx.attr._source)
     rctx.watch(source)
-    rctx.watch(workspace.get_child(".git"))
     goroot = rctx.path(rctx.attr._sdk_root).dirname
     go = goroot.get_child("bin").get_child("go.exe" if rctx.os.name.startswith("windows") else "go")
     environment.update({
