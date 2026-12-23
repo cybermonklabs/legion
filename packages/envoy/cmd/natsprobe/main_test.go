@@ -66,10 +66,12 @@ func (a *armedAtCall) lastDecision() []time.Time {
 
 // broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
 // DPoP proof embeds, for the session the trade names: the binding the auth service's Introspect
-// reads back, which expires an hour past now's present. It records what fake held armed at each
-// introspection (armedAtCall), and the error of each trade's form it could not read (formErr),
-// which the test asserts on its own goroutine once the server has closed: a failure on the
-// handler's goroutine cannot stop the test.
+// reads back, which expires an hour past now's present and, as the broker's own live answer
+// does, says how long it holds from its introspection's send (valid_for, the longest
+// oauthwire.MaxValidFor), without which the auth service admits no session. It records what fake
+// held armed at each introspection (armedAtCall), and the error of each trade's form it could not
+// read (formErr), which the test asserts on its own goroutine once the server has closed: a
+// failure on the handler's goroutine cannot stop the test.
 type broker struct {
 	armedAtCall
 	mu      sync.Mutex
@@ -115,6 +117,7 @@ func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
 			Active: true, Session: r.PostForm.Get(oauthwire.FormSession), Person: "person@example.com",
 			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 			Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: b.now.Now().Add(time.Hour).Unix(),
+			ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 		}
 		b.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")

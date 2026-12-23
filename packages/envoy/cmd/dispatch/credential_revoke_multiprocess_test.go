@@ -265,10 +265,10 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Tim
 // also reaches its expiry. For each, the row measures the time from the revocation's commit, or
 // the expiry, to each socket's close on B and to B's first refused request: at most 10 seconds for
 // the sign-ins and the personal tokens, and for a broker token at most a second more than the
-// verifier kept the broker's answer (ciphertoken.AffirmativeCacheTTL, or less where the token's
-// own expiry comes sooner, read from the broker's introspection of it). Each live socket ends on a
-// close frame of 1008, after which gorilla delivers no frame; each document socket ends with none.
-// The test logs the times as one table.
+// verifier kept the broker's answer (the validity the broker states, ciphertoken.ValidFor: eight
+// seconds, or less where the token's own expiry comes sooner, read from the broker's
+// introspection of it). Each live socket ends on a close frame of 1008, after which gorilla
+// delivers no frame; each document socket ends with none. The test logs the times as one table.
 //
 // Its negative control is DISPATCH_REVOKE_TEST_CHECK=15s in the test's environment, given to both
 // processes as DISPATCH_TEST_CREDENTIAL_CHECK: the first check then falls 15 seconds after each
@@ -459,12 +459,14 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		}
 		token := brokerToken(t, rig, key)
 		row := &revokeRow{name: name, sockets: map[string]*revokeSocket{what: open(token, key)}}
-		// The verifier keeps the answer its upgrade's introspection read AffirmativeCacheTTL, or
-		// until the token's own expiry where that comes first (ciphertoken's answerCache).
-		row.hold = ciphertoken.AffirmativeCacheTTL
-		if expires := time.Unix(rig.Introspect(t, token).ExpiresAt, 0); time.Until(expires) < row.hold {
-			row.hold = time.Until(expires)
+		// The verifier keeps the answer its upgrade's introspection read for the validity the
+		// broker stated, counted from that introspection's send (ciphertoken.ValidFor): eight
+		// seconds, or less where the token's own expiry comes sooner.
+		hold, err := ciphertoken.ValidFor(rig.Introspect(t, token))
+		if err != nil {
+			t.Fatalf("the broker's introspection of the token states no validity: %v", err)
 		}
+		row.hold = hold
 		row.bound = row.hold + time.Second
 		// The revoke goes at once, and the row's revocation time is when the broker answered it
 		// 200, before revokeAtTheBroker's confirming introspection, which a loaded runner can

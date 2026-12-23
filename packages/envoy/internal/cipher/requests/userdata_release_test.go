@@ -27,12 +27,12 @@ func TestAUserDataReleaseMintsForTheSessionsPerson(t *testing.T) {
 	retag(t, m, secret)
 	var mu sync.Mutex
 	var asked []string
-	m.Minters = map[string]Minter{policy.TypeUserData: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeUserData: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		asked = append(asked, req.Person)
 		return secrets.Minted{Value: "token-of-" + req.Person}, nil
-	}}
+	}}}
 
 	// The other person's machine login carries their address as they signed in, in mixed case.
 	otherSession, otherKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new("Alice@Example.com"), nil)
@@ -43,7 +43,7 @@ func TestAUserDataReleaseMintsForTheSessionsPerson(t *testing.T) {
 		{"the operator's session", operatorSession, fixtureOperator, operatorKey},
 		{"another person's session", otherSession, otherPerson, otherKey},
 	} {
-		req, err := m.Create(ctx, who.enrollment, signRequest(t, m, who.key, "read my user data", "USER_DATA"), "")
+		req, err := m.Create(ctx, fixturePrincipal(t, m, who.enrollment), signRequest(t, m, who.key, "read my user data", "USER_DATA"), "")
 		if err != nil || req.State != "granted" || req.GrantID == nil {
 			t.Fatalf("Create(%s, USER_DATA) = %+v, %v; want an automatic grant", who.name, req, err)
 		}
@@ -65,7 +65,7 @@ func TestAUserDataReleaseMintsForTheSessionsPerson(t *testing.T) {
 		{"a machine session with no person", noPerson, noPersonKey},
 		{"a service's pod", pod, podKey},
 	} {
-		req, err := m.Create(ctx, who.enrollment, signRequest(t, m, who.key, "read user data", "USER_DATA"), "")
+		req, err := m.Create(ctx, fixturePrincipal(t, m, who.enrollment), signRequest(t, m, who.key, "read user data", "USER_DATA"), "")
 		if err != nil || req.State != "denied" || req.GrantID != nil {
 			t.Fatalf("Create(%s, USER_DATA) = %+v, %v; want it denied with no grant", who.name, req, err)
 		}
@@ -98,13 +98,13 @@ func TestUserDataReleasesKeepTheMappedPodsPerson(t *testing.T) {
 					rollProfiles(t, m, policytest.KindsFile())
 				}
 				asked := 0
-				m.Minters = map[string]Minter{policy.TypeUserData: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+				m.Minters = map[string]TypeMinter{policy.TypeUserData: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					asked++
 					if req.Person != fixtureOperator {
 						t.Errorf("the minter received person %q, want %q", req.Person, fixtureOperator)
 					}
 					return secrets.Minted{Value: "token-of-" + req.Person}, nil
-				}}
+				}}}
 				_, grantID := grantOf(t, m, pod, key, "read my user data", "USER_DATA")
 				release := func() (string, error) {
 					if proxy {

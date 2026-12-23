@@ -3332,11 +3332,18 @@ func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string,
 	return tokens, nil
 }
 
-// Lookup answers proof.Verifier's Lookup callback. id comes from an untrusted proof's eid claim,
-// so a value that is not even a well-formed UUID is refused as "not live" here — never handed to
-// Postgres, whose uuid column would otherwise reject it with a type-mismatch error (SQLSTATE
-// 22P02) that propagates out as a Lookup error instead of ("", false, nil), which
-// proof.Verifier.Verify would in turn surface as a 500 instead of the 401 a forged eid deserves.
+// Lookup answers proof.Verifier's Lookup callback: the enrollment's row as proof.Enrollment, the
+// key it pins and the facts of the session it is (its kind, its Envoy session, its operator, its
+// subject, its projects and, through the join requests.Machine's enrollment read takes, the
+// service of the launcher credential that enrolled it), and whether it is live, all in one read.
+// So the API normalizes a session's principal from the read that verified its proof
+// (requests.Machine.ProvedSession) and reads the row no second time.
+//
+// id comes from an untrusted proof's eid claim, so a value that is not even a well-formed UUID is
+// refused as "not live" here — never handed to Postgres, whose uuid column would otherwise reject
+// it with a type-mismatch error (SQLSTATE 22P02) that propagates out as a Lookup error instead of
+// (no row, false, nil), which proof.Verifier.Verify would in turn surface as a 500 instead of the
+// 401 a forged eid deserves.
 //
 // Every signed call of an enrollment comes here, and reads no launcher credential again. So a
 // person's pod of a role namespace (an enrollment its pod's login under podperson.LoginService
@@ -3345,48 +3352,47 @@ func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string,
 // is refused as an enrollment that is not live, its renewal among them, which is final. While the
 // group has no fresh read, each call is refused with podperson.ErrRosterUnavailable, answered 503,
 // which the pod sends again; once a fresh read lists the person, the same enrollment is live.
-func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
+func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
-	var thumbprint string
+	var row proof.Enrollment
 	var live bool
-	var service, subject, operator, issuer *string
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-			c.service, e.subject, e.operator, e.issuer
-		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.id=$1`, id).Scan(&thumbprint, &live, &service, &subject, &operator, &issuer)
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return proof.Enrollment{}, false, err
 	}
 	// Verify has checked the signature; compare its key before asking the roster. Return the
 	// pinned key so Verify gives a mismatched key ErrInvalid without reading membership.
-	if live && !proof.MatchesPresentedKey(ctx, thumbprint) {
-		return thumbprint, true, nil
+	if live && !proof.MatchesPresentedKey(ctx, row.Thumbprint) {
+		return row, true, nil
 	}
-	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
-		issuerName := s.issuerName(issuer)
-		person := record.CanonicalLogin(*operator)
-		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject)}
+	if live && loginOperator(row.Service) == podperson.LoginService && row.Subject != nil && row.Operator != nil {
+		issuerName := s.issuerName(row.Issuer)
+		person := record.CanonicalLogin(*row.Operator)
+		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*row.Subject)}
 		// Answered beside the enrolled thumbprint, so proof.Verifier compares the proof's key
 		// first and a caller holding only the enrollment id draws ErrInvalid instead.
-		if s.PersonOf(issuerName, podperson.LoginService, *subject, *operator) != person {
+		if s.PersonOf(issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
 			refusal.Reason = "the settings make its account no person's pod's"
-			return thumbprint, false, refusal
+			return row, false, refusal
 		}
 		// A person BROKER_POD_OPERATORS maps is not held to a roster. Every other person's pod
 		// takes one reading of its namespace's roster group, which decides this call whole.
-		if record.CanonicalLogin(s.PodOperators[*subject]) == "" {
-			if err := s.Persons.Snapshot(issuerName, *subject, person).Err(); err != nil {
+		if record.CanonicalLogin(s.PodOperators[*row.Subject]) == "" {
+			if err := s.Persons.Snapshot(issuerName, *row.Subject, person).Err(); err != nil {
 				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
-				return thumbprint, false, refusal
+				return row, false, refusal
 			}
 		}
 	}
-	return thumbprint, live, nil
+	return row, live, nil
 }
 
 // RosterRefusal is Lookup's refusal of a signed call of a person's pod of a role namespace that

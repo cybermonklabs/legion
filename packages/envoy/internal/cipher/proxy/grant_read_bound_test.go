@@ -7,7 +7,7 @@
 // wire.ReleaseDeadline) writes the ERROR line and is answered 503, counted failed. Each row
 // stalls one read until its context ends, as a store that does not answer does: a grant read of a
 // proxied request (serveBound), the hold check of a CONNECT (serveProxy), the reads and the hold
-// check of a carried call's check (carryRefusal, carryHold), and the read of a leftover
+// check of a watch read for carried calls (readCarried, carryHold), and the read of a leftover
 // placeholder's grant (placeholderGrant). Every row's proxy writes through a logger and counts on
 // a registry of its own, so the rows run in parallel.
 package proxy
@@ -349,23 +349,28 @@ func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	countedOnceAs(t, registry, hold.CodeUncheckable, "failed", "cancelled")
 }
 
-// carriedCall is the connection and the pair of a call the proxy carries for the rig's grant.
-func carriedCall(grant requests.AirlockConnection) (connInfo, pair) {
+// rigCarriedCall is the connection and the pair of a call the proxy carries for the rig's grant.
+func rigCarriedCall(grant requests.AirlockConnection) (connInfo, pair) {
 	return connInfo{password: workerPlaceholder, grant: grant}, pair{name: workerName, slot: requests.SlotValue}
 }
 
-// checkInBackground runs one check of a carried call on a goroutine of its own, as watchCarried
-// does, and answers the channel its answer arrives on.
+// checkInBackground runs one watch read of the rig's grant for a call it carries, and that call's
+// check against the reading, on a goroutine of its own, as a grant's watch does (watchGrant), and
+// answers the channel the check's answer arrives on. watch is the context of the grant's watch,
+// which the end of the grant's last call ends.
 func checkInBackground(s *Server, watch context.Context, grant requests.AirlockConnection) <-chan *cutCall {
 	done := make(chan *cutCall, 1)
-	info, chosen := carriedCall(grant)
-	go func() { done <- s.carryRefusal(watch, info, chosen) }()
+	info, chosen := rigCarriedCall(grant)
+	go func() {
+		reading := s.readCarried(watch, info.password, grant.Operator, true)
+		done <- s.carryRefusal(s.clock.Now(), info, chosen, reading, reading)
+	}()
 	return done
 }
 
-// TestACarriedCallsCheckWhoseCallEndedWritesNoError: a check of a carried call whose connection
-// read waits until its context ends, and whose call then ends, cancelling the watch, ends nothing
-// and writes the caller-ended line at INFO, naming the read, and no ERROR line.
+// TestACarriedCallsCheckWhoseCallEndedWritesNoError: a watch read for a carried call whose
+// connection read waits until its context ends, and whose last call then ends, cancelling the
+// watch, ends nothing and writes the caller-ended line at INFO, naming the read, and no ERROR line.
 //
 // The control: grantRefusal writing its ERROR line whatever ended the read's context; the row
 // fails naming that line.
@@ -386,11 +391,11 @@ func TestACarriedCallsCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	noErrorLine(t, logs)
 }
 
-// TestACarriedCallsCheckPastItsBoundWritesItsError: a check of a carried call whose connection read
-// outlasts the check's own bound returns, though the watch goes on, ends nothing, and writes the
-// read's ERROR line, naming the read and the bound's end, and no caller-ended line.
+// TestACarriedCallsCheckPastItsBoundWritesItsError: a watch read for a carried call whose
+// connection read outlasts the read's own bound returns, though the watch goes on, ends nothing,
+// and writes the read's ERROR line, naming the read and the bound's end, and no caller-ended line.
 //
-// The control: carryRefusal reading on the watch's own context, with no bound; the check never
+// The control: readCarried reading on the watch's own context, with no bound; the read never
 // returns, and the row fails at the shared wait.
 func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
@@ -404,9 +409,10 @@ func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
 	wantOneLine(t, lineOf(t, logs, grantReadCallerEnded, grantReadFailed), grantReadFailed, slog.LevelError, context.DeadlineExceeded, "read", "connection")
 }
 
-// TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a carried call
-// (carryHold) that waits until its context ends, whose call then ends, leaves the call alone and
-// writes the hold's caller-ended line at INFO, naming the person, and no ERROR line.
+// TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a watch read for
+// carried calls (carryHold) that waits until its context ends, whose last call then ends, leaves
+// the calls alone and writes the hold's caller-ended line at INFO, naming the person, and no ERROR
+// line.
 //
 // The control: carryHold writing holdUnreadable at ERROR whatever ended the check's context; the
 // row fails naming that line.
@@ -428,12 +434,12 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	noErrorLine(t, logs)
 }
 
-// TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a check of a carried call whose hold check
-// outlasts the check's own bound returns, leaves the call to the reads after it, which carry it,
-// and writes holdUnreadable at ERROR, naming the person and the bound's end, and no caller-ended
-// line.
+// TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a watch read for a carried call whose hold
+// check outlasts the read's own bound returns, leaves the call to the checks after it, which carry
+// it, and writes holdUnreadable at ERROR, naming the person and the bound's end, and no
+// caller-ended line.
 //
-// The control: carryRefusal asking the hold on the watch's own context, with no bound; the check
+// The control: readCarried asking the hold on the watch's own context, with no bound; the read
 // never returns, and the row fails at the shared wait.
 func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()

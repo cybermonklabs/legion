@@ -41,6 +41,7 @@ COPY packages/envoy/natsurl/*.go ./natsurl/
 COPY packages/envoy/internal/oidc/*.go ./internal/oidc/
 COPY packages/envoy/internal/redirects/*.go ./internal/redirects/
 COPY packages/envoy/internal/serverwait/*.go ./internal/serverwait/
+COPY packages/envoy/internal/cipher/jws/*.go ./internal/cipher/jws/
 COPY packages/envoy/internal/cipherclient/*.go ./internal/cipherclient/
 COPY packages/envoy/natscred/*.go ./natscred/
 COPY packages/envoy/natsversion/*.go ./natsversion/

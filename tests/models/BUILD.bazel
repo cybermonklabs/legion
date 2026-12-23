@@ -26,6 +26,8 @@ _MANIFEST_READS = [
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/internal/cipher/proxyrules:tree",
+    "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
+    "//packages/envoy/internal/ciphertoken:all_files",
     "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
@@ -102,6 +104,8 @@ step_test(
         "delivery-promise-restore-streams-topic",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
+        # //packages/envoy/internal/ciphertoken:formal_model_revocation
+        "revocation",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
         "stall-notice-envoy/go-tests",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
@@ -153,6 +157,7 @@ exports_files(
     ["matrix-leg.sh"],
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/ciphertoken:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
