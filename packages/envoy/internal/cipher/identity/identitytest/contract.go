@@ -1,7 +1,3 @@
-// Package identitytest holds the one contract every caller identity provider runs
-// (identity/boot's TestEachRegisteredProviderRunsTheContract fails a registered provider whose
-// package's tests call no Contract). It is an ordinary package rather than a _test.go file so each
-// provider's own tests import it.
 package identitytest
 
 import (
@@ -67,8 +63,6 @@ func Contract(t *testing.T, f Fixture) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "contract-key")
-	// The key-set reads end at the test's give-up (testwait.BoundArm) in place of FetchTimeout:
-	// the contract holds what a provider decides, not how long the issuer may take to answer.
 	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("identitytest: read the issuer's keys: %v", err)
@@ -96,9 +90,6 @@ func Contract(t *testing.T, f Fixture) {
 		}
 	})
 	if !verifiesCallers {
-		// The cases below present a token to a caller verifier, and this provider has none: its
-		// tokens reach the broker at the token exchange, which verifies them against the issuer
-		// and audience the type names, held below.
 		contractTypesAndTrades(t, p, f, issuer.URL())
 		return
 	}

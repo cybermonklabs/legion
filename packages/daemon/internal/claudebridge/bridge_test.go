@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -22,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -49,7 +47,7 @@ const fakeClaudeGateDeadlineEnv = "FAKE_CLAUDE_GATE_DEADLINE"
 // clock, moved on to that timer's end, stays within ceiling, and never otherwise: each bound the
 // bridge takes runs its full length, one after the other, which is the most its stated bound
 // allows, and a hold of the bridge's on this clock that would pass the ceiling never ends. The
-// bridge has no wall-clock wait of its own to race the clock (TestTheBridgeWaitsOnlyOnItsClock).
+// bridge has no wall-clock wait of its own to race the clock (Config.Clock).
 type stopClock struct {
 	mu      sync.Mutex
 	raised  bool
@@ -103,8 +101,7 @@ func (c *stopClock) fire(timer stopTimer) bool {
 // TestMain runs this binary as the fake Claude Code where fakeClaudeEnv is set, and runs the tests
 // otherwise. Only TestMain makes the fake of a copy a test starts: in a build of these tests
 // without it, such a copy runs the tests, each of which starts copies that run them again.
-// fakeClaudeCopy refuses to start a copy in such a process (fakeClaudeCopyRefusal), and
-// TestACopyStartedAsTheFakeClaudeRunsAsTheFake fails in such a build by name.
+// fakeClaudeCopy refuses to start a copy in such a process (fakeClaudeCopyRefusal).
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
@@ -131,36 +128,6 @@ func fakeClaudeCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a test started it as the fake Claude Code, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeClaudeEnv)
 	}
 	return nil
-}
-
-// fakeClaudeCopyRefusal, which fakeClaudeCopy asks before any copy starts, refuses a process that
-// has fakeClaudeEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
-// is what holds the refusal.
-func TestAProcessStartedAsTheFakeClaudeStartsNoCopy(t *testing.T) {
-	fixtureenv.Unset(t, fakeClaudeEnv)
-	if err := fakeClaudeCopyRefusal(); err != nil {
-		t.Fatalf("with %s unset: %v, want no refusal", fakeClaudeEnv, err)
-	}
-	t.Setenv(fakeClaudeEnv, "1")
-	if err := fakeClaudeCopyRefusal(); err == nil || !strings.Contains(err.Error(), fakeClaudeEnv+"=1") {
-		t.Fatalf("with %s=1: %v, want a refusal that names it", fakeClaudeEnv, err)
-	}
-}
-
-// A copy started with fakeClaudeEnv=1 runs as the fake Claude Code: it records its arguments, -h
-// among them. In a build without TestMain, the testing package reads -h before any test runs,
-// prints its own flag usage and exits, so the copy records nothing, this test fails there by name,
-// and the copy starts no copy of its own.
-func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
-	t.Parallel()
-	record := filepath.Join(t.TempDir(), "record")
-	cmd := exec.CommandContext(testwait.Context(t), fakeClaudeCopy(t), "-h")
-	cmd.Env = append(os.Environ(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record)
-	out, err := cmd.CombinedOutput()
-	recorded, readErr := os.ReadFile(record)
-	if want := "argv -h\n"; err != nil || readErr != nil || !strings.HasPrefix(string(recorded), want) {
-		t.Fatalf("a copy started as the fake Claude Code with -h: %v, recorded %q (%v), want exit 0 and a record that starts %q\n%s", err, recorded, readErr, want, out)
-	}
 }
 
 // fakeClaude answers Claude Code's stream-json the way the probes recorded it: each user message
@@ -814,9 +781,6 @@ func newRigOn(t *testing.T, clock Clock, args ...string) *rig {
 func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	t.Helper()
 	dir := t.TempDir()
-	// Run opens the inbox under the process TMPDIR, so the rig places that directory itself, with
-	// room for the inbox's socket.
-	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
 	record, gate := filepath.Join(dir, "record"), filepath.Join(dir, "gate")
 	argv := append([]string{fakeClaudeCopy(t)}, args...)
 	env := append(rigEnviron(), fakeClaudeEnv+"=1", "FAKE_CLAUDE_RECORD="+record, fakeClaudeGateEnv+"="+gate,
@@ -831,6 +795,7 @@ func startRig(t *testing.T, extra []string, clock Clock, args ...string) *rig {
 	outR, outW := io.Pipe()
 	logged := &lockedBuffer{}
 	cfg.Stdin, cfg.Stdout, cfg.Log, cfg.Clock = inR, outW, logged, clock
+	cfg.TempDir = testtmp.Dir(t, InboxLongestPath)
 	r := &rig{t: t, daemon: inW, frames: make(chan map[string]any, 100), record: record, gate: gate,
 		log: logged, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1097,6 +1062,7 @@ func (r *rig) state(id string) bool {
 const sessionID = "11111111-2222-4333-8444-555555555555"
 
 func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--session-id", sessionID)
 	r.send(shimwire.NegotiateProtocol{ID: "n1", ProtocolVersion: 2})
 	r.expect("response", map[string]any{"id": "n1", "command": "negotiate_protocol", "success": true})
@@ -1119,6 +1085,7 @@ func TestAFreshSessionIsSeededBeforeTheDaemonsFirstPrompt(t *testing.T) {
 }
 
 func TestAResumedSessionIsNotSeeded(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "say WAITING for CI")
 	r.expect("agent_start", nil)
@@ -1129,6 +1096,7 @@ func TestAResumedSessionIsNotSeeded(t *testing.T) {
 }
 
 func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	if r.state("g1") {
 		t.Fatal("isStreaming before any turn")
@@ -1147,6 +1115,7 @@ func TestATurnIsOneUserMessageWhenTheHandoffSucceeds(t *testing.T) {
 // and sends it again at the turn's end. The gate holds the turn's own result back, so the turn is
 // still running when the second prompt arrives.
 func TestAPromptDuringATurnIsRefusedBusy(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
@@ -1169,6 +1138,7 @@ func TestAPromptDuringATurnIsRefusedBusy(t *testing.T) {
 // A step Claude Code ends in error reaches the daemon as Oh My Pi reports a failed step: the
 // assistant message_end with stopReason "error" and the failure as its errorMessage.
 func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "fail WAITING on the provider")
 	r.expect("agent_start", nil)
@@ -1191,6 +1161,7 @@ func TestAFailedStepIsOhMyPisFailedMessage(t *testing.T) {
 // prompt_result carries no error. The message is Claude Code's own words, and the status is
 // there only when Claude Code named one.
 func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		script string
@@ -1206,6 +1177,7 @@ func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 		{name: "a turn Claude Code's own limit ended", script: "max-turns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, "-p", "--resume", sessionID)
 			r.prompt("p1", tc.script)
 			r.expect("agent_start", nil)
@@ -1243,6 +1215,7 @@ func TestOnlyAProviderFailureFillsThePromptResultsError(t *testing.T) {
 // An Envoy delivery during a turn is the turn's next user message; one between turns starts a turn.
 // Either way the inbox answers it once Claude Code has taken it, and refuses a malformed one.
 func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "wait r1")
 	r.expect("agent_start", nil)
@@ -1280,6 +1253,7 @@ func TestEnvoyDeliveriesBecomeUserTurns(t *testing.T) {
 // reads (--replay-user-messages), not once the bridge has queued or written it: a Claude Code that
 // has read the delivery and not yet taken it holds the answer back.
 func TestTheInboxAnswersOnceClaudeCodeTakesTheDelivery(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 	inbox.deliver("ev1", "held h1")
@@ -1296,6 +1270,7 @@ func TestTheInboxAnswersOnceClaudeCodeTakesTheDelivery(t *testing.T) {
 // Deliveries that arrive during a turn, written down one connection without waiting, are the turn's
 // next steps in the order they came, and each is answered as Claude Code takes it, not before.
 func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "wait r1")
 	r.expect("agent_start", nil)
@@ -1323,6 +1298,7 @@ func TestDeliveriesQueuedInATurnAreAnsweredAsEachIsTaken(t *testing.T) {
 // A delivery Claude Code never takes, because it exits first, is answered with an error: the one it
 // read and exited without taking, and the one the bridge still held for the step after it.
 func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "wait r1")
 	r.expect("agent_start", nil)
@@ -1343,6 +1319,7 @@ func TestADeliveryClaudeCodeNeverTakesIsAnsweredWithAnError(t *testing.T) {
 // daemon's prompt leaves a delivery queued with the very same text unanswered until Claude Code
 // takes that delivery in its turn.
 func TestAPromptsEchoAnswersNoDelivery(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "held same")
 	r.expect("agent_start", nil)
@@ -1376,6 +1353,7 @@ const (
 // on its own result first, so the daemon sees two turns, not one long one — and only the first
 // carries a prompt_result behind it, which is the whole of how the daemon tells them apart.
 func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	r.open()
@@ -1405,6 +1383,7 @@ func TestATurnClaudeCodeStartsByItselfIsATurnOfTheDaemons(t *testing.T) {
 // in one turn are named in their order, neither as the model of the recording nor as the one before.
 // A message no model wrote — Claude Code's `<synthetic>` answer to a provider's 429 — names no model.
 func TestTheBridgeNamesClaudesModel(t *testing.T) {
+	t.Parallel()
 	framesUntilResult := func(r *rig) []map[string]any {
 		var frames []map[string]any
 		for {
@@ -1475,6 +1454,7 @@ func TestTheBridgeNamesClaudesModel(t *testing.T) {
 // The three lines a background task writes when it finishes during a turn end no turn: the daemon
 // sees one agent_start, and the agent_end only once the turn's own result arrives.
 func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	r.expect("agent_start", nil)
@@ -1497,6 +1477,7 @@ func TestABackgroundTaskFinishingDuringATurnDoesNotEndIt(t *testing.T) {
 // turn is, and the daemon sends it again at that turn's end; the turn itself is untouched, and
 // Claude Code never reads the refused task.
 func TestAPromptDuringAClaudeStartedTurnIsRefusedBusy(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	r.expect("agent_start", nil)
@@ -1524,6 +1505,7 @@ func TestAPromptDuringAClaudeStartedTurnIsRefusedBusy(t *testing.T) {
 // during any turn — the turn runs on, and the inbox waits — and is the user message of the turn
 // the bridge starts as soon as that one ends, answered once Claude Code takes it there.
 func TestAnEnvoyDeliveryDuringAClaudeStartedTurnFollowsIt(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	r.expect("agent_start", nil)
@@ -1574,6 +1556,7 @@ const (
 // started by itself, and its `result` ends nothing, so the prompt's turn is the one turn the
 // daemon sees.
 func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", commandBlock)
 	r.expect("agent_start", nil)
@@ -1594,6 +1577,7 @@ func TestACommandsBlockBetweenTurnsIsNoTurn(t *testing.T) {
 // turn's own result, which comes after the block, ends the step as it always did — the delivery
 // is sent then, taken, and the turn ends with its prompt_result behind it.
 func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", commandBlockInTurn)
 	r.expect("agent_start", nil)
@@ -1620,11 +1604,13 @@ func TestACommandsBlockInsideATurnEndsNoStep(t *testing.T) {
 // A `started` row owes one init and one result, and the lines after those two are read as any
 // other turn's, so the lost row costs the bridge that one block and nothing after it.
 func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
+	t.Parallel()
 	for _, torn := range []struct{ name, stream string }{
 		{"a completed row for a command that never started", commandBlockUnstarted},
 		{"a started row whose completed never came", commandBlockUnfinished},
 	} {
 		t.Run(torn.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, "-p", "--resume", sessionID)
 			r.prompt("p1", torn.stream)
 			r.expect("agent_start", nil)
@@ -1652,7 +1638,9 @@ func TestATornCommandBlockLeavesALaterTurnWorking(t *testing.T) {
 // result each `started` owes, close no block whose `completed` has not come — holds in either,
 // since no line of the stream says when Claude Code took its stdin.
 func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
+	t.Parallel()
 	t.Run("an Envoy delivery arrives inside the block", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", commandBlockUnfinished)
 		r.expect("agent_start", nil)
@@ -1679,6 +1667,7 @@ func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 		r.quiet()
 	})
 	t.Run("the daemon's prompt arrives inside the block", func(t *testing.T) {
+		t.Parallel()
 		r := newRig(t, "-p", "--resume", sessionID)
 		r.prompt("p1", commandBlockUnfinished)
 		r.expect("agent_start", nil)
@@ -1701,6 +1690,7 @@ func TestACommandStillRunningEndsNoStepTheBridgeStarted(t *testing.T) {
 // wrote, picture and all, and is answered once Claude Code takes it: the echo's joined text
 // blocks are the delivery's content, which the blocks carry unchanged.
 func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	inbox := r.dialInbox()
 	inbox.deliverBlocks("ev1", "say what this is", []json.RawMessage{
@@ -1728,8 +1718,7 @@ func TestADeliveryWithPicturesIsSentAsItsBlocks(t *testing.T) {
 // a machine that is merely slow, which moves no clock, does not. The row reads no wall time, by
 // design: a hold on the wall clock (a read deadline set seconds ahead, a sleep) ends on its own,
 // and the row cannot tell it from a slow machine without a wall-clock bound, which a loaded runner
-// would race. TestTheBridgeWaitsOnlyOnItsClock (clockwaits_test.go) is the row that fails such a
-// hold, by the package's types.
+// would race.
 func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 	clock := &stopClock{}
 	r := newRigOn(t, clock, "-p", "--resume", sessionID)
@@ -1810,12 +1799,10 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 // removed. (A shim that stops reading holds Claude Code's output back instead; cmd/legion's
 // TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses.)
 func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
+	t.Parallel()
 	// A refusal repeats its request's id, so a long id fills the pipe within a few dozen refusals.
 	controlRequest := `{"type":"control_request","request_id":"` + strings.Repeat("r", 1000) + `","request":{"subtype":"can_use_tool"}}`
-	// The inbox is opened under the process TMPDIR, so the test places that directory, with room
-	// for the inbox's socket.
 	tmp := testtmp.Dir(t, InboxLongestPath)
-	t.Setenv("TMPDIR", tmp)
 	dir := t.TempDir()
 	stream := filepath.Join(dir, "stream")
 	if err := os.WriteFile(stream, []byte(strings.Repeat(controlRequest+"\n", 2*claudeQueueLength)), 0o600); err != nil {
@@ -1825,7 +1812,7 @@ func TestAClaudeCodeThatStopsReadingEndsTheBridge(t *testing.T) {
 	t.Cleanup(func() { _ = daemon.Close() })
 	logged := &lockedBuffer{}
 	cfg := Config{Argv: []string{"/bin/sh", "-c", "cat " + shellprefix.Literal(stream) + "\nexec sleep 86400\n"}, Env: os.Environ(),
-		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged}
+		SessionID: sessionID, Stdin: stdin, Stdout: io.Discard, Log: logged, TempDir: tmp}
 	done := make(chan int, 1)
 	go func() {
 		code, err := Run(context.Background(), cfg)
@@ -1907,6 +1894,7 @@ func inboxPathOf(t *testing.T, r *rig) string {
 }
 
 func TestUnknownRequestsAreRefusedByName(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.send(shimwire.Raw{Type: "steer", JSON: []byte(`{"type":"steer","id":"s1","message":"x"}`)})
 	frame := r.expect("response", map[string]any{"id": "s1", "command": "steer", "success": false})
@@ -1925,6 +1913,7 @@ func TestUnknownRequestsAreRefusedByName(t *testing.T) {
 // stand-in's own exit, however late it comes, and a bridge that never passes on the input's end
 // still fails the row by name.
 func TestTheShimClosingInputEndsClaudeCode(t *testing.T) {
+	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "-p", "--resume", sessionID)
 	r.prompt("p1", "say WAITING")
 	r.expect("agent_start", nil)

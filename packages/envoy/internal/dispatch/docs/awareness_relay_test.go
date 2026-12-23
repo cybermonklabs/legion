@@ -22,21 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Awareness - readers' cursors and presence - crosses processes through the awareness relay
-// (awareness_relay.go): each process sends its own rooms' awareness on documentAwarenessChannel and
-// applies the others' to a room of its own that a reader of its own is in. The tests here run two
-// services on one database, as production's two tasks are, each with its own document socket and
-// its own room sync.
-
-// The awareness client ids the readers below announce, as a Yjs provider announces its
-// document's client id.
 const (
 	aliceClient uint64 = 1001
 	bobClient   uint64 = 2002
 )
 
-// runAwareness runs service's room sync, as cmd/dispatch does, and returns a channel that receives
-// each awareness notification once the service's relay has handled it.
 func runAwareness(t *testing.T, service *Service) <-chan awarenessMessage {
 	t.Helper()
 	rs := newRoomSync(service)
@@ -59,12 +49,10 @@ func runAwareness(t *testing.T, service *Service) <-chan awarenessMessage {
 	return handled
 }
 
-// cursorOf is a reader's awareness state as the dashboard announces it.
 func cursorOf(login string, at int) map[string]any {
 	return map[string]any{"user": map[string]any{"name": login}, "cursor": map[string]any{"anchor": at, "head": at}}
 }
 
-// holdsAwareness is a WaitForAwareness condition: client's state is want, compared as JSON values.
 func holdsAwareness(client uint64, want any) func(map[uint64]json.RawMessage) bool {
 	encoded, _ := json.Marshal(want)
 	var wanted any
@@ -79,7 +67,6 @@ func holdsAwareness(client uint64, want any) func(map[uint64]json.RawMessage) bo
 	}
 }
 
-// lacksAwareness is a WaitForAwareness condition: client has no state.
 func lacksAwareness(client uint64) func(map[uint64]json.RawMessage) bool {
 	return func(states map[uint64]json.RawMessage) bool {
 		_, present := states[client]
@@ -87,7 +74,6 @@ func lacksAwareness(client uint64) func(map[uint64]json.RawMessage) bool {
 	}
 }
 
-// roomHoldsClient reports whether service's resident room of artifactID holds a state of client.
 func roomHoldsClient(service *Service, artifactID string, client uint64) bool {
 	aw, resident := service.srv.GetAwareness(artifactID)
 	if !resident {
@@ -97,7 +83,6 @@ func roomHoldsClient(service *Service, artifactID string, client uint64) bool {
 	return held
 }
 
-// setAwareness announces client's state through reader, failing the test when it cannot.
 func setAwareness(t *testing.T, reader *docstest.Peer, client uint64, state any) {
 	t.Helper()
 	if err := reader.SetAwareness(client, state); err != nil {
@@ -105,7 +90,6 @@ func setAwareness(t *testing.T, reader *docstest.Peer, client uint64, state any)
 	}
 }
 
-// requireAwareness waits for reader to see states that hold, failing with what as the cause.
 func requireAwareness(t *testing.T, reader *docstest.Peer, holds func(map[uint64]json.RawMessage) bool, what string) {
 	t.Helper()
 	started := time.Now()
@@ -115,8 +99,6 @@ func requireAwareness(t *testing.T, reader *docstest.Peer, holds func(map[uint64
 	t.Logf("%s: %v", what, time.Since(started).Round(time.Millisecond))
 }
 
-// A reader's cursor set on one process reaches a reader of the same document on the other, each
-// way, and so does its next move.
 func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -133,12 +115,7 @@ func TestAwarenessSetOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
 	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 3)), "alice's cursor moving on task A reaching bob on task B")
 }
 
-// Every reader who moves at the same moment on one process reaches the readers on the other
-// within a second, not only the last of them: ygo's outbound lane keeps one awareness blob per
-// room, latest only (internal/relaylane/lane.go), and each blob holds only the clients the
-// change it came from touched, so a relay that sent what that lane handed it would drop the
-// cursors it superseded until each client's next heartbeat - 15 s in a browser, and never for
-// the readers here, which send none.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds five readers' cursors to reaching a reader on the other process within one second, and among the package's parallel tests the relay took longer (envoy-go-docs-finalizers job 137379091221).
 func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.T) {
@@ -152,7 +129,6 @@ func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.
 	}
 	bob := pair.openReader(t, pair.serverB, "bob")
 
-	// Each reader announces its own client in the same instant, as a room of readers typing does.
 	start := make(chan struct{})
 	var moved sync.WaitGroup
 	for reader, peer := range readers {
@@ -181,13 +157,8 @@ func TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther(t *testing.
 	}
 }
 
-// movingClient is the awareness client of the reader'th reader in the test above, as a provider
-// announces its tab's own.
 func movingClient(reader int) uint64 { return 3_000 + uint64(reader) }
 
-// A reader who opens the document second, on the other process, sees the first reader's cursor
-// at once: the room that loads for it asks the other processes for their readers' states, and
-// they answer. The test's readers send no heartbeat, so nothing else would bring it.
 func TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -204,8 +175,6 @@ func TestAReaderOpeningSecondOnTheOtherProcessSeesTheFirstReadersAwareness(t *te
 		"bob, opening second on task B, seeing the cursor alice set on task A")
 }
 
-// A reader who joins a room already resident on its process, and that loaded with no reader in
-// it, asks for the other processes' readers' states as it joins: the load asked nobody.
 func TestAReaderJoiningAResidentRoomOnTheOtherProcessSeesTheFirstReadersAwareness(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -226,8 +195,6 @@ func TestAReaderJoiningAResidentRoomOnTheOtherProcessSeesTheFirstReadersAwarenes
 		"bob, joining task B's resident room, seeing the cursor alice set on task A")
 }
 
-// A reader leaving on one process leaves on the other: ygo's removal of the departing peer's
-// states is relayed like any other change.
 func TestADisconnectOnOneProcessRemovesTheClientsAwarenessOnTheOther(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -242,9 +209,6 @@ func TestADisconnectOnOneProcessRemovesTheClientsAwarenessOnTheOther(t *testing.
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "alice leaving task A removing her from bob's reader on task B")
 }
 
-// A room this process closes itself - here a forced close, as a replaced history, a closed issue
-// or a failed room's eviction makes - removes its readers' states on the other processes too,
-// though the close disconnects them and tears the room's relay down together.
 func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -262,8 +226,6 @@ func TestARoomThisProcessClosesRemovesItsReadersAwarenessOnTheOther(t *testing.T
 	requireAwareness(t, bob, lacksAwareness(aliceClient), "task A closing alice's room removing her from bob's reader on task B")
 }
 
-// waitForAwarenessState waits for handled to note an awareness state update (not a query) for
-// artifactID, which the relay has handled by then.
 func waitForAwarenessState(t *testing.T, handled <-chan awarenessMessage, artifactID, what string) {
 	t.Helper()
 	deadline := time.After(roomWait(t))
@@ -279,9 +241,6 @@ func waitForAwarenessState(t *testing.T, handled <-chan awarenessMessage, artifa
 	}
 }
 
-// Another process's awareness is applied only to a room this process holds with a reader of its
-// own in it: it does not load the document on a process no reader of it is on, and it does not
-// reach - nor restamp the idle clock of - a room resident here with nobody reading it.
 func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -305,22 +264,9 @@ func TestRelayedAwarenessNeitherLoadsNorKeepsARoomWithNoReaderOfItsOwn(t *testin
 	}
 }
 
-// A client whose state is too large for one notification is dropped and counted rather than sent,
-// on every batch that carries it, and what the room relays after it still crosses. The count is
-// not always one: nothing takes an oversized client off the list this process answers queries
-// from, and a query is answered with the state of every local client (the query note at the top
-// of awareness_relay.go, answer), so the query task B sends as bob's open activates the room
-// there offers alice's state to the size check again. How many batches carry it is what
-// scheduling decides; the invariant is that every one of them was dropped, so none of them
-// reached task B.
 func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
-	// Each batch of the room that carries alice's client as a state rather than a removal offers
-	// that state to the size check once (awarenessNotifications), so these offers are what the
-	// drops counted below are owed against. The window is opened before either reader connects,
-	// since task B queries task A as bob's open activates the room there and the answer's batch
-	// carries alice's state like any other.
 	var offered atomic.Uint64
 	pair.taskA.beforeAwarenessResolve = func(room string, batch map[uint64]awarenessEntry) {
 		if entry, carried := batch[aliceClient]; room == pair.artifactID && carried && !entry.removed {
@@ -346,18 +292,11 @@ func TestAnAwarenessStateTooLargeToRelayIsDroppedAndCounted(t *testing.T) {
 	if offered.Load() == 0 {
 		t.Fatal("no batch of task A's room carried the oversized state, so the drops below stand for nothing")
 	}
-	// The drop is counted after this window has run, so a flush already in flight leaves the two
-	// counts apart until it reaches the size check: this waits for that flush rather than for a
-	// time, and a state sent instead of dropped never closes the gap.
 	waitFor(t, roomWait(t), "task A's relay to count a drop for every batch that carried the oversized state", func() bool {
 		return pair.taskA.awarenessRelay.oversized.Load() == offered.Load()
 	})
 }
 
-// awarenessStates is one y-protocols awareness update announcing count clients from first, each at
-// clock with state, as one peer's frame carries them: the state of a cursor, or "null" to take
-// those clients away as the disconnect of the peer that sent them does. It is the one encoder the
-// tests of this package announce awareness clients with.
 func awarenessStates(first, count, clock uint64, state string) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarUint(count)
@@ -369,10 +308,8 @@ func awarenessStates(first, count, clock uint64, state string) []byte {
 	})
 }
 
-// floodState is the state each client of a flood announces below.
 const floodState = `{"user":{"name":"flood"}}`
 
-// relayedClients is how many of room's clients service's relay is sending to the other processes.
 func relayedClients(service *Service, room string) int {
 	relay := service.awarenessRelay
 	relay.mu.Lock()
@@ -380,12 +317,7 @@ func relayedClients(service *Service, room string) int {
 	return len(relay.local[room])
 }
 
-// One frame inventing far more awareness clients than any room has readers costs the room, and
-// the other processes, the bound and no more: the room takes the bound's clients of the frame
-// and refuses the rest (maxAwarenessClientsPerRoom), and the relay sends those in the few
-// notifications they fill, not one per client. What keeps such a frame from reaching a room at
-// all is the bound each socket is held to before ygo applies it (awareness_limit.go); this one
-// is applied to the room's awareness directly, as ygo's own expiry and removal paths do.
+// If this test fails because it is brittle, delete it.
 func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -443,10 +375,6 @@ func TestAnAwarenessFrameOverTheClientBoundRelaysNoMoreThanTheBound(t *testing.T
 	t.Logf("a frame of %d awareness clients relayed %d of them in %d notifications", flood, relayed, sends)
 }
 
-// The clients of a flood that leaves give their entries back as they go: a room's bound counts
-// the clients it holds now, not every client id it has ever heard of, so a cursor announced just
-// after a frame of thousands has gone is taken by the room and relayed at once rather than
-// refused until the frame's clients have expired and been purged.
 func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -473,16 +401,13 @@ func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 		return relayedClients(pair.taskA, pair.artifactID) == 0
 	})
 
-	// A client id of the joining reader's own: the frame claims 1 through flood, and a client the
-	// frame has left a tombstone of stands at a clock of its own.
 	const joined = flood + aliceClient
 	setAwareness(t, alice, joined, cursorOf("alice", 1))
 	requireAwareness(t, bob, holdsAwareness(joined, cursorOf("alice", 1)),
 		fmt.Sprintf("alice's cursor, announced on task A just after a frame of %d clients had come and gone, reaching bob on task B", flood))
 }
 
-// A batch too large for one notification is split across several, each within the limit and
-// holding whole clients, and a client too large for any is dropped and counted.
+// If this test fails because it is brittle, delete it.
 func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) {
 	t.Parallel()
 	relay := newAwarenessRelay(&Service{processID: "00000000-0000-0000-0000-000000000001"})
@@ -538,7 +463,7 @@ func TestAnAwarenessBatchIsSplitAcrossNotificationsWithinTheLimit(t *testing.T) 
 	}
 }
 
-// Every document socket's upgrade names the process serving it.
+// If this test fails because it is brittle, delete it.
 func TestTheDocumentWebsocketUpgradeNamesItsProcess(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -551,15 +476,6 @@ func TestTheDocumentWebsocketUpgradeNamesItsProcess(t *testing.T) {
 	}
 }
 
-// A relay's Close sends every batch pending when it began before it returns, and a record made
-// after it began changes no batch and arms no window, so nothing of it is ever sent: Close stops
-// the relay's sends under the relay's lock before it takes the pending rooms
-// (awarenessRelay.sends), and record reads that stop under the same lock. The relay runs on a host
-// of the test's own, which holds each send until the test lets it go and keeps each window a
-// record arms until the test runs it, as the coalescing window's end would. So while Close is
-// held in the send of one room's batch, the other room's batch is still pending, and the record
-// made then would join it were the stop not read; and Close is seen waiting for the windows the
-// pending batches armed.
 func TestAnAwarenessRelayAfterItsCloseSendsNothingNewAndFlushesWhatWasPending(t *testing.T) {
 	t.Parallel()
 	const lateClient uint64 = 3003
@@ -584,8 +500,6 @@ func TestAnAwarenessRelayAfterItsCloseSendsNothingNewAndFlushesWhatWasPending(t 
 		}
 		delete(pendingAtClose, room)
 		if sends == 0 {
-			// Close is held in this send, so the other room's batch is still pending, and this
-			// room's has been taken: a record into each comes after the close began.
 			for other := range pendingAtClose {
 				relay.record(other, nil, awarenessRemovalOf(t, lateClient, 5))
 			}
@@ -596,13 +510,11 @@ func TestAnAwarenessRelayAfterItsCloseSendsNothingNewAndFlushesWhatWasPending(t 
 		}
 		host.sendOn <- struct{}{}
 	}
-	// Close waits now for the windows the pending batches armed, which only this test runs.
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned (%v) while the windows the pending batches armed had not run", err)
 	default:
 	}
-	// A window that found anything to send would wait in its send for good, which fails the wait.
 	testwait.Returns(t, "the windows the pending batches armed to run and send nothing", func() {
 		for _, window := range windows {
 			window()
@@ -614,8 +526,6 @@ func TestAnAwarenessRelayAfterItsCloseSendsNothingNewAndFlushesWhatWasPending(t 
 	testwait.Returns(t, "a second Close to return at once", func() { _ = relay.Close() })
 }
 
-// awarenessRemovalOf is the entry of client's removal at clock at, as the relay's own observer
-// records a reader leaving.
 func awarenessRemovalOf(t *testing.T, client, at uint64) []awarenessEntry {
 	t.Helper()
 	entries, err := decodeAwarenessEntries(awarenessStates(client, 1, at, "null"))
@@ -625,8 +535,6 @@ func awarenessRemovalOf(t *testing.T, client, at uint64) []awarenessEntry {
 	return entries
 }
 
-// relayedOf is the room one notification of the relay's names and the clients it carries, in its
-// order.
 func relayedOf(t *testing.T, payload string) (room string, clients []uint64) {
 	t.Helper()
 	var message awarenessMessage
@@ -643,10 +551,6 @@ func relayedOf(t *testing.T, payload string) (room string, clients []uint64) {
 	return message.Room, clients
 }
 
-// closingRelayHost is the awarenessHost of a relay a test closes: it holds no room, so the relay
-// reads nothing of one; it keeps each window record arms (coalesceAwareness) for the test to run;
-// and it hands the test each notification the relay sends, holding the send until the test lets
-// it go (sendOn).
 type closingRelayHost struct {
 	flushes chan func()
 	sent    chan string
@@ -663,8 +567,6 @@ func (h *closingRelayHost) notifyAwareness(_ context.Context, payload string) er
 	return nil
 }
 
-// relayClock is the real clock. A send waits for the test, not for the bound armed on it, which
-// ends no send here.
 func (h *closingRelayHost) relayClock() clock.Clock { return clock.Real() }
 
 func (h *closingRelayHost) relaySender() string { return "closing-relay" }

@@ -1,10 +1,3 @@
-// cmd/cipherd/airlock_settings_test.go
-// The airlock's settings against the REAL compiled broker. Only a secret behind a kind of the
-// profiles file is carried by the proxy port, so the settings that port cannot run without are
-// needed only when the profiles file declares a kind. config's own rows prove the check
-// (Config.RequireAirlock); these prove that the boot runs it on the profiles file it read, before
-// it binds anything, and that a broker whose profiles file declares no kind binds no proxy port
-// and still serves its GitHub profiles.
 package main
 
 import (
@@ -66,8 +59,6 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 	]}`)
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	// No BROKER_AIRLOCK_* setting but the stand-in GitHub, and KUBERNETES_SERVICE_HOST set: a
-	// broker that still required the airlock for any profiles file would refuse to start here.
 	broker := startBroker(t, brokerOptions{Env: []string{
 		"BROKER_DATABASE_URL=" + storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -83,8 +74,6 @@ func TestMainServesAGitHubProfileWithoutTheAirlock(t *testing.T) {
 		"KUBERNETES_SERVICE_HOST=" + clusterServiceHost,
 	}})
 	requireHealthy(t, broker.Addr)
-	// The metrics port's line is logged after the proxy port's would be, so once it is in the log
-	// a proxy port the boot bound would be too.
 	broker.MetricsAddr(t)
 	if strings.Contains(broker.Log(), airlockProxyLine) {
 		t.Fatalf("a broker whose profiles file declares no kind bound a proxy port:\n%s", broker.Log())

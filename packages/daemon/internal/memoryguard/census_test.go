@@ -208,6 +208,7 @@ func TestCensusRootsACommandTreeAtEachProcessUnderAProtectedOneOrAnUnlistedOne(t
 // holds once at its start, and was asked to end none, the guard wrote no ended line, and every
 // process of the replay is still in the pod.
 func TestCensusFollowsTheFanOutOfINFRA8499AndEndsNothing(t *testing.T) {
+	t.Parallel()
 	const base = 1 << 22
 	const (
 		roleInit, shim, agentPID, broker, mux     = base + 1000, base + 1001, base + 1002, base + 1003, base + 1004

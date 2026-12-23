@@ -1,6 +1,3 @@
-// Package settingsfields turns a secret store's fields of GET /v1/settings into the map the
-// settings answer carries beside its fixed fields. A store documents its fields in a struct of
-// string fields with JSON tags, which cipher-refgen reads, and hands the broker Of of that struct.
 package settingsfields
 
 import (

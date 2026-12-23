@@ -1,9 +1,3 @@
-// named_issuers_fixture_test.go holds what the named-issuer tests (named_issuers_test.go) drive
-// the broker with: the accounts and the session name they use, the environment of a broker that
-// trusts named issuers (which natscallout_issuers_test.go starts too), the lines the broker logs
-// about its issuers, a cluster's tokens, and namedClient, which calls the broker as the clusters'
-// daemons, pods and listed callers do, with the routes a row calls and the answers it wants
-// (namedRoute, expect).
 package main
 
 import (

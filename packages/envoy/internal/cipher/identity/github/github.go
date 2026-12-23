@@ -1,5 +1,3 @@
-// Package github is the broker's GitHub identity provider: a continuous-integration workflow
-// run's token, traded at the RFC 8693 exchange for the claims the workflow's entry gives it.
 package github
 
 import (
@@ -238,13 +236,5 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	return p.workflow(trade.Subject, trade.Session, trade.Projects)
 }
 
-// This provider mints no launcher credential, so it is no identity.LauncherProvider: its trades
-// write no launcher subject, and the registry reads none from it.
-
 // Principal is the principal of a workflow named by its address, <repository>/<path>@<ref>.
 func (p *Provider) Principal(address string) string { return "workflow:" + address }
-
-// This provider verifies no caller of the broker's own, so it has no CallerVerifier: no setting
-// names a GitHub account as an API caller or a service of the NATS auth service. A workflow run's
-// token reaches the broker at the token exchange, which verifies it against the issuer and
-// audience its token type names.

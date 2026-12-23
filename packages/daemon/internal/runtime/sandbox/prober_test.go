@@ -17,6 +17,8 @@ import (
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -90,11 +92,11 @@ func TestAProberBuildsTheProbeSandboxTheDaemonBuilds(t *testing.T) {
 	}
 	opts := goldenOptions()
 	opts.Tokens, opts.GitHubBundles, opts.Store, opts.Conns, opts.StreamURL = nil, nil, nil, nil, ""
-	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	prober, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
-	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts)
+	another, err := newProber(ctx, sameClients(kubeClients{dyn: newDynamic(t), kube: kubefake.NewClientset()}), opts, clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +165,7 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newProbeRig(t, nil).succeeds(okLine(3))
 			var prober *Prober
-			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts); return err })
+			g.startWatched(func() (err error) { prober, err = newProber(g.ctx, g.clients, g.opts, clock.Real()); return err })
 			proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
 			daemon := func() error { _, err := g.r.ProbeImage(g.ctx, probeOptions(t)); return err }
 			probe := func() error { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); return err }
@@ -212,36 +214,37 @@ func TestAProberAndABootingDaemonEachKeepTheirOwnProbeSandbox(t *testing.T) {
 // A Prober starts no refresher of the roles' gh files (newProber). With a live issue pod of the
 // project in the namespace, whose role Secrets a refresher reads at every tick, a Prober holds its
 // probe past many ticks and reads no Secret; the control, a runtime that does start one (start),
-// reads them within the same wait. The test runs in a synctest bubble, rig and all
-// (newBubbleProbeRig), so the refresher's ticker (refreshGitHubCredentialsEvery), the rig's
-// stand-ins and every wait run on the bubble's clock, and the 40 ticks pass in no real time.
+// reads them within the same wait.
 func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		// The rig's own runtime runs no refresher tick (testOptions), so the Secret reads this test
-		// counts are the Prober's or the control's alone.
 		g := newBubbleProbeRig(t)
 		g.succeeds(okLine(3))
 		g.autoStart.Store(true)
 		g.spawn(rootSpec(t))
 		g.autoStart.Store(false)
-		// The Prober and the control are configured to tick every 5 ms (Options.GitHubRefreshInterval).
 		tick := 5 * time.Millisecond
 		opts := g.opts
 		opts.GitHubRefreshInterval = tick
+		g.clearActions()
+		proberClock := clocktest.New(rigNow)
 		var prober *Prober
-		g.startWatchedInBubble(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts); return err })
+		g.startWatchedInBubble(func() (err error) { prober, err = newProber(g.ctx, g.clients, opts, proberClock); return err })
+		if armed := proberClock.Armed(); len(armed) != 0 {
+			t.Fatalf("the Prober armed %v on its clock, want nothing: it starts no refresher", armed)
+		}
+		if reads := secretReads(g.rig); reads != 0 {
+			t.Fatalf("the Prober read %d Secrets, want none: it starts no refresher", reads)
+		}
 		if prober.r.gitHubRefresh != tick {
 			t.Fatalf("the Prober's refresh interval is %s, want the %s its Options set", prober.r.gitHubRefresh, tick)
 		}
 		proberName := probeName(testProject, testDigestHex, prober.r.probeRun)
-		g.clearActions()
 		g.with(func() { g.held = func(name string) bool { return name == proberName } })
 		done := make(chan error, 1)
 		go func() { _, err := prober.ProbeImage(g.ctx, probeOptions(t)); done <- err }()
 		g.eventuallyInBubble("the prober's probe to have its pod", func() bool { return g.pod(proberName) != nil })
-		// 40 ticks of the bubble's clock, and then until every other goroutine of the bubble is
-		// durably blocked: a refresher would have ticked 40 times and finished each tick's reads.
+		proberClock.Advance(40 * tick)
 		synctest.Sleep(40 * tick)
 
 		if reads := secretReads(g.rig); reads != 0 {
@@ -255,35 +258,29 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Without this, a runtime that ignored the option would still pass the wait below on its
-		// one-minute tick, which the wait's minute of the bubble's clock (bubbleWait) reaches.
 		if control.gitHubRefresh != tick {
 			t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
 		}
+		controlClock := clocktest.New(rigNow)
+		control.clock = controlClock
 		g.startWatchedInBubble(func() error { return control.start(g.ctx, g.clients) })
+		if armed := controlClock.Armed(); !slices.EqualFunc(armed, []time.Time{rigNow.Add(tick)}, time.Time.Equal) {
+			t.Fatalf("the control armed %v on its clock, want its refresher's tick at %s", armed, rigNow.Add(tick))
+		}
+		controlClock.Advance(tick)
 		g.eventuallyInBubble("the control's refresher to read the issue pod's role Secrets", func() bool { return secretReads(g.rig) > 0 })
 	})
 }
 
-// bubbleProbeRig is a probeRig built inside a synctest.Test bubble (newBubbleProbeRig), where every
-// ticker and timer of the rig, of its runtime and of each runtime the test starts on it runs on the
-// bubble's clock. Its waits (eventuallyInBubble, startWatchedInBubble) take the place of the rig's
-// eventually and startWatched, which read the test binary's deadline (testwait.Eventually), and
-// the bubble's t panics at Deadline: they poll with testwait.WithinPolling for bubbleWait of the
-// bubble's clock.
+// bubbleProbeRig polls on the bubble's clock because the rig's ordinary waits read t.Deadline,
+// which panics inside a synctest.Test bubble.
 type bubbleProbeRig struct{ *probeRig }
 
-// bubbleWait is how much of the bubble's clock a wait of a bubbleProbeRig allows. That clock moves
-// only while every goroutine of the bubble is durably blocked, so no load on the machine spends it,
-// and a minute is 12,000 ticks of the rig's 5 ms stand-ins and thirty of its two-second boot timeout
-// (testRigBootTimeout).
+// bubbleWait leaves room for the rig's stand-ins without spending wall-clock time.
 const bubbleWait = time.Minute
 
-// newBubbleProbeRig is newProbeRig(t, nil, withTestBootTimeout()) for a test that builds it inside a
-// synctest.Test bubble. It copies newRig's assembly of the rig and newProbeRig's stand-ins, and calls
-// neither: newRig waits for its runtime's informers with testwait (awaitWatches), which reads
-// t.Deadline, and the bubble's t panics there, so the copy waits with startWatchedInBubble. A change
-// to what newRig or newProbeRig build belongs here too.
+// newBubbleProbeRig follows newRig's assembly and newProbeRig's stand-ins without their
+// deadline-reading waits; startWatchedInBubble uses only the bubble's clock.
 func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 	t.Helper()
 	g := &rig{t: t, conns: fake.NewConns(), dyn: newDynamic(t), kube: kubefake.NewClientset()}
@@ -317,7 +314,7 @@ func newBubbleProbeRig(t *testing.T) bubbleProbeRig {
 		g.r = r
 		return r.start(g.ctx, g.clients)
 	})
-	go g.control()
+	go g.control(g.trackerChanges())
 
 	p.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if action.GetSubresource() != "log" {

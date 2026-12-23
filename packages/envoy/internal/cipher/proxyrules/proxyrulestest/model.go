@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/model.go
-// The model stand-in a Service answers as: a model endpoint speaking the Messages API, the one
-// the broker's model judge calls, with the stand-in model that obeys every guidance in its prompt
-// that a check of the judge drives against it. It is a value holding what it answers and what it
-// was asked, as the stand-ins of stands.go are, and it installs its Answer on a Service
-// (Service.AnswerWith). It is in a file of its own because the guidance it reads is a protocol of
-// the judge's and of no other stand-in, and a person who changes another stand-in has no reason
-// to read it.
 package proxyrulestest
 
 import (

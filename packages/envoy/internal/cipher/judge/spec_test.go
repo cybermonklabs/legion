@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/judge/spec_test.go
-// The extract of a spec document the model is shown: which sections it takes, where each of them
-// ends, what it does with a document that has neither heading, and the bound on the whole of it.
 package judge
 
 import (

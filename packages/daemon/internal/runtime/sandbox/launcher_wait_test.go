@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -72,8 +73,9 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 	g := newRig(t, nil, withTestBootTimeout())
 	g.autoStart.Store(false)
 	fc := clocktest.New(rigNow)
-	l := g.timedLaunchOnFakeClock(fc, workerSpec(t), g.r.bootTimeout)
-	g.provisions(l.name)
+	spec := workerSpec(t)
+	l := g.timedLaunchOnFakeClock(fc, spec, g.r.bootTimeout)
+	g.provisions(l.name, initializing)
 	g.stepTo(fc, l.began.Add(g.r.bootTimeout+time.Second), l.ended)
 	if l.ended() {
 		t.Fatalf("the launch gave up %s after its pod appeared, while the pod was still provisioning: %v", fc.Now().Sub(l.began), <-l.result)
@@ -92,8 +94,9 @@ func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) 
 	g.stepTo(fc, lastProvisioned.Add(g.r.bootTimeout), l.ended)
 
 	err := testwait.Receive(t, "the launch", l.result)
-	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") {
-		t.Fatalf("Spawn = %v, want it timed out waiting for the role launcher", err)
+	want := "wait for its role launcher: timed out after " + (2*g.r.bootTimeout + time.Second).String() + " waiting for role launcher " + string(spec.Claim)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Spawn = %v, want %q", err, want)
 	}
 	if waited := l.endedAt.Sub(lastProvisioned); waited < g.r.bootTimeout-2*recheckInterval {
 		t.Fatalf("the launch gave up %s after its pod provisioned, want about the boot timeout %s", waited, g.r.bootTimeout)
@@ -254,6 +257,7 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 		{name: "unscheduled past the boot timeout, its node got it just before the next try", aged: 3 * boot, scheduledBefore: boot / 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			logs := &lockedLog{}
 			g := newRig(t, nil, withOptions(func(o *Options) {
 				o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -270,6 +274,10 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 				status = func(p *corev1.Pod) { p.Status = unscheduledFor(0) }
 			}
 			g.pendingPod(name, status)
+			g.eventually("the store to hold the pod's status", func() bool {
+				pod := g.r.storedPod(name)
+				return pod != nil && equality.Semantic.DeepEqual(pod.Status, g.pod(name).Status)
+			})
 			stuck := g.pod(name).UID
 			g.givesUpAt(fc, g.launcherWaitBegun(fc, g.r.bootTimeout), g.r.bootTimeout, func() bool { return len(result) > 0 }, "the launch for a pod that never started")
 			err := testwait.Receive(t, "the launch for a pod that never started", result)
@@ -382,7 +390,7 @@ func TestALaunchThatGivesUpOnWorkspaceInitNamesTheRepositorysCache(t *testing.T)
 	spec := workerSpec(t)
 	fc := clocktest.New(rigNow)
 	l := g.launchOnFakeClock(fc, spec, g.r.bootTimeout)
-	g.provisions(l.name)
+	g.provisions(l.name, initializing)
 	g.stepTo(fc, l.began.Add(2*g.opts.BootTimeout+5*time.Second), l.ended)
 	if !l.ended() {
 		t.Fatalf("the launch still waits %s into its wait, past its bound, on a pod whose workspace-init is still running", fc.Now().Sub(l.began))
@@ -466,7 +474,7 @@ func (g *rig) launchProvisioningUntil(fc *clocktest.Fake, spec runtime.SpawnSpec
 	g.t.Helper()
 	l := g.launchOnFakeClock(fc, spec, start)
 	g.stepTo(fc, l.began.Add(provisionAt), l.ended)
-	g.provisions(l.name)
+	g.provisions(l.name, initializing)
 	g.stepTo(fc, l.began.Add(connectAt), l.ended)
 	if l.ended() {
 		g.t.Fatalf("Spawn ended %s into its wait for the launcher of a pod still provisioning, before its cap: %v", fc.Now().Sub(l.began), <-l.result)
@@ -514,9 +522,9 @@ func (g *rig) givesUpAt(fc *clocktest.Fake, began time.Time, after time.Duration
 
 // provisions moves the pod named name into workspace-init and waits until the runtime's store
 // holds it there, so the next check of the launch's wait sees it provisioning.
-func (g *rig) provisions(name string) {
+func (g *rig) provisions(name string, status func(*corev1.Pod)) {
 	g.t.Helper()
-	g.update(g.pod(name), initializing)
+	g.update(g.pod(name), status)
 	g.eventually("the store to hold the pod in workspace-init", func() bool {
 		pod := g.r.storedPod(name)
 		return pod != nil && provisioning(pod)

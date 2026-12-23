@@ -17,10 +17,8 @@ import (
 // defines the methods its row expects, so any other call a handling makes of it (a nak, a
 // termination, a read of a part the fake does not carry) fails the row with that call named, at
 // the line of the handling that made it, since each method here is a helper. A fake that embeds
-// jetstream.Msg itself and leaves it nil, as deliveredMessage and storedMessage did, panics with a
-// nil pointer in the method the compiler generates for it instead, which names nothing and ends
-// every row of the test binary still to run; and a method nats.go adds to the interface stops this
-// file compiling rather than reaching a row as that panic.
+// jetstream.Msg itself and leaves it nil panics in the generated method and can stop the whole
+// test binary. A method nats.go adds to the interface stops this file compiling instead.
 type unexpectedMessage struct{ t testing.TB }
 
 var _ jetstream.Msg = unexpectedMessage{}

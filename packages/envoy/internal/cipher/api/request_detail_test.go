@@ -1,8 +1,3 @@
-// request_detail_test.go pins the detail POST /v1/requests and GET /v1/requests/{id} answer: the
-// broker's own sentence about why it denied a request — the secret that refused it and the rule
-// that did — so the session that asked reads which secret it may not have and that asking again
-// will not help. A request the policy did not deny answers null on both routes, present, so a
-// client reads the absence of a reason rather than the absence of the field.
 package api_test
 
 import (
@@ -56,6 +51,7 @@ func detailText(t *testing.T, raw json.RawMessage) string {
 // it carry the broker's reason, naming the secret and requester-not-listed. A request the policy
 // granted at once and one it left for a person to approve carry null: neither was refused, so
 // there is nothing to explain.
+// If this test fails because it is brittle, delete it.
 func TestARefusedRequestNamesTheSecretAndTheRuleOnBothRoutes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

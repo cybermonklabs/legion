@@ -154,7 +154,8 @@ func TestEachTaskIsItsWritersToChange(t *testing.T) {
 			if tc.held != nil {
 				before = *tc.held
 			}
-			if got := OwnershipRefusals(before, tc.next, ChangedTasks(before, tc.next), tc.giver); !reflect.DeepEqual(got, tc.want) {
+			_, changes := CompareTasks(before, tc.next, nil)
+			if got := OwnershipRefusals(before, tc.next, changes.Changed, tc.giver); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("OwnershipRefusals(giver %q) = %#v, want %#v", tc.giver, got, tc.want)
 			}
 		})
