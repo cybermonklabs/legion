@@ -659,10 +659,12 @@ func (s *session) drain() error {
 }
 
 // idle says whether the session has nothing to do until a new event: no turn, no call, no
-// compaction or end on its way, and no model call running.
+// compaction or end on its way, and no model call running. A waiting input is work only while the
+// session is open: a closing or ended session starts no turn, and the log keeps the input.
 func (s *session) idle() bool {
 	st := s.state
-	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || len(st.Waiting) > 0 || st.Compacting {
+	waits := st.Session == core.SessionOpen && len(st.Waiting) > 0
+	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || waits || st.Compacting {
 		return false
 	}
 	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing || st.Session == core.SessionClosing {

@@ -248,7 +248,8 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 			// Its turn's cancel closed it first.
 			return nil
 		}
-		r, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth}, plan.CallID, plan.Name, plan.Args)
+		env := tools.Env{Tools: s.allowed, Depth: s.depth, Logger: s.d.cfg.Logger.With("session", s.id, "call", plan.CallID)}
+		r, err := s.d.tools.RunDriver(s.ctx(), s, env, plan.CallID, plan.Name, plan.Args)
 		var refused *refusal
 		switch {
 		case errors.As(err, &refused):
@@ -259,9 +260,12 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 			outcome = r
 		}
 	}
-	status := event.StatusOK
-	if outcome.IsError {
-		status = event.StatusError
+	status := outcome.Status
+	if status == "" {
+		status = event.StatusOK
+		if outcome.IsError {
+			status = event.StatusError
+		}
 	}
 	body := event.ToolResult{CallID: plan.CallID, Status: status, Result: outcome.CallToolResult, Refused: outcome.Refused}
 	if refusalAfter(s.facts.turn.Refusal, plan, body.Refused).Count < refusalLimit {
