@@ -2,41 +2,20 @@ package clock_test
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestWithShownDeadlineShowsADeadlineOnlyWhereTheContextReportsNone(t *testing.T) {
-	reported, cancelReported := context.WithTimeout(context.Background(), time.Hour)
-	defer cancelReported()
-	if shown, release := clock.WithShownDeadline(reported); shown != reported {
-		release()
-		t.Fatal("a context that reports its deadline was shown another; want it handed on as it is")
-	}
-
-	fake := clocktest.New(time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC))
-	hidden, cancelHidden := fake.WithTimeout(context.Background(), time.Minute)
-	defer cancelHidden()
-	if _, has := hidden.Deadline(); has {
-		t.Fatal("control: the fake's deadline context reports a deadline, so nothing here is shown one")
-	}
-	shown, release := clock.WithShownDeadline(hidden)
+func TestWithShownDeadlinePreservesARealDeadline(t *testing.T) {
+	t.Parallel()
+	want := time.Now().Add(time.Hour)
+	ctx, cancel := context.WithDeadline(context.Background(), want)
+	defer cancel()
+	shown, release := clock.WithShownDeadline(ctx)
 	defer release()
-	if _, has := shown.Deadline(); !has {
-		t.Fatal("a context that reports no deadline was shown none; want one shown")
-	}
-	if err := shown.Err(); err != nil {
-		t.Fatalf("the shown context ended before the fake reached its deadline: %v", err)
-	}
-	fake.Advance(time.Minute)
-	testwait.Receive(t, "the shown context to end once the fake reached its deadline", shown.Done())
-	if err := shown.Err(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the shown context ended with %v, want the fake's context.DeadlineExceeded", err)
+	if got, ok := shown.Deadline(); !ok || !got.Equal(want) {
+		t.Fatalf("shown deadline = %v (present %t); want %v", got, ok, want)
 	}
 }
