@@ -249,10 +249,13 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // each decides from the record as it stands, which keeps what it decided (an ended run is open no
 // more, a released retro is held no more, a queued join is queued, a wait for an agent is the
 // core's), so the same event again decides nothing more, and a later one under the same key
-// decides what the record holds then. Every other event always spends its key.
+// decides what the record holds then. The owner's sign-off (sign_off) spends none either: a refused
+// one leaves its fact unspent, so the fact again judges the record as it stands then, and a taken
+// one is in the record (the acceptance's sign-off, and the move it made), which a sign-off again
+// finds. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
-	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
 		return false
 	case workflow.EventReport:
 	default:

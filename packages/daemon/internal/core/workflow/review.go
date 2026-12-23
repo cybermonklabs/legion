@@ -710,17 +710,23 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	return row, kept || row.ReviewedHead != "" || len(row.Reviews) != 0
 }
 
-// rejoinedRow is row, the row of the step a rejoin enters (rejoinAttester), as the rejoin leaves it:
-// as an entry leaves it (enteredRow), its completion and decision cleared and its claim and review
-// history kept, but for the completion's time and verdict, the report's two fields the settle's
-// rejoin of a waiting task reads (settleAttestations). The kept report so serves only as that rejoin's
-// trigger: no round reads it as a report on the new join, and no decision from before the rejoin
-// stays to decide that round. One decision stays: a person's approval on a row that holds only a
-// kept completion (unreported), which waited for a report on the join this rejoin replaces; it stays
-// held for the report of the new join.
-func rejoinedRow(row Row) Row {
+// rejoinedRow is row, the row of the step of phase p a rejoin enters (rejoinAttester), as the rejoin
+// leaves it: as an entry leaves it (enteredRow), its completion and decision cleared and its claim
+// and review history kept, but for the completion's time and verdict, the report's two fields the
+// settle's rejoin of a waiting task reads (settleAttestations). The kept report so serves only as
+// that rejoin's trigger: no round reads it as a report on the new join, and no decision from before
+// the rejoin stays to decide that round. One decision stays: a person's approval on a row that holds
+// only a kept completion (unreported), which waited for a report on the join this rejoin replaces;
+// it stays held for the report of the new join. The owner's acceptance keeps no completion: its
+// completion is the owner's sign-off of the visit before the rejoin, and a sign-off is of one visit,
+// as the entry into the acceptance clears it (enter), so no settle reads it as the new visit's
+// (SignedOff).
+func rejoinedRow(row Row, p Phase) Row {
 	out := Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
 		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
+	if p == Accepting {
+		out.Completed = 0
+	}
 	if unreported(row) && row.Decision.State == DecisionApproved {
 		out.Decision = row.Decision
 	}
@@ -760,7 +766,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 			if !cloned {
 				rows, cloned = slices.Clone(st.s.Rows), true
 			}
-			rows[i] = rejoinedRow(row)
+			rows[i] = rejoinedRow(row, step.Phase)
 		}
 	}
 	st.s.Rows = rows

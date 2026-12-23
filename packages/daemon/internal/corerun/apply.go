@@ -174,14 +174,10 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		return Result[F]{}, fmt.Errorf("read whether the key is spent: %w", err)
 	}
 
-	kept, err := r.kept(ctx, tx, subject)
-	if err != nil {
-		return Result[F]{}, err
-	}
 	at = now
 	event, source := r.core.At(e, at)
 	ctx = r.core.OpenFact(ctx)
-	was, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	was, err := r.load(ctx, tx, subject, e, h)
 	if holding := (*HeldSubject)(nil); errors.As(err, &holding) {
 		if err := r.core.SettleFact(ctx, tx); err != nil {
 			return Result[F]{}, fmt.Errorf("settle the apply of a held subject: %w", err)
@@ -189,7 +185,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		return Result[F]{At: at, Held: holding.Words}, nil
 	}
 	if err != nil {
-		return Result[F]{}, fmt.Errorf("load the state: %w", err)
+		return Result[F]{}, err
 	}
 	next, effects, err := r.core.ComposedStep(ctx, tx, subject, was, event)
 	if err != nil {
@@ -288,6 +284,38 @@ func (r *Runner[S, E, F]) end(ctx context.Context, tx pgx.Tx, subject string, id
 		return fmt.Errorf("end kept effect %d: %w", id, err)
 	}
 	return nil
+}
+
+// StateIn is the state of subject the record holds in tx for e, loaded as an apply of e loads it
+// (load), its kept effects among it. The runner writes nothing for it: no lock, no subject row, no
+// key; the core's Load may still write (workflowcore's Load writes the hold of a subject held for
+// its sinks, and refuses). It is what a caller judges an event on before a transaction of its own
+// applies it (a read-only transaction among them). A subject the runner has not yet recorded is
+// read at time 0 with no id minted.
+func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
+	var h held
+	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`, r.core.Name(), subject).
+		Scan(&h.now, &h.minted)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		var zero S
+		return zero, fmt.Errorf("read the subject: %w", err)
+	}
+	return r.load(ctx, tx, subject, e, h)
+}
+
+// load is the state of subject for e that the core loads from tx, holding h, with the effects the
+// runner keeps for it: the one load an apply (apply) and a read of the state (StateIn) share.
+func (r *Runner[S, E, F]) load(ctx context.Context, tx pgx.Tx, subject string, e E, h held) (S, error) {
+	kept, err := r.kept(ctx, tx, subject)
+	if err != nil {
+		var zero S
+		return zero, err
+	}
+	s, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	if err != nil {
+		return s, fmt.Errorf("load the state: %w", err)
+	}
+	return s, nil
 }
 
 func (r *Runner[S, E, F]) kept(ctx context.Context, tx pgx.Tx, subject string) ([]F, error) {
