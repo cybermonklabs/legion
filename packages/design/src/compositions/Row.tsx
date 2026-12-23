@@ -370,12 +370,13 @@ function CompactContent({
 
 // CardHeader's accent words take the same pair. The Link draws the theme's accent, which reads
 // 2.6:1 on a light row, under the 4.5:1 a title needs; the `!` wins over the Link's own class.
-const TITLE_LINK = "text-primary! dark:text-accent!";
+// The link stands above the fold's target, which runs under its first letters.
+const TITLE_LINK = "relative z-1 text-primary! dark:text-accent!";
 
-// A centred 44 px target at every width: it reaches a few pixels into the words, which fold the
-// row too.
-const FOLD_TARGET =
-  "relative before:absolute before:top-1/2 before:left-1/2 before:size-11 before:-translate-1/2";
+// The fold's target runs 44 px from the mark and is as tall as the row's line, so it stays inside
+// the row: a press near the edge of a row stacked on another reaches that row. Its end lies under
+// the words, which fold the row too.
+const FOLD_TARGET = "before:absolute before:inset-y-0 before:left-0 before:w-11";
 
 const WORDS_CONTROL =
   "a[href], button, input, select, textarea, summary, [role='button'], [tabindex]";
@@ -387,6 +388,28 @@ function foldFromWords(event: MouseEvent<HTMLDivElement>, fold: RowFold) {
   if (control !== null && event.currentTarget.contains(control)) return;
   if (window.getSelection()?.isCollapsed === false) return;
   fold.onToggle();
+}
+
+function WordsLine({
+  children,
+  className = "",
+  fold,
+}: {
+  readonly children: ReactNode;
+  readonly className?: string;
+  readonly fold: RowFold | undefined;
+}) {
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the words hand a press to the fold, which takes the keys.
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the fold beside the words takes the keys.
+    <div
+      className={`${GENERAL_LINE} min-w-0 text-sm leading-prose ${className}`}
+      data-row-part="words"
+      onClick={fold === undefined ? undefined : (event) => foldFromWords(event, fold)}
+    >
+      {children}
+    </div>
+  );
 }
 
 /** Draws the typed places inside the host's list or outline. No navigation or writes live here. */
@@ -426,13 +449,35 @@ export function Row(props: RowProps) {
     margin ||
     (actions?.length ?? 0) > 0 ||
     (contextLines?.length ?? 0) > 0;
-  const titleWords =
-    words === undefined ? (
-      title
+  const linked = (text: ReactNode, className: string) =>
+    href === undefined ? (
+      text
     ) : (
-      <span className="block truncate" title={title}>
-        {title}
-      </span>
+      <Link className={`${className} ${TITLE_LINK}`} href={href} onClick={onNavigate}>
+        {text}
+      </Link>
+    );
+  const titleLine =
+    words === undefined ? (
+      <WordsLine fold={fold}>
+        <span className="min-w-0 wrap-anywhere" data-row-part="title">
+          {linked(title, "")}
+        </span>
+      </WordsLine>
+    ) : (
+      <div className="@container/row-line">
+        <WordsLine className="gap-x-2 @max-[24rem]/row-line:flex-wrap" fold={fold}>
+          <span className="flex min-w-0 max-w-max flex-[1000_1_6rem]" data-row-part="title">
+            {linked(
+              <span className="block truncate" title={title}>
+                {title}
+              </span>,
+              "min-w-0"
+            )}
+          </span>{" "}
+          <span className="flex flex-auto items-center gap-x-2">{words}</span>
+        </WordsLine>
+      </div>
     );
   return (
     <div
@@ -457,7 +502,7 @@ export function Row(props: RowProps) {
           style={{ paddingInlineStart: `${rowIndentPx(depth)}px` }}
         >
           <div
-            className={`${GENERAL_LINE} col-start-1 row-start-1 justify-center`}
+            className={`${GENERAL_LINE} relative col-start-1 row-start-1 justify-center`}
             data-row-part="mark"
           >
             {fold === undefined ? (
@@ -492,43 +537,8 @@ export function Row(props: RowProps) {
               </>
             )}
           </div>
-          <div
-            className={`col-start-2 row-start-1 min-w-0 ${words === undefined ? "" : "@container/row-line"}`}
-          >
-            {/* biome-ignore lint/a11y/noStaticElementInteractions: the words hand a press to the fold, which takes the keys. */}
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: the fold beside the words takes the keys. */}
-            <div
-              className={`${GENERAL_LINE} min-w-0 text-sm leading-prose ${words === undefined ? "" : "gap-x-2 @max-[24rem]/row-line:flex-wrap"}`}
-              data-row-part="words"
-              onClick={fold === undefined ? undefined : (event) => foldFromWords(event, fold)}
-            >
-              <span
-                className={
-                  words === undefined
-                    ? "min-w-0 wrap-anywhere"
-                    : "flex min-w-0 max-w-max flex-[1000_1_6rem]"
-                }
-                data-row-part="title"
-              >
-                {href === undefined ? (
-                  titleWords
-                ) : (
-                  <Link
-                    className={`${words === undefined ? "" : "min-w-0"} ${TITLE_LINK}`}
-                    href={href}
-                    onClick={onNavigate}
-                  >
-                    {titleWords}
-                  </Link>
-                )}
-              </span>
-              {words === undefined ? null : (
-                <>
-                  {" "}
-                  <span className="flex flex-auto items-center gap-x-2">{words}</span>
-                </>
-              )}
-            </div>
+          <div className="col-start-2 row-start-1 min-w-0">
+            {titleLine}
             {contextLines !== undefined && contextLines.length > 0 && (
               <div
                 className="min-w-0 text-xs wrap-anywhere text-text-muted"

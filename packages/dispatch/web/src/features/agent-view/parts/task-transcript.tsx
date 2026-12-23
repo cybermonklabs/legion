@@ -43,7 +43,6 @@ import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/r
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { useNamedScrollers } from "../../../components/scroll-box-names";
-import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   borderDefault,
@@ -284,18 +283,20 @@ export function SubagentPage({
         className={`flex shrink-0 flex-wrap items-center gap-x-2 border-b text-sm ${borderDefault}`}
         data-testid="agent-subagent-crumbs"
       >
-        <Button
-          aria-label={`Back to ${parentName}`}
-          data-testid="agent-subagent-back"
-          onClick={onBack}
-          ref={back}
-          title={`Back to ${parentName}`}
-          variant="ghost"
-        >
-          Back
-        </Button>{" "}
-        <span className="line-clamp-2 min-w-0 wrap-anywhere" title={parentName}>
-          {parentName}
+        <span className="flex min-w-0 max-w-full items-center gap-x-2">
+          <Button
+            aria-label={`Back to ${parentName}`}
+            data-testid="agent-subagent-back"
+            onClick={onBack}
+            ref={back}
+            title={`Back to ${parentName}`}
+            variant="ghost"
+          >
+            Back
+          </Button>{" "}
+          <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" title={parentName}>
+            {parentName}
+          </span>
         </span>{" "}
         <span aria-hidden="true" className={textMutedOnCanvas}>
           ›

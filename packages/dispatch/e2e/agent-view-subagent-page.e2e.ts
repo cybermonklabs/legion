@@ -62,7 +62,7 @@ test("a subagent's row opens its own read-only page over the transcript, and Esc
 });
 
 // SLOW(>=2s): a replay of about fifty calls drawn at a phone's width, then a subagent's page.
-test("on a phone a subagent page's way back names a long parent title whole and wraps it over two lines @phone-only", async ({
+test("on a phone a subagent page's way back names a long parent title whole and wraps it over two lines beside Back @phone-only", async ({
   browser,
 }) => {
   const conversation = await seedWithShell("several");
@@ -82,9 +82,8 @@ test("on a phone a subagent page's way back names a long parent title whole and 
       .getByRole("link")
       .click();
     const opened = partsView(page).getByTestId("agent-subagent-page");
-    await expect(opened.getByTestId("agent-subagent-back")).toHaveAccessibleName(
-      `Back to ${title}`
-    );
+    const back = opened.getByTestId("agent-subagent-back");
+    await expect(back).toHaveAccessibleName(`Back to ${title}`);
     const crumbs = opened.getByTestId("agent-subagent-crumbs");
     const parent = crumbs.getByTitle(title, { exact: true });
     await expect(parent).toContainText(title.slice(0, 20));
@@ -96,6 +95,13 @@ test("on a phone a subagent page's way back names a long parent title whole and 
       ),
       "the lines the parent's name takes"
     ).toBe(2);
+    const [backBox, nameBox] = await Promise.all([back.boundingBox(), parent.boundingBox()]);
+    if (backBox === null || nameBox === null) throw new Error("Back or the name has no box");
+    expect(nameBox.y, "the name's top under Back's top").toBeGreaterThanOrEqual(backBox.y);
+    expect(nameBox.y, "the name's top over Back's bottom").toBeLessThan(backBox.y + backBox.height);
+    expect(nameBox.x, "the name's start right of Back").toBeGreaterThanOrEqual(
+      backBox.x + backBox.width
+    );
     expect(
       await crumbs.evaluate((row) => row.scrollWidth - row.clientWidth),
       "the crumb row runs past its own width"

@@ -13,7 +13,6 @@ import {
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,

@@ -98,29 +98,101 @@ test("the general Row's title link has 4.5:1 contrast in both schemes", async ({
   }
 });
 
-// The fine pointer of the desktop project: the target is 44 px where no coarse pointer asks it.
-test("the general Row's fold takes a 44 px target at every width", async ({ page }) => {
+// The fine pointer of the desktop project: the target is the fold's own where no coarse pointer
+// asks it. Its last letters' width lies under the title link, which takes them.
+test("the general Row's fold takes a target from its mark to the words, as tall as its line, at every width", async ({
+  page,
+}) => {
   for (const width of WIDTHS) {
     await openRows(page, width);
     const fold = page
       .getByTestId("general-row")
       .getByRole("button", { name: "Unfold requirement", exact: true });
     const reached = await fold.evaluate((button) => {
-      const box = button.getBoundingClientRect();
-      const x = box.left + box.width / 2;
-      const y = box.top + box.height / 2;
-      const hits = (dx: number, dy: number) =>
-        button.contains(document.elementFromPoint(x + dx, y + dy));
+      const cell = button.closest('[data-row-part="mark"]')?.getBoundingClientRect();
+      const words = button
+        .closest("[data-row-heading]")
+        ?.querySelector('[data-row-part="words"]')
+        ?.getBoundingClientRect();
+      if (cell === undefined || words === undefined) throw new Error("the row has no mark cell");
+      const middle = cell.left + cell.width / 2;
+      const hits = (x: number, y: number) => button.contains(document.elementFromPoint(x, y));
       return {
-        above: hits(0, -21.5),
-        below: hits(0, 21.5),
-        left: hits(-21.5, 0),
-        right: hits(21.5, 0),
+        bottom: hits(middle, cell.bottom - 0.5),
+        gap: hits((cell.right + words.left) / 2, cell.top + cell.height / 2),
+        start: hits(cell.left + 0.5, cell.top + cell.height / 2),
+        top: hits(middle, cell.top + 0.5),
       };
     });
     expect
-      .soft(reached, `${width}px: the fold's target reaches 22 px from its centre`)
-      .toEqual({ above: true, below: true, left: true, right: true });
+      .soft(reached, `${width}px: the fold's target fills its cell and the gap after it`)
+      .toEqual({ bottom: true, gap: true, start: true, top: true });
+  }
+});
+
+test("a press on the general Row title link's first letter follows the link, not the fold", async ({
+  page,
+}) => {
+  for (const width of WIDTHS) {
+    await openRows(page, width);
+    const row = page.getByTestId("general-row");
+    const link = await box(
+      row.getByRole("link", { name: "Retain the review layout", exact: true })
+    );
+    await page.evaluate(() => {
+      const record = window as typeof window & { pressed?: unknown };
+      record.pressed = undefined;
+      document.addEventListener(
+        "click",
+        (event) => {
+          record.pressed = {
+            link:
+              event.target instanceof Element
+                ? (event.target.closest("a")?.textContent ?? null)
+                : null,
+            prevented: event.defaultPrevented,
+          };
+        },
+        { once: true }
+      );
+    });
+    await page.mouse.click(link.x + 2, link.y + link.height / 2);
+    expect
+      .soft(
+        await page.evaluate(() => (window as typeof window & { pressed?: unknown }).pressed),
+        `${width}px: the press on the link's first letter`
+      )
+      .toEqual({ link: "Retain the review layout", prevented: false });
+    await expect(
+      row.getByRole("button", { name: "Unfold requirement", exact: true })
+    ).toHaveAttribute("aria-expanded", "false");
+  }
+});
+
+// Rows with no gap between them: each fold's target stays inside its own row, so a press near a
+// row's edge reaches that row's fold or words, never its neighbour's.
+test("stacked fold rows keep each fold's target inside its own row", async ({ page }) => {
+  for (const width of [1440, 1024]) {
+    await openRows(page, width);
+    const stacked = page.getByTestId("stacked-rows");
+    await stacked.scrollIntoViewIfNeeded();
+    const rows = stacked.locator("[data-row-layout]");
+    await expect(rows).toHaveCount(3);
+    const strays = await rows.evaluateAll((drawn) =>
+      drawn.flatMap((row, index) => {
+        const box = row.getBoundingClientRect();
+        const cell = row.querySelector('[data-row-part="mark"]')?.getBoundingClientRect();
+        if (cell === undefined) return [`row ${index} has no mark cell`];
+        const x = cell.left + cell.width / 2;
+        return [box.top + 2, box.bottom - 2].flatMap((y) => {
+          const hit = document.elementFromPoint(x, y);
+          if (row.contains(hit)) return [];
+          const reached = hit?.getAttribute("aria-label") ?? hit?.tagName ?? "nothing";
+          return [`row ${index} at ${Math.round(y - box.top)} px from its top reaches ${reached}`];
+        });
+      })
+    );
+    expect.soft(strays, `${width}px: presses that reach another row`).toEqual([]);
   }
 });
 

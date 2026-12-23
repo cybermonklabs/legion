@@ -34,7 +34,6 @@ import { type ReactNode, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { ScrollingText } from "../../../components/ScrollingText";
-import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   borderDefault,
