@@ -2,8 +2,9 @@ import { expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, isAbsolute, join, resolve, sep } from "node:path"
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { gitBinary } from "@legion/test-fixtures/version-control-tools"
+import type { BuildReads } from "../scripts/build"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repoRoot = resolve(packageRoot, "..", "..")
@@ -27,9 +28,9 @@ async function run(command: string[], cwd: string, env?: Record<string, string>)
   return stdout
 }
 
-/** Where scripts/build.ts --out writes the record of what the build read when
- *  CLAUDE_ENVOY_BUILD_READS names this file. bun_test_build_inputs puts there the record of
- *  //packages/claude-envoy:built, the build of the tree it tests. */
+/** Where scripts/build.ts --out writes the record of what the build read when --reads names this
+ *  file. bun_test_build_inputs puts there the record of //packages/claude-envoy:built, the build of
+ *  the tree it tests. */
 const buildReads = join(packageRoot, ".cache", "build-reads.json")
 
 /** Every file the build reads, repository-relative, from the build's own record: both halves of the
@@ -44,17 +45,18 @@ async function filesTheBuildReads(): Promise<string[]> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     throw new Error(
       `no record of what the build reads at ${buildReads}; make it from packages/claude-envoy with ` +
-        `CLAUDE_ENVOY_BUILD_READS="$PWD/.cache/build-reads.json" bun scripts/build.ts --out "$(mktemp -d)"`,
+        `bun scripts/build.ts --out "$(mktemp -d)" --reads .cache/build-reads.json`,
     )
   }
-  const { bundles: bundleInputs, legion: legionInputs }: { bundles: string[]; legion: string[] } =
-    JSON.parse(record)
+  const { bundles: bundleInputs, legion: legionInputs }: BuildReads = JSON.parse(record)
   // A record with a half that read nothing would pass every check below on nothing.
   expect(bundleInputs.length).toBeGreaterThan(0)
   expect(legionInputs.length).toBeGreaterThan(0)
-  const outside = [...bundleInputs, ...legionInputs].filter(
-    (input) => input.startsWith("..") || isAbsolute(input),
-  )
+  // Resolved first, since a path such as "x/../../.." leaves the root without starting with "..".
+  const outside = [...bundleInputs, ...legionInputs].filter((input) => {
+    const fromRoot = relative(repoRoot, resolve(repoRoot, input))
+    return isAbsolute(input) || fromRoot === ".." || fromRoot.startsWith(`..${sep}`)
+  })
   expect(outside).toEqual([])
 
   // The node_modules and package-root probes below are about how Bun resolved and transpiled a

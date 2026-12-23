@@ -75,8 +75,8 @@ tar -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/claude-envoy-b
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
 # :built's record of what its build read, where tests/build-inputs.test.ts reads it: the package's
-# .cache/build-reads.json, which a local `scripts/build.ts --out` writes with
-# CLAUDE_ENVOY_BUILD_READS set. The runfile-only variable is _BUILT_ENV's.
+# .cache/build-reads.json, which a local `scripts/build.ts --out <dir> --reads <file>` writes. The
+# runfile-only variable is _BUILT_ENV's.
 _BUILD_READS = """
 mkdir -p packages/claude-envoy/.cache
 cp "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/build-reads.json" packages/claude-envoy/.cache/build-reads.json
@@ -152,8 +152,8 @@ _ALONE = [
     "tests/codex-real-terminal.test.ts",
 ]
 
-# The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
-# (--path-ignore-patterns in its bun_args).
+# The test file bun_test_build_inputs runs by name; package.json's `test:main`, which bun_test runs,
+# leaves it out (its --path-ignore-patterns).
 _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
 # Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
@@ -180,10 +180,6 @@ bun_test(
         ],
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
-    bun_args = [
-        "--path-ignore-patterns",
-        _BUILD_INPUTS_TEST,
-    ],
     data = _TEST_DATA + _PACKS + [
         _BUILD_INPUTS_TEST,
         ":built",
