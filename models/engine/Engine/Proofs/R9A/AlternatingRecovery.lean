@@ -2444,7 +2444,7 @@ noncomputable def retirementPrefix (merge : OpaqueMerge.State) : FairContinuatio
         · subst n; rfl
         · simp [retirementPrefixState, show n+1 < 7 by omega]
       rw [same]
-      simpa only [retirementPrefixState, retirementPrefixEvent, early, ite_true] using
+      simpa only [retirementPrefixState, retirementPrefixEvent, early, ite_true, alternatingPrefix] using
         (alternatingPrefix merge).valid n (by omega)
     · have caughtUp : RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
           (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
@@ -2679,6 +2679,7 @@ private theorem retirementIdleControls (merge : OpaqueMerge.State) (n : Nat) :
     let s := retirementIdleState merge n
     let f := { s.fleet with now := s.fleet.now + 1 }
     obtain ⟨_, attached, configured, waiting, drain⟩ := ih
+    change s.native.limits = some ({} : Limits) at configured
     have quiet : (s.native.captureFleet s.fleet .tick f).pendingInput = s.native.pendingInput := by
       have same := gapKeepsQuiet s (.fleet .tick) f
       simpa only [RuleRunner.NativeState.captureGap, configured] using same
@@ -2770,7 +2771,7 @@ private theorem retirementIdleOldMode (merge : OpaqueMerge.State) (n issue : Nat
   change ((s.native.drain.control issue).getD _).process = .running ∧
     ∃ mode, ((s.native.drain.control issue).getD _).phase = .active mode
   rw [noControl]
-  cases (world s).dispatch.issues issue <;> exact ⟨rfl, _, rfl⟩
+  cases (NativeDrain.world s.fleet).dispatch.issues issue <;> exact ⟨rfl, _, rfl⟩
 
 private theorem retirementIdleNoDrain (merge : OpaqueMerge.State) (n i : Nat) :
     ¬ NativeDrain.InDrain ((retirementIdleTail merge).state n).native.drain ((retirementIdleTail merge).state n).fleet i := by
@@ -2946,7 +2947,7 @@ theorem retirementIdleNativeServices (merge : OpaqueMerge.State)
 #print axioms retirementIdleNoPending
 #print axioms retirementIdleNativeServices
 
-def retirementIdleFleet (merge : OpaqueMerge.State) : Fleet.State := fleet (retirementClean merge)
+noncomputable def retirementIdleFleet (merge : OpaqueMerge.State) : Fleet.State := fleet (retirementClean merge)
 
 theorem retirementFleetFrame (merge : OpaqueMerge.State) (n : Nat) :
     fleet ((retirementIdleTail merge).state n) = retirementIdleFleet merge := retirementIdleFleetFrame merge n
@@ -3128,7 +3129,8 @@ private theorem retirementSuffixLabel (merge : OpaqueMerge.State) (n : Nat) :
     · exact .receive
     · omega
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
-    rw [p.joinOwnerAtTail, p.joinEventAtTail, p.joinSenderEventAtTail]
+    rw [p.joinOwnerAtTail t rfl rfl rfl k, p.joinEventAtTail t rfl rfl rfl k,
+      p.joinSenderEventAtTail t rfl rfl rfl k]
     exact .ordinary .tick
 
 private theorem retirementLabel (merge : OpaqueMerge.State) (n : Nat) :
@@ -3160,7 +3162,8 @@ private theorem retirementLabel (merge : OpaqueMerge.State) (n : Nat) :
     · exact .retire
     · omega
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
-    rw [p.joinOwnerAtTail, p.joinEventAtTail, p.joinSenderEventAtTail]
+    rw [p.joinOwnerAtTail t rfl rfl rfl k, p.joinEventAtTail t rfl rfl rfl k,
+      p.joinSenderEventAtTail t rfl rfl rfl k]
     exact retirementSuffixLabel merge k
 
 private theorem retirementBoundary {p event tag} (label : RetirementLabel p event tag) :
@@ -3168,7 +3171,7 @@ private theorem retirementBoundary {p event tag} (label : RetirementLabel p even
   cases label <;> try exact fixtureBoundary (by assumption)
   all_goals constructor <;>
     simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
-      RuleRunner.EligibilityVerdict.event, DispatchCommand]
+      DispatchCommand]
   all_goals intro i native equal; cases equal; cases native
 
 private theorem retirementReplyArrived (merge : OpaqueMerge.State) (n : Nat) (req : RuleRunner.RequestRef)
@@ -3181,16 +3184,16 @@ private theorem retirementReplyArrived (merge : OpaqueMerge.State) (n : Nat) (re
   by_cases early : n < 16
   · rw [((p.joinBefore (q.join t rfl rfl rfl) rfl rfl rfl).2 n early).2.2] at taken
     change prefixSenderEvent n = _ at taken
-    rcases n with _ | _ | _ | _ | _ | _ | rest
+    rcases n with _ | _ | _ | _ | _ | _ | _ | rest
     all_goals first | exact Or.inl ⟨rfl, (RuleRunner.SenderAction.arrive.inj (Option.some.inj taken)).symm⟩ | cases taken
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
-    rw [p.joinSenderEventAtTail] at taken
+    rw [p.joinSenderEventAtTail (q.join t rfl rfl rfl) rfl rfl rfl k] at taken
     by_cases cleanup : k < 6
     · rw [((q.joinBefore t rfl rfl rfl).2 k cleanup).2.2] at taken
       rcases k with _ | _ | _ | _ | _ | _ | rest
       all_goals first | omega | exact Or.inr ⟨rfl, (RuleRunner.SenderAction.arrive.inj (Option.some.inj taken)).symm⟩ | cases taken
     · obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt cleanup)
-      rw [q.joinSenderEventAtTail] at taken
+      rw [q.joinSenderEventAtTail t rfl rfl rfl j] at taken
       cases taken
 
 noncomputable def retirementCounterexampleInputs (merge : OpaqueMerge.State) : InputTrace :=
