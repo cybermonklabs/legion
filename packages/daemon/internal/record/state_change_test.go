@@ -240,6 +240,7 @@ func changeIssue(key string, p phase.Phase) record.Issue {
 }
 
 func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	since := time.Date(2026, 11, 18, 9, 30, 0, 0, time.UTC)
 
@@ -395,7 +396,8 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 
 const stepRoleField = record.StateFieldStepRole
 
-func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
+func TestAMoveFromOnePlanRoleStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-50", phase.Step)
 	at := func(position int) record.TaskPlace {
@@ -450,6 +452,7 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 }
 
 func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-51", phase.Step)
 	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
@@ -511,6 +514,7 @@ func endStep(t *testing.T, ctx context.Context, tx pgx.Tx, run record.Run) {
 }
 
 func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	admitted := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	recordIssue := func(t *testing.T, key string) {
@@ -615,6 +619,7 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 }
 
 func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	admitted := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	seed := func(t *testing.T, root string, members []string, slots map[string]int) {

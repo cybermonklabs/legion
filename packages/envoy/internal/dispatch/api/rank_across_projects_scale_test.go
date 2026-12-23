@@ -242,7 +242,10 @@ func testCrossRankKeyCollation(t *testing.T) {
 func deploymentCollationStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	adminURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
+	adminURL := os.Getenv(storetest.DatabaseURLEnv)
+	if override := os.Getenv(os.Getenv(storetest.DatabaseURLFromEnv)); override != "" {
+		adminURL = override
+	}
 	if adminURL == "" {
 		t.Fatal("DISPATCH_TEST_DATABASE_URL must name the test server")
 	}
@@ -251,15 +254,26 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatal("the admin URL of the Postgres server does not parse")
 	}
-	name, err := testdb.NewDatabaseName("dispatch_en_us")
-	if err != nil {
-		t.Fatal(err)
-	}
 	admin, err := pgx.Connect(ctx, adminURL)
 	if err != nil {
 		t.Fatalf("connect to the test server on %s: %v", server.Host, err)
 	}
 	defer admin.Close(ctx)
+	var deploymentLocale bool
+	if err := admin.QueryRow(ctx, `
+		select pg_encoding_to_char(encoding) = 'UTF8' and datlocprovider = 'c'
+		   and datcollate in ('en_US.UTF8', 'en_US.utf8', 'en_US.UTF-8')
+		   and datctype in ('en_US.UTF8', 'en_US.utf8', 'en_US.UTF-8')
+		from pg_database where datname = 'template1'`).Scan(&deploymentLocale); err != nil {
+		t.Fatalf("read the template database's locale: %v", err)
+	}
+	if deploymentLocale {
+		return storetest.Open(t)
+	}
+	name, err := testdb.NewDatabaseName("dispatch_en_us")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+
 		" template template0 strategy file_copy encoding 'UTF8' lc_collate 'en_US.UTF8' lc_ctype 'en_US.UTF8'"); err != nil {
 		t.Fatalf("make a database of production's collation en_US.UTF8 on %s: %v", server.Host, err)

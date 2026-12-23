@@ -70,6 +70,7 @@ go_library(
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/session",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",

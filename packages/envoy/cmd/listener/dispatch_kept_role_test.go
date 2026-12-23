@@ -73,10 +73,10 @@ func outboxEvent(t *testing.T, database *dispatchstore.Store, broker *events.Bro
 
 func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker) {
 	t.Helper()
-	runOutboxThrough(t, harness, database, broker, harness.client)
+	runOutboxThrough(t, harness, database, broker, harness.client, nil)
 }
 
-func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
+func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc) {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -84,7 +84,7 @@ func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *d
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: storetest.Listener(t, database.Pool),
-			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client,
+			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client, Intents: intents,
 		}).Run(ctx)
 		close(stopped)
 	}()
@@ -357,7 +357,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	}}
 
 	first := outboxRoleEvent(t, database, broker, key, role)
-	runOutboxThrough(t, harness, database, broker, publisher)
+	runOutboxThrough(t, harness, database, broker, publisher, nil)
 	testwait.Eventually(t, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
 		return publishedEventAt(t, database, first.ID) != nil
 	})
