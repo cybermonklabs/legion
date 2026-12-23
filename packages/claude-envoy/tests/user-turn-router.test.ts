@@ -1697,6 +1697,49 @@ test("in a terminal session, a Send a Stop left unknown and a Send of the same w
   }
 })
 
+// Replays, step by step, the model's counterexample to `TakeOnlyIfRan` on the mod, run
+// `ht-mod-TOIR-200`, and its receipt form `ht-mod-ROIR-200` (class x-late-send-outside-group): Send
+// 1 is handed to the mod, which answers "prompt", so it awaits a row of its words; Send 2 of the
+// same words is handed over; Claude Code starts Send 2 and its row lands while Send 2 still writes;
+// the mod's answer to Send 2 is late; a pass assigns the held row; the sync of a row of Send 1's
+// words waits out its bound, and a pass follows. Send 2 stays in the words group, so that row goes
+// to no Send, and Send 1, whose line never ran, gets no take and no write receipt. Control: a Send
+// the mod answers late leaves its words group (`late-send-leaves-group`).
+test("in a terminal session, the trace of a late Send outside its words group gives its row to no other Send: no take and no write receipt for a Send whose line never ran", async () => {
+  const clock = { at: 1_000_000 }
+  const directory = turnDirectory()
+  const { takes, taken } = markedTakes(directory)
+  const write = lateAnswer()
+  const live = await sameWordsSession([() => ({ as: "prompt" }), write.answer], {
+    directory,
+    taken,
+    now: () => clock.at,
+  })
+  try {
+    expect(await live.send(MESSAGE)).toBe(true)
+    const sending = live.send(SAME_WORDS_SECOND)
+    await waitFor(async () => live.mod.madeOf("session.message").length === 2, "the second write")
+    await rowOfTheWords(live, "row-of-send-2")
+    expect(live.session.state.messageOf("row-of-send-2")).toBeUndefined()
+    write.late()
+    await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.session.state.messageOf("row-of-send-2")).toBeUndefined()
+    expect(takes).toEqual([])
+    expect(live.receipts).toEqual([])
+    clock.at += ROW_SYNC_WAIT_MS
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(live.session.state.messageOf("row-of-send-2")).toBeUndefined()
+    expect(takes).toEqual([])
+    expect(live.receipts).toEqual([])
+    expect(live.session.replies).toEqual([])
+  } finally {
+    await live.session.close()
+  }
+})
+
 test("in a terminal session, a Send whose write the mod answered late stays in its words group, so a row of those words goes to another Send only once as many rows came as there are Sends", async () => {
   const directory = turnDirectory()
   const { takes, taken } = markedTakes(directory)
