@@ -2828,15 +2828,22 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
       fail "$m names an image not by digest"
     fi
   done
-  # Each pool size setting up's --<role>-pools takes renders as an env line of its own in the
-  # Deployment and in its migrate Job, and one the run leaves unset renders in neither.
-  for setting in "${POOL_SETTINGS[@]}"; do
+  # Each pool size setting up's --<role>-pools takes, and layout split's roles, render as an env
+  # line of its own in the Deployment and in no migrate Job, which production makes from the app
+  # pod before any role's settings and which a build without roles refuses to run under; a
+  # setting the run leaves unset renders in neither.
+  local value
+  for setting in "${POOL_SETTINGS[@]}" DISPATCH_ROLES; do
+    value=7
+    [ "$setting" != DISPATCH_ROLES ] || value=api,rooms
+    out=$(render_manifest "$MANIFESTS/dispatch.yaml" "$setting=$value" "${values[@]}") || fail "dispatch.yaml did not render with $setting=$value"
+    grep -qxF "            - {name: $setting, value: \"$value\"}" <<<"$out" || fail "dispatch.yaml renders no env line of $setting, which up sets"
+    out=$(render_manifest "$MANIFESTS/dispatch-migrate.yaml" "$setting=$value" "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") ||
+      fail "dispatch-migrate.yaml did not render with $setting=$value"
+    ! grep -qF "{name: $setting," <<<"$out" || fail "dispatch-migrate.yaml renders the Deployment's $setting into the migrate Job"
     for m in dispatch.yaml dispatch-migrate.yaml; do
-      out=$(render_manifest "$MANIFESTS/$m" "$setting=7" "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") ||
-        fail "$m did not render with $setting=7"
-      grep -qxF "            - {name: $setting, value: \"7\"}" <<<"$out" || fail "$m renders no env line of $setting, which up's --<role>-pools takes"
       out=$(render_manifest "$MANIFESTS/$m" "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") || fail "$m did not render"
-      ! grep -qF "$setting" <<<"$out" || fail "$m renders $setting for a run that sets none"
+      ! grep -qF "{name: $setting," <<<"$out" || fail "$m renders $setting for a run that sets none"
     done
   done
   # The Legion bearers' bindings render for each project bound to the Legion stand-in's Service, in

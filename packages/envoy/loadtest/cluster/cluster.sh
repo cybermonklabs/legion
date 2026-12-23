@@ -90,8 +90,9 @@
 #       copy's Dispatch on a database (up, a step's reset, copy's step 4 and the ranking Dispatch of
 #       its step 2, start --reuse-copy, redeploy, replay-prepare) first runs the Job migrate-<deployment>
 #       (manifests/dispatch-migrate.yaml, production's migrate Job: the build's image, production's
-#       command /usr/local/bin/envoy-dispatch migrate, backoffLimit 2, the copy's Dispatch env, as the
-#       namespace's default ServiceAccount) and waits for it; a Job that fails stops the command,
+#       command /usr/local/bin/envoy-dispatch migrate, backoffLimit 2, the copy's Dispatch env but
+#       for the Deployment's roles and pool sizes, as the namespace's default ServiceAccount) and
+#       waits for it; a Job that fails stops the command,
 #       naming the step's error (its pod's termination message, the tail of its log, which
 #       logs/migrate-<deployment>.log keeps). Only then does it scale the build's servers, which run
 #       with DISPATCH_MIGRATE_STEP=on and readiness on /readyz, and wait for them on /readyz,
