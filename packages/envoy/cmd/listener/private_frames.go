@@ -106,8 +106,8 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 // rule uses (edgeFrameVerdict), or, for a frame they cannot place, the reason the edge withholds it
 // under. The projects are those its subject names (topicNamedProjects) - the listener's own lanes
 // among them, a failed delivery's report being the project's of the subject it reports on - those
-// its envelope's topic names, and, for a Dispatch frame, the project of the event its payload
-// carries (dispatchFrameEvent, dispatchEventProject), on any subject, since Dispatch routes an
+// its envelope's topic names, and, for a Dispatch frame, the projects of the event its payload
+// carries (dispatchFrameEvent, dispatchEventProjects), on any subject, since Dispatch routes an
 // issue's event to a session or a role under a topic that names no project. A frame on an agent
 // subject is a message to the session, which its subject says nothing about: a role forward, a
 // role-marked send, a kept or a taken copy and a targeted Dispatch event all arrive there. It is
@@ -174,11 +174,17 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		}
 		return nil, withheldDispatchProjectUnread
 	}
-	project, placed := dispatchEventProject(event)
+	project, child, placed, err := dispatchEventProjects(event)
+	if err != nil {
+		return nil, frameKeyWithheld(err).reason
+	}
 	switch {
 	case project != "":
 		if project != contracts.NoProject {
 			named = append(named, project)
+		}
+		if child != "" {
+			named = append(named, child)
 		}
 		return named, ""
 	case placed || delivery == nil:
