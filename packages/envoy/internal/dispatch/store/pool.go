@@ -943,7 +943,11 @@ var productionPoolSizes = PoolSizes{
 //     transaction, so the relays in flight take turns on one (relayPoolSize).
 //   - Compaction, 1: one serves one compaction (compactionPoolSize).
 //   - TextTrees, 1: the fill never asks for a second connection while it holds one (Pool.TextTrees).
-//   - Horizon, 1: one connection serves every observation (horizonPoolSize).
+//   - Horizon, 1: the observations, marks and reads take turns on one connection. The observation
+//     started in place of one its callers passed over waits there until the passed-over one's
+//     statements end (horizonPoolSize): it is late, but no deadlock, since those statements ask
+//     for no second connection and wait for no caller. Production's second connection is what lets
+//     it start at once.
 //   - GitHubGraphQLBulk and GitHubGraphQLTargeted, 1 each: a query takes one slot connection and
 //     uses the separate shared request pool to check or record a GitHub cooldown.
 var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
@@ -1201,11 +1205,14 @@ func (p *Pool) TextTrees() (*Pool, error) {
 
 // horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through. The
 // server keeps one Horizon, whose concurrent callers share the one observation in flight, so one
-// connection serves every observation. The other statements the Horizon runs share both
-// connections with it: the stall diagnosis and the write of the proven horizon (event_horizon),
-// which run after an observation has released its waiters, and the reads every GET /auth/whoami and
-// the relay's first start make (a mark, the oldest transaction that can write the event log, the
-// persisted horizon), each one statement.
+// connection serves the observations, but for one its callers passed over once its statements ran
+// past the Horizon's bound: that one holds its connection until it ends, the one started in its
+// place takes the other, and a third observation or a mark waits for a connection on its
+// caller's context. The other statements the Horizon runs share both connections with it: the
+// stall diagnosis and the write of the proven horizon (event_horizon), which run once the callers
+// that joined an observation have their answer (the write before the caller that started it has
+// its own), and the reads every GET /auth/whoami and the relay's first start make (a mark, the
+// oldest transaction that can write the event log, the persisted horizon), each one statement.
 const horizonPoolSize = 2
 
 // Horizon is the pool the event log's safe horizon (events.Horizon) takes its observations, its

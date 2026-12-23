@@ -40,43 +40,26 @@ import (
 const (
 	// MetadataHostVar replaces the metadata server's host (and port), as Google's own client
 	// libraries read it. Its value is a host, with no scheme.
-	MetadataHostVar = "GCE_METADATA_HOST"
-	// defaultMetadataHost is the metadata server every Google machine answers on.
+	MetadataHostVar     = "GCE_METADATA_HOST"
 	defaultMetadataHost = "metadata.google.internal"
-	// identityPath mints an identity token for the instance's default service account.
-	identityPath = "/computeMetadata/v1/instance/service-accounts/default/identity"
+	identityPath        = "/computeMetadata/v1/instance/service-accounts/default/identity"
 	// TokenTimeout bounds one token fetch. The metadata server is on the host's own link, so a
 	// fetch that takes longer than this is a fault, not a slow network.
 	TokenTimeout = 10 * time.Second
 )
 
-// client is the proxy-free transport this package's reason for being rests on; the package
-// comment says why it may never be http.DefaultClient. Its dial, name resolution included, is
-// bounded by ProbeTimeout: a machine that has a metadata server reaches it on its own link at
-// once, and a laptop whose resolver or network holds the metadata server's name learns within
-// that bound that it has none, whichever read asked. A dial that succeeded keeps its connection
-// once that bound ends, as net.Dialer's Timeout does.
 var client = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	return dial(ctx, network, address)
 }}}
 
-// probeTimeout and tokenTimeout are the bounds the reads here hold: ProbeTimeout and
-// TokenTimeout, unless agent-secrets' test-only build has stretched them (StretchBoundsForTest).
 var probeTimeout, tokenTimeout = ProbeTimeout, TokenTimeout
 
-// dial is the dialer client's transport calls under ProbeTimeout: a net.Dialer's. Only a test of
-// this package replaces it, with a dial that waits for its context to end, so the bound's end is
-// read on that test's clock and not off how a machine routes an address no network answers.
 var dial = (&net.Dialer{}).DialContext
 
-// expiryClock is the clock an access token's expiry is read from (metadataTokenSource): the moment
-// the token was asked for, plus the lifetime its answer gives. It is the wall clock, which
-// oauth2.Token.Valid compares Expiry with, and only a test of this package replaces it.
 var expiryClock clock.Clock = clock.Real()
 
-// tokenURL is the identity-token URL for audience, honouring MetadataHostVar.
 func tokenURL(audience string) string {
 	return metadataURL(identityPath) + "?audience=" + url.QueryEscape(audience) + "&format=full"
 }
@@ -126,17 +109,13 @@ var ErrNoMetadataServer = errors.New("no metadata server")
 // wait such a machine pays to learn it has no metadata server.
 const ProbeTimeout = 1500 * time.Millisecond
 
-// emailPath names the instance's default service account, and tokenPath hands out its OAuth
-// access token.
 const (
 	emailPath = "/computeMetadata/v1/instance/service-accounts/default/email"
 	tokenPath = "/computeMetadata/v1/instance/service-accounts/default/token"
 )
 
-// metadataURL is path on the metadata server, honouring MetadataHostVar.
 func metadataURL(path string) string { return "http://" + metadataHost() + path }
 
-// metadataHost is the host MetadataHostVar names, or the one every Google machine answers on.
 func metadataHost() string {
 	if host := os.Getenv(MetadataHostVar); host != "" {
 		return host
@@ -144,12 +123,6 @@ func metadataHost() string {
 	return defaultMetadataHost
 }
 
-// server is the metadata server as a message names it: by MetadataHostVar, and by its host only as
-// internal/redact's allow-list prints it - whole when it is a plain host and port, and not at all
-// when it carries a user name, a password, a path, a query or an escape, any of which can hold a
-// credential pasted into the variable. net/url's and net/http's errors quote the URL built from
-// the host (a parse error all of it, a *url.Error its user name and query), so every failed
-// request prints as its class (redact.Class) beside this name, never as the library's text.
 func server() string {
 	host := metadataHost()
 	printed := redact.NotPrinted
@@ -219,13 +192,6 @@ func AccessTokenSource() oauth2.TokenSource { return AccessTokenSourceOn(clock.R
 // on the wall clock, which oauth2.Token.Valid reads it against.
 func AccessTokenSourceOn(clk clock.Clock) oauth2.TokenSource { return metadataTokenSource{clk: clk} }
 
-// metadataTokenSource is AccessTokenSourceOn's oauth2.TokenSource, whose reads' bound runs on clk.
-// Its errors name the server as server() does and never a token. It answers ErrNoMetadataServer,
-// wrapped with what it saw, where no Google metadata server answered (ErrNoMetadataServer says
-// when), as Probe does; a Google server that answers anything but a success, or no token, is a
-// fault, and its error is not ErrNoMetadataServer. The connection comes within ProbeTimeout or
-// not at all (client); once it has, the server's own minting of the token has the whole
-// TokenTimeout.
 type metadataTokenSource struct{ clk clock.Clock }
 
 func (s metadataTokenSource) Token() (*oauth2.Token, error) {
@@ -237,7 +203,6 @@ func (s metadataTokenSource) Token() (*oauth2.Token, error) {
 		return nil, fmt.Errorf("ask %s: %w", at, redact.Class(err))
 	}
 	req.Header.Set("Metadata-Flavor", "Google")
-	// expiryClock, not s.clk: oauth2.Token.Valid compares Expiry with time.Now.
 	asked := expiryClock.Now()
 	resp, err := client.Do(req)
 	if err != nil {

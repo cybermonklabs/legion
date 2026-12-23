@@ -228,7 +228,10 @@ type Manager struct {
 	// (credential.go's GitHubCredential). An App in token mode has no entry: its read is the
 	// token_command's run, which runTokenCommand shares.
 	pendingInstallations map[AppRole]*pendingInstallations
-	commands             map[scope]*commandRun
+	// joinedInstallations, when set (a test sets it before any call), is called each time a
+	// caller of InstalledOwners joins the installation read already in flight for its role.
+	joinedInstallations func(AppRole)
+	commands            map[scope]*commandRun
 	// loginReleases holds, per App role in token mode, the installation AppLogin took from the
 	// command's release of every installation and has not yet read the App's login under
 	// (loginRelease): a later AppLogin of the role reads under it while it is fresh, so a login
@@ -831,6 +834,9 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 		go m.readSharedInstallations(context.WithoutCancel(ctx), role, app, read)
 	}
 	m.mu.Unlock()
+	if joined && m.joinedInstallations != nil {
+		m.joinedInstallations(role)
+	}
 	select {
 	case <-read.done:
 		return slices.Clone(read.owners), read.err

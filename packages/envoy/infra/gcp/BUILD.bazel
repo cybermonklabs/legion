@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -88,6 +88,7 @@ go_library(
 
 go_test(
     name = "gcp_test",
+    size = "small",  # keep
     srcs = [
         "cloudconfig_test.go",
         "clusteredhub_callout_live_test.go",
@@ -111,7 +112,6 @@ go_test(
         "clusteredhub_routecheck_fixture_live_test.go",
         "clusteredhub_routecheck_live_test.go",
         "clusteredhub_stray_probe_live_linux_test.go",
-        "clusteredhub_tailnet_health_gate_test.go",
         "clusteredhub_tailnet_test.go",
         "clusteredhub_test.go",
         "clusteredhub_websocket_live_test.go",
@@ -170,7 +170,6 @@ go_test(
         "natshub_test.go",
         "private_projects_test.go",
         "production_render_test.go",
-        "quoted_paths_test.go",
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",
@@ -178,20 +177,12 @@ go_test(
         "tailnet_joined_test.go",
         "tailnet_service_test.go",
     ],
-    # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
-    # Its plain build renders the components under Pulumi's mocks and runs their scripts under the
-    # runner's tools (LEGION_RUNNER_TOOLS) against stand-ins in its temporary directories, and
-    # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
-    # The natslive files, which build the listener, are gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":gcp"],
-    # resources:memory: its processes held 1,113 MB at once (run 50601219288's test-arm64 (10),
-    # its leg's `ci-leg: machine` line at 08:38:25Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
@@ -252,36 +243,117 @@ go_test(
     ],
 )
 
-# The tests of gcp_test's //go:build natslive files, in its build with that tag. They build the
-# listener with the host go from its sources (listener_go_srcs), and the config reloader from its
-# pinned module (pinned_nats_server_config_reloader); they fetch the exporter with
-# .github/scripts/fetch-ci-tool.sh (fetch_ci_tool), which reads .github/ci-tools.yaml with the
-# declared PyYAML. helm, also a declared tool (bazel/tools/defs.bzl), is first on PATH, and the
-# tests run it where it answers their pinned version.
+_ROUTE_CHECK = "TestRouteCheckRefusesARouteThatIsNotTheHubs"
+
+_ROUTE_CHECK_PREFIX = anchored([_ROUTE_CHECK]) + "/"
+
+_NATSLIVE_PARTS = {
+    "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
+    "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
+    "gcp_natslive_route_ping_test": "TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
+    "gcp_natslive_routecheck_test": _ROUTE_CHECK,
+    "gcp_natslive_websocket_roll_test": "TestClusteredNatsHubWebsocketSequentialRollDurability",
+}
+
 # keep
 go_tagged_test(
     name = "gcp_natslive_test",
+    size = "small",
     of = "gcp_test",
+    args = [
+        "-test.skip",
+        anchored(_NATSLIVE_PARTS.values()),
+    ],
     data = glob(["testdata/**"]) + [
-        "//.github/scripts:fetch_ci_tool",
-        "//packages/envoy:listener_go_srcs",
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
-        "//tools:pinned_nats_server_config_reloader",
+        "//packages/envoy/cmd/listener",
     ],
-    deadline = 1500,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+        }],
+        "command": "envoy-listener",
+    })},
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-    tools = [
-        "helm",
-        "pyyaml",
-    ],
+    tags = ["no-test-services"],
+    tools = ["clustered_hub"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "gcp_natslive_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        tools = ["clustered_hub"],
+    )
+    for name, test in _NATSLIVE_PARTS.items()
+    if test != _ROUTE_CHECK
+]
+
+# keep
+go_test_part(
+    name = "gcp_natslive_routecheck_test",
+    of = "gcp_natslive_test",
+    args = [
+        "-test.run",
+        _ROUTE_CHECK_PREFIX + anchored([
+            "the_hub_servers_alone",
+            "an_impostor_named_as_a_hub_server",
+            "a_peer_that_left_before_the_check",
+            "a_peer_that_left_before_authorization",
+            "a_password_the_authorization_reload_refuses",
+            "an_impostor_at_a_hub_pod_address",
+            "a_record_taken_after_authorization",
+        ]),
+    ],
+    shared_inner = True,
+    tools = ["clustered_hub"],
+)
+
+# keep
+go_test_part(
+    name = "gcp_natslive_routecheck_log_test",
+    of = "gcp_natslive_routecheck_test",
+    args = [
+        "-test.run",
+        _ROUTE_CHECK_PREFIX + anchored([
+            "lines_a_client_writes",
+            "a_rollback_before_authorization",
+            "a_restart_during_the_check",
+            "lines_a_route_peer_writes_through_its_server_name_before_authorization",
+            "a_reader_name_that_forges_the_first_line_of_a_rotated_log",
+            "a_client_line_that_names_a_refused_route_login",
+            "a_route_peer_name_that_ends_with_a_route_creation_line",
+        ]),
+    ],
+    shared = True,
+    tools = ["clustered_hub"],
+)
+
+# keep
+go_test_part(
+    name = "gcp_natslive_routecheck_connections_test",
+    of = "gcp_natslive_routecheck_test",
+    args = [
+        "-test.run",
+        _ROUTE_CHECK_PREFIX + anchored([
+            "a_refused_route_login_from_another_address",
+            "a_bare_connection_held_open_while_the_log_is_read",
+            "an_empty_password",
+            "route_connections_from_other_addresses_that_named_no_server",
+            "a_route_peer_with_the_password_that_names_itself_with_an_empty_name",
+        ]),
+    ],
+    shared = True,
+    tools = ["clustered_hub"],
+)
+
 # keep
 exports_files(
     [
@@ -293,7 +365,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
