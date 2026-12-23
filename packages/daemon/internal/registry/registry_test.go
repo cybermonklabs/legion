@@ -379,7 +379,7 @@ func TestClaimAdmitsOneLegionPerTeamUnderContention(t *testing.T) {
 			}(i)
 		}
 		close(release)
-		racing.Wait()
+		testwait.Returns(t, "round "+strconv.Itoa(round)+"'s contenders' claims to return", racing.Wait)
 
 		winners := 0
 		winner := 0

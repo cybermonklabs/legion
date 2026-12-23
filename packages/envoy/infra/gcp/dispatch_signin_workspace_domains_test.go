@@ -26,11 +26,10 @@ func withWorkspaceDomains(base func() *gcp.DispatchArgs, domains ...string) func
 }
 
 // With the sign-in inputs set, signInWorkspaceDomains renders DISPATCH_SIGNIN_WORKSPACE_DOMAINS,
-// its entries comma-joined in the order given, as Dispatch reads them: right after
-// DISPATCH_SIGNIN_DOMAIN, the domain they stand beside, or after DISPATCH_SIGNIN_OUTSIDE when
-// signInOutside is set. An internationalized entry renders as the consumer wrote it, in Unicode or
-// as its A-labels, since Dispatch takes both. That an unset list renders nothing in any mode is
-// TestDispatchPodWithoutOutsideInputsIsUnchanged's: every committed pod golden is unchanged.
+// its entries comma-joined in the order given, right after DISPATCH_SIGNIN_DOMAIN, the domain they
+// stand beside. An internationalized entry renders as the consumer wrote it, in Unicode or as its
+// A-labels, since the entry rule takes both. That an unset list renders nothing in any mode is
+// TestDispatchWithoutTheMigrateStepRendersTodaysPods's: every committed pod golden is unchanged.
 func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -39,8 +38,6 @@ func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 	}{
 		{"beside the front door", "DISPATCH_SIGNIN_DOMAIN", "example.net,example.org", withWorkspaceDomains(dispatchArgs, dispatchWorkspaceDomains...)},
 		{"beside publicOrigin", "DISPATCH_SIGNIN_DOMAIN", "example.net,example.org", withWorkspaceDomains(dispatchPublicOriginArgs, dispatchWorkspaceDomains...)},
-		{"beside passkey sign-in", "DISPATCH_SIGNIN_DOMAIN", "example.net,example.org", withWorkspaceDomains(dispatchPasskeyArgs, dispatchWorkspaceDomains...)},
-		{"beside signInOutside", "DISPATCH_SIGNIN_OUTSIDE", "example.net,example.org", withWorkspaceDomains(dispatchOutsideArgs, dispatchWorkspaceDomains...)},
 		{"one entry", "DISPATCH_SIGNIN_DOMAIN", "example.net", withWorkspaceDomains(dispatchArgs, "example.net")},
 		{"internationalized entries", "DISPATCH_SIGNIN_DOMAIN", "bücher.example,xn--bcher-kva.example.net",
 			withWorkspaceDomains(dispatchArgs, "bücher.example", "xn--bcher-kva.example.net")},
@@ -57,14 +54,14 @@ func TestDispatchSignInWorkspaceDomainsRenderWithSignIn(t *testing.T) {
 	}
 }
 
-// signInWorkspaceDomains is refused before anything registers wherever Dispatch could not read it,
-// and an entry Dispatch would refuse at boot is refused here, each refusal a core.InputError naming
+// signInWorkspaceDomains is refused before anything registers where no Google sign-in runs, and an
+// entry workspaceDomainRule refuses is refused too, each refusal a core.InputError naming
 // signInWorkspaceDomains as the schema does, an entry's refusal naming the entry by its index in
-// its message. Dispatch reads the list only with Google sign-in, so it is refused without the
-// sign-in inputs (the clause naming each one still unset), in the sandbox, and beside iapAudience,
-// which replaces Google sign-in. clusterOnly refuses it as it refuses every input that configures
-// Dispatch (TestDispatchClusterOnlyRefusesEveryDispatchInput), and a seed in an entry is refused
-// with every other plain input's (TestDispatchRefusesAnNKeySeedInAPlainInput).
+// its message. The setting belongs to Google sign-in, so it is refused without the sign-in inputs
+// (the clause naming each one still unset), in the sandbox, and beside iapAudience, which replaces
+// Google sign-in. clusterOnly refuses it as it refuses every input that configures Dispatch
+// (TestDispatchClusterOnlyRefusesEveryDispatchInput), and a seed in an entry is refused with every
+// other plain input's (TestDispatchRefusesAnNKeySeedInAPlainInput).
 func TestDispatchRefusesASignInWorkspaceDomainsItCannotServe(t *testing.T) {
 	t.Parallel()
 	const (

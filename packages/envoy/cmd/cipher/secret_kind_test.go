@@ -143,6 +143,14 @@ func TestSecretTypeAndMaxGrantThroughEveryType(t *testing.T) {
 				// The same, and the type is human tier alone (policy.ReasonTypeHumanTier).
 				args = append(args, "--requesters", "ada@example.com", "--max-grant", "30m", "--tier", policy.TierHuman)
 				wantTier = policy.TierHuman
+			case policy.TypeSlackLogin:
+				// The type takes either tier; the retag takes the tier back to agent from the human
+				// tier the type before it set.
+				args = append(args, "--tier", policy.TierAgent)
+			case policy.TypeUserData:
+				// The type names its requesters, people and groups alone, at either tier; the retag
+				// names agent, so the test holds whichever type comes before it.
+				args = append(args, "--requesters", "ada@example.com", "--tier", policy.TierAgent)
 			}
 			if _, stderr, code = runSecretOn(t, store.stores(), args...); code != 0 {
 				t.Fatalf("retag %s: exit %d, stderr %q", secretType, code, stderr)
