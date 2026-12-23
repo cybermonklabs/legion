@@ -546,7 +546,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty names are leased. The fourteen timer loops also record each pass in duty_passes
+// Thirty-one names are leased. The fifteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -562,13 +562,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
+//   - delivery-resume: the delivery resume (api.RunDeliveryResume), the delivery sweep's settle
+//     pass.
 //   - settlement-resumption: the document settlement resumption
 //     (docs.Service.RunSettlementResumption).
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //
-// The three leased woken loops bring those loops' names to seventeen:
+// The three leased woken loops bring those loops' names to eighteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -662,7 +664,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 38
+const LeasePoolSize = 39
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

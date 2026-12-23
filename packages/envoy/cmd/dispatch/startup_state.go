@@ -159,6 +159,7 @@ type startupLeases struct {
 	architectureImport      duty.Leases
 	deliveryReconcile       duty.Leases
 	maintenanceSweep        duty.Leases
+	deliveryResume          duty.Leases
 	registryPrune           duty.Leases
 	embeddingProjectKeyFill duty.Leases
 	meaningVectorsFill      duty.Leases

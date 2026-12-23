@@ -1032,7 +1032,7 @@ type Background struct {
 	ArmExit func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
-	// delivery (dispatch://INFRA-7343). The maintenance loop runs it (RunMaintenanceSweep).
+	// delivery (dispatch://INFRA-7343). RunDeliveryResume runs it under a lease of its own.
 	SettleDeliveries func(context.Context) error
 	// EventHead is the event_head GET /auth/whoami answers (eventFeedHead): an id at or below which
 	// every event is already final, which a page resumes its first events subscription from.

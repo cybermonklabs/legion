@@ -53,18 +53,21 @@ func (state *startupState) startLateBackgroundLoops() {
 		Deliveries:   factsChangesWake,
 		Workflow:     factsWorkflow,
 	})
-	// The Idempotency-Keys past their 24 hours and the deliveries a process that died
-	// left owed, once a minute across the processes under the suggestion-outcomes lease. It is a
-	// timer and not a woken loop because no commit announces either, and it starts here because
-	// it resumes those deliveries through the API server prepareServer builds (routes.New) just
-	// before this stage.
+	// The Idempotency-Keys past their 24 hours, once a minute across the processes under the
+	// suggestion-outcomes lease, and the deliveries a process that died left owed, settled at the
+	// same interval under delivery-resume: neither waits for the other's lease. Each is a timer and
+	// not a woken loop because no commit announces what it reads, and the delivery resume starts
+	// here because it settles through the API server prepareServer builds (routes.New) just before
+	// this stage.
 	maintenanceInterval := api.MaintenanceSweepInterval
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
 	// Timer that stays.
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
-	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.SettleDeliveries)
+	go api.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, maintenanceSweepLeases)
+	// Timer that stays.
+	go api.RunDeliveryResume(ctx, maintenanceInterval, leases.deliveryResume, background.SettleDeliveries)
 	// The ask's kept inbound count: each process counts again the asks a write marked, and fills
 	// the asks with no count, at most half a connection's time (refs.KeptCounts), woken at each
 	// commit that marked one. Every process runs it: a count from a snapshot older than another

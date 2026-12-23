@@ -77,6 +77,10 @@ func (startup *startupState) reserveLeases() {
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
+	// The delivery resume's (api.RunDeliveryResume), apart from the maintenance sweep's: a resume
+	// pass holds its lease while the side questions it handed out are sent, and the four sweeps
+	// run beside it under their own.
+	leases.deliveryResume = reserve("delivery resume")
 	// The registry's prune (processes.RunPrune): reserved here so that this process's count is the
 	// same whether or not the registry admits it.
 	leases.registryPrune = reserve("process registry prune")
