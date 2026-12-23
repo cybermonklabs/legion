@@ -135,9 +135,7 @@ test("a search term lists marked document, comment, ask, and issue-title results
       await expect(option).toHaveCount(1);
       await expect(option.locator("mark").first()).toHaveText(/astrolabe/i);
     }
-    const specGroup = dialog.locator(
-      '[role="presentation"][aria-label="CORE-1: Navigation instruments"]'
-    );
+    const specGroup = dialog.locator('fieldset[aria-labelledby="search-group-issue:CORE-1"]');
     const foundByItsSpec = specGroup.getByRole("option", { name: /^issue / });
     await expect(foundByItsSpec).toHaveCount(1);
     await expect(foundByItsSpec.locator("mark").first()).toHaveText(/astrolabe/i);

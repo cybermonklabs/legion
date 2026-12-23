@@ -53,7 +53,10 @@ import (
 func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	t.Parallel()
 	const word, tieWord = "zygquxflux", "qorvantyx"
-	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector(), tieWord: queryVector()}}
+	const broadenedPhrase = `"` + tieWord + ` nonexistentphraseword"`
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		word: queryVector(), tieWord: queryVector(), broadenedPhrase: queryVector(),
+	}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 
 	// issueAdded is not itself a hit; only its plan holds the word.
@@ -221,8 +224,11 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	for _, mode := range []string{"true", "false"} {
 		t.Run("a broadened phrase adds no issue, keywords_only="+mode, func(t *testing.T) {
 			body := searchResponse(t, handler, url.Values{
-				"q": {`"` + tieWord + ` nonexistentphraseword"`}, "keywords_only": {mode},
+				"q": {broadenedPhrase}, "keywords_only": {mode},
 			}.Encode())
+			if body.Degraded != "" {
+				t.Fatalf("placement fixture degraded in keywords_only=%s: %s", mode, body.Degraded)
+			}
 			if !body.Query.Broadened || searchResultOf(body, "document", tieFirstPlan.ID) == nil {
 				t.Fatalf("the phrase must broaden and find the plan before the placement assertion: %+v\n%s",
 					body.Query, dumpPlacement(body.Results))
