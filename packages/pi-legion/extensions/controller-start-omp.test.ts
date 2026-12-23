@@ -311,6 +311,7 @@ async function deleteIfThere(manager: JetStreamManager, name: string): Promise<v
  * happened. Another case's call of the helper on the same server can take the stream first, which
  * is no interleaving of this case's own; nothing else makes one try differ from the next. */
 const OWN_STREAM_TRIES = 5;
+const OWN_STREAM_ROW_GUARD_MS = 60_000;
 
 // pi-legion's `bun test --parallel` runs files side by side, so two cases can call
 // `deleteRelayCapturingStreams` at once on a server that holds a stream capturing a relay subject.
@@ -322,6 +323,7 @@ const OWN_STREAM_TRIES = 5;
 jetStream.test(
   "two cases that delete the same stream on the relay subjects at once both go on, and none is left",
   async () => {
+    useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
@@ -382,7 +384,7 @@ jetStream.test(
     for await (const name of manager.streams.names(stream.subjects[0])) left.push(name);
     expect(left).toEqual([]);
   },
-  60_000
+  OWN_STREAM_ROW_GUARD_MS
 );
 
 // The control of the case above: a stream that captures a relay subject and is there after the
@@ -391,6 +393,7 @@ jetStream.test(
 jetStream.test(
   "a stream on the relay subjects made again after its delete fails the call, naming it",
   async () => {
+    useRowGuard(OWN_STREAM_ROW_GUARD_MS);
     const connection = await connect({ servers: jetStreamUrl ?? "" });
     cleanup.push(() => connection.close());
     const manager = await connection.jetstreamManager();
@@ -430,7 +433,7 @@ jetStream.test(
       }
     }
   },
-  60_000
+  OWN_STREAM_ROW_GUARD_MS
 );
 
 test.skipIf(skip)(
