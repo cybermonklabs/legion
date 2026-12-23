@@ -15,6 +15,7 @@ import (
 )
 
 func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
@@ -163,6 +164,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 }
 
 func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

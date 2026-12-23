@@ -68,6 +68,7 @@ func mixedPullRequest(key string) PullRequest {
 }
 
 func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -135,6 +136,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 }
 
 func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -169,6 +171,7 @@ func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
 }
 
 func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -214,6 +217,7 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 }
 
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -312,6 +316,7 @@ func rowOf(pr *PullRequest) []PullRequest {
 }
 
 func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -355,6 +360,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 }
 
 func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

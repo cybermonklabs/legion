@@ -51,6 +51,7 @@ func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 }
 
 func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
+	t.Parallel()
 	parked := linePartIssue("LEGION-73", "LEGION-73", "backlog", phase.Admitted, "LEGION-73")
 	doneChild := planChild("LEGION-42", "LEGION-40", "LEGION-41", DoneStatus, phase.Done)
 	issues := []Issue{
@@ -125,6 +126,7 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 }
 
 func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
+	t.Parallel()
 	admitted := time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)
 	issues := []Issue{
 		planHeld("LEGION-30", "LEGION-30", nil, phase.Retro, HoldForChildren),
@@ -149,6 +151,7 @@ func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
 }
 
 func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
+	t.Parallel()
 	verifying := linePartIssue("LEGION-85", "LEGION-85", "testing", phase.Verifying, "LEGION-85")
 	merging := linePartIssue("LEGION-86", "LEGION-86", "needs_review", phase.Merging, "LEGION-86")
 	issues := []Issue{verifying, merging}

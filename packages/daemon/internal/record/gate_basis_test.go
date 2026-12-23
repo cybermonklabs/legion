@@ -25,6 +25,7 @@ func basisOf(ancestor string, version int, registered time.Time) GateBasis {
 }
 
 func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	approvedAt := registered.Add(-2 * time.Hour)
 	closed := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4}
@@ -65,6 +66,7 @@ func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
 }
 
 func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	personal := EventMark{Seq: 9, At: registered.Add(-48 * time.Hour)}
 	earlier := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4,
@@ -191,6 +193,7 @@ func TestAGateWaitsOnASeedOnlyWhereEachFieldMatches(t *testing.T) {
 }
 
 func TestTheGateRoundTripsItsBasis(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -305,6 +308,7 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 }
 
 func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -345,6 +349,7 @@ func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
 }
 
 func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -384,6 +389,7 @@ func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
 }
 
 func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -459,6 +465,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 }
 
 func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

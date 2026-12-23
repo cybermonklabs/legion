@@ -60,6 +60,9 @@ type Store struct {
 	// are still pending on the backend when the migration's transaction opens: a backend flushes
 	// no pending counters inside a transaction.
 	beforeMigrationTransaction func(context.Context, *pgx.Conn) error
+	// CursorFillBatchSize lets a test span several cursor-fill batches with a small fixture.
+	// Set it before starting the fills. Zero keeps each fill's production limit.
+	CursorFillBatchSize int
 	// beforeBaseline runs once a run's preparation read the version table empty and planned a
 	// baseline, before the runner takes the migration key to read the table again and run it
 	// (executeBaselineWith), and its error fails the run. Only a test sets it, to hold a boot there
