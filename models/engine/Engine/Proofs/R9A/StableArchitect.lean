@@ -43,7 +43,7 @@ theorem stableDueArchitectSubmits (r : Runner Original) (input : InputTrace) (bo
     have modeGate := epochGate j (Nat.le_trans (Nat.le_max_left retired visible) fromBegin)
     have seen := cursorGate j (Nat.le_trans (Nat.le_max_right retired visible) fromBegin)
     have releaseOpen : (fleet (r.state j)).startsOpen := by rw [Fleet.State.startsOpen, release]; exact offered.1.2.1
-    have offer := dueArchitectIsOffered (stable j fromDebt).1 releaseOpen (stable j fromDebt).2
+    have offer := dueArchitectIsOffered (b := project r input) (stable j fromDebt).1 releaseOpen (stable j fromDebt).2
     obtain ⟨id, event, next, label, step, urgent⟩ := offeredArchitectCanAuthor r (project r input) boot cfg j key
       offer quiet (keeps j fromDebt) modeGate
       (fun c tracked => ⟨connected c tracked, viewedKeyPassesNewAct _ c key (seen c tracked) modeGate⟩) live
