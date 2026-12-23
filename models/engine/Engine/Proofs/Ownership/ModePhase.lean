@@ -85,7 +85,7 @@ private theorem fencePhase (s : NativeDrain.State) (f : TimedFleet.State) (i j :
   by_cases same : j = i
   · subst j
     exact Or.inr (Or.inl ⟨old, target, by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]⟩)
-  · exact Or.inl (unchangedStamp (by simp [NativeDrain.reflect, put, same]))
+  · exact Or.inl (unchangedStamp (by simp [NativeDrain.reflect, NativeDrain.world, put, same]))
 
 private theorem exitPhase {t : NativeDrain.State} {e : NativeDrain.Event} (f : TimedFleet.State) (i j : IssueId)
     (x : Issue) (target : OpaqueModeDrain.Mode) (epoch : Nat) (ended : NativeExit e i) :
@@ -93,13 +93,13 @@ private theorem exitPhase {t : NativeDrain.State} {e : NativeDrain.Event} (f : T
   by_cases same : j = i
   · subst j
     exact Or.inr (Or.inr ended)
-  · exact Or.inl (unchangedStamp (by simp [NativeDrain.reflect, put, same]))
+  · exact Or.inl (unchangedStamp (by simp [NativeDrain.reflect, NativeDrain.world, put, same]))
 
 private theorem nativeLedgerPhase {s t : NativeDrain.State} {f g p e i}
-    (move : NativeDrain.Step s f p e t g) (scoped : e.cutoverIssue = some i) (j : IssueId) :
+    (move : NativeDrain.Step s f p e t g) (addressed : e.cutoverIssue = some i) (j : IssueId) :
     NativePhase t f g e j := by
   cases move <;> try exact Or.inl (unchangedStamp rfl)
-  case fleet => cases scoped
+  case fleet => cases addressed
   case fence => exact fencePhase _ _ _ _ _ _ _
   case finishSwitch => exact exitPhase _ _ _ _ _ _ (Or.inl ⟨_, _, rfl⟩)
   case abortSwitch => exact exitPhase _ _ _ _ _ _ (Or.inr ⟨_, rfl⟩)
@@ -126,6 +126,7 @@ private theorem reflectSameStamp {f : TimedFleet.State} {i : Nat} {before after 
         put (NativeDrain.world f).dispatch.issues i
           (some { x with modeEpoch := after.epoch, stepless := RuleRunner.modeIsA2 after }) := by
     change put (NativeDrain.world f).dispatch.issues i ((NativeDrain.world f).dispatch.issues i |>.map _) = _
+    change (NativeDrain.world f).dispatch.issues i = some x at known
     rw [known]
     rfl
   exact putStamp known reflect ⟨stamp.trans epoch,
@@ -237,8 +238,9 @@ theorem cutoverCoverage (r : Runner Original) (input : InputTrace) (n i : Nat) (
     | none =>
       have exactMove := r.valid n
       rw [tag] at exactMove
-      have plain : r.policy n = Original := by simp [Runner.policy]
-      exact localPhaseMove (plain ▸ exactMove.1) configured i
+      have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
+        by simpa only [Runner.policy, ite_self] using exactMove.1
+      exact localPhaseMove actual configured i
   have remains : (r.state (n+1)).native.limits = some limits := by
     rw [r.configurationIsImmutable, ← r.configurationIsImmutable n]
     exact configured
