@@ -324,6 +324,7 @@ go_test(
         "session_titles_deadlock_test.go",
         "session_titles_fill_test.go",
         "session_titles_scale_test.go",
+        "snapshot_import_test.go",
         "spec_check_run_reads_migration_test.go",
         "sqlfunctions_test.go",
         "sqlstate_postgres_test.go",
