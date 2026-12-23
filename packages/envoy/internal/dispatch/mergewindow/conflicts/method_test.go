@@ -682,6 +682,7 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 		{"ordinary", "root", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			parent := t.TempDir()
 			gitDir := filepath.Join(parent, tc.root)
 			sibling := ""
@@ -838,6 +839,7 @@ func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			gitDir := t.TempDir()
 			changed := conflicts.NewHandler(gitDir, o.URL(), 2)
 			t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
