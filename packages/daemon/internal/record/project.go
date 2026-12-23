@@ -77,14 +77,13 @@ func OutOfWorkflow(status string) bool {
 // TestTheEndChildRuleGolden in internal/api writes this constant and StatusNotTakenYet to
 // packages/contracts/fixtures/daemon-api/end-child-rule.json, and
 // packages/pi-legion/src/tools.test.ts holds the description to that file.
-const EndChildRule = "End a child with your own status write in Dispatch. " +
-	"Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-	"dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
+const EndChildRule = "To end a child whose work is done, folded into another issue or no longer needed, first follow the steps below to preserve its work and move its dependents. Then message its own architect with the reason instead of writing its status yourself. " +
+	"Its architect cancels the child's remaining tasks. Dispatch closes the child when its tasks are done or cancelled and its checks pass. " +
 	"For a fold, name the carrier in the reason: the issue that carries the work. " +
-	"Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+	"In a fold, move each issue that is blocked_by the child onto the carrier before you message the child's architect: " +
 	"dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
 	"Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-	"Before done on a running child, have its worker push the work that the carrier needs. " +
+	"For a running child, have its worker push the work that the carrier needs before you message the child's architect. " +
 	"Done stops workers the close does not keep. " +
 	"It keeps the agent and session of a retro it starts or finds open. " +
 	"A merged child's production-check worker is also kept. " +
@@ -94,24 +93,17 @@ const EndChildRule = "End a child with your own status write in Dispatch. " +
 	"For a retro's agent, the notice also says the retro follows. " +
 	"Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
 	"When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-	"Do this before done, or at once after a done that you wrote first. " +
-	"Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-	"To restart a parked child, write todo in Dispatch. " +
+	"Do this before you message the child's architect, or at once if the child has already closed. " +
 	"Say why in a dispatch comment. " +
 	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
-	"After each move, read the child back (dispatch read --issue <KEY>)."
+	"Read the child back (dispatch read --issue <KEY>) to check that it closed."
 
-// StatusNotTakenYet is the sentence that the architect's refusals over children still in the
-// workflow and the retro-held notice carry; workflow's endChildWords holds it with EndChildRule
-// and names each text that carries them. The daemon reads the architect's status write on a child
-// from that write's Dispatch event, and the event consumer can deliver the event after the
-// architect calls again. Until then the record holds the child in the workflow and the refusal
-// names it, so the architect waits for read_record to show its move (dispatch://INFRA-3178 R1).
+// StatusNotTakenYet tells the architect to wait for Legion's record to catch up to Dispatch.
 //
 // It lives here, beside EndChildRule, because the legion tool's description carries both texts
 // (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
 // hold this sentence to it too: TestTheEndChildRuleGolden writes both to end-child-rule.json.
-const StatusNotTakenYet = "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it."
+const StatusNotTakenYet = "A status change does not count until read_record shows it."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
 // runs in (OutOfWorkflow) and its phase is short of done. One still admitted counts, since it

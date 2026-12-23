@@ -138,18 +138,13 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 }
 
 // An older plugin still offers its agents an operation that called a child route this daemon no
-// longer serves. The route stays registered only to refuse that call: 410 ROUTE_REMOVED, with a
-// reason that says which status to write on the child in Dispatch, followed by the rules of that
-// write (record.EndChildRule), so the older plugin's tool shows its agent what to do instead. The
-// refusal reads no body, so a call with no body or with a body that does not decode gets the same
-// answer. It changes nothing: no Dispatch write, no change to the child's record, no outbox row
-// and no fact applied.
-func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
+// longer serves. The route returns 410 ROUTE_REMOVED and explains how the child closes.
+// No request body, Dispatch write, child record, outbox row or applied fact is needed.
+func TestTheRemovedChildRouteExplainsHowTheChildCloses(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
-	const reason = "This route is removed. Write backlog, icebox or done on the child in Dispatch (dispatch issue-update --issue <KEY> --status <status>). " +
-		"Add --reason when the status is done. The daemon takes the move from the Dispatch event of that write. " + record.EndChildRule
+	const reason = "This route is removed. " + record.EndChildRule
 	count := func(table string) int {
 		t.Helper()
 		var rows int
@@ -265,13 +260,8 @@ func TestVerificationParkKeepsItsWaitForAControllerWrite(t *testing.T) {
 	}
 }
 
-// close_root ends only a tree root. Its refusal of a child tells the architect how a child leaves
-// the workflow instead: by the status write of the architect that owns it, in Dispatch
-// (record.EndChildRule), and never by an operation the daemon no longer serves (dispatch://INFRA-3178
-// R6). Each check that refuses it says so: the route's check of the issue the request names
-// (rootArchitectOf), and the workflow's check of the record the close fact reads (workflow's
-// closeRootRefusal, which closeRoot calls). Each row holds only that much of the wording.
-func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
+// Both checks for close_root tell the architect how to have the child closed instead.
+func TestTheRootRequiredRefusalExplainsHowTheChildCloses(t *testing.T) {
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	for _, tc := range []struct {
@@ -293,10 +283,10 @@ func TestTheRootRequiredRefusalNamesTheStatusWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, "dispatch issue-update") || !strings.Contains(text, "--status done") {
-				t.Errorf("ROOT_REQUIRED from %s says %q, want it to name the architect's status write (dispatch issue-update … --status done)", tc.name, text)
+			if !strings.Contains(text, "message its own architect") || !strings.Contains(text, "its tasks are done or cancelled and its checks pass") {
+				t.Errorf("ROOT_REQUIRED from %s says %q, want the child architect and Dispatch's closing conditions", tc.name, text)
 			}
-			for _, retired := range []string{"park_child", "release_children", "rerun_child", "set_status", "/children/park", "legion issue status"} {
+			for _, retired := range []string{"park_child", "release_children", "rerun_child", "set_status", "/children/park", "legion issue status", "dispatch issue-update --issue <KEY> --status"} {
 				if strings.Contains(text, retired) {
 					t.Errorf("ROOT_REQUIRED from %s names the retired route or operation %q: %s", tc.name, retired, text)
 				}

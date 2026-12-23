@@ -260,8 +260,8 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
-		// A plan waiting for a release runs in the giver's tree, so that tree's linger is the one
-		// that refuses it, and the one the refusal names, not the linger a parked tree's close armed.
+		// A plan waiting for adoption runs in the giver's tree, so that tree's linger is the one
+		// that refuses it and that the refusal names, not the parked tree's linger.
 		judged := *issue
 		if given.adopting {
 			judged.Tree = fact.Adopting
@@ -329,7 +329,7 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // comparison makes, nil for none. Before the first step that will run the version, a version in
 // force that only earlier owners gave is passed over. The first plan may not leave out a task
 // with work that the first step would otherwise carry. A plan waiting at generation 0 is judged
-// for the run that will take it, in the giver's tree if the plan waits for a release. Later
+// for the run that will take it, in the giver's tree if the plan waits for adoption. Later
 // versions are judged against the same version the route read.
 //
 // Each implementation task has at least one step that attests its work, and compareVersion holds

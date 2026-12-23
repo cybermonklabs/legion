@@ -152,11 +152,11 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 		return false, nil
 	}
 	note := "Legion did not admit this issue: " + refused.Refusal + ". Set its repository (" + setRepositoryHint + "), or the default repository of project " +
-		e.cfg.Project + ", in Dispatch. Leave the issue in todo. Legion checks the repository again on the next update to this issue."
+		e.cfg.Project + ", in Dispatch. Leave the issue in todo; Legion checks the repository again on the next issue update."
 	if refused.LeftOut {
 		note = "Legion did not admit this issue: " + refused.Refusal + ". GitHub answers for " + resolved +
-			" neither as installed nor as present. Install the App on it or correct the repository (" + setRepositoryHint + "). " +
-			"If you install the App, save the repository on the issue in Dispatch to request another check. Leave the issue in todo."
+			" neither as installed nor as present: install the App on it, or correct the repository (" + setRepositoryHint + "). " +
+			"Leave the issue in todo; Legion checks the repository again on the next issue update."
 	}
 	return e.noteOnce(ctx, tx, key, resolved, note)
 }
@@ -421,8 +421,5 @@ func (e *Engine) refuseChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	}
 	e.logOnCommit(ctx, "workflow: child not recorded; GitHub does not answer for its repository as one Legion's Apps reach", "issue", key, "tree", root.Key, "resolved", resolved, "reason", refused.Refusal)
 	return e.notice(ctx, tx, on, record.Notice{Kind: "child-not-recorded", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("Legion did not record %s under your tree: %s. "+
-			"Set the child's repository to one with both Legion GitHub Apps installed: dispatch issue-update --issue %s --repo owner/name. Use the name as GitHub spells it. "+
-			"If the repository is correct, install the missing App before saving the repository. "+
-			"Leave the child in todo. Legion checks the repository again when Dispatch sends the update.", key, refused.Refusal, key)})
+		Reason: fmt.Sprintf("%s was not recorded under your tree: %s; the daemon said so on the issue. Set a repository both Legion Apps are installed on, spelled as GitHub spells it (dispatch issue-update --repo owner/name). Leave the child in todo; Legion checks the repository again on the next issue update.", key, refused.Refusal)})
 }

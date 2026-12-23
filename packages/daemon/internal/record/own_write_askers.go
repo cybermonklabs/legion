@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// OwnWriteAsker reserves the Dispatch sequence a daemon status write is fenced on. Intake uses
-// Requester and Person to recover the caller when Dispatch's event names only the daemon.
+// OwnWriteAsker reserves the Dispatch sequence a daemon status write is fenced on.
+// A person ID or controller requester comes only from a write left in flight by an
+// earlier release. Intake can recover that identity when Dispatch names only the daemon.
 // Operation distinguishes writes with no requester. Direct acceptance rollbacks keep LandedSeq,
 // the last sequence Dispatch returned; the original acceptance write and outbox writes leave it
-// at zero. A real issue event or the route's own fact takes the row once it passes ReadingSeq,
+// at zero. An issue event or the route's own fact takes the row once it passes ReadingSeq,
 // because the fenced write can no longer land.
 type OwnWriteAsker struct {
 	Issue      string

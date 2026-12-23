@@ -141,12 +141,12 @@ type Issue struct {
 	// opens that tree clears it (admit's promoteHolds), because the run the record carries is this
 	// tree's own from then on and the waiting line reads the mark as a tree still to be opened
 	// (QueuedRoot, ran). Such a root stays its own tree whether or not the mark is still set
-	// (workflow's RanAsRoot, which reads the opened lifecycle too): no admission sweep or release
-	// of children adopts it, into the tree it left or any other, and no ancestry hold holds it.
+	// (workflow's RanAsRoot, which reads the opened lifecycle too): no admission sweep adopts
+	// it, into the tree it left or any other, and no ancestry hold holds it.
 	// Empty for every other record.
 	HandedOverFrom string
 	// ToldParent is the Dispatch parent the issue was last told it stays its own tree under: a root
-	// that ran as a tree of its own, which no release of children and no admission sweep adopts
+	// that ran as a tree of its own, which no admission sweep adopts
 	// (workflow's RanAsRoot), that a person has made a child of a live tree. The telling is one
 	// message on the issue and one notice to that tree's architect, sent once per parent value
 	// (workflow's tellReparented), so every later event under the same parent repeats nothing while

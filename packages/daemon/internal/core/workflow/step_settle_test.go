@@ -394,9 +394,9 @@ func settleSequences() []sequence {
 			steps: []step{
 				{NewSettle(300), childOpenTold, []Effect{{ID: 4, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeRetroHeld, Task: "a",
 					Place: 5, Role: Implementer, Phase: Retro, Why: heldNoticeWords("these Dispatch children of it are open: LEG-8 (todo)",
-						"A parent is accepted after its children, including any child that runs as its own tree. Run each child you manage to done. "+
-							"For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch. "+
-							"A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person. "+
+						"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. "+
+							"For a child in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. "+
+							"A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. "+
 							"A child that runs as a tree of its own is moved by its own architect or a person.", true)}}}},
 				unchanged(400, childOpenTold),
 			},

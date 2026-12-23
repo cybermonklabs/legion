@@ -80,9 +80,9 @@ func TestARootOnARepositoryLegionDoesNotServeIsNotAdmittedAndSaysWhy(t *testing.
 	for _, tc := range []struct {
 		name, resolved, want string
 	}{
-		{"none", "", "Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project " + testProject + ", in Dispatch. Leave the issue in todo. Legion checks the repository again on the next update to this issue."},
-		{"left out", "acme/gadgets", "Legion did not admit this issue: the review App is not installed on acme/gadgets. GitHub answers for acme/gadgets neither as installed nor as present. Install the App on it or correct the repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name). " +
-			"If you install the App, save the repository on the issue in Dispatch to request another check. Leave the issue in todo."},
+		{"none", "", "Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project " + testProject + ", in Dispatch. Leave the issue in todo; Legion checks the repository again on the next issue update."},
+		{"left out", "acme/gadgets", "Legion did not admit this issue: the review App is not installed on acme/gadgets. GitHub answers for acme/gadgets neither as installed nor as present: install the App on it, or correct the repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name). " +
+			"Leave the issue in todo; Legion checks the repository again on the next issue update."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

@@ -7,7 +7,7 @@ import (
 
 // The words of the three requests the workflow core takes: the move back (request_backward_move),
 // the retry of a step's worker (legion claims retry) and the scope of an owner's act. Each is the
-// engine's sentence, word for word. The Lean copy's RequestWords.lean holds the same words.
+// engine's sentence, word for word.
 
 // taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase.
 func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {
@@ -161,7 +161,7 @@ func waitingRefusalWords(s State, t Task, requester string) string {
 	}
 	ending := fmt.Sprintf("The architect of %s acts on its children; tell it what you found.", s.Issue)
 	if requester == Architect {
-		ending = fmt.Sprintf(startChildWords+" You can also move a child out from under %s to an issue outside its tree or to no parent. %s %s",
+		ending = fmt.Sprintf("Act on the children. "+startChildWords+" Or move one out from under %s to an issue outside its tree or to no parent. %s %s",
 			s.Issue, otherProjectChild, endChildWords)
 	}
 	return fmt.Sprintf("%s waits in awaiting_children on these open Dispatch children of it: %s. ", s.Issue, openChildNames(s.OpenChildren)) +

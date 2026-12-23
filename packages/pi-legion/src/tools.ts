@@ -1161,14 +1161,13 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "End a child with your own status write in Dispatch. " +
-        "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
-        "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
+        "To end a child whose work is done, folded into another issue or no longer needed, first follow the steps below to preserve its work and move its dependents. Then message its own architect with the reason instead of writing its status yourself. " +
+        "Its architect cancels the child's remaining tasks. Dispatch closes the child when its tasks are done or cancelled and its checks pass. " +
         "For a fold, name the carrier in the reason: the issue that carries the work. " +
-        "Before the done of a fold, move each issue that is blocked_by the child onto the carrier: " +
+        "In a fold, move each issue that is blocked_by the child onto the carrier before you message the child's architect: " +
         "dispatch issue blocker add --issue <dependent> --blocked-by <carrier> first, then dispatch issue blocker remove --issue <dependent> --blocked-by <child>. " +
         "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
-        "Before done on a running child, have its worker push the work that the carrier needs. " +
+        "For a running child, have its worker push the work that the carrier needs before you message the child's architect. " +
         "Done stops workers the close does not keep. " +
         "It keeps the agent and session of a retro it starts or finds open. " +
         "A merged child's production-check worker is also kept. " +
@@ -1178,13 +1177,11 @@ export function createLegionTool(deps: {
         "For a retro's agent, the notice also says the retro follows. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
-        "Do this before done, or at once after a done that you wrote first. " +
-        "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
-        "To restart a parked child, write todo in Dispatch. " +
+        "Do this before you message the child's architect, or at once if the child has already closed. " +
         "Say why in a dispatch comment. " +
         "Write no status on a child that is already done, because a move out of done ends an open production check. " +
-        "After each move, read the child back (dispatch read --issue <KEY>). " +
-        "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
+        "Read the child back (dispatch read --issue <KEY>) to check that it closed. " +
+        "A status change does not count until read_record shows it. " +
         "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
         "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
         "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +

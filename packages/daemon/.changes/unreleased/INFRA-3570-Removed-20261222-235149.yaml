@@ -2,6 +2,8 @@ kind: Removed
 body: |-
   Change an issue's status in Dispatch with `dispatch issue-update`.
   The daemon no longer accepts the three status-write routes or checks who owns a child before following its Dispatch status change.
+  At startup and during repair, the daemon leaves a child at `todo` if that is the last status it saw in Dispatch, even when an earlier daemon had already started it.
+  A phase-status write that was lost while Dispatch still shows `todo` is not retried by this repair.
   The operator's `legion issue status` command is removed.
   Before deploying this release, list every project Legion runs in Dispatch's `DISPATCH_PARENT_STATUS_RULE_PROJECTS` setting.
   Dispatch identifies the controller's status changes only in listed projects.

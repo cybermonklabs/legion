@@ -14,9 +14,9 @@ import (
 
 // endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
 // beneath is still in the workflow (one that waits in verifying refuses close_root's alone) or a
-// Dispatch child is open (acceptanceHolds), tell the architect to do: wait for its status write to
-// be taken, end a child by that write (record.EndChildRule), and ask the person about a child that
-// no move fits. hold is what the architect holds until the person answers.
+// Dispatch child is open (acceptanceHolds), tell the architect to wait for the status to appear
+// in the record and how to ask the child's own architect to end its work (record.EndChildRule).
+// Hold is what the architect holds until the person answers when no option fits.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
@@ -82,12 +82,13 @@ func (m mergeEnding) words() string {
 	return endChildWords
 }
 
-const startChildWords = "For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch."
+const startChildWords = "For a child in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
 
-const childrenLeave = otherProjectChild + " Use the same status write whether or not the child was queued. " + record.EndChildRule
+const childrenLeave = otherProjectChild + " " + record.EndChildRule
 
 // An open child in another project can hold a parent, but the parent's architect does not manage it.
-const otherProjectChild = "A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person."
+const otherProjectChild = "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, " +
+	"once it has the legion label, and its own architect or a person moves it."
 
 // The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
 // work under it, by their refusal codes, in the order the daemon answers them when more than one
@@ -134,7 +135,7 @@ const (
 	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
 	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
 	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
-	childrenAcceptedAfter = "A parent is accepted after its children, including any child that runs as its own tree. Run each child you manage to done. " + startChildWords + " " + otherProjectChild
+	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. " + startChildWords + " " + otherProjectChild
 	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
 

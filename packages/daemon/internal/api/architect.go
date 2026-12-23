@@ -1712,8 +1712,7 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 // rootRoute is a route an architect takes only on its tree's root: its refusal code, and its two
 // refusals, each a whole message whose one verb is the tree root: forChild when the grant names a
 // child of the tree, notOwner when its architect does not own the root. rule follows forChild as
-// plain text and is never read as a format. close_root's rule says how a child leaves instead, by
-// its owning architect's status write (record.EndChildRule).
+// plain text and is never read as a format. close_root's rule says how a child leaves instead.
 type rootRoute struct{ code, forChild, rule, notOwner string }
 
 var (
@@ -1828,12 +1827,10 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 	return entry, true
 }
 
-// removedChildRoute gives the caller of the former child-park route the Dispatch command
-// to use. This existing refusal reads no request and writes nothing.
+// removedChildRoute refuses the former child-park route and explains how the child closes.
+// It reads no request and writes nothing.
 func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write backlog, icebox or done on the child in Dispatch "+
-		"(dispatch issue-update --issue <KEY> --status <status>). Add --reason when the status is done. "+
-		"The daemon takes the move from the Dispatch event of that write. "+record.EndChildRule)
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. "+record.EndChildRule)
 }
 
 func validPhase(value phase.Phase) bool {

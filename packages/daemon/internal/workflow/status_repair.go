@@ -77,11 +77,10 @@ import (
 // Each repair writes its own log line, and every run writes one run line, including a run that
 // queued nothing. Those two lines are all a reader has: the daemon's state carries
 // record.Issue.Status, not record.Issue.DispatchStatus, and this repair adds no field to it. So an
-// issue whose board status still differs after a run is one of six things, and the log says which:
-// it is in the run line's accepting list, its passed-over list, its pending list or its seeding
-// list, it has a repair line of its own, or it has none of the five — which by the rules above
-// means its record holds a Dispatch status equal to its phase's, so what Dispatch shows and what
-// the record says have come apart and the record is what to look at.
+// issue whose board status still differs after a run may be in the run line's accepting,
+// passed-over, pending or seeding list, or have a repair line of its own. A child the daemon
+// last saw at todo is passed over without a log entry. Otherwise, if none names the issue,
+// check whether the record's copy of Dispatch's status differs from Dispatch itself.
 //
 // The run first retires the identities of next changes' todo writes (record.StatusWriteID) whose
 // outbox row is gone and whose write the issue's record has passed (record.Store.SweepStatusWrites):
@@ -121,10 +120,8 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, issues []record
 			continue
 		}
 		want := PhaseStatus(issue.Phase)
-		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) || issue.DispatchStatus == want {
-			continue
-		}
-		if issue.DispatchStatus == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		if want == "" || issue.DispatchStatus == "" || record.OutOfWorkflow(issue.DispatchStatus) ||
+			issue.DispatchStatus == want || (issue.DispatchStatus == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree)) {
 			continue
 		}
 		if e.cfg.IssueLocks.Accepting(issue.Key) {
