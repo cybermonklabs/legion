@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/api/policy_stale_test.go
-// A broker process that cannot use the committed policy revision after its one catch-up load
-// decides, releases and rereads nothing, and each session route says so: 503 POLICY_STALE, with
-// no value.
 package api_test
 
 import (

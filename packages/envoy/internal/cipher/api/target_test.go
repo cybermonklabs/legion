@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/api/target_test.go
-// POST /v1/requests's refusal of a target it cannot serve, 400 TARGET_REFUSED (C-5): a target
-// outside its profile, a target on a name with no github block, and a value-token profile asked
-// for with no target while it names more than one account. Each is refused at Create, before a
-// request row, a record or a check mint, so nobody is asked and GitHub is asked nothing. A
-// requester the profile does not list is denied as such before its target is checked.
 package api_test
 
 import (

@@ -1,10 +1,3 @@
-// reuse_lookup_test.go holds the two checks for reuseLiveGrant's candidate lookup
-// (reuseLookupQuery): that it answers the same rows in the same order as the pre-index statement
-// mainReuseLookupQuery freezes, under the lifetime test that covers the asked lifetime, on every
-// state a broker writer produces, with the one named difference when a grant's own enrollment_id
-// is edited away from its request's, and that its generic, custom and planner-default plans read
-// only the caller's live grants through grants_enrollment_live_expiry, their requests and those
-// requests' names.
 package requests
 
 import (

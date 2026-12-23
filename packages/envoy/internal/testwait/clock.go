@@ -32,28 +32,13 @@ func (wallClock) Timer(at time.Time) (<-chan time.Time, func() bool) {
 	return timer.C, timer.Stop
 }
 
-// Now is the time on the clock the waits of this binary read: the wall clock's, or, in a child that
-// took SetUpDone, its step clock's, which stands at the waits' give-up and moves only at the
-// child's own steps. A fixture that keeps a span or a deadline of its own reads its start here
-// (Within).
 func Now() time.Time { return currentClock().Now() }
 
-// Stepped reports whether the waits of this binary read a step clock (SetUpDone), on which nothing
-// the machine does moves the time. A fixture whose span another library keeps for it on the wall
-// clock, such as nats.go's bound on a request, keeps that span on the waits' clock instead
-// (Within) while they read one.
 func Stepped() bool {
 	_, stepped := currentClock().(*stepClock)
 	return stepped
 }
 
-// Within waits for one receive from ch for d on the clock the waits read, and returns what it
-// received and whether a value came. It is no wait of a test's own, which takes no span (Receive):
-// it is for a span a fixture keeps of its own, a hang guard on a call or a stand-in's latency, so
-// that on a child's step clock (SetUpDone) the span passes on that clock, in its moment's order
-// among the timers armed there, as on the wall clock it passes on the wall clock's. A span that
-// would end past the test binary's deadline on a step clock ends the binary there, as go test's
-// alarm would.
 func Within[T any](ch <-chan T, d time.Duration) (T, bool) {
 	waits := currentClock()
 	expired, stop := waits.Timer(waits.Now().Add(d))
@@ -61,8 +46,6 @@ func Within[T any](ch <-chan T, d time.Duration) (T, bool) {
 	return received(ch, expired)
 }
 
-// Pause holds its caller for d on the clock the waits read (Within): the latency of a stand-in that
-// answers late on purpose.
 func Pause(d time.Duration) { Within[struct{}](nil, d) }
 
 type stepClock struct {

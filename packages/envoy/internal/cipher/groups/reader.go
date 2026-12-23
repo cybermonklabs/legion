@@ -1,9 +1,3 @@
-// Package groups reads the members of the Google groups the broker's policy names, so a member of
-// a group that owns a secret decides its requests, and a group entry in a secret's requesters
-// admits its members' sessions. It reads each group once an hour with the Directory API's
-// members.list, nested members included, with the token of a reader account the deployment names
-// (token.go), and keeps the last good members; a group whose last good read is more than two
-// hours old, or that was never read, admits nobody.
 package groups
 
 import (

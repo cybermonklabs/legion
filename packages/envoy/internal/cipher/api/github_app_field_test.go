@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/api/github_app_field_test.go
-// The github_app field an agent-secrets of a release before --target sends with --github-owner,
-// --github-repo, --github-read-only and --github-token, replayed from the exact bytes released
-// clients send (oldClientBodies), against a broker serving profiles shaped as a deployment's: the
-// field is answered by default as legion-envoy-v33.7.0 answered it, BROKER_GITHUB_APP_FIELD=off
-// refuses it 400 GITHUB_APP_FIELD_REMOVED as before, and a --target request is the same either way.
 package api_test
 
 import (

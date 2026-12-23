@@ -1,12 +1,3 @@
-// Package identity holds what every caller identity provider of the broker implements and what
-// every consumer of one reads: a provider's kind, the token types it adds to the RFC 8693
-// exchange, the caller verifier the broker's API and NATS auth service authenticate its tokens
-// with, the exchange decision for its claims, and the principal and subject strings it writes.
-//
-// Each provider is one package beside this one (identity/kubernetes, identity/google,
-// identity/github), and a build's providers are listed in identity/boot, one file per provider
-// behind a build tag. Nothing outside a provider's package names its kind: the exchange, the
-// API's callers, the NATS auth service and the enrollment service ask a Registry.
 package identity
 
 import (

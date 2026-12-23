@@ -1,6 +1,3 @@
-// session_release_test.go drives POST /v1/oauth/exchange/pod-sessions/release on the real broker
-// api_test.go mounts: a daemon releasing the session names it registered stops its pods' trades
-// under them, while each name stays bound to it, and touches no other daemon's registration.
 package api_test
 
 import (
