@@ -1517,9 +1517,34 @@ def LateDutyCutover {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     | .a1 => ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
         row.key key.issue = key ∧ row.modeEpoch = generation ∧ row.stepless = false
 
-/-- Dispatch opens this exact duty after the covered installation of its
-current legacy decider. Old duties in the native fence snapshot do not
-use this exclusion, nor do duties opened while the switch was draining. -/
+/-- A source born during the drain belongs to its installed legacy
+decider without a disposition under the old fence. A later native
+installation ends this exclusion. -/
+def LateSourceInstalledInLegacy {rules : Rules} (r : Runner rules) (source n : Nat)
+    (key : EscalationKey) (duty : DutyId) (debt : NativeDutyDrain.Debt) : Prop :=
+  ∃ fence settled old owner target abort res, fence < source ∧ source < settled ∧ settled < n ∧
+    IssueFenceAt r key.issue old fence owner target ∧ CutoverRunAt (r.state fence) key old res ∧
+    let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
+    (∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
+      (r.state k).native.dutyDrain.snapshots address = none ∧
+      (r.state k).native.dutyDrain.proposals address = none ∧
+      (r.state k).native.dutyDrain.dispositions address = none) ∧
+    CutoverConclusion r settled key.issue (old + 1) owner target abort ∧
+    (if abort then owner else target) = .a1 ∧
+    CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res ∧
+    NativeDutyDrain.source (timed (r.state (settled + 1))) duty.native = some debt ∧
+    (r.state (settled + 1)).native.dutyDrain.dispositions address = none ∧
+    (r.state (settled + 1)).native.dutyDrain.successors address = none ∧
+    (∀ k, settled < k → k ≤ n →
+      res ∈ (fleet (r.state k)).occupied ∧ (timed (r.state k)).current key ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) ∧
+    LegacyDeciderOwns r n key
+
+/-- Dispatch opens this exact duty under the current legacy decider or
+during a drain that installs it. A native fence snapshot uses its
+separate exact carry disposition instead. -/
 def LegacyDutySource {rules : Rules} (r : Runner rules) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
   ∃ source < n, ∃ debt,
@@ -1527,7 +1552,7 @@ def LegacyDutySource {rules : Rules} (r : Runner rules) (n : Nat)
     NativeDutyDrain.source (timed (r.state source)) duty.native = none ∧
     NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt ∧
     DutyOpen (r.state n) key duty ∧ DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧
-    LegacyDeciderOwns r n key (some source)
+    (LegacyDeciderOwns r n key (some source) ∨ LateSourceInstalledInLegacy r source n key duty debt)
 
 /-- The native fence had this open duty. The covered switch installed its
 recorded carry under A1 before the observation cut. Native responsibility
