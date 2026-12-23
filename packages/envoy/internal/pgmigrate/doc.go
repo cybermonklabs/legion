@@ -206,7 +206,8 @@
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
 // not existing edits or .down.sql files. It selects the transaction mode from the
 // first-line marker and refuses control characters in added file names before invoking
-// Squawk. The repository's .squawk.toml owns the rules and disabled-rule reasons.
+// Squawk. The repository's .squawk.toml holds Squawk's configuration: the PostgreSQL version and
+// the rules it excludes.
 //
 // # Limits of identity checking and the versions command
 //
@@ -294,9 +295,11 @@
 // concurrent build or drop, including the drop of a build's leftover. The former is transaction-local;
 // the latter is a session setting restored on return. Concurrent operations take no first lock.
 // A concurrent build waits for older snapshots, and a concurrent drop for transactions holding
-// locks on the table, as ShareLock waits on virtual transaction IDs. These waits do not bound whole
-// transactions or attempts. The concurrent operations do not block plain reads or writes on
-// the table, but can make vacuum, ANALYZE, other builds and DDL wait.
+// locks on the table, as ShareLock waits on virtual transaction IDs. [IndexBuildLockTimeout]
+// bounds each such wait, not the attempt, which can wait more than once, and a transaction it
+// waits for that outlasts the bound makes the build or drop give up. The concurrent operations do
+// not block plain reads or writes on the table, but can make vacuum, ANALYZE, other builds and DDL
+// wait.
 //
 // [Locking.ExecNonTransactionalWaiting] keeps this bound for leftover drops, but runs the
 // optional CREATE without lock_timeout and reports its holders while it waits.

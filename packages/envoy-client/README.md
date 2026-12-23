@@ -2300,11 +2300,14 @@ and each call of a command that `WHOLE_JSON_TOOLS` in `src/dispatch-cli.ts` name
 whole, since cut JSON does not parse, and the CLI's own lines, the follow notice among them, go to
 stderr. An answer written as bytes
 (`dispatch api`'s answer to a 2xx that is not Dispatch's JSON, above) takes stdout as it came, and
-the CLI's own lines go to stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
-prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do
-next, and exits 1, as a near copy's refusal does.
+the CLI's own lines go to stderr. A `409 PARENT_STATUS_CONFLICT` whose answer names issues,
+whichever command Dispatch refused, prints the refusal, then each issue the answer names as
+`KEY [status] title`, then what to do next, and exits 1, as a near copy's refusal does; one whose
+answer names none, and any such refusal of `dispatch api` run with no host, prints the refusal
+alone and exits 1.
 Dispatch's rule is that a closed issue has no open issue below it, in the projects where it keeps
-the rule. That last part follows what the call changed, so it names no step that the rule refuses.
+the rule. The lines of what to do next follow what the call changed, so they name no step that the
+rule refuses.
 A create (`dispatch issue`) is refused only under a closed parent and takes no flag that reopens
 it, so it prints how to reopen that parent first
 (`dispatch issue-update --issue <PARENT> --status in_progress`, which also moves each closed issue
