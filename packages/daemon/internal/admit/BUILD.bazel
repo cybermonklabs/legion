@@ -105,6 +105,7 @@ go_test(
         "finished_records_test.go",
         "finished_root_test.go",
         "flow_restart_test.go",
+        "flow_rule_test.go",
         "gate_steps_test.go",
         "generation_plan_test.go",
         "handed_over_decisions_test.go",

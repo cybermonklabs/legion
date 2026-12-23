@@ -1,0 +1,292 @@
+package admit
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/signals"
+)
+
+const flowRepoA = "acme/widgets"
+const flowRepoB = "acme/tools"
+
+func flowTargets(a *Admission, targets map[string]*big.Rat, reasons map[string][]string) {
+	if gate, ok := any(a).(interface {
+		UseFlowTargets(map[string]*big.Rat, func(context.Context, pgx.Tx, time.Time) (map[string][]string, error))
+	}); ok {
+		gate.UseFlowTargets(targets, func(context.Context, pgx.Tx, time.Time) (map[string][]string, error) { return reasons, nil })
+	}
+}
+
+func flowSeedRuns(t *testing.T, db *pgxpool.Pool, project, repo string, inFlight, delivered int) {
+	t.Helper()
+	ctx := t.Context()
+	const root = "FLOW-3000"
+	putIssue(t, db, record.Issue{Key: root, Project: project, Title: root, Tree: root, Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Phase: phase.Merging, Generation: 1, Status: "in_progress", HandedOver: true})
+	seedLifecycleForProject(t, db, project, root)
+	if _, err := db.Exec(ctx, `insert into issues (key,tree,parent,project,title,phase,generation,status,rank,last_dispatch_seq,repo,github_repo,default_branch)
+		select 'FLOW-' || n,$4,$4,$1,'slotless fixture','merging',1,'in_progress','',1,$2,$2,'main'
+		from generate_series(1,$3::int) n`, project, repo, inFlight, root); err != nil {
+		t.Fatalf("seed the issues of %d slotless runs: %v", inFlight, err)
+	}
+	if _, err := db.Exec(ctx, `insert into flow_runs (project,issue,began_at,began_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number)
+		select $1,'FLOW-' || n,$3::timestamptz - interval '2 hours','admission',
+			case when n <= $5::int then $3::timestamptz - interval '1 hour' end,
+			case when n <= $5::int then $2::text end, case when n <= $5::int then $2::text end,
+			case when n <= $5::int then n end from generate_series(1,$4::int) n`,
+		project, repo, fixedNow, inFlight, delivered); err != nil {
+		t.Fatalf("seed %d runs with %d delivered: %v", inFlight, delivered, err)
+	}
+}
+
+func flowQueue(t *testing.T, db *pgxpool.Pool, project, key, repo, rank string) {
+	t.Helper()
+	putIssue(t, db, record.Issue{Key: key, Project: project, Title: key, Tree: key, Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: rank, HandedOver: true})
+	seedMirrorIn(t, db, project, key, "todo")
+}
+
+func flowStarts(t *testing.T, db *pgxpool.Pool, keys ...string) []string {
+	t.Helper()
+	var started []string
+	for _, key := range keys {
+		if treeOpenForProject(t, db, acmeProject, key) {
+			started = append(started, key)
+		}
+	}
+	return started
+}
+
+func flowPass(t *testing.T, db *pgxpool.Pool, a *Admission, id string) {
+	t.Helper()
+	applyThrough(t, db, a, "pause", id, intake.ProjectResumed{})
+}
+
+func TestFlowOrdinaryStartsNeverExceedTheFlowLimit(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 278, 79)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(171, 2)}, nil)
+	var keys []string
+	for i := range 5 {
+		key := fmt.Sprintf("ACME-%d", 200+i)
+		keys = append(keys, key)
+		flowQueue(t, db, acmeProject, key, flowRepoA, string(rune('A'+i)))
+	}
+	flowPass(t, db, a, "flow")
+	if got := flowStarts(t, db, keys...); !slices.Equal(got, keys[:3]) {
+		t.Fatalf("one pass with 278 in flight and limit 281: got %d starts %v, want 3 starts %v", len(got), got, keys[:3])
+	}
+}
+
+func TestFlowHoldsAtEquality(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "A")
+	flowPass(t, db, a, "flow")
+	if got := flowStarts(t, db, "ACME-200"); len(got) != 0 {
+		t.Fatalf("one in flight and limit one: got starts %v, want no start", got)
+	}
+}
+
+func TestFlowHoldsOnlyItsRepository(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1), flowRepoB: big.NewRat(24, 1)}, nil)
+	flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "A")
+	flowQueue(t, db, acmeProject, "ACME-201", flowRepoB, "B")
+	inTx(t, db, func(tx pgx.Tx) {
+		gate, err := a.gateFor(t.Context(), tx, signals.PassEvent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := record.LineEntry{Kind: record.LineQueuedRoot, Issue: record.Issue{Key: "ACME-202", Project: acmeProject, Phase: phase.Admitted, Status: "todo"}}
+		if got := a.capHold(entry, record.SlotHolders{}, record.LineFacts{}, gate); got != "" {
+			t.Errorf("entry with no repository: got hold %s, want no hold", got)
+		}
+	})
+	flowPass(t, db, a, "flow")
+	if got, want := flowStarts(t, db, "ACME-200", "ACME-201"), []string{"ACME-201"}; !slices.Equal(got, want) {
+		t.Fatalf("at the flow limit in A only: got starts %v, want %v (B)", got, want)
+	}
+}
+
+func TestFlowHeldRunKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "A")
+	flowQueue(t, db, acmeProject, "ACME-201", flowRepoA, "B")
+	flowPass(t, db, a, "full")
+	if got := flowStarts(t, db, "ACME-200", "ACME-201"); len(got) != 0 {
+		t.Fatalf("before room opens: got starts %v, want neither candidate", got)
+	}
+	if _, err := db.Exec(t.Context(), `update flow_runs set ended_at=$1, ended_by='test' where project=$2 and issue='FLOW-1'`, fixedNow, acmeProject); err != nil {
+		t.Fatal(err)
+	}
+	flowPass(t, db, a, "room")
+	if got, want := flowStarts(t, db, "ACME-200", "ACME-201"), []string{"ACME-200"}; !slices.Equal(got, want) {
+		t.Fatalf("one place opened: got starts %v, want %v (the first candidate)", got, want)
+	}
+}
+
+func TestFlowCeilingStillBinds(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 1, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1), flowRepoB: big.NewRat(24, 1)}, nil)
+	seedSlottedForProject(t, db, acmeProject, "ACME-199", "A")
+	flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "B")
+	flowQueue(t, db, acmeProject, "ACME-201", flowRepoB, "C")
+	flowPass(t, db, a, "full")
+	if got := flowStarts(t, db, "ACME-200", "ACME-201"); len(got) != 0 {
+		t.Fatalf("ceiling full, B under its flow limit: got starts %v, want none", got)
+	}
+	a = ruledAdmission(t, 2, record.MainRule, silent())
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1), flowRepoB: big.NewRat(24, 1)}, nil)
+	flowPass(t, db, a, "ceiling raised")
+	if got, want := flowStarts(t, db, "ACME-200", "ACME-201"), []string{"ACME-201"}; !slices.Equal(got, want) {
+		t.Fatalf("ceiling has room, A still held by flow: got starts %v, want %v", got, want)
+	}
+}
+
+func TestFlowSignalsStillBind(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := signalAdmission(t, 8, signalsRule(), nil, killsSnapshot(2, 2))
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1), flowRepoB: big.NewRat(24, 1)}, nil)
+	flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "A")
+	flowQueue(t, db, acmeProject, "ACME-201", flowRepoB, "B")
+	flowPass(t, db, a, "signals holding")
+	if got := flowStarts(t, db, "ACME-200", "ACME-201"); len(got) != 0 {
+		t.Fatalf("signal holding, B under its flow limit: got starts %v, want none", got)
+	}
+	a = signalAdmission(t, 8, signalsRule(), nil, killsSnapshot(1, 2))
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1), flowRepoB: big.NewRat(24, 1)}, nil)
+	flowPass(t, db, a, "signals clear")
+	if got, want := flowStarts(t, db, "ACME-200", "ACME-201"), []string{"ACME-201"}; !slices.Equal(got, want) {
+		t.Fatalf("signal clear, A still held by flow: got starts %v, want %v", got, want)
+	}
+}
+
+func TestFlowGivesNoPriorityAnExemption(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := prioritizedAdmission(t, 8, record.MainRule, map[string]record.Priority{"ACME-200": record.P0})
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "A")
+	flowPass(t, db, a, "flow")
+	if got := flowStarts(t, db, "ACME-200"); len(got) != 0 {
+		t.Fatalf("P0 at the flow limit: got starts %v, want none", got)
+	}
+}
+
+func TestFlowOffWhereTIsUnset(t *testing.T) {
+	t.Parallel()
+	db := migratedPool(t)
+	a := ruledAdmission(t, 8, record.MainRule, silent())
+	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "A")
+	flowQueue(t, db, acmeProject, "ACME-201", flowRepoB, "B")
+	flowQueue(t, db, acmeProject, "ACME-202", flowRepoB, "C")
+	flowPass(t, db, a, "flow")
+	if got, want := flowStarts(t, db, "ACME-200", "ACME-201", "ACME-202"), []string{"ACME-201", "ACME-202"}; !slices.Equal(got, want) {
+		t.Fatalf("A at its limit, B without T: got starts %v, want %v", got, want)
+	}
+}
+
+func TestFlowUnknownHoldsNothing(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"repository-change-pending", "repository-unread", "repository-unfilled", "record-behind-dispatch", "reconcile-owed", "listed-write-owed", "own-write-pending", "merges-before-record", "runs-before-record"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			db := migratedPool(t)
+			a := ruledAdmission(t, 8, record.MainRule, silent())
+			flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+			flowQueue(t, db, acmeProject, "ACME-200", flowRepoA, "A")
+			flowPass(t, db, a, "known")
+			if got := flowStarts(t, db, "ACME-200"); len(got) != 0 {
+				t.Fatalf("known reading at equality: got starts %v, want none", got)
+			}
+			flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, map[string][]string{flowRepoA: {reason}})
+			flowPass(t, db, a, "unknown")
+			if got, want := flowStarts(t, db, "ACME-200"), []string{"ACME-200"}; !slices.Equal(got, want) {
+				t.Fatalf("unknown reading (%s): got starts %v, want %v", reason, got, want)
+			}
+		})
+	}
+}
+
+func TestFlowLeavesContinuation(t *testing.T) {
+	t.Parallel()
+	const waiter, newcomer, blocker = "LEGION-10", "LEGION-11", "LEGION-90"
+	db := migratedPool(t)
+	a := quiet(t, 3)
+	seedStarted(t, db, waiter, phase.Implementing, nil)
+	seedMirror(t, db, waiter, "in_progress", blocker)
+	seedMirror(t, db, blocker, "in_progress")
+	var id int64
+	if err := db.QueryRow(t.Context(), `insert into flow_runs(project,issue,began_at,began_by)
+		values ($1,$2,$3,'admission') returning id`, testProject, waiter, fixedNow.Add(-time.Hour)).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+	tick(t, db, a, "the-wait-begins")
+	assertRowHolders(t, db)
+	flowQueue(t, db, testProject, newcomer, flowRepoA, "C")
+	dispatchEvent(t, db, a, "blocker-done", blocker, "done")
+	if !holdsSlot(t, db, waiter) || holdsSlot(t, db, newcomer) {
+		t.Fatalf("return at the flow limit: got slots %v, want %s only and %s still waiting", slots(t, db), waiter, newcomer)
+	}
+	var got int64
+	if err := db.QueryRow(t.Context(), `select id from flow_runs where project=$1 and issue=$2 and ended_at is null`,
+		testProject, waiter).Scan(&got); err != nil || got != id {
+		t.Fatalf("continued flow run: got %d (%v), want the original identity %d", got, err, id)
+	}
+}
+
+func TestFlowConfirmedRenameSharesTheLimit(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{flowRepoA, flowRepoB} {
+		t.Run(target, func(t *testing.T) {
+			t.Parallel()
+			db := migratedPool(t)
+			a := ruledAdmission(t, 8, record.MainRule, silent())
+			flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 0)
+			if _, err := db.Exec(t.Context(), `insert into flow_repo_renames(project,old_repo,current_repo)
+				values ($1,$2,$3)`, acmeProject, flowRepoA, flowRepoB); err != nil {
+				t.Fatal(err)
+			}
+			flowTargets(a, map[string]*big.Rat{target: big.NewRat(24, 1)}, nil)
+			flowQueue(t, db, acmeProject, "ACME-200", flowRepoB, "A")
+			flowPass(t, db, a, "confirmed rename")
+			if got := flowStarts(t, db, "ACME-200"); len(got) != 0 {
+				t.Fatalf("one run of the old spelling, limit one of the current name: got starts %v, want none", got)
+			}
+		})
+	}
+}
