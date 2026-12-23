@@ -77,8 +77,8 @@ func readRecord(staging string) map[string]string {
 	return read
 }
 
-// fileSystem is each call by which print changes the file system or makes a change durable: print
-// passes osFileSystem, and a test passes one that fails a call, or stops the run after a call.
+// fileSystem is the seam for the calls by which print changes the file system or reads ownership.
+// Print passes osFileSystem; tests can supply ownership or fail a call.
 type fileSystem interface {
 	// mkdir makes the directory path with the mode perm.
 	mkdir(path string, perm fs.FileMode) error
@@ -90,6 +90,8 @@ type fileSystem interface {
 	sync(f *os.File) error
 	// chmod gives path the mode mode.
 	chmod(path string, mode fs.FileMode) error
+	lstat(path string) (fs.FileInfo, error)
+	ownerIdentity() processIdentity
 	// lchown gives path the owner uid and the group gid, and does not follow a symbolic link.
 	lchown(path string, uid, gid int) error
 	// link makes newname a second name of the file oldname.
@@ -111,6 +113,17 @@ type fileSystem interface {
 
 // osFileSystem is the file system of the process.
 type osFileSystem struct{}
+
+type processIdentity struct {
+	uid, gid int
+	groups   func() ([]int, error)
+}
+
+func (osFileSystem) lstat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
+
+func (osFileSystem) ownerIdentity() processIdentity {
+	return processIdentity{uid: os.Geteuid(), gid: os.Getegid(), groups: os.Getgroups}
+}
 
 func (osFileSystem) mkdir(path string, perm fs.FileMode) error { return os.Mkdir(path, perm) }
 
@@ -169,7 +182,7 @@ func writeDir(fsys fileSystem, dir string, lock *specDirLock, files, after map[s
 	if err := writable(dir); err != nil {
 		return nil, false, err
 	}
-	old, err := os.Lstat(dir)
+	old, err := fsys.lstat(dir)
 	if err != nil {
 		return nil, false, err
 	}
@@ -311,7 +324,7 @@ func linkOrCopy(fsys fileSystem, from, to string, content []byte) error {
 // from that is no regular file, such as a link that another program put in the place of the file
 // after the run read it, so that no new file takes the mode of a link, 0777.
 func copyFile(fsys fileSystem, from, to string, content []byte) error {
-	info, err := os.Lstat(from)
+	info, err := fsys.lstat(from)
 	if err != nil {
 		return err
 	}

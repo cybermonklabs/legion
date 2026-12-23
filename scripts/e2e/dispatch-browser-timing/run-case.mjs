@@ -1,12 +1,3 @@
-// Runs one named browser case of the checkout under $T/src against one build's dashboard, in a
-// fresh database and a fresh stack (`e2e/harness-up.ts` with one stack), with one worker and no
-// retry. Usage:
-//   bun run-case.mjs <out.json> <side> <spec> <grep> [project]
-// side names the dashboard $T/builds/dist-<side>; project is the Playwright project (default
-// chromium-alone). The case's log goes to $T/logs/<label>.log and its Playwright output to
-// $T/results/<label>, without the second copy of each attached profile that Playwright keeps under
-// attachments/. A completed case appends {side, spec, grep, project, at, exit, obs[], log, results}
-// to out.json, where obs holds each `OBS ` line the case printed and results is <label>.
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -31,7 +22,6 @@ for (const key of [
   delete clean[key];
 clean.DISPATCH_E2E_SERVER_BIN = `${root}/packages/envoy/out/dispatch-e2e-broker/dispatch`;
 clean.DISPATCH_E2E_BROKER_BIN_DIR = `${root}/packages/envoy/out/dispatch-e2e-broker`;
-// The browsers are the image's own (PLAYWRIGHT_BROWSERS_PATH, set in CI's browser image).
 let harness;
 let database;
 let harnessLog;
@@ -57,9 +47,6 @@ async function stop() {
   if (database) {
     const made = database;
     database = undefined;
-    // A backend can go on running a statement of a server the harness has stopped for longer than
-    // the 5 s DROP DATABASE waits for other sessions; --force ends it, since a failed drop throws
-    // here and the case's row is never saved.
     for (const name of [made, `${made}_broker`]) {
       const dropped = await command([
         "dropdb",
@@ -77,8 +64,6 @@ async function stop() {
     }
   }
 }
-/** Copies the case's Playwright output to $T/results/<label>, which it always makes, less the
- *  attachments/ profile copies; a case that wrote no output leaves the folder empty. */
 async function keepResults(label) {
   const dest = join(T, "results", label);
   await mkdir(dest, { recursive: true });
@@ -145,9 +130,7 @@ try {
     if (exports.DISPATCH_E2E_REUSE_SERVERS === "1") break;
   }
   void (async () => {
-    while (!(await reader.read()).done) {
-      /* drain */
-    }
+    while (!(await reader.read()).done) {}
   })();
   const run = await command(
     [
