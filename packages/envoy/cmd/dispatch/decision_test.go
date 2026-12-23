@@ -193,10 +193,16 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 	if decider == nil {
 		t.Fatal("newDecider built no decider for the measured model")
 	}
+	writeToken := func(contents string) {
+		t.Helper()
+		if err := os.WriteFile(missing, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// In order: the file is absent first, then written empty.
 	for _, name := range []string{"absent", "empty"} {
 		if name == "empty" {
-			writeConfigFile(t, missing, " \n")
+			writeToken(" \n")
 		}
 		if decider.Reachable(t.Context()) {
 			t.Errorf("%s token file: Reachable = true, want unreachable", name)
@@ -209,7 +215,7 @@ func TestDecisionModelWithNoTokenFileIsUnreachable(t *testing.T) {
 		t.Fatalf("the endpoint was called %d times with no token to present, want none", len(calls))
 	}
 
-	writeConfigFile(t, missing, "written-later")
+	writeToken("written-later")
 	if !decider.Reachable(t.Context()) {
 		t.Error("written token file: Reachable = false")
 	}
