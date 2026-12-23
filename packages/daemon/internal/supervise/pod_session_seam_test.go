@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// seamWrite is one registration request the stub broker received.
 type seamWrite struct {
 	session    string
 	thumbprint string
@@ -33,8 +32,6 @@ type seamRow struct {
 	generation int64
 }
 
-// seamBroker serves both pod-session registration and key-bound exchange trades so machine-seam
-// tests verify actual broker-bound-key trade outcomes rather than mock echoes.
 type seamBroker struct {
 	t   *testing.T
 	pod string
@@ -208,7 +205,6 @@ func (b *seamBroker) trade(serverURL string, client *http.Client, sess, thumbpri
 	return resp.StatusCode, string(raw)
 }
 
-// seamRig wires a real supervise.Machine to cipher.Client through clientRegistrar and renewalTimers.
 type seamRig struct {
 	t         *testing.T
 	pod       string
@@ -282,7 +278,6 @@ func (r *seamRig) hello(thumbprint string) error {
 	})
 }
 
-// fillQueue spends the client's burst of 1 and queues queued additional writes behind it.
 func (r *seamRig) fillQueue(queued int) {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -306,8 +301,6 @@ func (r *seamRig) fillQueue(queued int) {
 	}
 }
 
-// restart ends the previous daemon's context and machine, then rebuilds a fresh client, timer
-// wheel, and machine from the stored claim.
 func (r *seamRig) restart() {
 	r.t.Helper()
 	r.h.shutdown()
@@ -321,7 +314,6 @@ func (r *seamRig) restart() {
 	r.h.start(r.h.store.load(r.h.token))
 }
 
-// restore writes c to the store and starts a fresh daemon over it.
 func (r *seamRig) restore(c Claim) {
 	r.t.Helper()
 	if err := r.h.store.PutClaim(context.Background(), c); err != nil {

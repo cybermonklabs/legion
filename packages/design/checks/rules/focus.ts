@@ -3,7 +3,6 @@ import type { DesignRule } from "../rule";
 
 const FOCUS = "--color-focus";
 
-/** The properties that colour an outline or a ring, which only focus draws. */
 const FOCUS_PROPERTY = new Set([
   "outline-color",
   "--tw-outline-color",

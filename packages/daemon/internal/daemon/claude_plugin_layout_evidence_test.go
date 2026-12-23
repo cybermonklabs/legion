@@ -58,7 +58,6 @@ type layoutPodCapture struct {
 	Restarts     int32     `json:"restarts"`
 }
 
-// ReadAt distinguishes a successful absent snapshot from an activity read that never ran.
 type layoutActivityCapture struct {
 	ReadAt time.Time            `json:"readAt"`
 	Found  bool                 `json:"found"`
@@ -71,8 +70,6 @@ type layoutActivityReport struct {
 	Kinds      []string
 }
 
-// Activity has no generation on its wire; the live recorder associates its registration secret
-// in memory and persists only the resulting generation, never the secret or its hash.
 type layoutAPIAnswer struct {
 	At                time.Time   `json:"at"`
 	Route             string      `json:"route"`
@@ -111,8 +108,6 @@ type layoutEvidenceVerdict struct {
 	Problems []string `json:"problems,omitempty"`
 }
 
-// The reader consumes the directory shape of a capture artifact.
-// It reads every file to EOF before judging a good prefix, including stream and close errors.
 func readLayoutEvidence(files fs.FS, name, headImage string, first *layoutLaunchCapture) layoutEvidenceVerdict {
 	v := layoutEvidenceVerdict{Name: name}
 	add := func(field string, err error) {
@@ -302,14 +297,10 @@ func layoutEvidencePod(c layoutLaunchCapture, name, headImage string, first *lay
 	return false
 }
 
-// layoutClaudeGenDir is the directory a role's generation installs Claude Code into in a capture's
-// pod (claudeCodeGenDir, internal/runtime/sandbox).
 func layoutClaudeGenDir(role claim.Role, generation uint64) string {
 	return "/legion/scratch/state/" + string(role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10)
 }
 
-// The wrapper wraps the binary of the per-platform package of the pod's machine: linux-x64 on an
-// x86_64 node, linux-arm64 on an aarch64 one.
 func layoutEvidenceMetadata(c layoutLaunchCapture, m layoutWrapperCapture, role claim.Role) bool {
 	generation := strconv.FormatUint(c.Generation, 10)
 	debug := layoutPodCaptureRoot + "/" + string(role) + "/g" + generation + "/debug.log"
@@ -404,9 +395,6 @@ func layoutEvidenceTimed(line string) (time.Time, string, error) {
 	return at, text, err
 }
 
-// The bridge's line names the path it started: the generation's `claude` link to the binary the
-// wrapper wraps (claudeCodeBinary, internal/runtime/sandbox), or that binary itself; either starts
-// this generation's wrapped binary.
 func layoutEvidenceTurn(body []byte, c layoutLaunchCapture, m layoutWrapperCapture, first *layoutLaunchCapture, role claim.Role) (layoutEvidenceTurnSpan, error) {
 	var turn layoutEvidenceTurnSpan
 	var start time.Time
@@ -452,8 +440,6 @@ func layoutEvidenceTurn(body []byte, c layoutLaunchCapture, m layoutWrapperCaptu
 			start = time.Time{}
 		}
 	}
-	// Pod and daemon timestamps describe opposite sides of a stream, so their intervals must
-	// overlap, not match to a guessed millisecond tolerance.
 	if !bridge || completed != 1 || !start.IsZero() {
 		return turn, errors.New("no unique fresh completed roles-container turn with this generation's bridge/session")
 	}
@@ -493,8 +479,6 @@ func layoutEvidenceHooks(body []byte, c layoutLaunchCapture, m layoutWrapperCapt
 		}
 		if strings.HasPrefix(text, "[DEBUG] Hooks: mcp_tool calling ") {
 			pending = time.Time{}
-			// The captured image's Stop input has four fields; UserPromptSubmit has two.
-			// An Envoy shell Stop result must never complete a UserPromptSubmit call.
 			if text == "[DEBUG] Hooks: mcp_tool calling legion/legion_phase_hook with 4 arg(s)" && err == nil && fresh(at) {
 				pending = at
 			}

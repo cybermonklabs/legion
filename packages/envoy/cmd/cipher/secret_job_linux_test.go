@@ -53,8 +53,6 @@ func TestPromptJobBackgroundThenForegroundKeepsValueHidden(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A stop the prompt takes while it waits in the background, before its label,
-// discards nothing: nothing has been typed for it yet.
 func TestPromptJobStopBeforeTheLabelKeepsTheEntry(t *testing.T) {
 	t.Parallel()
 	requireSignalDispositions(t)
@@ -77,9 +75,6 @@ func TestPromptJobStopBeforeTheLabelKeepsTheEntry(t *testing.T) {
 	s.noShellValue("head", "tail")
 }
 
-// A prompt whose process group is orphaned (the subshell that started it has exited) can
-// never be brought to the foreground: it refuses, naming the pipe, rather than waiting forever,
-// and shows no label over the shell's line.
 func TestPromptJobOrphanedBackgroundPromptRefuses(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -105,9 +100,6 @@ func TestPromptJobOrphanedBackgroundPromptRefuses(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A signal that ends the prompt while it waits in the background, after Ctrl-Z and bg, ends it by
-// that signal at once, without fg: the terminal is the shell's then, and a restore from the
-// background would stop the job until fg.
 func TestPromptJobSignalInTheBackgroundEndsItWithoutFg(t *testing.T) {
 	t.Parallel()
 	requireForegroundRead(t)
@@ -147,10 +139,6 @@ func TestPromptJobSignalInTheBackgroundEndsItWithoutFg(t *testing.T) {
 	}
 }
 
-// A prompt sent to the background with Ctrl-Z and bg, whose shell then exits, is orphaned: it
-// refuses, naming the pipe command, and leaves the terminal to the shell that holds it now, with
-// no write of its own (a bracketed-paste-off mark would land on that shell's line, and its line
-// editor would read its next paste unbracketed).
 func TestPromptJobOrphanedByItsShellsExitLeavesTheTerminalAlone(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -209,8 +197,6 @@ func TestPromptJobFastForegroundDoesNotRestopOrExposeValue(t *testing.T) {
 	}
 }
 
-// TestPromptJobControlByteDrainsBeforeReturningToShell checks that the prompt refuses a control
-// byte but still reads each key through Enter without exposing the rest of the value.
 func TestPromptJobControlByteDrainsBeforeReturningToShell(t *testing.T) {
 	t.Parallel()
 	for _, control := range []string{"\t", "\x1b[D", "\x00"} {
@@ -309,8 +295,6 @@ func TestPromptJobStopDiscardsQueuedInputWithoutLeaking(t *testing.T) {
 	s.noShellValue("head", "tail")
 }
 
-// Ctrl-Z discards whatever follows it in the same write, as a fast typist's or a paste's keys
-// arrive: the prompt stops with the entry refused, and none of it reaches the shell.
 func TestPromptJobStopKeyDiscardsWhatFollowsIt(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -327,9 +311,6 @@ func TestPromptJobStopKeyDiscardsWhatFollowsIt(t *testing.T) {
 	s.noShellValue("partone", "parttwo")
 }
 
-// A signal key inside a bracketed paste is pasted text, not a keypress: the prompt refuses it as a
-// control byte and discards the paste through its end, in one write or with the rest arriving in a
-// later read, so none of the paste reaches the shell.
 func TestPromptJobSignalKeyInsideAPasteDrainsThroughItsEnd(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"\x03", "\x1a", "\x1c"} {
@@ -362,12 +343,6 @@ func TestPromptJobSignalKeyInsideAPasteDrainsThroughItsEnd(t *testing.T) {
 	}
 }
 
-// A paste that begins after the typed line, while the prompt drains what follows it, is read
-// through its closing mark like one in the line: a signal key inside it is pasted text, and the
-// paste's rest, arriving in a later read, is discarded rather than run by the shell. The entry is
-// refused as more than one line. The helper holds each timed read until the next part comes, so
-// the paste starts inside the quiet window, and its rest inside the paste's bound, however slowly
-// this test runs.
 func TestPromptJobPasteAfterTheLineDrainsThroughItsEnd(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"\x03", "\x1c", "\x1a", ""} {
@@ -393,10 +368,6 @@ func TestPromptJobPasteAfterTheLineDrainsThroughItsEnd(t *testing.T) {
 	}
 }
 
-// A bracketed paste that begins in the same read as the line's end is read on through its closing
-// mark, not given back to the shell after the line: the prompt keeps the terminal, so the paste's
-// rest, arriving in a later read, is discarded rather than run by the shell. The entry is refused
-// as more than one line.
 func TestPromptJobPasteInTheLineEndReadDrainsThroughItsEnd(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"\x03", "\x1c", "\x1a", ""} {
@@ -420,11 +391,6 @@ func TestPromptJobPasteInTheLineEndReadDrainsThroughItsEnd(t *testing.T) {
 	}
 }
 
-// A paste-start mark split so that only its first bytes arrive in the read that ends the line is
-// held as pending and completed from the next read: the paste opens, so a Ctrl-C after its content
-// is pasted text, not a keypress, and the entry is refused as more than one line rather than its
-// content run by the shell. The helper shortens the paste bound so the refusal does not wait the
-// full bound for a close mark that never comes.
 func TestPromptJobSplitPasteMarkAfterTheLineIsRead(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -437,14 +403,6 @@ func TestPromptJobSplitPasteMarkAfterTheLineIsRead(t *testing.T) {
 	s.noShellValue("headtail", "pastelate")
 }
 
-// A paste-start mark split so that only its first bytes arrive in the read that ends the line, with
-// the rest arriving in a later read, still opens a paste: while a partial mark is pending the drain
-// waits a second for the rest, longer than the quiet window, so a terminal that splits those six
-// bytes across writes that far apart does not give the terminal back before the mark completes and
-// the paste's content runs in the shell. The test checks that the drain asks for that second, and
-// the helper holds the read until the rest comes. The entry is refused as more than one line. The
-// helper shortens the paste bound so the refusal does not wait the full bound for a close mark
-// that never comes.
 func TestPromptJobSplitPasteMarkRestAfterTheQuietWindowIsRead(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -462,9 +420,6 @@ func TestPromptJobSplitPasteMarkRestAfterTheQuietWindowIsRead(t *testing.T) {
 	s.noShellValue("headtail", "pastelate", "PASTE_$((", "PASTE_5")
 }
 
-// A second bracketed paste that begins in the same read that closes a pasted line opens like any
-// other: the prompt keeps reading, so its rest, arriving in a later read, is discarded rather than
-// run by the shell, and the pasted line is refused as more than one line.
 func TestPromptJobSecondPasteInThePastedLinesCloseIsRead(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -479,9 +434,6 @@ func TestPromptJobSecondPasteInThePastedLinesCloseIsRead(t *testing.T) {
 	s.noShellValue("firstpaste", "pastelate", "PASTE_$((", "PASTE_5")
 }
 
-// A paste whose closing mark never comes, as from a terminal that sends only the start mark, is
-// given up once it has fallen quiet for the whole bound without closing: the prompt ends, refusing
-// the entry, though the signal keys pressed meanwhile are pasted text. The helper shortens the bound.
 func TestPromptJobPasteThatNeverEndsIsGivenUp(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"\x03", "\x1c", "\x1a"} {
@@ -498,11 +450,6 @@ func TestPromptJobPasteThatNeverEndsIsGivenUp(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A paste that keeps arriving past the bound is read on, not given up: the bound counts the quiet
-// since the last input, restarted at each read, so a slow paste is drained however long it takes and
-// its lines never reach the shell. Each of twenty lines goes after the prompt asks for the full
-// bound again, with 10 ms after each write: 200 ms in all, twice the 100 ms bound. Once the lines
-// stop, the bound runs out and the paste is given up.
 func TestPromptJobLongPasteDrainsWhileInputKeepsArriving(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -521,15 +468,6 @@ func TestPromptJobLongPasteDrainsWhileInputKeepsArriving(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A value deadline that passes while a bracketed paste is open refuses the entry, but the prompt
-// keeps the terminal and reads the paste on through its closing mark before it gives the terminal
-// back, so the paste's rest, arriving after the deadline, is discarded rather than run by the
-// shell. The helper places the deadline inside the paste (AGENT_SECRETS_JOB_DEADLINE_MID_ENTRY):
-// the paste begins before the deadline, or only after it (sent once the helper has said the
-// deadline passed), and the paste's rest goes only once the prompt has either read on past it or
-// given the terminal back to the shell, so a prompt that gives the paste up shows that rest
-// running there. The notice says the paste must end first: inside it Ctrl-C is pasted text, which
-// deletes nothing.
 func TestPromptJobValueDeadlineInsideAPasteDrainsItThroughItsEnd(t *testing.T) {
 	t.Parallel()
 	for _, after := range []bool{false, true} {
@@ -570,14 +508,6 @@ func TestPromptJobValueDeadlineInsideAPasteDrainsItThroughItsEnd(t *testing.T) {
 	}
 }
 
-// TestPromptJobValueDeadlineMidEntryNoticeNamesWhatEndsTheEntry: the notice a value deadline
-// gives with a typed entry under way says what ends the entry, which is when a create deletes its
-// empty secret: Enter, and, at once, the interrupt key where it ends the process. Where SIGINT is
-// live, the notice says Ctrl-C deletes the secret now, and a Ctrl-C ends the process by SIGINT,
-// running the cleanup that deletes it (DEATH_HOOK_RAN). With SIGINT inherited as ignored the key
-// does nothing, so the notice names Enter and ending the process instead, never Ctrl-C, and a
-// Ctrl-C leaves the entry open until Enter. (The paste case is
-// TestPromptJobValueDeadlineInsideAPasteDrainsItThroughItsEnd.)
 func TestPromptJobValueDeadlineMidEntryNoticeNamesWhatEndsTheEntry(t *testing.T) {
 	t.Parallel()
 	const notice, live, end = "The value deadline passed with an entry under way", "Ctrl-C deletes it now", "Then run agent-secrets secret set DEMO_KEY again"
@@ -630,9 +560,6 @@ func TestPromptJobValueDeadlineMidEntryNoticeNamesWhatEndsTheEntry(t *testing.T)
 	})
 }
 
-// A prompt started with & that is never brought to the foreground gives up at its value deadline,
-// rather than waiting for fg past the time the broker holds a create's secret for: it ends with the
-// timeout, having shown no label and never taken the terminal.
 func TestPromptJobValueDeadlineEndsAPromptWaitingForTheForeground(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -645,9 +572,6 @@ func TestPromptJobValueDeadlineEndsAPromptWaitingForTheForeground(t *testing.T) 
 	}
 }
 
-// A signal key that follows a paste's closing mark in the same read is a keypress: it acts as it
-// would in a read of its own, so the pasted value is not stored. Ctrl-C and Ctrl-\ end the
-// process by their signals; Ctrl-Z stops it, and after fg the entry is refused.
 func TestPromptJobKeyAfterAPasteInOneWriteActs(t *testing.T) {
 	t.Parallel()
 	paste := "\x1b[200~pastevalue\r\x1b[201~"
@@ -680,13 +604,6 @@ func TestPromptJobKeyAfterAPasteInOneWriteActs(t *testing.T) {
 	})
 }
 
-// A signal that ends the prompt runs onSignalDeath first, which create sets while the secret it
-// made is empty: Ctrl-C and Ctrl-\ at the prompt, and a termination sent to the process, each run
-// it once, after the terminal is restored - the restore's bracketed-paste-off mark reaches the
-// terminal before the cleanup's line - and the shell still reports the signal's own status.
-// Create's own watch on the signals runs beside the prompt's (watchCreateSignals) and leaves a
-// signal that comes during the prompt to the prompt, so the cleanup runs once, and only once the
-// prompt has restored the terminal.
 func TestPromptJobSignalRunsTheDeathCleanupFirst(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -720,10 +637,6 @@ func TestPromptJobSignalRunsTheDeathCleanupFirst(t *testing.T) {
 	}
 }
 
-// A second signal while the cleanup a signal at the prompt ran is still waiting - a store call in
-// flight that does not answer - ends the process at once, by that second signal, once the prompt
-// has restored the terminal, and prints create's line for it first: Ctrl-C at the prompt, then a
-// termination, and the shell reports the termination's status.
 func TestPromptJobSecondSignalEndsAWaitingCleanupAtOnce(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -744,9 +657,6 @@ func TestPromptJobSecondSignalEndsAWaitingCleanupAtOnce(t *testing.T) {
 	}
 }
 
-// A prompt started with & whose shell then exits has no shell to bring it forward, though the
-// terminal stays open: it refuses, naming the pipe, rather than showing its label to nobody and
-// reading a value there.
 func TestPromptJobShellGoneRefuses(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -759,11 +669,6 @@ func TestPromptJobShellGoneRefuses(t *testing.T) {
 	}
 }
 
-// A prompt started with & that reaches the terminal only after its shell has exited finds a
-// terminal that is no longer its controlling one: it refuses as when the shell exits under it,
-// rather than take the terminal for one job control never applied to. It needs a kernel that takes
-// the terminal from the session as the shell, its leader, exits; the helper reads which, once the
-// shell has exited (TERMINAL_AFTER_SHELL_EXIT).
 func TestPromptJobShellGoneBeforeThePromptStartsRefuses(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -783,9 +688,6 @@ func TestPromptJobShellGoneBeforeThePromptStartsRefuses(t *testing.T) {
 	}
 }
 
-// A stop no handler sees (SIGSTOP from another process) lets the shell put its own mode back,
-// echo on, while the job is stopped. After fg the prompt puts its own mode back before it reads
-// again, so the rest of the value stays hidden.
 func TestPromptJobExternalStopKeepsTheValueHidden(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
@@ -890,9 +792,6 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 	}
 }
 
-// A failed input flush on the stop path is reported: Ctrl-Z discards what the terminal holds unread
-// to keep it from the shell, and when that discard fails the refused entry says so. discardInput has
-// never failed on a held terminal in practice; the helper makes it fail.
 func TestPromptJobStopDiscardFailureIsReported(t *testing.T) {
 	t.Parallel()
 	s := newPromptShell(t)
