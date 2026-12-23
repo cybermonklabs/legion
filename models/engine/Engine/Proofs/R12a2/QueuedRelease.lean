@@ -1,6 +1,9 @@
 import Engine.NativeDrainControls
 import Engine.Proofs.R12a2.Effects
 import Engine.Proofs.R12a2.GrantMailbox
+import Engine.Proofs.R12a2.StopCleanup
+import Engine.Proofs.R12a2.CloseMail
+import Engine.Proofs.R12a2.SettledTail
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -1365,6 +1368,81 @@ theorem repeatedReleaseFromBootHasExactTrigger (merge : OpaqueMerge.State) (inpu
     ∀ k ≥ 16, ∃ m ≥ k, ∃ episode, Seen r m (.finishRelease episode) :=
   ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, (repeatedReleaseFromBootKeepsExactTicket merge inputs 17 (by decide)).2,
     fun k _ => repeatedReleaseFinishes merge k⟩
+
+private def undrainedPolicy (bad : Bool) : Rules := if bad then skipsDrain else Original
+private def secondStopRequest (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopCleanup.submitted (secondLive merge bad)
+private noncomputable def secondStopped (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopCleanup.stopped (secondStopRequest merge bad) issue
+private noncomputable def secondRetired (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  CloseCleanup.retired (secondStopped merge bad)
+private noncomputable def secondClean (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  CloseCleanup.released (secondRetired merge bad)
+private def stopReceiptPayload : ReplyPayload := .terminal .committed
+private def secondMail : SenderState := CloseMail.received settledGrantMail (.terminal 8) stopReceiptPayload
+private def stopOffered : SenderState := CloseMail.offered settledGrantMail (.terminal 8)
+private def stopArrived : SenderState := CloseMail.arrived settledGrantMail (.terminal 8)
+
+private theorem secondStopSubmit (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (undrainedPolicy bad) (secondLive merge bad) .agent (.fleet StopCleanup.submit)
+      (secondStopRequest merge bad) := by
+  apply StopCleanup.submitStop (x := issue)
+  · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · cases bad <;> exact ⟨issue, rfl, rfl, rfl, rfl, by intro _ impossible; cases impossible⟩
+  · cases bad <;> rfl
+  · rfl
+  · cases bad <;> rfl
+  · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+
+private theorem secondStopAnswer (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (undrainedPolicy bad) (secondStopRequest merge bad) .dispatch (.fleet StopCleanup.answer)
+      (secondStopped merge bad) := by
+  apply StopCleanup.commitStop
+  · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+  · rfl
+  · exact .inl rfl
+  · rfl
+  · rfl
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+
+private theorem secondRetireRelease (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (undrainedPolicy bad) (secondStopped merge bad) .daemon (.retireOlder 3) (secondRetired merge bad) ∧
+    RuleRunner.Step (undrainedPolicy bad) (secondRetired merge bad) .daemon (.fleet CloseCleanup.releaseEvent)
+      (secondClean merge bad) := by
+  cases bad <;> exact CloseCleanup.retireAndRelease (row := issue.withStop key (.person 0)) rfl rfl rfl rfl rfl rfl
+    (Nat.zero_lt_succ 0) rfl rfl rfl
+
+private theorem secondStopExchange (merge : OpaqueMerge.State) (bad : Bool) :
+    let s := secondClean merge bad
+    let r := undrainedPolicy bad
+    ComposedStep r s settledGrantMail .dispatch (.sender (.offer (.terminal 8))) (some (.offer (.terminal 8))) s stopOffered ∧
+    ComposedStep r s stopOffered .agent (.sender (.arrive (.terminal 8))) (some (.arrive (.terminal 8))) s stopArrived ∧
+    ComposedStep r s stopArrived .agent (.sender (.receive (.terminal 8))) (some (.receive (.terminal 8))) s secondMail := by
+  refine CloseMail.exchange (by intro _ impossible; cases impossible) ?_ ?_ ⟨rfl, rfl, rfl⟩ ?_
+  · cases bad <;> intro impossible <;> cases impossible
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+
+/-- After the common ready frame both policies consume the same authenticated
+stop, reconcile the earlier epoch, and settle the retained stop mailbox. -/
+theorem configuredUndrainedStopSettlement (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Path (undrainedPolicy bad) (secondLive merge bad) (secondClean merge bad) ∧
+      (fleet (secondClean merge bad)).occupied = [] ∧
+      (fleet (secondClean merge bad)).finalReplies 8 = some .committed ∧
+      secondMail.reply (.terminal 8) = some stopReceiptPayload := by
+  have cleanup := secondRetireRelease merge bad
+  refine ⟨.next (.next (.next (.next .initial (secondStopSubmit merge bad)) (secondStopAnswer merge bad))
+    cleanup.1) cleanup.2, rfl, ?_, rfl⟩
+  cases bad <;> rfl
+
+#print axioms configuredUndrainedStopSettlement
 
 #print axioms repeatedReleaseFromBootRefutesProgress
 #print axioms repeatedReleaseFromBootHasExactTrigger

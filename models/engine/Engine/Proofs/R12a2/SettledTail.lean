@@ -250,13 +250,14 @@ private theorem closedSender {n p action next} (closed : Settled s mail)
     cases expired
 
 inductive Profile where
-  | original | undelivered | olderCheck
+  | original | undelivered | olderCheck | undrainedRelease
 
 def Profile.rules (profile : Profile) : Rules :=
   { fleet := match profile with
     | .original => .original
     | .undelivered => .acceptsUndelivered
-    | .olderCheck => .creditsOldCheck }
+    | .olderCheck => .creditsOldCheck
+    | .undrainedRelease => .skipsReleaseDrain }
 
 private theorem observedIsTimed {s t : TimedFleet.State} {e}
     (observed : AdmissionControls.DispatchObservation s e t) :
@@ -268,27 +269,38 @@ private theorem observedIsTimed {s t : TimedFleet.State} {e}
 
 private theorem auditIsTimed (closed : Settled s mail) {profile : Profile} {n p e t}
     (move : Audit.MoveWith profile.rules.fleet (atClock s n).fleet p e t) :
-    TimedFleet.Step (atClock s n).fleet p e t := by
+    TimedFleet.Step (atClock s n).fleet p e t ∨ (∃ episode, e = .beginRelease episode) := by
   cases move with
-  | native actual => exact actual
+  | native actual => exact .inl actual
   | acceptsWrongCloseEvidence =>
     exact (closed.terminalAnswered _ _ (by assumption) (by assumption)).elim
+  | skipsReleaseDrain => exact .inr ⟨_, rfl⟩
   | _ => cases profile <;> contradiction
 
 private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {n p e t}
     (move : RuleRunner.Step profile.rules (atClock s n) p (.fleet e) t) :
-    TimedFleet.Step (atClock s n).fleet p e t.fleet ∨ e = .base (.admission .external) := by
+    TimedFleet.Step (atClock s n).fleet p e t.fleet ∨ e = .base (.admission .external) ∨
+      (∃ episode, e = .beginRelease episode) := by
   cases move with
-  | fleet move _ _ _ _ _ _ => exact Or.inl (auditIsTimed closed move)
+  | fleet move _ _ _ _ _ _ =>
+    rcases auditIsTimed closed move with actual | pause
+    · exact .inl actual
+    · exact .inr (.inr pause)
   | admission move _ _ _ _ _ _ =>
     cases move with
     | native step => exact Or.inl step
-    | observed step => exact observedIsTimed step
+    | observed step =>
+      rcases observedIsTimed step with actual | external
+      · exact .inl actual
+      · exact .inr (.inl external)
     | _ => contradiction
   | parent move _ _ _ _ _ =>
     cases move with
     | native step _ => exact Or.inl step
-    | observed step => exact observedIsTimed step
+    | observed step =>
+      rcases observedIsTimed step with actual | external
+      · exact .inl actual
+      · exact .inr (.inl external)
     | dropsOverdueChildDuty => contradiction
 
 private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : Nat} {e t}
@@ -296,8 +308,9 @@ private theorem daemonQuiet (closed : Settled s mail) {profile : Profile} {n : N
   intro selected
   by_cases raw : ∃ timed, e = .fleet timed
   · obtain ⟨timed, rfl⟩ := raw
-    rcases nativeFleetTrace closed move with timedMove | rfl
+    rcases nativeFleetTrace closed move with timedMove | rfl | ⟨_, rfl⟩
     · exact noDaemonTimed closed timedMove (daemonFleetSelected selected)
+    · exact (daemonFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
     · exact (daemonFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
   cases move
   all_goals try (exact raw ⟨_, rfl⟩)
@@ -340,8 +353,9 @@ private theorem dispatchQuiet (closed : Settled s mail) {profile : Profile} {n :
   intro selected
   by_cases raw : ∃ timed, e = .fleet timed
   · obtain ⟨timed, rfl⟩ := raw
-    rcases nativeFleetTrace closed move with timedMove | rfl
+    rcases nativeFleetTrace closed move with timedMove | rfl | ⟨_, rfl⟩
     · exact noDispatchTimed closed timedMove (dispatchFleetSelected selected)
+    · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
     · exact (dispatchFleetSelected selected).elim (fun broken => broken.elim) (fun broken => broken.elim)
   cases move
   all_goals try (exact raw ⟨_, rfl⟩)
