@@ -17,7 +17,6 @@ const (
 	subOwnerRole
 	terminalController
 	headlessController
-	// configuredStep keeps the phase worker's Legion protocol after a configured job prompt.
 	configuredStep
 )
 
@@ -28,9 +27,6 @@ type rolePromptKey struct {
 
 var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 
-// workingWithLegion is the index in roleSections of the section that tells a role how it works
-// with Legion: its task, its handoff and its `legion` operations. Under a repository role file's
-// `mode: replace` it is all a launch keeps of Legion's text (Composer.WorkingWithLegion).
 const workingWithLegion = 2
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
@@ -47,9 +43,6 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 	put := func(role claim.Role, variant roleVariant, parts []string) error {
 		return write(role, variant, roleTextOf(parts, source, variant == subOwnerRole).render(0))
 	}
-	// putLaunched is put for a composition whose launch reads its repository's role file, which
-	// also writes the composition's Working with Legion section alone: the text the launch keeps of
-	// it under the file's `mode: replace`.
 	putLaunched := func(role claim.Role, variant roleVariant, parts []string) error {
 		text := roleTextOf(parts, source, false)
 		if err := write(role, variant, text.render(0)); err != nil {
@@ -77,10 +70,6 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 				return err
 			}
 		default:
-			// The implementer, the tester and the reviewer keep their craft in core/<role>.md
-			// (coreRoles), so their whole own part is Legion context, the workflow's required
-			// handoff fields and completion order among it: the snapshot of that part is their
-			// protocol. The merger takes no configured prompt (`role_prompt_files`).
 			c.assembled[rolePromptKey{role, configuredStep}] = c.Part(string(role) + ".md")
 		}
 	}
@@ -95,24 +84,16 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 	return putLaunched(claim.RoleController, headlessController, []string{controllerPart, commonPart, "controller-headless.md"})
 }
 
-// roleSegment is one chunk of one part in one section of a role's text, under the part's title as
-// its label where it carries one.
 type roleSegment struct {
 	label []byte
 	text  []byte
 }
 
-// roleText is a role's text before it is written: its title, and each section's chunks in the
-// order of roleSections.
 type roleText struct {
 	title    []byte
 	sections [len(roleSections)][]roleSegment
 }
 
-// Each embedded role fragment has a title and contributes to one or more job sections.
-// Keep the subsection headings and text within a section. Fold only the named sections.
-// Each chunk of a part whose title is not the prompt's carries that title as its subsection
-// heading, so a shared part reads under its own name in each section it adds to.
 func roleTextOf(parts []string, source map[string][]byte, subOwner bool) roleText {
 	var text roleText
 	text.title, _, _ = bytes.Cut(source[parts[0]], []byte("\n"))
@@ -149,8 +130,6 @@ func roleTextOf(parts []string, source map[string][]byte, subOwner bool) roleTex
 	return text
 }
 
-// render writes the text's title, then each of its sections from roleSections[first] on under its
-// heading, which is written whether or not a chunk stands under it.
 func (t roleText) render(first int) []byte {
 	size := len(t.title) + 1
 	for i := first; i < len(roleSections); i++ {
@@ -196,9 +175,6 @@ func headingSection(line []byte, shared bool) int {
 	return slices.Index(roleSections[:], string(heading))
 }
 
-// plannerProtocol is the planner's Legion protocol: its own part from its `## Workflow` heading on,
-// since the planner keeps its job principles in that part, above the heading; nil where the part
-// has no such heading.
 func plannerProtocol(part []byte) []byte {
 	start := bytes.Index(part, []byte("\n## Workflow\n"))
 	if start < 0 {
