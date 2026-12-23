@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mergeLandings bounds the depth of a proof through successive landing pull requests.
 const mergeLandings = 8
 
 type mergeState int
@@ -247,9 +246,6 @@ func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
 }
 
-// A pull request advances the work if its final head contains any merge already reached.
-// Walk in depth order so the first proof of each merge leaves the most room to follow it.
-// A known earlier landing cannot hold the source merge; missing times leave that to ancestry.
 func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, bool) {
 	states := make(map[int]mergeState, len(queue)+len(candidates))
 	for _, step := range queue {

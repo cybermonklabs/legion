@@ -43,10 +43,6 @@ var answeredReads = []string{
 
 var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 
-// processHolds lists the fields of the shared caches a results request can read. Writers
-// update the repository metadata and the commit pull request claims, settlements, and
-// completion counts. Read-only requests do not. The headsreads analyzer reports fields
-// missing from this list and entries that name a field that no longer exists.
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known"},
 	"CommitPullReads": {"mu", "holds", "completions"},

@@ -20,12 +20,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A read-only call answers as a writer at the same moment would, without writing branch commits,
-// pull request heads, events or process-local comparison state. The GitHub client still caches
-// installation tokens. The read uses the stored commit-pull claims without taking one and lays
-// its own discovered heads and learned default branch over the stored answers so later reads in
-// the request can use them (answers, carried).
-
 func (s *server) resultsNow() time.Time {
 	if s.resultsClock != nil {
 		return s.resultsClock()
@@ -33,48 +27,35 @@ func (s *server) resultsNow() time.Time {
 	return time.Now()
 }
 
-// An after_merge check needs the newest merge of the issue's work into GitHub's default
-// branch. An attributed or linked merge into a side branch counts only through a later
-// pull request landing it on the default branch. Where no merge reaches the default branch,
-// the check reads not_merged. A default_branch check may count commits before any work merged.
-//
-// An issue whose work spans two repositories links the pull request it has in the second one.
-// Each linked repository with an applicable merge adds a basis (comparison.linked) whether or
-// not there is a result in that repository. A result uses only its own repository's basis:
-// GitHub answers 404 for a commit a different repository alone holds.
-// If only linked work merged, a result in the issue's own repository cannot supply a pass.
-// When the own default branch is unknown, those results stay unknown without hiding linked bases.
-
 // refuseUnknownCommit takes the commit to be that repository's; results_linked.go) is walked
 type comparisonReader struct {
 	server *server
 	words  checkWordsMemo
 	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
-	readOnly       bool
-	at             string
-	repos          map[string]repositoryAnswer
-	defaults       map[string]defaultBranchAnswer
-	bases          map[comparisonKey]comparison
-	issueHeads     map[string][]delivery.AttributedHead
-	docs           map[string]checkapply.Doc
-	applying       map[applyKey][]string
-	gateHeads      *gateOpenHeads
-	headGeneration uint64
-	linkedBases    map[[3]string]comparison
-	linkedMerges   map[string]linkedMergesAnswer
-	mergeSets      map[[2]string]mergeSet
-	afterMerges    map[[2]string]afterMergeSelection
-	landingSets    map[[2]string]mergeSet
-	merges         map[[3]string]mergeAnswer
-	holdAnswers    map[[3]string]delivery.HoldAnswer
-	readThroughs   map[[3]string]struct{}
-	commits        map[[3]string]delivery.BranchAnswer
-	branchFetches  map[[3]string]*delivery.BranchComparison
-	headCI         map[string]map[ciHeadKey]*model.CheckCI
-	fills          *mergeTimeFills
-	deploys        map[string]currentDeploysAnswer
-	answers        delivery.HeadAnswers
-	// carried holds repository metadata learned by a read-only caller for this request alone.
+	readOnly          bool
+	at                string
+	repos             map[string]repositoryAnswer
+	defaults          map[string]defaultBranchAnswer
+	bases             map[comparisonKey]comparison
+	issueHeads        map[string][]delivery.AttributedHead
+	docs              map[string]checkapply.Doc
+	applying          map[applyKey][]string
+	gateHeads         *gateOpenHeads
+	headGeneration    uint64
+	linkedBases       map[[3]string]comparison
+	linkedMerges      map[string]linkedMergesAnswer
+	mergeSets         map[[2]string]mergeSet
+	afterMerges       map[[2]string]afterMergeSelection
+	landingSets       map[[2]string]mergeSet
+	merges            map[[3]string]mergeAnswer
+	holdAnswers       map[[3]string]delivery.HoldAnswer
+	readThroughs      map[[3]string]struct{}
+	commits           map[[3]string]delivery.BranchAnswer
+	branchFetches     map[[3]string]*delivery.BranchComparison
+	headCI            map[string]map[ciHeadKey]*model.CheckCI
+	fills             *mergeTimeFills
+	deploys           map[string]currentDeploysAnswer
+	answers           delivery.HeadAnswers
 	carried           delivery.BranchCarry
 	spellings         map[string]string
 	askedPulls        map[[2]string]bool
@@ -174,7 +155,6 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 
 const noMergedBranch = ""
 
-// Without a default branch name, Dispatch cannot use a pull request's base as a guess.
 const noDefaultBranchNamed = ""
 
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
@@ -371,7 +351,6 @@ func (c *comparisonReader) afterMergeBases(ctx context.Context, check displaymod
 	} else {
 		compared.reason = ""
 		if own.merge.state == mergeAbsent {
-			// When only linked work merged, the own branch can be shown but cannot place a result.
 			branch, read := c.defaultBranchIn(ctx, repo)
 			if branch != noDefaultBranchNamed {
 				compared.bases = branchComparison(branch, own.merge).bases
@@ -431,7 +410,6 @@ func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check disp
 	return compared
 }
 
-// Where only linked work merged, the issue's own branch names no merge and cannot place a result.
 func (c *comparisonReader) branchesIn(ctx context.Context, check displaymodel.CheckBlock, repo string, linked, merged bool) comparison {
 	set := c.mergesIn(ctx, check.IssueKey, repo, linked)
 	if !set.read {
@@ -795,11 +773,6 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 	return nil
 }
 
-// onNamedBranch assesses the result's own repository. A known merge must be in the commit's
-// history, even though that commit is on the branch. Equality needs no GitHub read.
-//
-// A carried commit with an unknown merge or a failed containment read is unknown. An absent
-// merge needs no branch lookup.
 func (c *comparisonReader) onNamedBranch(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
@@ -1141,9 +1114,6 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	return branch, read
 }
 
-// onBranch memoizes a membership answer for the current results read. A writer persists a
-// successful compare in branch_commits. A read-only caller uses the current request's discovered
-// merges and default branch without adding a stored answer.
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if answer, memoized := c.commits[memo]; memoized {
