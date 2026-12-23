@@ -10,15 +10,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A stopped task keeps its pull request and ask when a later version removes its implementation
-// step. Restarting a at its new reviewer step must withdraw a's ask from its previous implementer,
-// even though b has the implementer's newer row. A child-held restart tells that same worker the
-// ask was dropped. The new line still cannot make a fresh ask.
-// The child-held case starts from the state the owner migration leaves, because no register_plan
-// reaches it: a owns the review wait, b implements freely, and c still needs a and b.
+// A stopped task keeps its pull request and ask when a later version replaces its implementation
+// with a review of a finished input. Restarting a must withdraw its ask from its previous
+// implementer, even though b has the implementer's newer row. The new line cannot make a fresh ask.
+// The child-held case starts from the state the owner migration leaves: a owns the built-in review
+// wait, b implements freely, and c still needs a and b. The held restart must tell the same old
+// worker that the ask was dropped.
 func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -32,6 +33,24 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			pool := migratedPool(t)
 			const key = "LEGION-208"
 			engine := twoAgentTasks(t, pool, phase.Implementing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+			give := func(version int, a plan.Task, roles ...plan.PlanRole) {
+				next := laterVersion(t, key, 1, version, a,
+					keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
+					keyed(t, "c", "", []string{"implementer", "tester:check-c"}, "a", "b", "d"),
+					keyed(t, "d", "", []string{"implementer:d", "tester:check-d"}))
+				next.Plan.Roles = roles
+				applyRefusingNothing(t, pool, engine, next)
+			}
+			if !tc.child {
+				// Give the replacement review real work to read without taking over a's old
+				// pull request or advancing b, whose newer run is the competing recipient.
+				give(2, keyed(t, "a", "", []string{"implementer", "tester", "reviewer"}))
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
+					Number: 46, Branch: claim.TaskBranch(key, "d"), Base: "main", HeadSHA: "head-d", Failing: []string{}})
+				taskMoves(t, pool, engine, key, "d", TriggerImplementationReady, "")
+				taskMoves(t, pool, engine, key, "d", TriggerTesterPassed, "")
+				assertTask(t, tasksOf(t, pool, engine, key), "d", record.TaskDone, stepPlace(2))
+			}
 
 			onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
@@ -79,10 +98,11 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				assertRuns(t, tasksOf(t, pool, engine, key), "b", stepPlace(1))
 				assertTask(t, tasksOf(t, pool, engine, key), "c", record.TaskWaiting, record.TaskPlace{})
 			} else {
-				applyRefusingNothing(t, pool, engine, laterVersion(t, key, 1, 2,
-					keyed(t, "a", "", []string{"reviewer"}),
-					keyed(t, "b", "", []string{"implementer", "tester", "reviewer"}),
-					keyed(t, "c", "", []string{"implementer"}, "a", "b")))
+				give(3, keyed(t, "a", " Review the completed input.", []string{"critic"}, "d"),
+					plan.PlanRole{Name: "critic", Type: plan.TypeReview, Prompt: "Review the completed input for correctness and report defects."})
+				if starts := startsOfTask(t, pool, key, "critic", "a"); len(starts) != 1 || starts[0].Phase != phase.Step {
+					t.Fatalf("a's independent review starts = %+v, want one start at the replacement step", starts)
+				}
 			}
 
 			tasks := tasksOf(t, pool, engine, key)
@@ -115,7 +135,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				return
 			}
 			wantWithdrawn := wantAsk
-			wantWithdrawn.Step, wantWithdrawn.Phase = record.MergeForwardWithdrawn, phase.Reviewing
+			wantWithdrawn.Step, wantWithdrawn.Phase = record.MergeForwardWithdrawn, phase.Step
 			if got, repo := mergeForwardMessagesOf(t, pool, record.MergeForwardWithdrawn), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos([]record.MergeForwardMessage{wantWithdrawn}, repo)) {
 				t.Fatalf("a's restart sent the withdrawals %+v, want %+v: b's newer implementer must not receive a's withdrawal", got, wantWithdrawn)
 			}

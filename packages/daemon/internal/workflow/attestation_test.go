@@ -1155,6 +1155,8 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	t.Helper()
 	// M needs B's finished work, not the current state of B's own needs C and K.
 	// The gate reads M's head even while the stopped and replanned C is not done.
+	// C and K are downstream attesters from an earlier release. Seed their stored steps,
+	// then take their passes through the completion path, not by writing attestation rows.
 	needs := []string{"c"}
 	tasks := []planTask{
 		{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
@@ -1181,15 +1183,19 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	mustTake(t, "the owner's stop of C", apply("stop-c", ownersStop(t, f.issue, "c")))
 	assertTask(t, tasksOf(t, f.pool, f.engine, key), "c", record.TaskStopped, stepPlace(1))
 
-	cSteps := []string{"acceptance:owner"}
+	c := keyed(t, "c", " Again.", []string{"implementer:c", "tester:check-c"}, "a")
+	merge := keyed(t, "m", "", mSteps, "a", "b")
 	if keep {
-		cSteps = []string{"tester:c"}
+		// Keep the legacy attester unchanged. Version 2 updates the running merger's brief
+		// instead; changing or restarting C's old reader is not a valid new plan.
+		c = keyed(t, "c", "", []string{"tester:c"}, "a")
+		merge.Text += " Recheck the accepted inputs before merging."
 	}
 	replanned := []plan.Task{
 		block("a", ""),
-		keyed(t, "c", " Again.", cSteps, "a"),
+		c,
 		keyed(t, "b", "", bSteps, needs...),
-		keyed(t, "m", "", mSteps, "a", "b"),
+		merge,
 	}
 	if second {
 		replanned = append(replanned, keyed(t, "k", "", []string{"tester:k"}, "a"))

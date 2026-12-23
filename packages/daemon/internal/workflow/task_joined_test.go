@@ -194,21 +194,22 @@ func TestAStoppedAttesterPinsUpdatedInputsAtANewAttempt(t *testing.T) {
 // ownerAndAddedTask seeds the root whose task a, `implementer:a reviewer`, the owner of its wait
 // on its open child, holds its start of reviewing at its step 2, the wait a released parent of one
 // task held (cwOwnedWait), with z, which needs a, waiting; and gives version 2 of its plan, which
-// adds f, `implementer:f`, needing nothing, z needing a and f, through apply, which ends no join by
-// itself. f's first step comes due at once.
+// adds f, `implementer:f tester:check-f`, needing nothing, z needing a and f. f's first step
+// comes due at once.
 func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(string, intake.Fact) intake.Result) (record.Issue, record.ChildrenWait) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)
+	zSteps := []string{"implementer:z", "tester:check-z"}
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a", "reviewer"}, agents: []claim.Agent{"impl-a", "reviewer"},
 			state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "z", steps: zSteps, agents: []claim.Agent{"impl-z", "test-z"}, needs: []string{"a"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "a")
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 	wait := cwOwnedWait(t, pool, root.Key, "a", phase.Reviewing, phase.AwaitingChildren, "in_progress")
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f"}),
-		keyed(t, "z", "", []string{"tester"}, "a", "f"))))
+		keyed(t, "a", "", []string{"implementer:a", "reviewer"}), keyed(t, "f", "", []string{"implementer:f", "tester:check-f"}),
+		keyed(t, "z", "", zSteps, "a", "f"))))
 	return root, wait
 }
 
