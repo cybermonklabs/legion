@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/splittest"
@@ -311,6 +315,92 @@ func TestJoinNamesAStartForEachRun(t *testing.T) {
 			var failed *transform.JoinFailure
 			if !errors.As(err, &failed) || !strings.Contains(failed.Reason, "not the joiner protocol's") || !strings.Contains(failed.Reason, tc.says) {
 				t.Fatalf("Join = %v, want a failed join saying %q", err, tc.says)
+			}
+		})
+	}
+}
+
+func TestSplitRunsPrebuiltPrograms(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	joined := func(t *testing.T) (*gitx.Repo, string, string, manifest.Manifest) {
+		r, dir, tree := repo(t, map[string]string{"docs/guide.md": splitGuide})
+		tree, m := splittest.WithRegistry(t, r, tree, splittest.JoinedMap("20261201120000-guide", "docs/guide.md", "docs/guide", "^entry "))
+		return r, dir, tree, m
+	}
+	r, dir, tree, m := joined(t)
+	bin := t.TempDir()
+	built := map[string]string{}
+	for role, file := range map[string]string{"splitter": "split.go", "joiner": "join.go"} {
+		src := filepath.Join(t.TempDir(), file)
+		if err := os.WriteFile(src, []byte(testrepo.Show(t, dir, m.Registry, file)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		built[role] = filepath.Join(bin, role)
+		if out, err := exec.CommandContext(ctx, "go", "build", "-o", built[role], src).CombinedOutput(); err != nil {
+			t.Fatalf("go build %s: %v\n%s", file, err, out)
+		}
+	}
+	noGo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(noGo, "go"), []byte("#!/bin/sh\necho 'go ran' >&2\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", noGo+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	asked := map[string]string{}
+	prebuilt := transform.WithPrograms(ctx, func(registry, role string) (string, bool) {
+		asked[role] = registry
+		program, ok := built[role]
+		return program, ok
+	})
+	split, err := transform.Apply(prebuilt, r, tree, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := func(tree, p string) string {
+		t.Helper()
+		out, err := r.Run(ctx, nil, "cat-file", "blob", tree+":"+p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	for p, want := range map[string]string{"docs/guide.md": splitSkel, "docs/guide/entry-alpha": splitAlpha, "docs/guide/entry-beta": splitBeta} {
+		if got := blob(split, p); got != want {
+			t.Fatalf("%s = %q, want %q", p, got, want)
+		}
+	}
+	back, err := transform.Rejoin(prebuilt, r, split, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := blob(back, "docs/guide.md"); got != splitGuide {
+		t.Fatalf("rejoined docs/guide.md = %q, want %q", got, splitGuide)
+	}
+	if want := map[string]string{"splitter": m.Registry, "joiner": m.Registry}; !maps.Equal(asked, want) {
+		t.Fatalf("the carry asked for programs %v, want %v", asked, want)
+	}
+
+	t.Run("a role with no program", func(t *testing.T) {
+		r, _, tree, m := joined(t)
+		none := transform.WithPrograms(ctx, func(string, string) (string, bool) { return "", false })
+		if _, err := transform.Apply(none, r, tree, m); err == nil || !strings.Contains(err.Error(), "no program built for the splitter of map "+m.ID) {
+			t.Fatalf("Apply with no program for the splitter = %v, want an error naming the splitter of %s", err, m.ID)
+		}
+	})
+
+	for name, splitter := range map[string][]string{
+		"a go run with a build flag": {"go", "run", "-tags", "x", "split.go", "docs/guide.md", "docs/guide", "^entry "},
+		"a go run of a package":      {"go", "run", "./cmd", "docs/guide.md", "docs/guide", "^entry "},
+		"another go command":         {"go", "tool", "split", "docs/guide.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, tree, m := joined(t)
+			m.Splitter = splitter
+			tree, m = splittest.WithRegistry(t, r, tree, m)
+			every := transform.WithPrograms(ctx, func(string, string) (string, bool) { return built["splitter"], true })
+			if _, err := transform.Apply(every, r, tree, m); err == nil || !strings.Contains(err.Error(), "no program built for the splitter of map "+m.ID) {
+				t.Fatalf("Apply of %q with a program for every role = %v, want an error naming the splitter of %s", splitter, err, m.ID)
 			}
 		})
 	}

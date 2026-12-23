@@ -31,6 +31,7 @@ go_test(
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
         "@registry_inputs//:modules",
+        "@registry_inputs//:programs",
         "@registry_inputs//:trees.pack",
         "@registry_inputs//:typescript",
     ],  # keep
@@ -50,6 +51,7 @@ go_test(
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
         "//tools/moves/internal/tsbridge",
     ],
 )

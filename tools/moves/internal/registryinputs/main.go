@@ -67,12 +67,16 @@ type projection struct {
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
 	sums         map[string][]byte
+	programs     map[string]map[string][]byte
 }
 
 type addedMap struct {
+	id          string
 	Kind        string   `json:"kind"`
 	PatchesBase string   `json:"patches_base"`
 	Sources     []string `json:"sources"`
+	Splitter    []string `json:"splitter"`
+	Joiner      []string `json:"joiner"`
 }
 
 type gitRepo struct {
@@ -138,12 +142,79 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
 		if err != nil {
 			return nil, err
 		}
-		var m addedMap
+		m := addedMap{id: id}
 		if present && json.Unmarshal(raw, &m) == nil {
 			out = append(out, m)
 		}
 	}
 	return out, nil
+}
+
+func goRunFiles(argv []string) []string {
+	if len(argv) < 3 || argv[0] != "go" || argv[1] != "run" {
+		return nil
+	}
+	n := 2
+	for n < len(argv) && strings.HasSuffix(argv[n], ".go") {
+		n++
+	}
+	return argv[2:n]
+}
+
+var goosGoarch = strings.Fields("aix android darwin dragonfly freebsd hurd illumos ios js linux nacl netbsd openbsd plan9 solaris wasip1 windows zos " +
+	"386 amd64 amd64p32 arm armbe arm64 arm64be loong64 mips mipsle mips64 mips64le mips64p32 mips64p32le ppc ppc64 ppc64le riscv riscv64 s390 s390x sparc sparc64 wasm")
+
+func nameConstrained(name string) bool {
+	stem, _, _ := strings.Cut(name, ".")
+	_, suffix, found := strings.Cut(stem, "_")
+	if !found {
+		return false
+	}
+	parts := strings.Split(suffix, "_")
+	last := parts[len(parts)-1]
+	return last == "test" || slices.Contains(goosGoarch, last)
+}
+
+func (r gitRepo) mapPrograms(m addedMap, head string, programs map[string]map[string][]byte) error {
+	dir := registry + m.id
+	tree, err := r.line("rev-parse", "--verify", head+":"+dir)
+	if err != nil {
+		return err
+	}
+	for role, argv := range map[string][]string{"splitter": m.Splitter, "joiner": m.Joiner} {
+		files := goRunFiles(argv)
+		sources := map[string][]byte{}
+		for _, name := range files {
+			if path.Base(name) != name || !filepath.IsLocal(name) || nameConstrained(name) {
+				break
+			}
+			raw, present, err := r.file(head, dir+"/"+name)
+			if err != nil {
+				return err
+			}
+			if !present {
+				break
+			}
+			sources[name] = unconstrained(raw)
+		}
+		if len(files) > 0 && len(sources) == len(files) {
+			programs[tree+"-"+role] = sources
+		}
+	}
+	return nil
+}
+
+func unconstrained(source []byte) []byte {
+	lines := strings.SplitAfter(string(source), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "package ") {
+			break
+		}
+		if strings.HasPrefix(line, "//go:build ") || strings.HasPrefix(line, "// +build ") {
+			lines[i] = "\n"
+		}
+	}
+	return []byte(strings.Join(lines, ""))
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -315,6 +386,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 	entries := []comparison{}
 	trees, commits := map[string]bool{}, map[string]bool{}
 	sums := map[string][]byte{}
+	programs := map[string]map[string][]byte{}
 	for _, span := range ranges {
 		atBase, err := ids(span.before)
 		if err != nil {
@@ -391,6 +463,9 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 						commits[found], patchesBase = true, found
 					}
 				}
+				if err := r.mapPrograms(m, span.after, programs); err != nil {
+					return data, err
+				}
 				if m.Kind != "module_merge" {
 					continue
 				}
@@ -421,7 +496,7 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 		}
 		entries = append(entries, entry)
 	}
-	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums}
+	data = projection{State: "base", Mode: mode, Entries: &entries, sums: sums, programs: programs}
 	if len(trees) != 0 {
 		data.ObjectFormat, err = r.line("rev-parse", "--show-object-format")
 		if err != nil {
@@ -531,6 +606,17 @@ func run(checkout, out string) error {
 		}
 		if err := os.WriteFile(filepath.Join(dir, "go.sum"), content, 0o644); err != nil {
 			return err
+		}
+	}
+	for key, files := range data.programs {
+		dir := filepath.Join(out, "programs", key)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+				return err
+			}
 		}
 	}
 	raw, err := json.Marshal(data)
