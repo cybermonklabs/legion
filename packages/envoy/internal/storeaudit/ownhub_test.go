@@ -326,19 +326,24 @@ func operatorStep(t *testing.T, conn *nats.Conn, store string, maker storesites.
 }
 
 // releaseGrant is the grant the release's auth callout answers id with (natscallout's
-// serviceGrant).
+// serviceGrant): the kind's grant, with Dispatch's writes of the private-projects bucket and each
+// listener's reads of it.
 func releaseGrant(t *testing.T, id identity) natsgrant.Permissions {
 	t.Helper()
+	var grant natsgrant.Permissions
+	var private []string
 	switch id.kind {
 	case "dispatch":
-		return natsgrant.Dispatch(id.machineID)
+		grant, private = natsgrant.Dispatch(id.machineID), natsgrant.PrivateProjectsWrite()
 	case "listener":
-		return natsgrant.Listener(id.machineID)
+		grant, private = natsgrant.Listener(id.machineID), natsgrant.PrivateProjectsRead()
 	case "webhook-listener":
-		return natsgrant.WebhookListener(id.machineID)
+		grant, private = natsgrant.WebhookListener(id.machineID), natsgrant.PrivateProjectsRead()
+	default:
+		t.Fatalf("the rig renders no grant of the identity %s", id.kind)
 	}
-	t.Fatalf("the rig renders no grant of the identity %s", id.kind)
-	return natsgrant.Permissions{}
+	grant.Publish = append(grant.Publish, private...)
+	return grant
 }
 
 // lessAbsentGrants writes, in a calloutd -service-grants directory it answers, p's release grant
