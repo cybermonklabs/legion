@@ -449,6 +449,7 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	payload := []byte("a known private revision")
 	ack, err := h.admin.Publish(revisionSubject(1), payload, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
+	h.awaitEveryCopyStores(t, ack.Sequence)
 	requests := revisionsRequests(t, ack.Sequence)
 	consumerDelete := requestNamed(t, requests, "consumer delete")
 
@@ -578,6 +579,7 @@ func requireFreshNameRefused(t *testing.T, h *isolationHub, services []isolation
 		require.NoError(t, err)
 		payloads, sequences = append(payloads, payload), append(sequences, ack.Sequence)
 	}
+	h.awaitEveryCopyStores(t, sequences[2])
 	requests := durableRequests(t, fresh, sequences[2])
 	pull := requestNamed(t, requests, "durable pull")
 	admin := func(t *testing.T, request isolationRequest) *nats.Msg {
@@ -643,6 +645,15 @@ func (h *isolationHub) awaitDeliveries(t *testing.T, durable string, unacknowled
 		return fmt.Sprintf("%d unacknowledged, %d undelivered", info.NumAckPending, info.NumPending),
 			info.NumAckPending == unacknowledged && info.NumPending == undelivered
 	})
+}
+
+// awaitEveryCopyStores waits until every copy of the revisions stream stores sequence. Any copy
+// answers a direct get from its own store, and a follower stores a revision only once it applies
+// it, which can be after the leader acknowledged its publish. AwaitStreamStored reads each
+// member's own store with no connection, which this hub would refuse.
+func (h *isolationHub) awaitEveryCopyStores(t *testing.T, sequence uint64) {
+	t.Helper()
+	h.cluster.AwaitStreamStored(t, "$G", topology.CIRevisionsStream, revisionsRow(t).Config().Replicas, sequence)
 }
 
 // declaredServiceKinds reads all NATSServiceKind constants from config's source, including typed
