@@ -71,6 +71,12 @@ function fetchOut(query: Query): Promise<unknown> | undefined {
   return query.state.fetchStatus === "idle" ? undefined : query.promise;
 }
 
+/** The promise of the in-flight read for this exact key, if any. */
+export function readOut(client: QueryClient, queryKey: QueryKey): Promise<unknown> | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  return query === undefined ? undefined : fetchOut(query);
+}
+
 function answersAFetch(event: QueryCacheNotifyEvent): boolean {
   if (event.type === "removed") return true;
   if (event.type !== "updated") return false;
@@ -276,6 +282,12 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
   }
 }
 
+/**
+ * Reads again every query under `queryKey` (`invalidateQueries`), waiting on a fetch the network
+ * has paused and past one a bare cancel gave up (`waitingForPausedReads`), and answers once that
+ * read has. It is for a write that holds its control through the read its landing starts, under
+ * a bound of its own (`useReadBound`'s `holdThrough`).
+ */
 export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryKey): Promise<void> {
   return waitingForPausedReads(client, () => client.invalidateQueries({ queryKey }));
 }

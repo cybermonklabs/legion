@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import type { Ask } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { SendStoppedError } from "../writes/keyed-write";
 import {
   type HeldRetryRefusal,
@@ -32,17 +33,25 @@ export function pressAsk({ ask }: AskPress): string {
   return ask.id;
 }
 
+/** The newest press of one ask's write of one kind in an Inbox, and what became of it: `out`
+ *  until Dispatch decides it, then `landed` where the kind keeps a landed press (`keepsLanded`),
+ *  or `failed` with the error Dispatch refused it with or the reader's stop. `at` is when the
+ *  press was made; `order` identifies that attempt across kinds, including a Retry of the same
+ *  values; `madeUnder` is the press the reader made that attempt under (`pressOfWrite`). The next
+ *  press of the ask takes its place. */
 export type AskPressState<P> =
   | {
       readonly at: number;
+      readonly madeUnder: WritePress;
       readonly order: number;
       readonly press: P;
       readonly state: "landed" | "out";
     }
   | {
       readonly at: number;
-      readonly order: number;
       readonly failure: Error;
+      readonly madeUnder: WritePress;
+      readonly order: number;
       readonly press: P;
       readonly state: "failed";
     };
@@ -85,6 +94,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
       if (keepsLanded?.(askId) !== true) return without(current, askId);
       return new Map(current).set(askId, {
         at: entry.at,
+        madeUnder: entry.madeUnder,
         order: entry.order,
         press,
         state: "landed",
@@ -120,6 +130,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
       retries.forget(askId);
       const entry: AskPressState<P> = {
         at: Date.now(),
+        madeUnder: pressOfWrite(),
         order: ++nextPressOrder,
         press,
         state: "out",

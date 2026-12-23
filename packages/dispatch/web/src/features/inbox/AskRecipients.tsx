@@ -11,7 +11,6 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
@@ -196,6 +195,22 @@ export function AskRecipients({
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const text = useAgentText(confirming?.sessionId);
+  // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
+  // already (`404 FOLLOWER_NOT_FOUND`, `404 SUBSCRIBER_NOT_FOUND`), which is the change done
+  // (`removedEvenIfGone`). Each press carries the ask, or the owner's subscription, it is of:
+  // `retry()` runs the newest render's `write` with the press's own values (`useKeyedWrite`),
+  // and a host may draw one card for one ask after another, so the Retry of a press the reader
+  // stopped, and what its landing reads again, are of that press's ask, not of the one the card
+  // shows.
+  // Each write stays pending through the read its landing starts, and through the same read at an
+  // ending that leaves open whether it was made (`reread`), for the request deadline at the most
+  // (`useReadBound`): an Unfollow through the read of the ask's thread, which lists its
+  // followers, and an Unsubscribe through the read of the owner's subscribers. Each read has one
+  // hold for every card of it, and `unsettled` is why such a read has not settled once its hold
+  // ran out, until it settles or the next write of the same read lands. The read waits on a fetch
+  // the network had already paused too (`invalidateWaitingForPaused`), which the bound ends as
+  // well. The write keeps the press it began under live through that read (`useKeyedWrite`), so
+  // the hold takes none of its own.
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
   const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
     "subscribers",
@@ -207,11 +222,10 @@ export function AskRecipients({
     write: (press: { askId: string; sessionId: string }, bounds) =>
       removedEvenIfGone(removeFollower(press.askId, press.sessionId, bounds), isFollowerNotFound),
     label: (press) => `${text.cached.sessionText(press.sessionId, undefined)} taken off this ask`,
-    onMutate: pressOfWrite,
-    onSuccess: (_result, press, writePress: WritePress) =>
+    reread: (press) =>
       holdUnfollowThrough(
         invalidateWaitingForPaused(queryClient, ["ask-thread", press.askId]),
-        writePress
+        null
       ),
   });
   const unsubscribe = useKeyedWrite({
@@ -230,11 +244,10 @@ export function AskRecipients({
     },
     label: (press) =>
       `${text.cached.sessionText(press.sessionId, subscribers.find((row) => row.session_id === press.sessionId)?.title)} unsubscribed from ${press.subscription?.label ?? "this ask"}`,
-    onMutate: pressOfWrite,
-    onSuccess: (_result, press, writePress: WritePress) =>
+    reread: (press) =>
       holdUnsubscribeThrough(
         invalidateWaitingForPaused(queryClient, ["subscribers", press.subscription?.id]),
-        writePress
+        null
       ),
   });
   const unfollowHeld = useHeldThroughAnswer(unfollow.isPending);
@@ -290,7 +303,7 @@ export function AskRecipients({
                 )}
                 type="button"
               >
-                Unfollow
+                {unfollow.isPending ? "Unfollowing…" : "Unfollow"}
               </button>
             </li>
           ))}
@@ -344,7 +357,7 @@ export function AskRecipients({
                     )}
                     type="button"
                   >
-                    Unsubscribe
+                    {unsubscribe.isPending ? "Unsubscribing…" : "Unsubscribe"}
                   </button>
                 ) : (
                   <span

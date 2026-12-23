@@ -370,6 +370,9 @@ test("a row below the fold is brought to the bottom edge, and the page says it m
 
     expect(box.scrollTop).toBe(240);
     expect(row.getBoundingClientRect().bottom).toBe(LIST_TOP + LIST_HEIGHT);
+    // Which is the whole point of the wrapper: the stop rule that tells the page's own move
+    // from the reader's reads this record (`thePageMovedIt`, `readers-scroll.ts`), and the
+    // browser's own `scrollIntoView` leaves it saying nothing.
     expect(thePageLeftItThere(box)).toBe(true);
   } finally {
     box.remove();

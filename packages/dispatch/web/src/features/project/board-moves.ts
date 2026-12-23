@@ -30,6 +30,7 @@ type MovePlan = (
 
 type MoveWrite = (variables: BoardMoveVariables) => Promise<Issue | null>;
 
+/** What a move tells its caller as it goes, so focus can follow a keyboard move or a drag. */
 interface MoveListener {
   readonly placed: () => void;
   readonly restored: () => void;

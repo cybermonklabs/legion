@@ -74,6 +74,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         error={issue.error}
         issueKey={route.key}
         onRetry={() => void issue.refetch()}
+        retrying={issue.isFetching}
       />
     );
   }

@@ -39,6 +39,7 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -496,6 +497,39 @@ test("Shift+L moves the focused card to the top of the next status and focus fol
   }
 });
 
+test("a refused Shift+L puts the card back in its column with the focus on it", async () => {
+  const user = userEvent.setup();
+  const refused = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => refused.promise);
+  const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    act(() => within(todo).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    const target = within(board).getByRole("region", { name: "In progress" });
+    await waitFor(() => expect(articleLabels(target)).toEqual(["CORE-2 Bravo", "CORE-4 Delta"]));
+    expect(document.activeElement).toBe(
+      within(target).getByRole("article", { name: "CORE-2 Bravo" })
+    );
+    await act(async () => {
+      refused.reject(new ApiError(403, { code: "FORBIDDEN", error: "Move refused" }));
+    });
+    await waitFor(() =>
+      expect(articleLabels(todo)).toEqual(["CORE-1 Alpha", "CORE-2 Bravo", "CORE-3 Charlie"])
+    );
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(
+      within(todo).getByRole("article", { name: "CORE-2 Bravo" })
+    );
+  } finally {
+    stopFixup();
+    cleanup();
+    patch.mockRestore();
+  }
+});
+
 test("a keyboard move the server refuses puts the card back, and the focus that followed it with it", async () => {
   const user = userEvent.setup();
   const refusal = Promise.withResolvers<Issue>();
@@ -671,6 +705,34 @@ test("a landed keyboard move's claim ends with it, so a later draw of someone el
   }
 });
 
+// Guard: the board's claim lives with its move and the read the move ends with, not with the
+// press (`moveFocus`), so a move the reader stopped, which may have been made, is still claimed
+// as its card goes back and as the read after it draws the card where the move put it: the focus
+// follows the card both times.
+test("guard: a keyboard move the reader stopped, drawn made by the read after it, keeps the focus on its card", async () => {
+  jest.useFakeTimers();
+  const down = new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"));
+  const patchIssue = answerIssuePatches().mockRejectedValue(down);
+  const list = [...keyboardIssues];
+  const { cleanup, queryClient } = renderBoard({}, undefined, list);
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    const board = screen.getByRole("region", { name: "Project board" });
+    act(() => within(board).getByRole("article", { name: "CORE-2 Bravo" }).focus());
+    await user.keyboard("{Shift>}L{/Shift}");
+    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+    list[1] = { ...keyboardIssues[1], status: "in_progress" } as IssueSummary;
+    await stopTheLateWrite(queryClient);
+    await tick(1_000);
+    expect(boardFocus()).toBe("CORE-2 Bravo in in_progress");
+  } finally {
+    realClock();
+    cleanup();
+    patchIssue.mockRestore();
+  }
+});
+
 const laneIssues: IssueSummary[] = [
   issue({ key: "CORE-1", priority: 0, rank: "a", status: "todo", title: "P0 card" }),
   issue({ key: "CORE-2", priority: 3, rank: "b", status: "todo", title: "P3 card" }),
@@ -682,6 +744,38 @@ const laneIssues: IssueSummary[] = [
     title: "No priority card",
   }),
 ];
+
+test("Priority of CORE-1 hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<Issue>();
+  const patch = answerIssuePatches().mockImplementation(() => answer.promise);
+  const { cleanup, listIssues } = renderBoard({}, undefined, laneIssues, "/projects/CORE", true);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const first = await screen.findByRole("region", { name: "P0 lane" });
+    const priority = within(first).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+    act(() => priority.focus());
+    await pick(user, "Priority of CORE-1", "P3");
+    const lane = screen.getByRole("region", { name: "P3 lane" });
+    const moved = await within(lane).findByRole("button", {
+      name: pickNamed("Priority of CORE-1"),
+    });
+    expect(priority).not.toBeInTheDocument();
+    expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
+
+    const picked = { priority: 3, priority_from: null, resolved_priority: 3 } as const;
+    listIssues.mockResolvedValue(
+      laneIssues.map((row) => (row.key === "CORE-1" ? { ...row, ...picked } : row))
+    );
+    await act(async () => answer.resolve({ ...patched, ...picked, key: "CORE-1" }));
+    await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(1));
+    expect(document.activeElement).toBe(moved);
+  } finally {
+    stopFixup();
+    cleanup();
+    patch.mockRestore();
+  }
+});
 
 test("lanes group the board into priority bands, each with its own set of columns", async () => {
   const { cleanup } = renderBoard({}, undefined, laneIssues, "/projects/CORE", true);
@@ -846,6 +940,86 @@ test("clearing an own P2 on the board keeps P2 pending until the answer says it 
     patchIssue.mockRestore();
   }
 });
+
+/** CORE-1 at its own P0, with no issue above it to inherit from. */
+const ownP0 = issue({ key: "CORE-1", priority: 0, status: "todo" });
+
+/** A pick of CORE-1's priority from its card on the Board with lanes: the priority it picks from
+ *  and how its write ends, in words, then the row it picks and that ending. */
+const lanePicks = [
+  ["Unset of an own P2", "lands with Dispatch's answer", "Unset", "answer"],
+  [
+    "Unset of an own P2",
+    "lands with no answer, drawn by the read the landing starts",
+    "Unset",
+    "unanswered",
+  ],
+  ["Unset of an own P2", "may have been made, drawn by the read after it", "Unset", "stopped"],
+  [
+    "P3 of an own P0",
+    "may have been made, put back and then drawn by the read after it",
+    "P3",
+    "stopped",
+  ],
+] as const;
+
+// The card is drawn in the lane of the priority it works at, so what draws the pick moves it to
+// another lane and draws its trigger anew there: an Unset of an own P2 inheriting P0 at the
+// pick's landing, long after the press; a P3 of an own P0 at the press, back to P0 as the pick
+// the reader stopped is put back, and to P3 again once the read after it draws it made. The pick
+// is the reader's while its write is out and through the read that draws it, so the focus follows
+// the card's own trigger each time.
+test.each(lanePicks)(
+  "with lanes on, a pick of %s that %s hands the focus to the moved card's own Priority trigger in the lane it ends in",
+  async (_from, _ending, picked, ending) => {
+    jest.useFakeTimers();
+    const save = Promise.withResolvers<Issue>();
+    // A write the reader stops is tried until then: each attempt here fails on the network.
+    const down = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
+    const patchIssue = answerIssuePatches().mockImplementation(() =>
+      ending === "stopped" ? Promise.reject(down) : save.promise
+    );
+    const unset = picked === "Unset";
+    const list = [unset ? ownP2Child : ownP0];
+    const { cleanup, queryClient } = renderBoard({}, undefined, list, "/projects/CORE", true);
+    try {
+      const user = userOnFakeClock();
+      await tick(100);
+      const before = screen.getByRole("region", { name: unset ? "P2 lane" : "P0 lane" });
+      const trigger = within(before).getByRole("button", {
+        name: pickNamed("Priority of CORE-1"),
+      });
+      act(() => trigger.focus());
+      await user.keyboard("{Enter}");
+      await user.keyboard(picked);
+      await user.keyboard("{Enter}");
+      expect(patchIssue).toHaveBeenCalledWith(
+        "CORE-1",
+        { priority: unset ? null : 3 },
+        keyedAttempt
+      );
+      list[0] = unset ? priorityChild : { ...ownP0, priority: 3, resolved_priority: 3 };
+      if (ending === "stopped") {
+        await stopTheLateWrite(queryClient);
+      } else {
+        await tick(2_000);
+        await act(async () => {
+          if (ending === "answer") save.resolve({ ...patched, ...inheritedP0 });
+          else save.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }));
+        });
+        await tick(1_000);
+      }
+      const after = screen.getByRole("region", { name: unset ? "P0 lane" : "P3 lane" });
+      const moved = within(after).getByRole("button", { name: pickNamed("Priority of CORE-1") });
+      expect(trigger).not.toBeInTheDocument();
+      expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
+    } finally {
+      realClock();
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  }
+);
 
 test("a resolved-priority event moves the board card to P1 with its source and sends no write", async () => {
   const patchIssue = answerIssuePatches();
@@ -1191,6 +1365,70 @@ test("the click that trails a drop never follows the card's link, however late i
     patchIssue.mockRestore();
   }
 });
+
+for (const leaves of [false, true]) {
+  test(`a refused drag restores its card and follows only the focus it still holds (the reader ${leaves ? "moves to another card" : "stays on the moved card"})`, async () => {
+    const refusal = Promise.withResolvers<Issue>();
+    const patchIssue = answerIssuePatches().mockImplementation(() => refusal.promise);
+    const { cleanup } = renderBoard({}, undefined, keyboardIssues);
+    const restoreRemoval = blurOnRemoval();
+    let restoreRects: (() => void) | undefined;
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const card = within(board).getByRole("article", { name: "CORE-2 Bravo" });
+      const target = within(board).getByRole("region", { name: "In progress" });
+      const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: Element
+      ) {
+        if (this === card) return new DOMRect(10, 10, 50, 50);
+        if (this === target) return new DOMRect(100, 0, 100, 200);
+        return new DOMRect();
+      });
+      restoreRects = () => rect.mockRestore();
+      jest.useFakeTimers();
+      try {
+        act(() => card.focus());
+        const pointer = userOnFakeClock();
+        await pointer.pointer({
+          keys: "[MouseLeft>]",
+          target: card,
+          coords: { clientX: 20, clientY: 20 },
+        });
+        await pointer.pointer({ target: card, coords: { clientX: 30, clientY: 20 } });
+        await pointer.pointer({ target, coords: { clientX: 150, clientY: 20 } });
+        expect(card.className).toContain("opacity-50");
+        await pointer.pointer({
+          keys: "[/MouseLeft]",
+          target,
+          coords: { clientX: 150, clientY: 20 },
+        });
+      } finally {
+        await pastDndKitClickGuard();
+        realClock();
+      }
+      await waitFor(() =>
+        expect(within(target).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus()
+      );
+      expect(within(board).getByRole("status", { name: "Board announcements" }).textContent).toBe(
+        ""
+      );
+      const alpha = within(board).getByRole("article", { name: "CORE-1 Alpha" });
+      if (leaves) act(() => alpha.focus());
+      await act(async () => {
+        refusal.reject(new ApiError(403, { code: "FORBIDDEN", error: "Move refused" }));
+      });
+      const todo = within(board).getByRole("region", { name: "Todo" });
+      const restored = await within(todo).findByRole("article", { name: "CORE-2 Bravo" });
+      await afterFrameAndTasks();
+      expect(leaves ? alpha : restored).toHaveFocus();
+    } finally {
+      restoreRects?.();
+      restoreRemoval();
+      cleanup();
+      patchIssue.mockRestore();
+    }
+  });
+}
 
 test("a drop that draws no click leaves the next press on the board working", async () => {
   jest.useFakeTimers();
@@ -1943,6 +2181,80 @@ function boardFocus(): string {
   const name = focused.getAttribute("aria-label") ?? focused.textContent?.trim() ?? focused.tagName;
   return column === undefined ? name : `${name} in ${column}`;
 }
+
+function blurOnRemoval(): () => void {
+  const remove = Node.prototype.removeChild;
+  const removal = spyOn(Node.prototype, "removeChild").mockImplementation(function <T extends Node>(
+    this: Node,
+    child: T
+  ): T {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && child.contains(focused)) focused.blur();
+    return remove.call(this, child) as T;
+  });
+  return () => removal.mockRestore();
+}
+
+test("Move them with it hands the focus on once its write lands", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<StatusChangeAnswer>();
+  const statusChanges = answerTheQuestion(() => answer.promise);
+  const patch = patchInFlight();
+  const { cleanup } = renderBoard({}, true, parentIssues);
+  const stopFixup = emulateChromiumFocusFixup();
+  const board = await screen.findByRole("region", { name: "Project board" });
+  const card = within(board).getByRole("article", { name: "CORE-1 Parent" });
+  const target = within(board).getByRole("region", { name: "Done" });
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this === card) return new DOMRect(10, 10, 50, 50);
+    if (this === target) return new DOMRect(100, 0, 100, 200);
+    return new DOMRect();
+  });
+  try {
+    jest.useFakeTimers();
+    try {
+      act(() => card.focus());
+      const pointer = userOnFakeClock();
+      await pointer.pointer({
+        keys: "[MouseLeft>]",
+        target: card,
+        coords: { clientX: 20, clientY: 20 },
+      });
+      await pointer.pointer({ target: card, coords: { clientX: 30, clientY: 20 } });
+      await pointer.pointer({ target, coords: { clientX: 150, clientY: 20 } });
+      expect(card.className).toContain("opacity-50");
+      await pointer.pointer({
+        keys: "[/MouseLeft]",
+        target,
+        coords: { clientX: 150, clientY: 20 },
+      });
+      await pastDndKitClickGuard();
+    } finally {
+      realClock();
+    }
+    const dialog = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
+    const choice = within(dialog).getByRole("button", { name: "Move them with it" });
+    await waitFor(() => expect(choice).toBeEnabled());
+    await afterFrameAndTasks();
+    act(() => choice.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(statusChanges.mock.calls.some(([, input]) => !input.dry_run)).toBe(true)
+    );
+    await act(async () => answer.resolve(fixtureAnswer("changed")));
+    const moved = await within(target).findByRole("article", { name: "CORE-1 Parent" });
+    await afterFrameAndTasks();
+    expect(document.activeElement === moved, `Focus was ${boardFocus()}`).toBe(true);
+  } finally {
+    rect.mockRestore();
+    stopFixup();
+    cleanup();
+    patch.mockRestore();
+    statusChanges.mockRestore();
+  }
+});
 
 test("board: checking - the dry run answers 200, and the move goes as today", async () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

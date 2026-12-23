@@ -2,7 +2,10 @@ import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 
 export interface AskCardActions {
-  rewrite?: () => void;
+  /** Absent on an approval request, which is not rewritten, and while the reader changes a
+   *  recorded answer. `r` passes the control it acted from, which a key does not press
+   *  (`useAskRewrite`'s `start`). */
+  rewrite?: (keyTarget: Element | null) => void;
   askBack?: () => void;
   decline?: () => void;
   handOn?: () => void;
@@ -83,7 +86,7 @@ export function useAskCardKeys(
       id: "rewrite",
       keys: "r",
       label: "Rewrite",
-      run: () => actions()?.rewrite?.(),
+      run: () => actions()?.rewrite?.(document.activeElement),
       when: () => actions()?.rewrite !== undefined,
     },
     {
