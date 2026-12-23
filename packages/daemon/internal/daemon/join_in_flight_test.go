@@ -36,12 +36,13 @@ import (
 // migration and the pending verdict of task_attestations (task_attestation_pending) alter
 // task_attestations, and the tree fence installs triggers on task_attestations and
 // submitted_reviews, so boot also applies the three after those pending tables exist, and
-// shared_return_reports_fence, blocker_merge_reads and worker_events_fence, whose triggers call the
-// fence's function, after the fence.
+// shared_return_reports_fence, blocker_merge_reads, worker_events_fence and
+// check_state_serials_fence, whose triggers call the fence's function, after the fence.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
 	"_attestation_block_identity.up.sql", "_tree_fence.up.sql", "_shared_return_reports_fence.up.sql",
-	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql", "_task_attestation_pending.up.sql"}
+	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql", "_check_state_serials_fence.up.sql",
+	"_task_attestation_pending.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second

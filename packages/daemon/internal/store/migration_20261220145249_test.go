@@ -25,11 +25,12 @@ const checkStateSerialsRelease = "the release that holds the serials of the chec
 // issue's event log from the start and holds the serial of every state event an earlier boot read.
 //
 // The way back in the header (migrations.WayBack), run as an operator runs it through psql (one
-// exec, the simple protocol), drops both tables, deletes each queued testing_head_read and
+// exec, the simple protocol), after that of 20261223131850_check_state_serials_fence, as a
+// rollback runs them, drops both tables, deletes each queued testing_head_read and
 // testing_wait_bound row, which the release before does not decode, and deletes the migration's own
 // row, keeping every issue and every other outbox row; the roll-forward's Migrate then applies the
-// migration again, and only it, both tables come back empty, and every cursor the release before
-// raised after the way back is 0 again.
+// two migrations again, and only them, both tables come back empty with their four fence triggers,
+// and every cursor the release before raised after the way back is 0 again.
 func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,6 +76,7 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 		('testing_wait_bound', 'ACME-1', '{"entry":1,"completed_at":"2026-12-15T00:00:00Z","record":"test-1","serial":3,"tested":"abc"}', 0, now(), ''),
 		('conflict_confirm', 'ACME-1', '{"number":7,"head":"abc","firstReadAt":"2026-12-15T00:00:00Z"}', 0, now(), '')`)
 
+	exec(wayBackOf(t, checkStateSerialsFenceVersion, checkStateSerialsFenceRelease))
 	exec(wayBackOf(t, checkStateSerialsVersion, checkStateSerialsRelease))
 	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261220145249))::text`
 	if got, want := rowsAsText(t, store, tables), []string{"(,)"}; !reflect.DeepEqual(got, want) {
@@ -90,8 +92,14 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	exec(`update issues set check_states_seq = 5`)
 
 	applied, err := store.Migrate(ctx)
-	if err != nil || applied != 1 {
-		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check state serials' migration alone", applied, err)
+	if err != nil || applied != 2 {
+		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check state serials' migration and its fence's alone", applied, err)
+	}
+	const triggers = `select t.tgname::text from pg_trigger t
+		where t.tgrelid in ('check_state_serials'::regclass, 'check_state_cursors'::regclass) and not t.tgisinternal order by 1`
+	if got, want := rowsAsText(t, store, triggers), []string{"check_state_cursors_tree_fence", "check_state_cursors_truncate_fence",
+		"check_state_serials_tree_fence", "check_state_serials_truncate_fence"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the triggers of the two tables after the roll-forward = %v, want %v", got, want)
 	}
 	if got, want := rowsAsText(t, store, `select row((select count(*) from check_state_serials), (select count(*) from check_state_cursors))::text`), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("(check_state_serials, check_state_cursors) after the roll-forward hold %v rows, want none until the roll-forward's first boot", got)

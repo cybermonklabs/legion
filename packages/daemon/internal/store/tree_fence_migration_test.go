@@ -16,9 +16,10 @@ import (
 // treeFenceVersion is the tree fence migration, and treeFenceLockBudget the time its header gives
 // its tries to take every fenced table's lock before it gives up. sharedReturnReportsFenceVersion is
 // 20261222161205_shared_return_reports_fence, blockerMergeReadsVersion is
-// 20261222161319_blocker_merge_reads and workerEventsFenceVersion is
-// 20261223023410_worker_events_fence, whose triggers call the fence's function, so each applies
-// after the fence and its way back runs before the fence's.
+// 20261222161319_blocker_merge_reads, workerEventsFenceVersion is
+// 20261223023410_worker_events_fence and checkStateSerialsFenceVersion is
+// 20261223131850_check_state_serials_fence, whose triggers call the fence's function, so each
+// applies after the fence and its way back runs before the fence's.
 const (
 	treeFenceVersion                = 20261222035058
 	treeFenceLockBudget             = 15 * time.Second
@@ -26,11 +27,16 @@ const (
 	sharedReturnReportsFenceVersion = 20261222161205
 	blockerMergeReadsVersion        = 20261222161319
 	workerEventsFenceVersion        = 20261223023410
+	checkStateSerialsFenceVersion   = 20261223131850
 )
 
 // workerEventsFenceRelease names the release whose way back the header of
 // 20261223023410_worker_events_fence carries, as a failure to read that block names it.
 const workerEventsFenceRelease = "the write fence on the worker events' tables"
+
+// checkStateSerialsFenceRelease names the release whose way back the header of
+// 20261223131850_check_state_serials_fence carries, as a failure to read that block names it.
+const checkStateSerialsFenceRelease = "the write fence on the check states' serials and cursors"
 
 // fenceWriterStore opens a database at the migration immediately before the tree fence. It
 // returns the unapplied fence and another session's transaction holding a row lock on
