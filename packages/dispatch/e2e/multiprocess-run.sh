@@ -15,60 +15,33 @@ if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
   export DISPATCH_E2E_PG_BIN=$PGBIN
 fi
 
-output=e2e/test-results/e2e_multiprocess
-if [[ -z "${RUNNER_TEMP:-}" ]]; then
-  : "${TEST_TMPDIR:?e2e/multiprocess-run.sh makes its stall directory under TEST_TMPDIR, which Bazel sets}"
-  export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
-fi
+: "${TEST_TMPDIR:?Bazel must supply a scratch directory}"
+: "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must supply a test output directory}"
+output=$TEST_UNDECLARED_OUTPUTS_DIR/test-results
+shard_pattern='^--shard=[1-9][0-9]*/[1-9][0-9]*$'
 
-stall_root=
-if [[ -n "${DISPATCH_E2E_PG_STALL_DIR:-}" ]]; then
-  mkdir -p "$DISPATCH_E2E_PG_STALL_DIR"
-  stall_root=$(mktemp -d "$DISPATCH_E2E_PG_STALL_DIR/multiprocess.XXXXXXXX")
-  mkdir -p "$stall_root/1" "$stall_root/2"
-fi
-pids=()
-cleanup_dashboard() {
-  for pid in "${pids[@]}"; do
-    kill "$pid" 2>/dev/null || true
-  done
-  for pid in "${pids[@]}"; do
-    wait "$pid" 2>/dev/null || true
-  done
-  if [[ -n "$stall_root" ]]; then rm -rf -- "$stall_root"; fi
-}
-trap cleanup_dashboard EXIT
-cancelled=0
-trap 'exit 143' TERM
-for shard in 1 2; do
-  shard_env=()
-  if [[ -n "$stall_root" ]]; then
-    shard_env+=("DISPATCH_E2E_PG_STALL_DIR=$stall_root/$shard")
-  fi
-  if [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
-    report_dir="$TEST_UNDECLARED_OUTPUTS_DIR/dashboard-shard-$shard"
-    mkdir -p "$report_dir"
-    shard_env+=("TEST_UNDECLARED_OUTPUTS_DIR=$report_dir")
-  fi
-  trap 'cancelled=1' TERM
-  env "${shard_env[@]}" \
-    bun run e2e:multiprocess:run -- --output "$output/two-processes-$shard" --shard="$shard/2" &
-  pids+=("$!")
-  trap 'exit 143' TERM
-  if ((cancelled)); then exit 143; fi
-done
-dashboard_status=0
-for i in "${!pids[@]}"; do
-  wait "${pids[i]}" || {
-    printf 'dashboard shard %s/2 failed (status %s)\n' "$((i + 1))" "$?" >&2
-    dashboard_status=1
-  }
-done
-pids=()
-cleanup_dashboard
-trap - EXIT TERM
-if ((dashboard_status != 0)); then exit "$dashboard_status"; fi
-DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
-  NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \
-  e2e/signin.multiprocess.e2e.ts
+case "${1:-}" in
+  dashboard)
+    [[ $# == 2 && $2 =~ $shard_pattern ]] || exit 2
+    export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
+    export DISPATCH_E2E_DASHBOARD_SHARD=1
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" "$2"
+    ;;
+  define-recovery)
+    [[ $# == 1 ]] || exit 2
+    exec bun run e2e:multiprocess:run -- \
+      --project=chromium --output "$output" e2e/define-lost-answer.multiprocess.e2e.ts
+    ;;
+  sign-in)
+    [[ $# == 1 ]] || exit 2
+    export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
+    export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\""
+    exec bunx playwright test --config e2e/playwright.config.ts \
+      --project=chromium --output "$output" e2e/signin.multiprocess.e2e.ts
+    ;;
+  *)
+    echo 'usage: multiprocess-run.sh <dashboard --shard=N/M|define-recovery|sign-in>' >&2
+    exit 2
+    ;;
+esac

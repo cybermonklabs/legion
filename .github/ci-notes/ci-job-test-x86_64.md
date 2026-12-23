@@ -25,7 +25,7 @@ The [release workflow notes](release-envoy-listener.md#why-release_publish-dispa
 ## Why the legs restore go-envoy-test after go-daemon
 
 Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
-`forced_order_daemon_test` runs `go test -C packages/daemon` (go-daemon).
+`legion_test` runs the host go in packages/daemon: `TestTheReleaseListNamesWhatLegionIsBuiltFrom` runs `go list -deps` of `./cmd/legion` for each release target over the leg's module cache (go-daemon).
 `forced_order_intake_test` uses the declared Go tool and caches of its own.
 The two-build wrappers build earlier Dispatch releases with the host go (go-envoy-test).
 pi-legion's lanes read none of these caches: `bun_test` and `bun_test_controller_p0` run the declared go, with a build cache of the test's own, and Bazel's builds of the Dispatch server and the rig's programs; `bun_test_replay` runs no go and reads Bazel's builds of the parsers; `bun_test_plugin`, `bun_test_score` and `bun_test_judge_docker` run no go.
@@ -41,7 +41,7 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 ## The listener image
 
-The x86_64 class, `test-x86_64`, holds the tests tagged x86_64 and not browser, among them the release route's release-comparison population and the Dispatch Playwright targets that take their Chromium and Postgres from the leg (tagged leg-prepare:dispatch-host).
+The x86_64 class, `test-x86_64`, holds tests tagged `x86_64` without `browser`, including the release comparisons and the Dispatch browser tests that declare their own Chromium and PostgreSQL.
 Its matrix is the legs `targets` says the selection needs (at most 15, at least one).
 Where the selection holds a test that reads the listener image, its last leg, the image leg, holds every such test and builds that image for them in its prepare step, so no other leg, nor any job, waits for the build.
 A leg whose part is empty skips its setup, as on the arm64 legs.

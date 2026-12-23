@@ -35,7 +35,11 @@ function whole(above: string) {
   return `# Reviewer\n\n## Principles\n\n${above}\n## Working with Legion\n\n- daemon step\n`;
 }
 
-function serve(layout: "core" | "whole", fragment: string | null, fault?: "http" | "read") {
+function serve(
+  layout: "core" | "whole",
+  fragment: string | null,
+  fault?: "http" | "read" | "common.md" | "implementer.md"
+) {
   const tmp = mkdtempSync(path.join(scratch, "case-"));
   writeFileSync(
     path.join(tmp, "curl"),
@@ -65,6 +69,9 @@ fi
       ? "# Implementer\n"
       : "# Implementer\n\n## Working with Legion\n\n- daemon step\n"
   );
+  if (fault === "common.md" || fault === "implementer.md") {
+    writeFileSync(path.join(roleDir, fault), "\n\t \n");
+  }
   if (fault === "http") {
     mkdirSync(path.join(raw, "core"), { recursive: true });
     writeFileSync(path.join(raw, "core/common.md.http"), "503");
@@ -102,6 +109,12 @@ test("HTTP 200 with a partial local read prints no brief", () => {
   expect(result.code).toBe(1);
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain("core/common.md (could not read response body)");
+});
+
+test.each(["common.md", "implementer.md"] as const)("a blank core/%s prints no brief", (part) => {
+  const result = serve("core", mechanics, part);
+  expect([result.code, result.stdout]).toEqual([1, ""]);
+  expect(result.stderr).toContain(`core/${part} (HTTP 200, blank body)`);
 });
 
 test("cuts the daemon section and keeps only the approving variant", () => {
@@ -151,7 +164,7 @@ test.each(["core", "whole"] as const)("uses the mechanics at the %s role commit"
 test.each([
   [null, "HTTP 404"],
   ["", "empty body"],
-  ["\n\t \n", "no text for approve"],
+  ["\n\t \n", "blank body"],
   [`- for comment-only projects${comment}\n`, "no text for approve"],
 ])("does not print a brief with unavailable mechanics: %s", (fragment, why) => {
   const result = serve("core", fragment);

@@ -137,6 +137,12 @@ _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
 }
 
+# keep
+exports_files(
+    ["testdata/flow-membership.json"],
+    visibility = ["//packages/envoy/internal/contracts:__pkg__"],
+)
+
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
