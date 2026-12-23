@@ -40,7 +40,9 @@ import (
 // o × 1.25^k, and the ladder ends with ceiling; each rung carries its window's sender latency, the
 // answer times of the publishes answered in it, and fan-out's three streams as their leaders
 // answered STREAM.INFO after its window's end and before the next window's start, ENVOY_MAILBOXES
-// holding more messages at each than at the one before. With fanoutproto's proxies adding 2
+// holding more messages at each than at the one before; and the hot recipient of the whole climb,
+// read as a step reads its steady window's, and of each rung is the session the test offered the
+// most copies there, the lower id where sessions tie. With fanoutproto's proxies adding 2
 // seconds from rung 2 on, partition 0 stores under 90% of its offered copies there, the ladder
 // ends after rung 2 with behind, and a drain its bound ends owes the backlog, none lost, which
 // fails the whole ladder. With the proxies holding back every copy fanoutproto writes from just
@@ -392,6 +394,62 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 			if before.Messages == nil || now.Messages == nil || *now.Messages <= *before.Messages {
 				t.Errorf("ENVOY_MAILBOXES held %s at rung %d's end and %s at rung %d's, want more messages at the later", workloadRaw(before), i-1, workloadRaw(now), i)
 			}
+		}
+	})
+	// mostOffered is the session the test's layout offered the most copies of the sources it logged
+	// stored from from to to, one copy of each source on a topic a session follows, the lower
+	// session id where sessions tie, with its copies.
+	mostOffered := func(from, to time.Time) (string, int) {
+		offered := map[string]int{}
+		for _, m := range storedSince(0) {
+			if m.StoredAt.Before(from) || !m.StoredAt.Before(to) {
+				continue
+			}
+			for sid, topics := range follows {
+				if slices.Contains(topics, m.Subject) {
+					offered[sid]++
+				}
+			}
+		}
+		hot, most := "", 0
+		for _, sid := range slices.Sorted(maps.Keys(offered)) {
+			if offered[sid] > most {
+				hot, most = sid, offered[sid]
+			}
+		}
+		return hot, most
+	}
+	// hotIs fails t where got is not the hot recipient of a window from from to to: the session the
+	// test offered the most copies there, at its copies a second, with copy lag and receipts.
+	hotIs := func(t *testing.T, window string, got *HotRecipient, from, to time.Time) {
+		t.Helper()
+		sid, copies := mostOffered(from, to)
+		if got == nil || got.SessionID != sid || got.OfferedCopiesPerS != float64(copies)/to.Sub(from).Seconds() || got.CopyLag.Count == 0 || got.ReceiptLatency.Count == 0 {
+			t.Errorf("%s's hot recipient is %s, want %s, offered %d copies in %s, with its copies' lag and receipts", window, workloadRaw(got), sid, copies, to.Sub(from))
+		}
+	}
+	t.Run("the step's hot recipient is the session the test offered the most copies", func(t *testing.T) {
+		if len(open.record.Rungs) == 0 {
+			t.Fatal("the ladder climbed no rung")
+		}
+		from, to := open.record.Rungs[0].From, open.record.Rungs[len(open.record.Rungs)-1].To
+		var stepStored []StoredMessage
+		sources := map[uint64]time.Time{}
+		for _, m := range storedSince(0) {
+			if !m.StoredAt.Before(from) && m.StoredAt.Before(to) {
+				stepStored = append(stepStored, m)
+				sources[m.StreamSeq] = m.StoredAt
+			}
+		}
+		_, lags := readStoredKinds(ctx, operators.Conn, nil, nil, sources)
+		hotIs(t, "the climb", readHotRecipient(stepStored, ledger, to.Sub(from).Seconds(), lags, driver.Transcripts(), nil), from, to)
+	})
+	t.Run("each rung's hot recipient is the session the test offered the most copies", func(t *testing.T) {
+		if err := open.readRungs(ctx, driver.Transcripts(), nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range open.record.Rungs {
+			hotIs(t, fmt.Sprintf("rung %d", r.Rung), r.HotRecipient, r.From, r.To)
 		}
 	})
 	t.Run("with no delay and a ceiling of 3 rungs the ladder ends at its ceiling", func(t *testing.T) {

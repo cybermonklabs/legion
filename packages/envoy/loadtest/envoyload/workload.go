@@ -5194,15 +5194,17 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		var storedKinds *StoredKinds
 		var copyLag *LatencySummary
+		var hot *HotRecipient
 		var apiRequests *PhaseAPIRequests
 		if w.native != nil {
 			sources := map[uint64]time.Time{}
 			for _, message := range stored {
 				sources[message.StreamSeq] = message.StoredAt
 			}
-			var lag LatencySummary
-			storedKinds, lag = w.native.readKinds(context.WithoutCancel(ctx), fill, started, sources)
-			copyLag = &lag
+			var lags copyLags
+			storedKinds, lags = w.native.readKinds(context.WithoutCancel(ctx), fill, started, sources)
+			copyLag = new(lags.summary())
+			hot = readHotRecipient(stored, w.native.ledger, ended.Sub(rampEnd).Seconds(), lags, frames, absent)
 		}
 		if apiTally != nil {
 			w.native.trace.cutTally(apiTally, ended)
@@ -5214,7 +5216,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		if margin != nil {
 			finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(ctx), storedKindsReadBound)
-			stepErr = errors.Join(stepErr, w.finishMargin(finishCtx, margin, counts, accounting, frames, absent, index))
+			stepErr = errors.Join(stepErr, w.finishMargin(finishCtx, margin, counts, frames, absent, index))
 			finishCancel()
 		}
 		phaseRecord := map[string]any{
@@ -5227,7 +5229,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"settled_at": settledAt, "comparison_cut_at": comparisonCut,
 			"answers": answers, "request_answers": answerParts, "step": index, "kv_writes_per_s": kvRates,
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered), "fanout_streams": fanoutStreamReads,
-			"stored_kinds": storedKinds, "copy_lag": copyLag, "jetstream_api_requests": apiRequests, "events": eventNames, "fault": faultName, "session_stops": stops,
+			"stored_kinds": storedKinds, "copy_lag": copyLag, "hot_recipient": hot, "jetstream_api_requests": apiRequests, "events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
 		}
 		if w.labels != nil {

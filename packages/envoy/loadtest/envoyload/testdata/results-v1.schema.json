@@ -1563,6 +1563,10 @@
           "$comment": "A native step's copy lag: each copy's stored time in ENVOY_MAILBOXES less its source's in ENVOY_NOTIFICATIONS, over the copies of the sources stored in its steady window, read with stored_kinds; null on a run on the listener. Optional, so a record without it stays valid.",
           "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/latency_summary" }]
         },
+        "hot_recipient": {
+          "$comment": "A native step's hot recipient over its steady window (hot_recipient); null on a run on the listener and where the window offered no session a copy. Optional, so a record without it stays valid.",
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/hot_recipient" }]
+        },
         "jetstream_api_requests": {
           "$comment": "A native step's JetStream API requests: every $JS.API request the replicas' proxies read from its ramp's end (from) to its end (to), their total, their rate a second over that window and their count by API family; null on a run on the listener. Optional, so a record without it stays valid.",
           "oneOf": [
@@ -1597,6 +1601,18 @@
           "type": "array",
           "items": { "$ref": "#/$defs/offered_label" }
         }
+      }
+    },
+    "hot_recipient": {
+      "$comment": "A window's hot recipient, delivery spec v63's: the session the window's publication log offered the most copies, the lower session id where sessions tie; the copies a second it was offered over the window; the lag of its copies of the window's sources, each copy's stored time less its source's, from the copy_lag read cut to the session's mailbox; and the storage-to-receipt time of its deliveries to its healthy contexts, those not absent, from the deliveries the counts count, cut to the session.",
+      "type": "object",
+      "required": ["session_id", "offered_copies_per_s", "copy_lag", "receipt_latency"],
+      "additionalProperties": false,
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "offered_copies_per_s": { "type": "number", "exclusiveMinimum": 0 },
+        "copy_lag": { "$ref": "#/$defs/latency_summary" },
+        "receipt_latency": { "$ref": "#/$defs/latency_summary" }
       }
     },
     "fanout_stream_read": {
@@ -2724,6 +2740,7 @@
         "driver_limited": { "type": "boolean" },
         "behind": { "type": "boolean" },
         "copy_lag": { "$comment": "The copy lag of the copies of the sources stored in the rung's window, read after the ladder's drain; optional.", "$ref": "#/$defs/latency_summary" },
+        "hot_recipient": { "$comment": "The hot recipient of the rung's window, read after the ladder's drain; optional.", "$ref": "#/$defs/hot_recipient" },
         "receipt_latency": { "$comment": "The storage-to-receipt time of the deliveries of the sources stored in the rung's window, read after the ladder's drain; optional.", "$ref": "#/$defs/latency_summary" },
         "replica_windows": { "$comment": "Each fanoutproto replica's container window over the rung's window, by its instance id; optional.", "type": "object", "additionalProperties": { "$ref": "#/$defs/replica_window" } },
         "nats_windows": { "$comment": "Each NATS server's container window over the rung's window, by its name; optional.", "type": "object", "additionalProperties": { "$ref": "#/$defs/replica_window" } },
