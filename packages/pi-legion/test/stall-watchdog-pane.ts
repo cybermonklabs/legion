@@ -1,3 +1,4 @@
+import { afterEach } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { stallSweepMs } from "@legion/pi-shared/stall-limits";
@@ -16,6 +17,7 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
@@ -62,7 +64,32 @@ export function quietPast(dueMs: number): number {
 
 export const QUIET_MS = quietPast(BOUND_MS);
 
-export const cleanup: Cleanup = [];
+export const COLD_PANE_GUARD_MS = 300_000;
+
+export function useWatchdogPane() {
+  const cleanup: Cleanup = [];
+  afterEach(async () => {
+    for (const step of cleanup.splice(0).reverse()) await step();
+  }, COLD_PANE_GUARD_MS);
+  const launch = startPane.bind(undefined, cleanup);
+  const child = childOf.bind(undefined, cleanup);
+  return {
+    scratchDir: temporaryDirectories("legion-watch"),
+    startPane: launch,
+    childOf: child,
+    async startWedgedExitPane(name: string, stateDir: string, pidFile: string) {
+      const pane = await launch({
+        name,
+        stateDir,
+        denyAbort: true,
+        gate: pidFile,
+        reply: warmedWedge(pidFile, { goOn: true }, "Noted."),
+      });
+      await child(pane, pidFile);
+      return pane;
+    },
+  };
+}
 
 export function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
@@ -114,11 +141,25 @@ function wedgeCell(pidFile: string, options: { readonly goOn: boolean }) {
   ].join("\n");
 }
 
+const WARM_CODE = "print('the kernel is ready')";
+
 export const WARM_CELL = call("eval", {
   language: "py",
-  code: "print('the kernel is ready')",
+  code: WARM_CODE,
   timeout: 600,
 });
+
+const HOLD_WARM_CLOCK = `export default function holdWarmClock(pi) {
+  const realNow = Date.now;
+  let warmAt;
+  Date.now = () => warmAt ?? realNow();
+  pi.on("tool_call", (event) => {
+    warmAt = event.toolName === "eval" && event.input.code === ${JSON.stringify(WARM_CODE)}
+      ? realNow()
+      : undefined;
+  });
+}
+`;
 
 export function warmedWedge(
   pidFile: string,
@@ -211,7 +252,7 @@ export interface StallPane {
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
 }
 
-export async function startPane(options: PaneOptions): Promise<StallPane> {
+async function startPane(cleanup: Cleanup, options: PaneOptions): Promise<StallPane> {
   const { binary, nats } = ompNats.setup();
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
@@ -298,7 +339,10 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
   });
   await writeStandinProfile(home, base);
 
+  const warmClock = path.join(root, "hold-warm-clock.ts");
+  await writeFile(warmClock, HOLD_WARM_CLOCK);
   const extensions = [
+    warmClock,
     path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
     path.resolve(import.meta.dir, "../extensions/legion.ts"),
   ];
@@ -405,7 +449,7 @@ export async function startPane(options: PaneOptions): Promise<StallPane> {
   return pane;
 }
 
-export async function childOf(pane: StallPane, pidFile: string): Promise<number> {
+async function childOf(cleanup: Cleanup, pane: StallPane, pidFile: string): Promise<number> {
   const pid = await pane.until("the pid of the child the cell started", async () => {
     try {
       const read = Number(await readFile(pidFile, "utf8"));

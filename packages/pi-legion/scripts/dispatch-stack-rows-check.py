@@ -4,7 +4,8 @@ import sys
 import xml.etree.ElementTree as ElementTree
 
 RECORDS = "extensions/controller-start-omp-records.test.ts"
-HANDOVER = "extensions/controller-start-omp-handover.test.ts"
+HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
+REFUSAL = "extensions/controller-start-omp-reread-refusal.test.ts"
 ROWS = (
     (RECORDS,
      "a person's requests are labelled issues on a real Dispatch, and the first model request after "
@@ -16,7 +17,7 @@ ROWS = (
     (HANDOVER,
      "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, "
      "and reaches the model after recovery"),
-    (HANDOVER,
+    (REFUSAL,
      "a re-read that Dispatch refuses says that the records could not be read, and the next request "
      "reads them again"),
 )

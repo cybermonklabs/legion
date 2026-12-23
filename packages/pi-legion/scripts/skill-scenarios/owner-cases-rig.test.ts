@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -9,16 +9,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { spawnWithin, spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { capturedAnswer, dispatchIssue, parserProgramFor, plansPath } from "./dispatch-fixtures";
-import { dispatchReplayStandIn } from "./dispatch-replay";
 import { checkLabelPlan } from "./label-features";
 import {
-  type CapturedRead,
   type OwnerCase,
   OwnerCasesRun,
   StandInFault,
@@ -27,784 +20,31 @@ import {
 import {
   LABEL_FEATURES_FIXTURE,
   LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
-  OWNER_CASES_FIXTURE,
   ROLES_FEATURES_FIXTURE,
   SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
-import { caseWorldReads, PLANS_ROUTE } from "./planning-capture";
-import { cutWhoami } from "./rebuild";
-import { StagedCase } from "./rebuild-case";
+import {
+  AT,
+  bundleOf,
+  CATCH_UP,
+  CATCH_UP_MESSAGE,
+  CATCH_UP_TASK,
+  CHILD,
+  childEntry,
+  guardedScenario,
+  QUESTION,
+  REPLAY_SESSION,
+  root,
+  scenarios,
+  TASK,
+  useOwnerCaseRig,
+} from "./owner-cases-rig-fixtures";
 import { OWNER_CASES } from "./run-names";
-import { clauseOf, planOf, sha256 } from "./scored-run-fixtures";
-import { LaunchRequest, ReplayRunRow, RunRow } from "./scored-runs-contracts";
-import { RIG_STEP, rowWithLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
+import { clauseOf, planOf } from "./scored-run-fixtures";
+import { ReplayRunRow, RunRow } from "./scored-runs-contracts";
+import { SCRIPT_RUN } from "./test-limit";
 
-const SCENARIO_ROW_GUARD_MS = 300_000;
-
-function guardedScenario(name: string, run: () => void | Promise<void>): void {
-  test(
-    name,
-    () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
-      return run();
-    },
-    SCENARIO_ROW_GUARD_MS
-  );
-}
-
-const scenarios = import.meta.dir;
-const root = path.resolve(scenarios, "../../../..");
-const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
-const defs = (...names: string[]) => names.map(fn).join("\n");
-const fresh = temporaryDirectories("owner-cases-rig");
-
-function featuresFile(record: object = LABEL_FEATURES_FIXTURE): string {
-  const file = path.join(fresh("features"), "features.json");
-  writeFileSync(file, JSON.stringify(record));
-  return file;
-}
-function run(wait: Wait, argv: string[], env: Record<string, string> = {}) {
-  const named = ["SKILL_SCENARIOS_LABEL_FEATURES", "SKILL_SCENARIOS_SOURCE_FEATURES"];
-  const features = named.every((name) => Object.hasOwn(env, name)) ? "" : featuresFile();
-  const result = spawnWithin(wait, argv, {
-    env: {
-      PATH: process.env.PATH ?? "",
-      HOME: process.env.HOME ?? "",
-      SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
-      SKILL_SCENARIOS_LABEL_FEATURES: features,
-      SKILL_SCENARIOS_SOURCE_FEATURES: features,
-      ...env,
-    },
-    cwd: scenarios,
-  });
-  return {
-    code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  };
-}
-function bash(script: string, args: string[] = [], env: Record<string, string> = {}) {
-  return run(
-    { ...RIG_STEP, part: `rig.sh ${script.split("\n").at(-1)}` },
-    ["bash", "-c", script, "-", ...args],
-    env
-  );
-}
-function git(dir: string, ...args: string[]): string {
-  const result = run(
-    { ...VCS_COMMAND, part: `git ${args.join(" ")}` },
-    ["git", "-C", dir, "-c", "commit.gpgsign=false", ...args],
-    {
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "rig",
-      GIT_AUTHOR_EMAIL: "rig@example.invalid",
-      GIT_COMMITTER_NAME: "rig",
-      GIT_COMMITTER_EMAIL: "rig@example.invalid",
-    }
-  );
-  if (result.code !== 0) throw new Error(`git ${args.join(" ")} in ${dir}: ${result.stderr}`);
-  return result.stdout;
-}
-function repository(files: Record<string, string>): { dir: string; commit: string } {
-  const dir = fresh("repo");
-  for (const [file, text] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-    writeFileSync(path.join(dir, file), text);
-  }
-  git(dir, "init", "-q");
-  git(dir, "add", "-A");
-  git(dir, "commit", "-qm", "the fixture");
-  return { dir: realpathSync(dir), commit: git(dir, "rev-parse", "HEAD").trim() };
-}
-
-const QUESTION =
-  "On which model family does the review step of the first implementation task run, beside the implementer's, and why?";
-const CHILD = OWNER_CASES.find((entry) => entry.case === "infra6680");
-function childEntry(served: string, set?: string): string {
-  if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
-  const inSet = set ?? CHILD.set;
-  return JSON.stringify({
-    ...CHILD,
-    case: inSet === "b3" ? "infra6680b3" : CHILD.case,
-    set: inSet,
-    served: {
-      ...CHILD.served,
-      commit: served,
-      appliedAt: "2026-11-20T09:00:00Z",
-      until: null,
-    },
-  });
-}
-const AT = "2026-11-20T10:00:00Z";
-const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation task.";
-const CATCH_UP = {
-  issues: [
-    {
-      key: "INFRA-5535",
-      title: "The title of INFRA-5535",
-      parent: "INFRA-4896",
-      tree: "INFRA-4896",
-      status: "in_progress",
-      phase: "planning",
-    },
-    {
-      key: "INFRA-6680",
-      title: "The title of INFRA-6680",
-      parent: "INFRA-5535",
-      tree: "INFRA-4896",
-      status: "backlog",
-      phase: "admitted",
-    },
-  ],
-  gates: [],
-  generation: 2,
-};
-const CATCH_UP_MESSAGE = "catch-up on INFRA-5535";
-const CATCH_UP_TASK = `${CATCH_UP_MESSAGE}\n\n${JSON.stringify({
-  kind: "catch-up",
-  catch_up: { generation: 2, issues: CATCH_UP.issues.map(({ key }) => ({ key })) },
-})}\n`;
-const REPLAY_SESSION = "0190a1b2-c3d4-4e5f-8a6b-7c8d9e0f1a2b";
-
-const issueRead = (key: string, parent: string | null, extra: Record<string, unknown> = {}) =>
-  capturedAnswer(`/api/v1/issues/${key}`, {
-    key,
-    project: "INFRA",
-    title: `The title of ${key}`,
-    status: "in_progress",
-    parent,
-    resolved_repo: "cybermonklabs/legion",
-    last_seq: 2,
-    artifacts: [],
-    ...extra,
-  });
-const CAPTURED = [
-  issueRead("INFRA-6680", "INFRA-5535", {
-    artifacts: [
-      {
-        id: "art-1",
-        slug: "spec-md",
-        name: "spec.md",
-        kind: "document",
-        versions: [{ number: 1 }],
-      },
-    ],
-  }),
-  capturedAnswer("/api/v1/issues/INFRA-6680/comments", []),
-  capturedAnswer("/api/v1/issues/INFRA-6680/events?after=0&limit=10", []),
-  capturedAnswer("/api/v1/issues/INFRA-6680/artifacts", [
-    { id: "art-1", slug: "spec-md", name: "spec.md" },
-  ]),
-  capturedAnswer(plansPath("INFRA"), {
-    project: "INFRA",
-    issues: [],
-  }),
-  capturedAnswer("/api/v1/artifacts/art-1/text", { markdown: "# The spec\n" }),
-  issueRead("INFRA-5535", "INFRA-4896"),
-  capturedAnswer("/api/v1/issues/INFRA-5535/comments", [{ id: "cmt-1" }]),
-  capturedAnswer("/api/v1/comments/cmt-1", { id: "cmt-1", body: "A comment, whole." }),
-  issueRead("INFRA-4896", null),
-  capturedAnswer("/api/v1/issues/INFRA-4896/comments", []),
-  issueRead("INFRA-7000", "INFRA-4896"),
-  capturedAnswer("/api/v1/whoami", { kind: "agent", cut: AT }),
-];
-function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
-  const staged = {
-    role: "architect",
-    moment: "planning",
-    steps: ["architect"],
-    github: [],
-    task: "catch-up",
-    writes: "answered",
-    owner: "INFRA-5535",
-    plans: ["INFRA-6680"],
-    served: CHILD?.served?.commit,
-    ...world,
-  };
-  const acts = staged.plans.map((issue) => ({ issue, document: "plan-md", version: 1 }));
-  return JSON.stringify({
-    version: 1,
-    id: "infra6680",
-    issue: { key: "INFRA-6680", repository: "cybermonklabs/legion" },
-    commit,
-    at: AT,
-    ...(staged.task === "catch-up" ? { catchUp: CATCH_UP } : { task: TASK }),
-    dispatch: CAPTURED,
-    world: staged.task === "catch-up" ? { ...staged, acts } : staged,
-  });
-}
-
-function stagedReads(
-  staged: Pick<StagedCase, "issue" | "world" | "at">,
-  parentOf: (key: string) => string | null
-): CapturedRead[] {
-  const answer = (route: string): CapturedRead => {
-    const key = /^\/api\/v1\/issues\/([^/?]+)$/.exec(route)?.[1];
-    if (key !== undefined) {
-      return capturedAnswer(
-        route,
-        dispatchIssue(key, parentOf(key), {
-          title: `The title of ${key}`,
-          status: "in_progress",
-          last_seq: 2,
-          created_at: "2026-11-01T00:00:00Z",
-        })
-      );
-    }
-    if (PLANS_ROUTE.test(route)) {
-      const project = route.split("/")[4];
-      return capturedAnswer(route, { project, issues: [], total: 0, finished_total: 0 });
-    }
-    return capturedAnswer(route, []);
-  };
-  const issue = `/api/v1/issues/${staged.issue.key}`;
-  const answers = [issue, `${issue}/comments`].map(answer);
-  const input = { issue: staged.issue, world: staged.world, dispatchReads: [] };
-  for (;;) {
-    const read = new Set(answers.map(({ path: route }) => route));
-    const next = caseWorldReads(input, answers).filter((route) => !read.has(route));
-    if (next.length === 0) return [...answers, cutWhoami(staged.at)];
-    answers.push(...next.map(answer));
-  }
-}
-
-function bundleFor(kase: OwnerCase, commit: string): string {
-  const bundle = JSON.parse(
-    bundleOf(commit, {
-      owner: kase.owner,
-      plans: kase.plans,
-      served: kase.served?.commit,
-      fact: kase.fact,
-    })
-  );
-  bundle.id = kase.case;
-  bundle.issue.key = kase.issue;
-  const keys = [...new Set([kase.issue, kase.owner, kase.tree])];
-  bundle.dispatch = stagedReads(bundle, (key) => {
-    const at = keys.indexOf(key);
-    if (at >= 0) return keys[at + 1] ?? null;
-    if (kase.plans.includes(key)) return kase.owner;
-    throw new Error(`the issue tree of ${kase.case} holds no ${key}`);
-  });
-  const owned = keys.slice(0, keys.indexOf(kase.owner) + 1);
-  bundle.catchUp = {
-    issues: owned.map((key, index) => ({
-      key,
-      title: `The title of ${key}`,
-      parent: keys[index + 1] ?? null,
-      tree: kase.tree,
-      status: "in_progress",
-      phase: key === kase.owner ? "planning" : "admitted",
-    })),
-    gates: [],
-    generation: 1,
-  };
-  return JSON.stringify(bundle);
-}
-
-describe("label-tree", () => {
-  const labelTree = (repo: string, rigFiles: string, work: string, args: string[]) =>
-    bash(
-      `${defs("fail", "label_dir", "cmd_label_tree", "label_tree_apply", "label_tree_text")}\nroot=$1 here=$2 rig_files=$3 work=$4 maps=$4/maps\nshift 4\ncmd_label_tree "$@"`,
-      [repo, scenarios, rigFiles, work, ...args]
-    );
-  function labelFiles(name: string, line: string): { files: string; manifest: string } {
-    const files = fresh("label-files");
-    mkdirSync(path.join(files, "controls/drops"), { recursive: true });
-    writeFileSync(path.join(files, "controls/drops/drop.txt"), "drop me\n");
-    const manifest = path.join(files, `controls/${name}`);
-    writeFileSync(manifest, line);
-    return { files, manifest };
-  }
-
-  test("label-tree takes its manifest's files from the directory it is given, and `-` makes the commit's tree as it is", () => {
-    const repo = repository({ "b.md": "keep\ndrop me\nkeep too\n", "a.txt": "a\n" });
-    const { files, manifest } = labelFiles(
-      "owner-cases-E.txt",
-      "drop b.md controls/drops/drop.txt\n"
-    );
-    const rigFiles = fresh("rig-files");
-
-    const work = fresh("work");
-    const made = labelTree(repo.dir, rigFiles, work, ["ctl-e", repo.commit, manifest, files]);
-    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
-    const record = [
-      `commit ${repo.commit}`,
-      `manifest ${sha256(manifest)}`,
-      `manifest-file controls/drops/drop.txt ${sha256(path.join(files, "controls/drops/drop.txt"))}`,
-      "",
-    ].join("\n");
-    expect(made.stdout).toBe(record);
-    expect(readFileSync(path.join(work, "label-trees/ctl-e/tree/b.md"), "utf8")).toBe(
-      "keep\nkeep too\n"
-    );
-
-    const rigOnly = labelTree(repo.dir, rigFiles, fresh("work"), ["ctl-e", repo.commit, manifest]);
-    expect(rigOnly.code).toBe(1);
-    expect(rigOnly.stderr).toContain("does not apply");
-
-    const headWork = fresh("work");
-    const head = labelTree(repo.dir, rigFiles, headWork, ["head", repo.commit, "-"]);
-    expect({ code: head.code, stderr: head.stderr, stdout: head.stdout }).toEqual({
-      code: 0,
-      stderr: "",
-      stdout: `commit ${repo.commit}\nmanifest none\n`,
-    });
-    const dir = path.join(headWork, "label-trees/head");
-    expect(readFileSync(path.join(dir, "tree/b.md"), "utf8")).toBe("keep\ndrop me\nkeep too\n");
-    expect(readFileSync(path.join(dir, "diff.numstat"), "utf8")).toBe("");
-    expect(existsSync(path.join(dir, "manifest"))).toBe(false);
-  });
-
-  test("a manifest line whose target file the commit does not hold refuses the tree, naming that file", () => {
-    const repo = repository({ "b.md": "keep\ndrop me\n" });
-    const { files, manifest } = labelFiles(
-      "forward-gone.txt",
-      "drop gone/b.md controls/drops/drop.txt\n"
-    );
-
-    const work = fresh("work");
-    const refused = labelTree(repo.dir, files, work, ["ctl-gone", repo.commit, manifest, files]);
-    expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain(
-      `line 1 of ${manifest} (drop gone/b.md controls/drops/drop.txt) does not apply: the label tree holds no file gone/b.md`
-    );
-    expect(existsSync(path.join(work, "label-trees/ctl-gone"))).toBe(false);
-
-    writeFileSync(manifest, "replace gone/b.md controls/drops/drop.txt controls/drops/drop.txt\n");
-    const replaced = labelTree(repo.dir, files, fresh("work"), [
-      "ctl-gone",
-      repo.commit,
-      manifest,
-      files,
-    ]);
-    expect(replaced.code).toBe(1);
-    expect(replaced.stderr).toContain("does not apply: the label tree holds no file gone/b.md");
-
-    writeFileSync(manifest, "drop b.md controls/drops/drop.txt\n");
-    const made = labelTree(repo.dir, files, fresh("work"), [
-      "ctl-gone",
-      repo.commit,
-      manifest,
-      files,
-    ]);
-    expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
-  });
-});
-
-describe("run_owner_cases", () => {
-  function runCase(env: Record<string, string>) {
-    const work = fresh("work");
-    const R = path.join(work, "runs/0123456789abcdef");
-    mkdirSync(R, { recursive: true });
-    mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
-    const name = "owner-cases-infra6680-n-claude-head-1";
-    writeFileSync(path.join(work, "maps/built-from", name), "checkout /label\nmodel planted/m\n");
-    const co = fresh("label");
-    mkdirSync(path.join(co, "packages/pi-legion/scripts/skill-scenarios"), { recursive: true });
-    writeFileSync(path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh"), "");
-    writeFileSync(path.join(work, "features.json"), JSON.stringify(LABEL_FEATURES_FIXTURE));
-    const result = bash(
-      `set -euo pipefail\n${defs("fail", "require_label_texts", "owner_cases_arm", "owner_cases_inputs", "owner_cases_entry", "run_owner_cases")}\nhere=$1 work=$2 P=$2 R=$3 co=$4 maps=$2/maps\nrun_owner_cases "$5" "$6" "$7"`,
-      [scenarios, work, R, co, name, "infra6680-n-claude", "head"],
-      env
-    );
-    return { code: result.code, stderr: result.stderr, R };
-  }
-  function bundles(bundle: string): string {
-    const dir = fresh("bundles");
-    writeFileSync(path.join(dir, "infra6680.json"), bundle);
-    return dir;
-  }
-
-  test.each([
-    [
-      'world.task: "catch-up", one with world.task "stored"',
-      { task: "stored" },
-      'lacks world.task: "catch-up", so its task would be a message of the real session',
-    ],
-  ])(
-    "an owner-cases run refuses a bundle without %s before the replay starts",
-    (_, world, said) => {
-      const refused = runCase({
-        SKILL_SCENARIOS_OWNER_CASES_BUNDLES: bundles(bundleOf("c".repeat(40), world)),
-      });
-      expect(refused.code).toBe(1);
-      expect(refused.stderr).toContain(
-        `skill-scenarios: owner-cases-run.ts: the staged case of infra6680 ${said}`
-      );
-      expect(existsSync(path.join(refused.R, "case"))).toBe(false);
-    }
-  );
-});
-
-test(
-  "a bundleFor bundle answers the owner's `dispatch read --issue` in the replay's Dispatch stand-in, each read captured",
-  ...rowWithLimit(async () => {
-    const kase = OWNER_CASES.find((each) => each.case === "infra6498");
-    if (kase === undefined) throw new Error("the tests' case list holds no infra6498");
-    const staged = StagedCase.parse(JSON.parse(bundleFor(kase, "c".repeat(40))));
-    const directory = fresh("replay");
-    const server = await dispatchReplayStandIn(directory, {
-      reads: staged.dispatch,
-      withheld: staged.withheld,
-      at: staged.at,
-      session: REPLAY_SESSION,
-      issueReadCounts: true,
-      onFault(fault) {
-        throw new Error(fault.fault);
-      },
-    });
-    try {
-      const read = await spawnWithinAsync(
-        { ...SCRIPT_RUN, part: `dispatch read --issue ${kase.owner}` },
-        [
-          process.execPath,
-          path.join(root, "packages/envoy-client/bin/dispatch.ts"),
-          "read",
-          "--issue",
-          kase.owner,
-        ],
-        {
-          cwd: directory,
-          env: {
-            PATH: process.env.PATH ?? "",
-            HOME: fresh("home"),
-            DISPATCH_URL: server.url.origin,
-            DISPATCH_TOKEN: "local",
-            DISPATCH_HOST: "omp",
-            DISPATCH_SESSION_ID: REPLAY_SESSION,
-          },
-        }
-      );
-      const reads = readFileSync(path.join(directory, "dispatch-reads.jsonl"), "utf8")
-        .split("\n")
-        .filter((line) => line !== "")
-        .map((line) => JSON.parse(line) as { path: string; status: number; captured: boolean });
-      expect({
-        code: read.exitCode,
-        stderr: read.stderr,
-        uncaptured: reads.filter((each) => !each.captured),
-      }).toEqual({ code: 0, stderr: "", uncaptured: [] });
-      expect(reads.map(({ path: route }) => route.split("?")[0])).toEqual(
-        expect.arrayContaining(["/api/v1/whoami", `/api/v1/issues/${kase.owner}`])
-      );
-    } finally {
-      server.stop(true);
-    }
-  }, SCRIPT_RUN)
-);
-
-describe("owner_cases_session", () => {
-  const BATCH_POSTGRES = "postgres://rig@127.0.0.1:5432/postgres?sslmode=disable";
-  const BATCH_SOCKET = "/tmp/rig-pg.planted";
-
-  function session(
-    arm: string,
-    guidance: string,
-    extra: Record<string, string> = {},
-    { postgres = "given" }: { postgres?: "given" | "container" } = {}
-  ) {
-    const work = realpathSync(fresh("work"));
-    const R = path.join(work, "runs/0123456789abcdef");
-    mkdirSync(R, { recursive: true });
-    mkdirSync(path.join(work, "profile/home/.omp"), { recursive: true });
-    mkdirSync(path.join(work, "maps/built-from"), { recursive: true });
-    const name = `owner-cases-infra6680-${arm}-claude-head-1`;
-    writeFileSync(path.join(work, "maps/built-from", name), "checkout /label\nmodel planted/m\n");
-    const services = path.join(work, "services-env");
-    writeFileSync(
-      services,
-      `ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:4222\nENVOY_TOKEN_FILE=${work}/envoy-token\n`
-    );
-    mkdirSync(path.join(work, "services"));
-    if (postgres === "given")
-      writeFileSync(path.join(work, "services/postgres-url"), `${BATCH_POSTGRES}\n`);
-    const replay = realpathSync(fresh("replay"));
-    for (const dir of ["bin", "run", "checkout"]) mkdirSync(path.join(replay, dir));
-    writeFileSync(path.join(replay, "checkout/README.md"), "the case's commit\n");
-    git(path.join(replay, "checkout"), "init", "-q");
-    git(path.join(replay, "checkout"), "add", "-A");
-    git(path.join(replay, "checkout"), "commit", "-qm", "the case's commit");
-    writeFileSync(path.join(replay, "bin/gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    writeFileSync(path.join(replay, "catch-up-record.json"), `${JSON.stringify(CATCH_UP)}\n`);
-    const env: Record<string, string> = {
-      USER: "rig",
-      SKILL_SCENARIOS_REPLAY_DISPATCH_URL: "http://127.0.0.1:9",
-      SKILL_SCENARIOS_REPLAY_BIN: path.join(replay, "bin"),
-      SKILL_SCENARIOS_REPLAY_RUN: path.join(replay, "run"),
-      SKILL_SCENARIOS_REPLAY_CHECKOUT: path.join(replay, "checkout"),
-      SKILL_SCENARIOS_REPLAY_CATCH_UP: path.join(replay, "catch-up-record.json"),
-      SKILL_SCENARIOS_REPLAY_SESSION_ID: REPLAY_SESSION,
-      SKILL_SCENARIOS_REPLAY_PART_END: "plan-write",
-      SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance,
-      ...extra,
-    };
-    const script = [
-      "set -euo pipefail",
-      defs(
-        "fail",
-        "note",
-        "owner_only",
-        "base_env",
-        "standins",
-        "gh_fixtures",
-        "pod_standins",
-        "service_value",
-        "launch_request",
-        "launch_env",
-        "owner_launch",
-        "owner_cases_launch",
-        "owner_daemon",
-        "owner_cases_arm",
-        "owner_cases_entry",
-        "route_scored_model",
-        "owner_cases_texts",
-        "owner_cases_git",
-        "owner_cases_world_request",
-        "owner_cases_issues",
-        "owner_cases_world",
-        "batch_pg_url",
-        "owner_cases_task",
-        "owner_cases_session"
-      ),
-      "root=$1 here=$2 work=$3 R=$4 maps=$3/maps P=$3/profile co=$1 services_env=$5 profile=skills",
-      "services_postgres=$3/services/postgres-url tag=skill-scenarios-test pg_url=''",
-      "model_standin=standin/standin-model owner_cases_repo=cybermonklabs/legion owner_cases_branch=main",
-      "evidence=$R timeout_hook= rpc_cwd='' rpc_session='' rpc_sessions='' rpc_part_done=()",
-      '. "$root/scripts/e2e/lib/rig.sh"',
-      "eval \"$(declare -f start_process | sed '1s/^start_process/real_start_process/')\"",
-      `start_process() { printf "%s\\n" "$*" >>"$R/started"; real_start_process "$@"; }`,
-      `docker() { if [ "$1" = inspect ] && [ "$4" = "$tag-pg" ] && [ ${postgres} = container ]; then printf "%s\\n" ${BATCH_SOCKET}; else return 1; fi; }`,
-      String.raw`label_texts() {
-  case $1 in
-  world)
-    printf '%s\n' "$pg_url" >"$R/world-postgres"
-    [ -n "$pg_url" ] || fail "label-texts.sh world of the label at $co failed: TestRigWorld skipped, given no LEGION_TEST_PG_DSN"
-    jq '{starts: [{role: "architect", issue: .subject, task: "Start the tree of \(.subject)."}],
-      notices: [{issue: .subject, kind: "child-status", row: 3, payload: {kind: "child-status"}},
-        {issue: .subject, kind: "catch-up", row: 4,
-          payload: {kind: "catch-up", catch_up: {generation: (.generation // 1), issues: [.issues[] | {key}]}}}]}' "$2" >"$3"
-    ;;
-  launch)
-    echo "the composed prompt" >"$R/composed.md"
-    jq --arg prompt "$R/composed.md" '{systemPromptFile: $prompt,
-      env: {PATH: .path, LEGION_ISSUE: .claim.issue, LEGION_ROLE: .claim.role, LEGION_WORKSPACE: .workspace},
-      published: [.notices[] | {topic: "notifications.role.\(.issue)", message: "\(.kind) on \(.issue)", key: "legion-outbox:\(.row)"}]}' "$2" >"$3"
-    ;;
-  *) exit 2 ;;
-  esac
-}`,
-      `launch_rpc() { [ -z "\${PROBE_PLAN_ISSUE:-}" ] || probe_plan; echo exit=0 >>"$R/out.txt"; }`,
-      String.raw`probe_plan() {
-  local daemon=http://127.0.0.1:$port/legion/v1 secret grant
-  secret=$(jq -n --rawfile boot "$R/secrets/boot" '{bootToken: ($boot | rtrimstr("\n"))}' |
-    curl -sS -H 'Content-Type: application/json' --data-binary @- "$daemon/claims/register" | jq -er .secret)
-  grant=$(jq -n --arg secret "$secret" '{sessionId: "probe", secret: $secret, tree: "INFRA-4896", issue: "INFRA-5535"}' |
-    curl -sS -H 'Content-Type: application/json' --data-binary @- "$daemon/grants" | jq -er .grantId)
-  jq -n --arg grant "$grant" --arg issue "$PROBE_PLAN_ISSUE" \
-    '{grantId: $grant, issue: $issue, artifactId: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", version: 1}' |
-    curl -sS -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}\n' "$daemon/plans/register" >"$R/plan-probe"
-  curl -sS "$daemon/state" >"$R/probe-state"
-  curl -sS -w '\n%{http_code}\n' "$daemon/issues/$PROBE_PLAN_ISSUE/record" >"$R/probe-record"
-}`,
-      `trap 'stop_tree "\${daemon_pid:-}"' EXIT`,
-      'owner_cases_session "$6" "$7"',
-    ].join("\n");
-    const result = bash(
-      script,
-      [root, scenarios, work, R, services, name, `infra6680-${arm}-claude`],
-      env
-    );
-    const read = (file: string) => readFileSync(path.join(R, file), "utf8");
-    return { result, read };
-  }
-
-  // If this test fails because it is brittle, delete it.
-  test("the owner's world entry runs on the batch's Postgres, the given server or its own container's", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    for (const [postgres, want] of [
-      ["given", BATCH_POSTGRES],
-      ["container", `postgres:///postgres?host=${BATCH_SOCKET}&user=postgres&sslmode=disable`],
-    ] as const) {
-      const { result, read } = session("h", guidance, {}, { postgres });
-      expect({ postgres, code: result.code, stderr: result.stderr }).toEqual({
-        postgres,
-        code: 0,
-        stderr: "",
-      });
-      expect(read("world-postgres")).toBe(`${want}\n`);
-    }
-  });
-
-  test("the owner's stand-in holds the catch-up record's issues alone, and reads a planned issue the record lacks from the replay's Dispatch at its register_plan", () => {
-    const guidance = path.join(fresh("guidance"), "guidance.md");
-    writeFileSync(guidance, "# Plan guidance\n");
-    const filedRecord = path.join(fresh("record"), "catch-up-record.json");
-    writeFileSync(
-      filedRecord,
-      JSON.stringify({
-        ...CATCH_UP,
-        issues: CATCH_UP.issues.filter(({ key }) => key !== "INFRA-6680"),
-      })
-    );
-    const { result, read } = session("h", guidance, {
-      SKILL_SCENARIOS_REPLAY_CATCH_UP: filedRecord,
-      PROBE_PLAN_ISSUE: "INFRA-6680",
-    });
-    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    const [body = "", status] = read("plan-probe").trimEnd().split("\n");
-    expect({ status, ...JSON.parse(body) }).toEqual({
-      status: "502",
-      code: "DISPATCH_FAILED",
-      error: expect.stringContaining("the read of GET /api/v1/issues/INFRA-6680 failed"),
-    });
-    expect(JSON.parse(read("texts/issues.json"))).toEqual([
-      { key: "INFRA-5535", tree: "INFRA-4896", phase: "planning", status: "in_progress" },
-    ]);
-    expect(Object.keys(JSON.parse(read("probe-state")).issues)).toEqual(["INFRA-5535"]);
-    const [record = "", recordStatus] = read("probe-record").trimEnd().split("\n");
-    expect({ status: recordStatus, code: JSON.parse(record).code }).toEqual({
-      status: "404",
-      code: "RECORD_NOT_FOUND",
-    });
-  });
-
-  guardedScenario(
-    "the owner's launch of a case of B3 carries guidance but no role fields in arms h and r",
-    () => {
-      const guidance = path.join(fresh("guidance"), "guidance.md");
-      writeFileSync(guidance, "# Plan guidance\n");
-      const dir = path.join(fresh("roles"), ".legion", "roles");
-      mkdirSync(dir, { recursive: true });
-      for (const arm of ["h", "r"]) {
-        const { result, read } = session(arm, guidance, { SKILL_SCENARIOS_REPLAY_ROLES: dir });
-        expect({ arm, code: result.code, stderr: result.stderr }).toEqual({
-          arm,
-          code: 0,
-          stderr: "",
-        });
-        const request = LaunchRequest.parse(JSON.parse(read("texts/launch-request.json")));
-        expect(request.planGuidanceFile).toBe(guidance);
-        expect(read("started")).toContain(` --roles ${dir}`);
-      }
-    }
-  );
-});
-
-describe("owner_cases_publish_notice", () => {
-  const CATCH_UP = {
-    kind: "catch-up",
-    catch_up: { generation: 2, launch: 1, gates: [], issues: [{ key: "INFRA-5535" }] },
-  };
-  const TOPIC = "notifications.role.legion-infra-infra-5535-architect";
-  const MESSAGE = "catch-up on INFRA-5535";
-  const KEY = "legion-outbox:4";
-  const ENVOY_TOKEN = fixtureSecret("envoy");
-
-  function publish(misses: number, bound: number) {
-    const R = realpathSync(fresh("publish"));
-    const answer = path.join(R, "launch-answer.json");
-    writeFileSync(
-      answer,
-      JSON.stringify({
-        systemPromptFile: "/x",
-        env: {},
-        published: [{ topic: TOPIC, message: MESSAGE, key: KEY }],
-      })
-    );
-    const request = path.join(R, "launch-request.json");
-    writeFileSync(
-      request,
-      JSON.stringify({
-        notices: [{ issue: "INFRA-5535", kind: "catch-up", row: 4, payload: CATCH_UP }],
-      })
-    );
-    const tokenFile = path.join(R, "envoy-token");
-    writeFileSync(tokenFile, `${ENVOY_TOKEN}\n`);
-    const services = path.join(R, "services-env");
-    writeFileSync(services, `ENVOY_URL=http://127.0.0.1:1\nENVOY_TOKEN_FILE=${tokenFile}\n`);
-    const curlDir = path.join(R, "curl");
-    mkdirSync(curlDir);
-    const result = bash(
-      [
-        "set -uo pipefail",
-        defs("fail", "service_value", "owner_cases_publish_notice"),
-        "services_env=$1 curl_dir=$2 curl_misses=$3",
-        'printf 0 >"$curl_dir/n"',
-        "curl() {",
-        '  local body="" auth; auth=$(cat)',
-        "  while [ $# -gt 0 ]; do case $1 in --data-binary) body=$2; shift 2 ;; *) shift ;; esac; done",
-        '  printf "%s\\n" "$auth" >>"$curl_dir/auth"',
-        '  printf "%s\\n" "$body" >>"$curl_dir/bodies"',
-        '  local n; n=$(($(cat "$curl_dir/n") + 1)); printf "%s" "$n" >"$curl_dir/n"',
-        '  if [ "$n" -gt "$curl_misses" ]; then printf 200; else printf 404; fi',
-        "}",
-        'owner_cases_publish_notice "$4" "$5" "$6"',
-      ].join("\n"),
-      [
-        services,
-        curlDir,
-        misses === Number.POSITIVE_INFINITY ? "999999" : String(misses),
-        answer,
-        request,
-        String(bound),
-      ]
-    );
-    const bodiesFile = path.join(curlDir, "bodies");
-    const authFile = path.join(curlDir, "auth");
-    const auths = (existsSync(authFile) ? readFileSync(authFile, "utf8") : "")
-      .split("\n")
-      .filter(Boolean);
-    const bodies = (existsSync(bodiesFile) ? readFileSync(bodiesFile, "utf8") : "")
-      .split("\n")
-      .filter(Boolean)
-      .map((b) => JSON.parse(b) as Record<string, unknown>);
-    return { result, auths, bodies };
-  }
-
-  test("publishes the catch-up keep: false, naming no source session, retried until a live holder takes it", () => {
-    const { result, auths, bodies } = publish(1, 30);
-    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(bodies.length).toBe(2);
-    const answer = new RegExp(
-      String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ the owner's catch-up publish to ${TOPIC.replaceAll(".", "\\.")} answered HTTP (\d+)$`
-    );
-    expect(
-      result.stdout
-        .trim()
-        .split("\n")
-        .map((line) => answer.exec(line)?.[1])
-    ).toEqual(["404", "200"]);
-    expect(auths).toEqual([
-      `Authorization: Bearer ${ENVOY_TOKEN}`,
-      `Authorization: Bearer ${ENVOY_TOKEN}`,
-    ]);
-    for (const body of bodies) {
-      expect(body).not.toHaveProperty("source");
-      expect(body).not.toHaveProperty("source_session");
-      const { payload, ...rest } = body;
-      expect(rest).toEqual({
-        topic: TOPIC,
-        keep: false,
-        handoff: false,
-        message: MESSAGE,
-        dedupe_key: KEY,
-      });
-      expect(JSON.parse(payload as string)).toEqual(CATCH_UP);
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("fails the run when no live holder takes the catch-up within the bound", () => {
-    const { result, bodies } = publish(Number.POSITIVE_INFINITY, 1);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain("the owner never claimed its architect role");
-    expect(bodies.length).toBeGreaterThanOrEqual(1);
-  });
-});
+const { featuresFile, fresh, repository, run, runAsync } = useOwnerCaseRig();
 
 describe("owner-cases-run.ts", () => {
   function launch(
@@ -1382,7 +622,7 @@ describe("an owner-cases run, scored", () => {
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line));
-  function replayRun({
+  async function replayRun({
     files,
     env,
     origin = repository({ "README.md": "the case's commit\n" }),
@@ -1438,7 +678,7 @@ describe("an owner-cases run, scored", () => {
       }),
       { mode: 0o600 }
     );
-    const replayed = run(
+    const replayed = await runAsync(
       { ...SCRIPT_RUN, part: "owner-cases-run.ts run" },
       [
         process.execPath,
@@ -1581,13 +821,13 @@ exit "$status"
     "build.md": `# Plan of ${PLANNED}\n\n${BUILD}\n${BUILD_API}\n${BUILD_UI}`,
     "build-api.md": `# Plan of ${PLANNED}\n\n${BUILD}\n${BUILD_API}\n${BUILD_UI}\n${HANDLERS}`,
   };
-  function subOwnerRun(record: object, files: Record<string, string> = {}) {
+  async function subOwnerRun(record: object, files: Record<string, string> = {}) {
     const features = featuresFile(record);
     const env = {
       SKILL_SCENARIOS_LABEL_FEATURES: features,
       SKILL_SCENARIOS_SOURCE_FEATURES: features,
     };
-    const ran = replayRun({
+    const ran = await replayRun({
       files: {
         ...VERSIONS,
         "register-owner": "200",
@@ -1609,11 +849,16 @@ exit "$status"
     };
   }
 
+  async function completeReplays<T extends readonly Promise<unknown>[]>(...runs: T) {
+    await Promise.allSettled(runs);
+    return Promise.all(runs);
+  }
+
   guardedScenario(
     "a taken plan with a path-escaping task id is refused before any sub-owner directory or session is made",
-    () => {
+    async () => {
       const task = "../../../escaped-task";
-      const refused = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+      const refused = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
         "owner.md": `# Plan of ${PLANNED}\n\n:::plan_task{id="${task}" owner="architect"}\nPlan the parts.\n:::\n`,
       });
       expect(existsSync(path.join(refused.fixture, "failed"))).toBe(false);
@@ -1634,8 +879,13 @@ exit "$status"
 
   guardedScenario(
     "where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's",
-    () => {
-      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    async () => {
+      const [launched, unsupported, refused, failed] = await completeReplays(
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+        subOwnerRun(LABEL_FEATURES_FIXTURE),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "register-owner": "409" }),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" })
+      );
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -1702,16 +952,10 @@ exit "$status"
       expect(judgeInput).toContain(`task build-api of ${PLANNED} (architect)`);
       expect(judgeInput).toContain(VERSIONS["build-api.md"]);
 
-      for (const [record, files, subOwners, sessions] of [
-        [LABEL_FEATURES_FIXTURE, {}, undefined, ["owner"]],
-        [
-          LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
-          { "register-owner": "409" },
-          [],
-          ["owner", "question"],
-        ],
+      for (const [control, subOwners, sessions] of [
+        [unsupported, undefined, ["owner"]],
+        [refused, [], ["owner", "question"]],
       ] as const) {
-        const control = subOwnerRun(record, files);
         expect({ code: control.replayed.code, stderr: control.replayed.stderr }).toEqual({
           code: 0,
           stderr: "",
@@ -1721,7 +965,6 @@ exit "$status"
         expect(existsSync(path.join(control.R, "sub-owners"))).toBe(false);
       }
 
-      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
       expect(failed.replayed.code).toBe(1);
       expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
         `owner-cases-run.ts: the sub-owner's session of task build of ${PLANNED} exited 1`
@@ -1733,8 +976,13 @@ exit "$status"
 
   guardedScenario(
     "where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it",
-    () => {
-      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    async () => {
+      const [launched, none, bound, failed] = await completeReplays(
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+        subOwnerRun(LABEL_FEATURES_FIXTURE),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" }),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" })
+      );
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -1757,7 +1005,6 @@ exit "$status"
         )
       ).toBe(TRANSCRIPT);
 
-      const none = subOwnerRun(LABEL_FEATURES_FIXTURE);
       expect({ code: none.replayed.code, stderr: none.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -1765,7 +1012,6 @@ exit "$status"
       expect(none.sessions.map(([who]) => who)).toEqual(["owner"]);
       expect(existsSync(path.join(none.R, "question"))).toBe(false);
 
-      const bound = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
       expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -1773,7 +1019,6 @@ exit "$status"
       expect(bound.sessions.map(([who]) => who)).toEqual(["owner", "build", "build-api"]);
       expect(bound.caseJson?.subOwners?.question).toBeUndefined();
 
-      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" });
       expect(failed.replayed.code).toBe(1);
       expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
         "owner-cases-run.ts: the owner's question turn exited 1"
@@ -1784,14 +1029,14 @@ exit "$status"
 
   guardedScenario(
     "a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored",
-    () => {
+    async () => {
       const features = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
       const env = {
         SKILL_SCENARIOS_LABEL_FEATURES: features,
         SKILL_SCENARIOS_SOURCE_FEATURES: features,
       };
-      const scoredRow = (files: Record<string, string>) => {
-        const ran = replayRun({
+      const scoredRow = async (files: Record<string, string>) => {
+        const ran = await replayRun({
           files: {
             "owner.md": VERSIONS["owner.md"],
             "register-owner": "200",
@@ -1826,7 +1071,10 @@ exit "$status"
         };
       };
       const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
-      const leaked = scoredRow({ "revised-owner.md": revised });
+      const [leaked, kept] = await completeReplays(
+        scoredRow({ "revised-owner.md": revised }),
+        scoredRow({})
+      );
       expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
         /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
       );
@@ -1836,7 +1084,6 @@ exit "$status"
           `the owner wrote ${PLANNED}'s plan.md at line 3 of case/dispatch-writes.jsonl, after its planning part ended at line 2, and the sub-owner of task build wrote that document again at line 4, a state stored over the owner's later write`
         ),
       });
-      const kept = scoredRow({});
       expect(
         kept.row.outcome === "scored" ? clauseOf(kept.row.clauses, "review-step") : kept.row
       ).toMatchObject({
@@ -1848,8 +1095,8 @@ exit "$status"
 
   guardedScenario(
     "a question turn that exits 0 leaving no exit=0 or exit=bound line in its out.txt is the run's rig error",
-    () => {
-      const silent = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+    async () => {
+      const silent = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
         "register-owner": "409",
         "no-exit-question": "",
       });
@@ -1867,8 +1114,8 @@ exit "$status"
 
   guardedScenario(
     "a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document",
-    () => {
-      const joinedRun = (files: Record<string, string>) => {
+    async () => {
+      const joinedRun = async (files: Record<string, string>) => {
         const seen = path.join(fresh("seen"), "requests.jsonl");
         const origin = repository({
           "README.md": "the case's commit\n",
@@ -1897,7 +1144,7 @@ exit "$status"
           SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
           SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
         };
-        const ran = replayRun({ files, env, origin });
+        const ran = await replayRun({ files, env, origin });
         expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
           code: 0,
           stderr: "",
@@ -1928,7 +1175,10 @@ exit "$status"
         };
       };
 
-      const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
+      const [revised, refusedPlan] = await completeReplays(
+        joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN }),
+        joinedRun({ "owner.md": KEYED_JOIN_PLAN })
+      );
       expect(revised.stored).toHaveLength(2);
       expect(revised.checks).toHaveLength(1);
       const check = revised.checks?.[0];
@@ -1944,7 +1194,6 @@ exit "$status"
       ]);
       expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
 
-      const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
       expect(refusedPlan.stored).toHaveLength(1);
       expect(refusedPlan.checks?.[0]).toMatchObject({
         request: { version: 1, latestVersion: 1 },

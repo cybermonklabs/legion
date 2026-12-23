@@ -85,8 +85,10 @@ _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
     exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
+    "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-records.test.ts",
+    "extensions/controller-start-omp-reread-refusal.test.ts",
 ]
 
 _PLUGIN_TESTS = glob(
@@ -234,15 +236,15 @@ _ROW_PROGRAMS_ENV = dict(
 
 bun_test(
     name = "bun_test_plugin",
-    timeout = "eternal",
+    size = "medium",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE + "\n",
+    before = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n",
     bun_args = ["--update-timings"],
     data = _PLUGIN_DATA + [
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
     ],
-    deadline = 1800,
+    deadline = 300,
     git_index = "objects",
     output_files = ["test-timings.json"],
     script = "test:main",
@@ -259,13 +261,13 @@ bun_test(
 
 bun_test(
     name = "bun_test",
-    timeout = "eternal",
+    size = "medium",
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
-    deadline = 3600,
+    deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
