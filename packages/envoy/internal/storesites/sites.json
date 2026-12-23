@@ -808,8 +808,7 @@
       "verbs": [
         "INFO"
       ],
-      "reached": [],
-      "mode": "not-reached"
+      "reached": []
     },
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
