@@ -18,14 +18,16 @@
 -- The tables:
 --
 --   - search_coverage_counts, the folded base: one row per class, with how many items it holds.
---   - search_coverage_deltas, one row per class a write statement moved, items signed. The fold
+--   - search_coverage_deltas, items signed by class: a statement trigger writes one row for each
+--     class its statement moved, and the row trigger on search_coverage_issues writes one for each
+--     class an issue left or joined, so a statement that moves many issues writes many. The fold
 --     deletes the rows it sees and adds their sums to the base in one transaction, and the route
 --     sums the base and the rows not yet folded.
---   - search_coverage_issues, one row per issue: the issue arm of main's statement kept per issue,
---     with two partial indexes the route reads the oldest lacking issue from.
+--   - search_coverage_issues, one row per issue: the issue arm of main's statement kept per issue.
 --     has_text says the issue is an item; inputs is what the row was computed from
 --     (search_coverage_issue_inputs), so the recount finds an issue that a write changed without
---     its triggers.
+--     its triggers. The route reads the oldest lacking issue from the table's two partial
+--     indexes.
 --   - search_coverage_filled, the one row the fill inserts when it ends, with the moment
 --     (done_at). The migration inserts no row, so a table that holds none says the counts are not
 --     filled yet.
@@ -90,10 +92,17 @@
 -- under READ COMMITTED whatever the interleaving of the writes: it first takes the lock of the
 -- issue's state row, inserting the key as a row no class counts (has_text false) where the issue
 -- has none, and computes the row only in a later statement, whose snapshot is taken after every
--- transaction that held that lock before it has committed. Every write of an input refreshes
--- after it in its own transaction, so of two transactions that change two inputs of one issue,
--- the one that takes the lock second computes after the other has committed and sees both
--- changes. A statement that refreshes several issues refreshes them in key order. inputs is
+-- transaction that held that lock before it has committed. Every write that can change an issue's
+-- class (its title or created_at, its primary document, a version of that document, or its
+-- embeddings row's embedding, embedded_hash, model, dead or pending_since) refreshes the issue
+-- after it in its own transaction, so of two transactions that change two such inputs of one issue,
+-- the one that takes the lock second computes after the other has committed and sees both changes.
+-- A queue claim, which moves only the embeddings row's xmin, and a write of embedding_issue_sources
+-- refresh nothing. The statement triggers that refresh several issues (embeddings' insert, update
+-- and delete triggers, and the truncate triggers of embeddings, artifacts and artifact_versions)
+-- refresh them in key order. A row trigger of issues, artifacts or artifact_versions refreshes,
+-- for each row in the order the statement writes it, the issue before the write and the issue
+-- after it: an artifact's or a version's old issue first, an issue's new key first. inputs is
 -- search_coverage_issue_inputs over issueSource's value, the issue's created_at and its embeddings
 -- row's id and xmin, the one rendering the recount compares too; a write to any of them, with or
 -- without triggers, changes a value or a row's xmin. A claim changes its row's xmin and refreshes
@@ -107,30 +116,36 @@
 -- every issue's row in the same release, as it must empty embedding_issue_sources: inputs names
 -- the inputs, not the function that turns them into text.
 --
--- Every name is written with its schema and every function the bodies call with pg_catalog, as
--- 20261115200014 writes its own: these functions run under the caller's search_path.
+-- Every table and function name is written with its schema, and every function the bodies call
+-- by name with pg_catalog (search_coverage_issue_inputs writes extract in its SQL syntax, which
+-- Postgres resolves in pg_catalog), as 20261115200014 writes its own: these functions run under
+-- the caller's search_path.
 --
 -- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on its table and holds it to the
 -- commit: a read of the table waits for nothing, and a write of it waits for the migration to
 -- commit. The migration reads no row, so it holds those locks for as long as its catalog writes
 -- take. The functions come first, since creating one writes pg_proc and locks no table, and the
 -- triggers after them, table by table in one fixed order: issues, artifacts, artifact_versions,
--- embeddings, components, check_results, handoffs, then search_coverage_issues, the order the
--- server's own writes take them in (an issue's write, then its document's, then 0140's enqueue
--- into embeddings), as 20261101182522_search_term_queue_triggers takes its five in one order. The
+-- embeddings, components, check_results, handoffs, then search_coverage_issues, as
+-- 20261101182522_search_term_queue_triggers takes its five in one order. The server's own writes
+-- do not all take these tables in that order: an issue's create writes issues, then embeddings
+-- (its title's enqueue, through 0073's trigger), then artifacts and artifact_versions. The
 -- migration still holds each table's lock while it waits for the next, so a writer that takes two
 -- of these tables in another order closes a cycle with it. The lock_timeout below, 500 ms, is
--- shorter than deadlock_timeout (1 s by default), so against any such writer the migration gives
--- up first, before either deadlock check runs: it fails with 55P03 having applied nothing, the
--- writer finishes, and pgmigrate retries within the run's shared budget, then at the next boot
--- if exhausted (internal/pgmigrate/doc.go). The rule applies while the earlier build serves in a
--- rolling deployment and to external writers. An uncancellable vacuum holder through every
--- first-lock attempt can still fail boot. Other sessions cannot reach the four new tables before
--- commit. Once
--- applied, a write that refreshes an issue holds that issue's state row until it commits, so two
--- writers of one issue's inputs take that row in turn; the writes of Dispatch that change an
--- issue's text take its embeddings row first (embeddings_enqueue), as the embed commit does, so
--- each takes the two rows in one order.
+-- shorter than deadlock_timeout (1 s by default), so the migration's own deadlock check never runs,
+-- and against such a writer (the server's own, the earlier build's while it serves during a rolling
+-- deployment, or an external writer's) the migration usually gives up first: it fails with 55P03
+-- having applied nothing, the writer finishes, and pgmigrate retries within the run's shared
+-- budget, then, once that is spent, at the next boot with DISPATCH_MIGRATE_STEP off or the next
+-- `envoy-dispatch migrate` with it on (internal/pgmigrate/doc.go). lock_timeout bounds each
+-- wait alone, so where the migration's waits for the tables before the writer's put its request for
+-- the writer's table 500 ms to 1 s after the writer began to wait for the migration, the writer's
+-- deadlock check runs first and ends the writer with 40P01. An uncancellable vacuum holder through
+-- every first-lock attempt can still fail the run. Other sessions cannot reach the four new tables
+-- before commit. Once applied, a write that refreshes an issue holds that issue's state row until
+-- it commits, so two writers of one issue's inputs take that row in turn; the writes of Dispatch
+-- that change an issue's text take its embeddings row first (embeddings_enqueue), as the embed
+-- commit does, so each takes the two rows in one order.
 --
 -- Each statement changes only the catalog: SET lock_timeout; CREATE TABLE including its storage
 -- parameters; CREATE INDEX on a new table; CREATE FUNCTION in plpgsql or sql; and CREATE TRIGGER.
@@ -141,15 +156,16 @@
 -- past this release, the triggers stay and keep writing delta rows that no process folds, a few
 -- for each write statement, until a release with the counts loop runs again.
 --
--- internal/dispatch/embedqueue (counts.go, coverage.go) held the maintenance and reads of these
--- counts.
+-- internal/dispatch/embedqueue holds the maintenance (counts.go) and the reads (coverage.go) of
+-- these counts.
 --
 -- The runner retries lock failures with capped doubling pauses and a shared run budget, holding
 -- no migration lock during a pause. Each failed transaction rolled back, so retrying is safe.
--- An uncancellable holder through every first-lock attempt can still fail boot.
+-- An uncancellable holder through every first-lock attempt can still fail the run.
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:191e36a646e32ba1e87f33c067b94ac47b90090819572d041ccf90a08b590d2f
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:e492a6ad141f5da6882b8668105f8f4b152b8a29855aca12267b81526ce62f20
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:ab354757f92b0f59f396b5949248abf3a6fd818507ad5b46253cd68ebe3c7af1
+-- replaces: 20261124011834_search_coverage_counts.up.sql sha256:eaaf3e884847945c0f3ada4d6459b682269049f36cd2a0dc49d6c544e8fa1dfc
 set local lock_timeout = '500ms';
 
 create table public.search_coverage_counts (

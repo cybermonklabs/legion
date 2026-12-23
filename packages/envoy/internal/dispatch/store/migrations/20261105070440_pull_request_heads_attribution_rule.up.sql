@@ -21,16 +21,17 @@
 --
 -- This column bounded the repair. The reconcile of this release took a merged row credited to
 -- nobody whose attribution_rule was below the rule the running build judged by, and the read
--- stamped the row at that rule whether or not it could attribute it, so every row stored before
--- this deploy was re-judged once and then left: one offer per rule version, not a merged row
--- re-read every pass for ever. A later change to the attribution reaches the rows already stored
--- by raising that constant by one (`delivery.ListStalePullRequestHeads`).
+-- stamped the row at that rule whether or not it could attribute it, so every merged row credited
+-- to nobody that was stored before this deploy was re-judged once and then left: one offer per
+-- rule version, not a merged row re-read every pass for ever. A later change to the attribution
+-- reaches the rows already stored by raising delivery.AttributionRuleVersion
+-- (`delivery.ListStalePullRequestHeads`).
 --
 -- Adding a column with a constant default writes the catalog alone (Postgres 11 on), so the
--- statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row,
--- `not null` included: every stored row reads as the default. The release before this one neither
--- reads nor writes the column, and its insert names its columns (UpsertPullRequestHead), so the
--- default serves every row it writes while it still serves
+-- statement rewrites no row, `not null` included: every stored row reads as the default. Its
+-- ACCESS EXCLUSIVE lock on pull_request_heads is held until commit (below). The release before
+-- this one neither reads nor writes the column, and its insert names its columns
+-- (UpsertPullRequestHead), so the default serves every row it writes while it still serves
 -- (`internal/dispatch/store/README.md`).
 --
 -- `attribution_rule` is not null and defaults to `0`. Before
@@ -49,10 +50,15 @@
 --
 -- The `ALTER` takes `ACCESS EXCLUSIVE` on `pull_request_heads` until commit. Reads and writes wait
 -- through the `drop index` and `create index` that follow. The table holds a row per pull request
--- Dispatch has seen an event for.
+-- Dispatch has learned of, from a `pull_request` event or from a read of GitHub such as a
+-- read-through. The body's comment above the `drop index` says it takes ACCESS EXCLUSIVE "for the
+-- instant it unlinks the index" and that `create index` takes SHARE "while it builds"; each of
+-- those locks is also held until commit. The same comment's "a row per pull request Dispatch has
+-- seen an event for" leaves out the rows a read of GitHub writes with no event.
 -- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:053dc3dd2f6586833dfb6c37f99d7b30de8be4fdcfcd98c09c5f7b9e71b1ee55
 -- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:0b7b47e2a0dcf958b92cf96f993433046731f1172e40489d782f4c82ed842151
 -- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:149cd3bf1a71f5ece9df7bedf2773c236b0fdbe4cabde80ca59475fdc2836dfc
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:d07b03632398928a3a64c3ef43dcc8302208ad1ca29f13a7ae20c1e558188803
 alter table pull_request_heads add column attribution_rule integer not null default 0;
 
 -- The merged arm's index follows the arm it serves. pull_request_heads_merged_unread

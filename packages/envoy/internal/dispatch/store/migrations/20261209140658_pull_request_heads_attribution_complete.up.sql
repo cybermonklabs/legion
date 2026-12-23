@@ -7,8 +7,10 @@
 --   attribution_complete  true where the write the row holds read every source
 --                         (delivery.PullRequestHead.AttributionComplete), false where it did not:
 --                         an envelope that named no head repository, a commit-message read that
---                         failed, or an envelope the listener cut whose head is in the pull
---                         request's own repository. Such a write keeps the row's issue_key and
+--                         failed, an envelope the listener cut whose head is in the pull
+--                         request's own repository, or a write whose recheck under the head row's
+--                         lock found that a change in Dispatch overtook its attribution. Such a
+--                         write keeps the row's issue_key and
 --                         attribution_source as they stand (UpsertPullRequestHead), and false says
 --                         that a read of every source may credit another issue. A cut envelope of
 --                         a fork's head is complete: that head credits nobody whatever its text
@@ -27,4 +29,5 @@
 -- unchanged, and rolling back past this migration is an image rollback alone, with no down step
 -- (internal/dispatch/store/README.md, "Rolling releases").
 -- replaces: 20261209140658_pull_request_heads_attribution_complete.up.sql sha256:61de87e4bfddea675ea044835e7aeb49aaf53e4771f716b5446b068fdc722240
+-- replaces: 20261209140658_pull_request_heads_attribution_complete.up.sql sha256:603e663656e260574fd7b8d4d0c6115d2421c92e9ccd0f9c35b4b91a2846526e
 alter table pull_request_heads add column attribution_complete boolean not null default true;

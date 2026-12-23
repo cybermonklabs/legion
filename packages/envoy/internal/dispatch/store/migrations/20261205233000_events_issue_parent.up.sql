@@ -4,14 +4,16 @@
 -- Serves asof.IssuesNamingParent, the candidate read that an issue's read at a cut takes before it
 -- builds any issue's state: api's children read (issueChildrenStatementAtCut, for the issue and
 -- for each issue its walk reaches) and the children count of the issue's own row
--- (issueRowStatementAtCut, through issueProgressLateralAtCut). Each of them reads issues by
+-- (issueRowWithProgressStatementAtCut, through issueProgressLateralAtCut, which also counts the
+-- children of each row of a listing's page at a cut). Each of them reads issues by
 -- parent_key, which the issues shadow takes from the payload of each issue's newest whole-issue
 -- event at the cut (s.payload->>'parent'). The shadow is a NOT MATERIALIZED member, and PostgreSQL
--- pushes no filter on a value that a member takes from a payload into it, so without this index
--- such a read builds the state of every issue in the database to keep the few under the parent.
--- With it, the read first takes the keys of the issues whose whole-issue events at or before the
--- cut name the parent, and builds the state of those issues alone; the shadow's own parent_key
--- still decides the answer.
+-- pushes no filter on a value that a member takes from a payload into it, so a read by parent_key
+-- alone would build the state of every issue in the database to keep the few under the parent.
+-- So each of these reads first takes the keys of the issues whose whole-issue events at or before
+-- the cut name the parent (asof.IssuesNamingParent, through api's issueCandidates), and builds the
+-- state of those issues alone; the shadow's own parent_key still decides the answer. This index
+-- makes that read of events a range of its keys; without it the read answers the same, slower.
 --
 -- The predicate's type list is asof.IssueStateTypes word for word, in its order
 -- (asof.TestEachEventIndexNamesTheTypesItsShadowReads): the planner uses a partial index only when
@@ -34,6 +36,7 @@
 -- with DROP INDEX CONCURRENTLY and builds again on the next attempt. Reads at a cut stay correct
 -- until then, and slower.
 -- replaces: 20261205233000_events_issue_parent.up.sql sha256:7aa29df0ca2acdd173b269c32615198355edfd1121efe6a9d1afa8b269ae9bf4
+-- replaces: 20261205233000_events_issue_parent.up.sql sha256:8197c50dcc2d7966ec43402c623d909cd1c7b376aa431e17bda158c3284531ce
 create index concurrently if not exists events_issue_parent
     on events ((payload->>'parent'), created_at)
     where type in ('issue.created', 'issue.updated', 'issue.closed') and payload->>'parent' is not null;

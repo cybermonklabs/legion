@@ -7,18 +7,25 @@
 -- approve. The column says which:
 --   kind  'person' for a review a person gave or Dispatch carried in their name, 'plan_review'
 --         for the approval a plan review records of a plan version (POST
---         /api/v1/artifacts/{id}/plan-reviews, refused on any document whose role is not 'plan').
--- A plan review's state is 'approved', so the row's event is artifact.approved and migration
--- 0120's trigger, which reads the state alone, gives it its sequence as it gives every other
--- review one. The derived approval of a plan version goes stale at a later version exactly as a
--- spec's does: the reads compare the latest review's version with the document's.
+--         /api/v1/artifacts/{id}/plan-reviews, which takes only a document that api's
+--         documentPlays reads as an issue's plan: one whose role is 'plan', or an issue's
+--         unretired document with no role and the slug plan-md).
+-- A plan review's state is 'approved', so the row's event is artifact.approved. The review
+-- writer (docs.QueueReview) records that event's sequence on the row, as it does for every other
+-- review. Migration 0120's trigger, which picks the event type by the state, sequences only a
+-- review still without one at commit, as a release before 0120 writes. The derived approval of a
+-- plan version goes stale at a later version exactly as a spec's does: the reads compare the
+-- latest review's version with the document's.
 --
 -- The column is not null with the constant default 'person', which rewrites no row (Postgres
--- stores such a default in the catalog), and its check admits that default, so the statement
--- holds artifact_reviews' ACCESS EXCLUSIVE lock for the catalog change alone. The release before
--- this one inserts reviews without naming the column and gets 'person', the only kind it writes,
--- so it rolls beside this one (`internal/dispatch/store/README.md`).
+-- stores such a default in the catalog), and its check admits that default, so no row is
+-- refused. Postgres still validates the inline check against every stored row, a read it makes
+-- under artifact_reviews' ACCESS EXCLUSIVE lock, which the statement holds until the migration
+-- commits. The release before this one inserts reviews without naming the column and gets
+-- 'person', the only kind it writes, so it rolls beside this one
+-- (`internal/dispatch/store/README.md`).
 -- replaces: 20261102110200_artifact_review_kinds.up.sql sha256:b4dc0abb14b7ea55e6e46720f100f6b528f1add8d56fc361d09fa20be0cbac08
+-- replaces: 20261102110200_artifact_review_kinds.up.sql sha256:117c1c08c5b39ca7964f436beaca1b2a0490c5cdcb4424e666b7338b3f02d643
 alter table artifact_reviews
     add column kind text not null default 'person'
         constraint artifact_reviews_kind_check check (kind in ('person', 'plan_review'));

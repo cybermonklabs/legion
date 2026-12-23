@@ -1,6 +1,7 @@
 -- pgmigrate:non-transactional
 -- replaces: 20261124162630_comments_deleted.up.sql sha256:e8a13a8cef5a2641dc890e814d40bc287102062b78c01f23b3f43fb072f208f5
 -- replaces: 20261124162630_comments_deleted.up.sql sha256:db2a34c9dbd2defe615a79e9dd5914c70b6e6b279b0f408d88d01cdd0e775ae9
+-- replaces: 20261124162630_comments_deleted.up.sql sha256:61bdc493a6881500969eeb8dea4ef1dc79d23206768021bc636494a3c7eccc14
 --
 -- 20261124162630_comments_deleted.up.sql: the index of the deleted comments, through which a
 -- keyword search at a cut leaves out a deleted comment without reading the comment's row, built
@@ -19,9 +20,11 @@
 -- predicate, so it can read the deleted ids without fetching the matching comments. The measured
 -- copy had no deleted comments.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads the heap of comments twice. On the measured copy the heap was 230 MB, and one
 -- read of it for this predicate took 0.25 s. Inserting a new comment adds no index entry. A
@@ -33,16 +36,18 @@
 -- `-- pgmigrate:non-transactional` and that holds exactly one non-unique
 -- CREATE INDEX CONCURRENTLY IF NOT EXISTS - this one - runs outside the runner's transaction
 -- (pgmigrate/nontransactional.go, concurrentIndex). The build takes SHARE UPDATE EXCLUSIVE on
--- comments, which no ordinary read or write of comments waits on. It waits for each older snapshot
--- between its two reads of the table.
+-- comments, which no ordinary read or write of comments waits on. Before each of its two reads
+-- of the table it waits for every open transaction that has written comments, and after the
+-- second read it waits for every transaction whose snapshot is older than that read.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. A search at a cut stays correct, but its anti-join has
 -- to find the deleted ids without the index. The runner records the version only after
--- a build that finished. At the next boot it drops the invalid index with DROP INDEX CONCURRENTLY
--- and builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover).
--- Do not drop it by hand.
+-- a build that finished. The next attempt to apply the migration, such as at a boot with
+-- DISPATCH_MIGRATE_STEP off or in `envoy-dispatch migrate` with it on, drops the invalid index
+-- with DROP INDEX CONCURRENTLY and builds it again (pgmigrate/nontransactional.go,
+-- ExecNonTransactional and dropOwnLeftover). Do not drop it by hand.
 create index concurrently if not exists comments_deleted
     on comments (id)
     where deleted_at is not null;

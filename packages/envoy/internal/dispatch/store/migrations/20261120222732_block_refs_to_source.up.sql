@@ -1,6 +1,7 @@
 -- 20261120222732_block_refs_to_source.up.sql
 -- replaces: 20261120222732_block_refs_to_source.up.sql sha256:5ea47ad00d7f3fc69fc7a783131d90b85509c6eafc8085190e665dad9c8b70b0
 -- replaces: 20261120222732_block_refs_to_source.up.sql sha256:1eece8e30b75f12483d33d93e45abefe3f14d593e7b7c8d1cede3d4c3367d28d
+-- replaces: 20261120222732_block_refs_to_source.up.sql sha256:de3a5c25895abafa0b5173630fbefb674cb40ff6e1be6774c77a24bcaa7004a6
 -- block_refs_to_source keys block_refs by a link's target and the document whose block holds it:
 -- (to_kind, to_id, ((artifact_id)::text)). It takes the place of block_refs_to (0121), which keys
 -- (to_kind, to_id) alone, and 20261120222733 drops that index after this one. refs.Edges' in read
@@ -14,28 +15,37 @@
 -- column is the item's id as text. Its widest key, a target id at text.MaxTargetBytes with the
 -- document's uuid as text, is about 2,130 bytes, under the 2,704 a B-tree key may be.
 --
--- Every read of block_refs by to_kind and to_id, among them the graph_edges view's block_refs arm,
--- refs.BacklinkCounts' block_refs arm and heldByABlock's probe, reads through this index's first
--- two columns, which are block_refs_to's whole key. So the release before this one reads through
--- it every read it read through block_refs_to, while it still serves and after the drop.
+-- Every equality read of block_refs by to_kind and to_id, among them the graph_edges view's
+-- block_refs arm, refs.BacklinkCounts' block_refs arm and heldByABlock's probe, reads through this
+-- index's first two columns, which are block_refs_to's whole key. So the release before this one
+-- reads through it every read it read through block_refs_to, while it still serves and after the
+-- drop. The range read of the links into blocks (refs' closure, linksInQuery) reads through
+-- block_refs_to_block_range, which 20261215080458 added, instead: this index orders to_id in the
+-- database's collation, and that read's range is in collation "C".
 --
 -- The build is plain, in the runner's one transaction, and not concurrent. It takes SHARE on
 -- block_refs, which waits only for writers and holds them off, for one scan of the table.
--- This was written for a one-replica Recreate rollout, with boot migrating before listening,
--- the build's time was downtime either way. Where two builds serve at once, the earlier writes wait
--- for that one scan. A concurrent build scans the table twice, and first waits for every
--- transaction with an older snapshot under pgmigrate.IndexBuildLockTimeout, with retries governed
--- by the run's shared budget (internal/pgmigrate/doc.go). A stopped pod can leave a statement running:
--- refs.Edges' read of graph_edges took 22.3 s per call in production on 2026-11-20.
+-- This was written for a one-replica Recreate rollout, where boot migrates before it listens, so
+-- the build's time was downtime whether the build was plain or concurrent. Where two releases
+-- serve at once, the earlier release's writes wait for that one scan. A concurrent build scans
+-- the table twice. Before each scan it waits for the transactions that have written block_refs,
+-- and after the second for each transaction with an older snapshot, each wait under
+-- pgmigrate.IndexBuildLockTimeout. A wait that gives up spends more than
+-- pgmigrate.LockTimeoutRetryBudget, so that attempt is the start's last, and the next start tries
+-- again (pgmigrate.RetryLockTimeouts). A stopped pod can leave a statement running: refs.Edges'
+-- read of graph_edges took 22.3 s per call in production on 2026-11-20.
 --
 -- A later index can instead use a marked single-statement CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- to avoid holding off ordinary writes during its scan, as 20261114081435 does.
 --
--- Production later used two replicas under `strategy: RollingUpdate`, overlapping old and new pods.
--- Where both builds serve, the build's scan holds off the earlier pods' writes to `block_refs`, and
+-- Production later ran two replicas. Above minDispatchReplicas, dispatchStrategyFor
+-- (packages/envoy/infra/gcp/dispatch.go) gives the Deployment `strategy: RollingUpdate`, which
+-- starts a new pod before it stops an old one, so old and new pods serve together. Where both
+-- releases serve, this index build's scan holds off the earlier pods' writes to `block_refs`, and
 -- the paired drop holds back their reads and writes while its exclusive lock is queued, up to
 -- the SQL's own lock_timeout on each attempt, subject to the runner's selective budget-cut watch.
--- After the paired drop, block_refs keeps one index of targets.
+-- After the paired drop, block_refs keeps one index of targets for equality reads;
+-- 20261215080458 later adds block_refs_to_block_range for the range read of the links into blocks.
 --
 -- Neither index operation refuses or rewrites a row.
 create index block_refs_to_source on block_refs (to_kind, to_id, ((artifact_id)::text));

@@ -21,27 +21,31 @@
 -- reads this file and compares the two lists, and asof.TestTheShadowsUseTheirIndexes reads the
 -- plan.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads all of events two times; on the copy, events and its indexes were 1,459 MB, and
 -- a plain build of this index took 1.5 s on the pod.
 --
 -- replaces: 20261120140008_events_project_setting.up.sql sha256:bc9752d9bc182d746f1d8cda6ac018dc6ded5e1312144b5da89eb3a5a354fb0f
+-- replaces: 20261120140008_events_project_setting.up.sql sha256:3fe1a3ce8e444384b304ef3bcdb8fd4d039048b3500bc723ed1952ae179c2856
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of events it waits for the transactions that write events, and after the second read it
+-- waits for each transaction whose snapshot is older than its own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
--- built. The runner records the version only after a build that finished. At the next boot it
--- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
--- hand.
+-- built. The runner records the version only after a build that finished. The next attempt to
+-- apply the migration, such as at a boot with DISPATCH_MIGRATE_STEP off or in
+-- `envoy-dispatch migrate` with it on, drops the invalid index with DROP INDEX CONCURRENTLY and
+-- builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do
+-- not drop it by hand.
 create index concurrently if not exists events_project_setting
     on events (project_key, seq desc) include (created_at)
     where type in ('project.created', 'project.updated', 'settings.project_default_assignee.updated');

@@ -1,8 +1,10 @@
 -- 20261205112557_reference_excerpt_owed.up.sql
 -- replaces: 20261205112557_reference_excerpt_owed.up.sql sha256:781a20e23f3965ae69ba3d2358fc11e452e4735a990ab131f0c70767ec0c2446
--- One row per document whose version a writer could not cut in its request - one of more than
--- 2,000 blocks written through the upload path, or an upload whose replacement left the document
--- as it was - holding that version: the document owes every mention row it writes in refs an
+-- One row per document whose version a writer could not cut in its request, holding that version.
+-- docs.Service.IndexDocumentReferences, which indexes an upload's or a seeded spec's version, owes
+-- one for a version of more than 2,000 blocks (docs' deferBlockIndexBlocks), for an upload whose
+-- replacement left the document as it was, and for a version whose written tree does not render
+-- as its markdown. The document owes every mention row it writes in refs an
 -- excerpt of that version, in one row rather than in a null excerpt_version on each mention row
 -- (dispatch://INFRA-7808). The document is owed while this row's version is above its freshness
 -- (reference_excerpt_freshness, missing reads as 0), so a record that moves the freshness to the
@@ -26,6 +28,7 @@
 -- leaves behind at or below the freshness it wrote, and has no index but its key. The release
 -- before never reads or writes it.
 -- replaces: 20261205112557_reference_excerpt_owed.up.sql sha256:441328fb192353d64044d18eaf2f44de7d5dd05be22b290448e4a59c846667c3
+-- replaces: 20261205112557_reference_excerpt_owed.up.sql sha256:b2d5b02587fc426e2043e83a6ee912841ce000070621749ba8b8470712f12af0
 --
 -- server_process_excerpts_owed_by_document holds one row per server process of this build, keyed
 -- by its instance (server_processes.instance). A row means the process reads owed excerpts from

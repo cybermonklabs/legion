@@ -27,9 +27,11 @@
 -- a read of every row of their kind instead
 -- (docs.TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey).
 --
--- Why it keys columns that change after insert. Rule 3 of section 4 of
--- dispatch://INFRA-4847/artifact/data-architecture-md says that a column that changes after insert
--- is not a key or a predicate of an index, so that an update of it stays HOT. No update of these
+-- Why it keys columns that change after insert. This index keys dead_model and tests dead, two
+-- columns that change after a row's insert. Rule 3 of section 4 of Dispatch's data-architecture
+-- document, which is outside this repository (dispatch://INFRA-4847/artifact/data-architecture-md),
+-- says that a column that changes after insert is not a key or a predicate of an index, so that an
+-- update of it stays HOT. No update of these
 -- columns is HOT today. Each write of dead_model also writes dead: the queue's retry
 -- (embedqueue/queue.go, retryRows) records the identity as it marks a row dead, and
 -- readmitForeignDead, the settling of a dead row with nothing to embed, and embeddings_enqueue and
@@ -39,10 +41,12 @@
 -- that already makes a new row version and an entry in each index of embeddings: it makes no HOT
 -- update non-HOT.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
--- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, Dispatch applies this
+-- migration before the process serves, so under a Kubernetes Deployment's `strategy: Recreate`,
+-- which stops the old pods before it starts the new ones, the build's time is downtime. During a
+-- rolling update, earlier pods can keep serving; strategy selection is in
+-- packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go. With the step on, `envoy-dispatch
+-- migrate` applies it before the rollout, while the old pods serve.
 -- The build reads every heap page of embeddings in each of its two
 -- passes, and reads no vector out of the table's TOAST: neither its key nor its predicate names
 -- embedding. It writes one entry for each covered dead row.
@@ -53,15 +57,19 @@
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
 -- runner's transaction. The build takes SHARE UPDATE EXCLUSIVE on embeddings,
 -- which no ordinary read or write of the table waits on; what it costs instead is two passes
--- over the table and a wait for every older snapshot between them.
+-- over the table, each after a wait for every open transaction that has written the table, and
+-- after the second pass a wait for every snapshot older than it (PostgreSQL's CREATE INDEX
+-- documentation, "Building Indexes Concurrently").
 -- replaces: 20261204071105_embeddings_dead_model.up.sql sha256:d82af20bca0d9e112c7dc218cdc9ceca8385cc0db80f788603f5d49b9e9dc014
+-- replaces: 20261204071105_embeddings_dead_model.up.sql sha256:39eff00facffab2fbb4a6d38fcf1b65ed550b5b896b90ce69df8e87d394f73f9
 --
 -- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it scans,
 -- so a build that fails, is cancelled or is killed leaves an index of this name marked invalid,
 -- which the planner ignores and Postgres still maintains on each write once the build reached its
 -- second phase. Nothing has to be repaired by hand: the version is recorded only after a build
--- that finished, so the next boot runs this migration again, and the runner drops an invalid index
--- of this name on this table with DROP INDEX CONCURRENTLY and builds it again
+-- that finished, so the next boot with DISPATCH_MIGRATE_STEP off, or the next `envoy-dispatch
+-- migrate` with it on, runs this migration again, and the runner drops an invalid index of this
+-- name on this table with DROP INDEX CONCURRENTLY and builds it again
 -- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). While it is invalid,
 -- the dead arm's probes read the covered rows another way, and answer the same, slower.
 create index concurrently if not exists embeddings_dead_model
