@@ -12,7 +12,7 @@ private theorem fairRun (reads : Bool) : Temporal (run reads) := by
     change (fleet (stateAt n)).release = .active episode at active
     rw [releaseStaysReady] at active
     cases active
-  apply temporalFromQuietTail (finish := 17) (clock := runClock reads) (release := noRelease)
+  apply temporalFromQuietTail (finish := 17) (clock := runClock reads) (release := noRelease) (unattached := rfl)
   intro k later
   obtain ⟨n, rfl⟩ := Nat.exists_eq_add_of_le later
   rw [Nat.add_comm 17 n]

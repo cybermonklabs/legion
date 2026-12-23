@@ -35,7 +35,7 @@ private theorem nativeIgnoresGit {s t : RuleRunner.State} {p : Part} {e : RuleRu
   | replaceSilent =>
     exact .replaceSilent _ _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
-  | drain => exact .drain _ (by assumption) (by assumption) (by assumption)
+  | drain => exact .drain _ (by assumption) (by assumption) (by assumption) (by assumption)
   | dutyInput => exact .dutyInput _ (by assumption) (by assumption)
   | trainInput => exact .trainInput _ (by assumption) (by assumption)
   | duties => exact .duties _ (by assumption) (by assumption) (by assumption)

@@ -62,7 +62,8 @@ private theorem submitDrain : Original.permitsDrainFleet sent submitLabel submit
     · subst id
       by_cases atIssue : i = 0
       · subst i
-        have exactEffect : (⟨4, .request, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
+        have exactEffect : (⟨4, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+          Option.some.inj captured
         subst effect
         exact ⟨rfl, rfl, activeIssue, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
       · change (if decide (0 = i) then _ else none) = some effect at captured
@@ -96,7 +97,8 @@ private theorem answerDrain : Original.permitsDrainFleet submitted answerLabel s
       subst i
       refine ⟨?_, fun _ => rfl⟩
       intro effect found
-      have exactEffect : (⟨4, .request, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+      have exactEffect : (⟨4, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect :=
+        Option.some.inj found
       subst effect
       exact ⟨activeIssue, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
     · simp [NativeDrain.captureCommit, answerLabel, Ne.symm atId] at recorded
@@ -116,8 +118,12 @@ private theorem lift {s : RuleRunner.State} {p e f}
   .fleet _ (.native edge) (by intro i h; rw [attachment] at h; cases h) gap allows parent native drain
 
 theorem submitStop : RuleRunner.Step Original sent .agent (.fleet submitLabel) submitted := by
+  have authorized : stopRequest.submittable (world sent) :=
+    ⟨activeIssue, rfl, rfl, rfl, rfl, (by intro _ h; cases h)⟩
   have edge : TimedFleet.Step sent.fleet .agent submitLabel submittedFleet :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 4 stopRequest rfl) trivial) trivial trivial
+    .base sent.fleet .agent (.terminal (.submit 4)) _
+      (.terminal sent.fleet.fleet .agent (.submit 4) _
+        (.submit sent.fleet.fleet.terminal 4 stopRequest rfl authorized) trivial) trivial trivial
   exact lift edge rfl rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ submitDrain
 
 theorem answerStop : RuleRunner.Step Original submitted .dispatch (.fleet answerLabel) stopped := by

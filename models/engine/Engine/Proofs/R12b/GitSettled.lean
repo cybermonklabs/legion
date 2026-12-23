@@ -188,7 +188,9 @@ private theorem dispatchBase {n : Nat} {action : Fleet.Action} {next : Fleet.Sta
   case work action =>
     cases action <;> try simp at selected
     cases move
-    cases ‹WorkStep _ _ _ _› <;> exact noWorkOutbox n _ _ (by assumption)
+    cases ‹WorkStep _ _ _ _› <;>
+      match goal with
+      | sent : _ = some _ ⊢ False => exact noWorkOutbox n _ _ sent
   case terminal action =>
     cases action <;> try simp at selected
     cases move

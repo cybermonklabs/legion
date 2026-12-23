@@ -78,7 +78,8 @@ private theorem quietDispatch {rules : Rules} {r : Runner rules} {finish : Nat}
 recurring-enabled antecedent, even for a handler enabled in the prefix. -/
 theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
     (quiet : ∀ k ≥ finish, QuietAt (r.policy k) (r.state k) (r.sender k))
-    (clock : ClockRuns r) (release : ReleaseOperatorService r) : Temporal r := by
+    (clock : ClockRuns r) (release : ReleaseOperatorService r)
+    (unattached : (r.state 0).modeIssue = none) : Temporal r := by
   refine ⟨?_, ?_, ?_, clock, release⟩
   · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
@@ -107,7 +108,7 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
       exact quietDaemon quiet (fun _ ⟨id, hit⟩ => Or.inr (Or.inr (Or.inl ⟨id, duty, hit⟩)))
     · intro key attempt
       exact dutyOfQuiet quiet (.parent key) attempt
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDispatch quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
     · intro id
@@ -122,6 +123,9 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
       exact quietDispatch quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
     · intro issue
       exact quietDispatch quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro _ attached
+      rw [unattached] at attached
+      cases attached
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro id
       exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
@@ -183,7 +187,8 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
     cases configured : s.native.limits.isSome <;>
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
         Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
-        RuleRunner.NativeState.captureReleasePendingTick, metering, drainFrame] <;> rfl
+        RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
+        metering, drainFrame] <;> rfl
   let next : RuleRunner.State := {
     before with
     fleet := after.fleet

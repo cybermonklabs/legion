@@ -27,7 +27,7 @@ private theorem arrives (n : Nat) (entry : Input) (known : script n = some entry
     sharedInput.arrival n = some n := by
   simp [sharedInput, known]
 
-private macro "trace_index " n:ident : tactic =>
+local macro "trace_index " n:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
 
 attribute [local simp] run eventAt ownerAt senderEventAt grantLaunchEvent grantLaunchOwner
@@ -79,7 +79,7 @@ private theorem fitScript (reads : Bool) : FitsInputs (run reads) sharedInput :=
     omega
 
 private theorem committedStop (reads : Bool) : NewStop (run reads) 7 stopReceipt :=
-  ⟨rfl, activeIssue, stoppedIssue, rfl, rfl, rfl, by intro h; cases h, rfl, rfl⟩
+  ⟨rfl, activeIssue, stoppedIssue, rfl, rfl, rfl, (by intro h; cases h), rfl, rfl⟩
 
 theorem runCausal (reads : Bool) : CausalInputs (run reads) sharedInput := by
   refine ⟨fitScript reads, ?_, ?_, ?_⟩
