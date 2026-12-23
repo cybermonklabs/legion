@@ -196,8 +196,6 @@ func TestLegacyReviewHistoryKeepsItsExplicitOwnerAndEntry(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					candidate := reviewed
 					if role == claim.RoleReviewer {
-						// The builtin reviewer's legacy head was proven by its decision's footer, which
-						// nothing reads now: no historical record credits it, and none is read.
 						tc.credited, tc.wantError = false, false
 					}
 					if tc.change != nil {

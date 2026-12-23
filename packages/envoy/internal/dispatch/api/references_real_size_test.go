@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// referenceAuthorLists is the cycle of stored author lists the members' versions carry: JSON null
-// and an empty list kept apart, several actors in one list, and actors with an origin, an owner
-// and a service.
 var referenceAuthorLists = []string{
 	`null`,
 	`[]`,
@@ -34,10 +31,6 @@ var referenceAuthorLists = []string{
 	`[{"kind":"human","id":"dave"}]`,
 }
 
-// seedReferenceDocumentHistory gives a document versions 2 through versions, rewrites version 1's
-// authors, and sets its creator. Version n stores referenceAuthorLists[((n-1)/2+offset) mod len],
-// so consecutive versions repeat a list. Every version keeps version 1's markdown, so the live
-// document still matches its latest version and a settlement writes no version of its own.
 func seedReferenceDocumentHistory(t *testing.T, database *store.Store, artifactID string, versions, offset int, createdBy string) {
 	t.Helper()
 	ctx := context.Background()
@@ -63,8 +56,6 @@ func seedReferenceDocumentHistory(t *testing.T, database *store.Store, artifactI
 	}
 }
 
-// referenceDocument is one document a referenceFixture cites: its name, how many versions
-// seedReferenceDocumentHistory gives it, the offset of its author lists and its creator.
 type referenceDocument struct {
 	name      string
 	versions  int
@@ -72,22 +63,12 @@ type referenceDocument struct {
 	createdBy string
 }
 
-// referenceFixtureDocuments is how many documents a referenceFixture's comment cites, each
-// directly, so the read of one hop answers every one of them as a member. Production's median
-// answer held 158 members while the read walked eight hops, before dispatch://INFRA-4704; the one
-// hop answers fewer, and the fixture keeps that size as the answer an issue whose own content
-// cites that many documents still gets.
 const referenceFixtureDocuments = 160
 
-// referenceAnswerMinVersions is the fewest versions a referenceFixture's full answer must carry
-// across its members: production's median answer of the eight-hop walk carried 2,205 version rows.
 const referenceAnswerMinVersions = 2205
 
-// referenceAnswerMinBytes is the smallest a referenceFixture's full answer may be: production's
-// median answer of the eight-hop walk was about 1.02 MB.
 const referenceAnswerMinBytes = 1_000_000
 
-// referenceFixtureCreators are the creators of a referenceFixture's documents beyond its first three.
 var referenceFixtureCreators = []string{
 	`{"kind":"human","id":"alice"}`,
 	`{"kind":"session","id":"session-d","origin":{"host":"example-host-c","machine":"example-machine-c","cwd":"/work/example-c","session_title":"Writer session"}}`,
@@ -96,19 +77,13 @@ var referenceFixtureCreators = []string{
 	`{"kind":"session","id":"session-e"}`,
 }
 
-// referenceFixture is an issue whose one comment cites referenceFixtureDocuments OPS documents,
-// each with a seeded history: one of 1 version, one of 40 whose versions 1-2 store JSON null
-// authors and 3-4 an empty list, one of 3,217, and the rest of 1 to 40 versions with varied
-// author offsets and creators: a full answer of over 1 MB.
 type referenceFixture struct {
-	handler  http.Handler
-	database *store.Store
-	served   *server
-	issueKey string
-	// documents are the cited documents in citation order, as created.
+	handler   http.Handler
+	database  *store.Store
+	served    *server
+	issueKey  string
 	documents []model.Artifact
-	// versions is each cited document's version count, by artifact id.
-	versions map[string]int
+	versions  map[string]int
 }
 
 func newReferenceFixture(t *testing.T) referenceFixture {
@@ -149,6 +124,7 @@ func newReferenceFixture(t *testing.T) referenceFixture {
 
 // TestIssueReferencesAtRealSize builds one production-sized referenceFixture and runs its checks
 // in order on it. The latest-versions check writes a new version, so it runs last.
+// If this test fails because it is brittle, delete it.
 func TestIssueReferencesAtRealSize(t *testing.T) {
 	t.Parallel()
 	fixture := newReferenceFixture(t)
@@ -160,10 +136,6 @@ func TestIssueReferencesAtRealSize(t *testing.T) {
 	})
 }
 
-// Every member of an issue's references carries what the per-document read (loadArtifact)
-// answers for its document, field for field, but for the approval that read attaches and the
-// references answer leaves out: the document's own creator and every version with its authors,
-// JSON null and an empty list kept apart.
 func checkReferenceMembersCarryTheirDocumentsOwnCreatorAndVersionAuthors(t *testing.T, fixture referenceFixture) {
 	ctx := context.Background()
 
@@ -246,17 +218,12 @@ func checkReferenceMembersCarryTheirDocumentsOwnCreatorAndVersionAuthors(t *test
 	if len(body) < referenceAnswerMinBytes {
 		t.Fatalf("references answer is %d bytes; want at least %d", len(body), referenceAnswerMinBytes)
 	}
-	// Stored JSON null authors and a stored empty list are told apart in the answer.
 	if !bytes.Contains(body, []byte(`"authors":null`)) || !bytes.Contains(body, []byte(`"authors":[]`)) {
 		t.Fatalf("references answer lacks %q or %q", `"authors":null`, `"authors":[]`)
 	}
 	t.Logf("references answer: %d members, %d versions, %d bytes, served in %s", len(value.Members), totalVersions, len(body), elapsed.Round(time.Millisecond))
 }
 
-// ?versions=latest answers the full answer with each member's versions cut to its latest one,
-// under an ETag of its own that a conditional read of the trimmed answer matches, and that
-// changes, like the full answer's, when a cited document gains a version. It writes that new
-// version into the fixture.
 func checkReferenceLatestVersionsAnswerIsTheFullAnswerCutToEachLatestVersion(t *testing.T, fixture referenceFixture) {
 	full := issueReferencesRequest(t, fixture.handler, fixture.issueKey, "")
 	if full.Code != http.StatusOK {
@@ -302,7 +269,6 @@ func checkReferenceLatestVersionsAnswerIsTheFullAnswerCutToEachLatestVersion(t *
 		t.Fatalf("conditional latest issue references: status=%d etag=%q body=%.200q", notModified.Code, notModified.Header().Get("ETag"), notModified.Body.String())
 	}
 
-	// A new version of the forty-version document, which the comment still cites.
 	forty := fixture.documents[1]
 	var lastNumber int
 	for _, member := range latestValue.Members {

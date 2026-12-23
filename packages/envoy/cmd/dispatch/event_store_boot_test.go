@@ -43,6 +43,18 @@ const eventStoreCIReadDeadline = 3 * time.Minute
 // connect of its CI input: one pause of its retry, and the slack of a loaded runner.
 const eventStoreQuietAfter = 10 * time.Second
 
+func TestDispatchEventStore(t *testing.T) {
+	options := telemetrytest.EnvOptions()
+	options.WithoutCI = true
+	store := telemetrytest.Start(t, options)
+	t.Run("TestDispatchAppliesTheEventStoreAtBoot", func(t *testing.T) {
+		dispatchAppliesTheEventStoreAtBoot(t, store)
+	})
+	t.Run("TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository", func(t *testing.T) {
+		testPrivateRepositoryReads(t, store)
+	})
+}
+
 // Dispatch applies the event store's migrations at boot, and the events its real outbox publishes
 // reach the store through the reader, on an event store whose NATS has no CI stream yet, as a
 // deployment's is until its CI lane is switched on. Seven steps, each logged as it passes:
@@ -72,11 +84,7 @@ const eventStoreQuietAfter = 10 * time.Second
 //     none is later than eventStoreQuietAfter past the stream's appearance; ClickHouse records no
 //     NATS error, since it reads no NATS itself.
 //  7. Step 2's counts: two owners, and fewer content keys than owners; a count of none fails.
-func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
-	t.Parallel()
-	options := telemetrytest.EnvOptions()
-	options.WithoutCI = true
-	store := telemetrytest.Start(t, options)
+func dispatchAppliesTheEventStoreAtBoot(t *testing.T, store *telemetrytest.Store) {
 	databaseURL := telemetrytest.DispatchDatabaseURL(t)
 	settings := map[string]string{
 		"DISPATCH_CLICKHOUSE_URL":             store.URL,
@@ -235,8 +243,10 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	if unstatedAfter != unstatedRows {
 		t.Errorf("step 4: legion_reader reads %d events of %s in the public views after the boot's snapshot, want its %d events: Postgres holds it public", unstatedAfter, unstated, unstatedRows)
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM START MERGES events.project_visibility"); err != nil {
-		t.Fatalf("step 4: start events.project_visibility's merges again: %v", err)
+	for _, table := range []string{"project_visibility", "project_visibility_ranked"} {
+		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM START MERGES events."+table); err != nil {
+			t.Fatalf("step 4: start events.%s's merges again: %v", table, err)
+		}
 	}
 
 	// Step 5.

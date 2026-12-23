@@ -8,15 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state the fixture builds (populatedState) carries one leak-check cause: LEGION-210's
-// failed implementer, whose launch tries the runtime refused because the shared public leak
-// check could not be installed in its pod.
-
 // The cause reaches both shapes a claim is served in. The controller's claim is on no claim view
 // of the state — internal/projection puts it on no issue — so the operator routes, which
 // `legion claims list` reads, are where its cause is read; every other claim carries it on its
 // claim view as well.
 func TestBothClaimShapesCarryTheLeakCheckCause(t *testing.T) {
+	t.Parallel()
 	const sentence = "the shared public leak check could not be installed: the pod's launcher could not unpack the check the daemon served: unexpected EOF"
 	controller := supervise.Claim{
 		Token: claim.ControllerToken("legion"), Role: claim.RoleController,

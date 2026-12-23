@@ -70,8 +70,7 @@ type OpenEnv struct {
 
 // Database is the broker's Postgres as a store reads and writes it: one transaction at a time,
 // over plain Go values. It names no database driver's type, so a store package, and the
-// agent-secrets CLI which links every store, link no driver
-// (TestTheAgentSecretsBinaryLinksNoDatabaseDriver).
+// agent-secrets CLI which links every store, link no driver.
 type Database interface {
 	// InTx runs fn in one transaction, committed when fn returns nil and rolled back otherwise.
 	InTx(ctx context.Context, fn func(Tx) error) error

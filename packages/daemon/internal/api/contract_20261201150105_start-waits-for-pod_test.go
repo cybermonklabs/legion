@@ -15,6 +15,7 @@ import (
 // The controls are the band keeping an entry per claim, which serves `tester` twice, and a band that
 // orders by last start or by name, which serves `implementer` first.
 func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
+	t.Parallel()
 	own, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +50,7 @@ func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
 // the start of that role with no token, so `legion state` reads such a daemon's whole state. The
 // control is the reader taking only the object form, which would fail the role-alone decode.
 func TestStartWaitViewUnmarshalsABareRole(t *testing.T) {
+	t.Parallel()
 	var v StartWaitView
 	if err := json.Unmarshal([]byte(`"implementer"`), &v); err != nil {
 		t.Fatalf("decode a bare role: %v", err)

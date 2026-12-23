@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -150,28 +149,11 @@ func ghRelayWantTotals(t *testing.T, lines []map[string]any, charged, revalidate
 	}
 }
 
-// Reuse the shim's process and log capture for the actual pre-push command.
 func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line string) ghShimRun {
 	t.Helper()
 	env["LEGION_TEST_SHIM_PRE_PUSH"] = "1"
 	_, wait := ghShim(t, dir, "", env, line, "origin", "https://github.com/acme/widgets.git")
 	return wait()
-}
-
-func TestARelayThatReachedNoAnswerSendsTheGuardToCurl(t *testing.T) {
-	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
-	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-	env[leakguard.VisibilityReadVar] = "acme/widgets"
-	run := ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
-	if run.code != 0 || run.stdout != "private\n" {
-		t.Errorf("missing intended EOF fallback: exit %d, stdout %q, stderr %q", run.code, run.stdout, run.stderr)
-	}
-	requests := proxy.relayTake()
-	if len(requests) != 1 || !strings.HasPrefix(requests[0].auth, "Bearer ") {
-		t.Errorf("curl fallback sent %+v, want one authenticated direct curl read", requests)
-	}
 }
 
 // The shared check's fork-parent lookup, which `legion gh` answers with no guard

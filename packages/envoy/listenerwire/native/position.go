@@ -7,13 +7,6 @@ import (
 	"time"
 )
 
-// A session's positions in the envoy_session_positions bucket: the legacy path's under
-// <sid>.legacy and each native context's under n.<pkey>, the twins of packages/contracts'
-// decodeEnvoyLegacyPosition, decodeEnvoyNativePosition and encodeEnvoyNativePosition, which
-// fixtures/envoy-native/position.json holds both languages to, and the predecessor-progress key
-// p.<pred> of the same bucket. No role receipt and no client resume hint is an input to either
-// record's writer.
-
 // LegacyPosition is a session's legacy position: the source stream's identity and the session's
 // source position on it, which only the listener's durable acknowledgements advance.
 type LegacyPosition struct {
@@ -24,33 +17,18 @@ type LegacyPosition struct {
 // NativePosition is a native context's position, each field as the parent design's "Context
 // admission and eligibility" gives it.
 type NativePosition struct {
-	// MailboxStreamID is the identity of the mailbox stream every value below is bound to.
-	MailboxStreamID string
-	// MailboxSubject is the context's own mailbox (SessionMailboxSubject).
-	MailboxSubject string
-	// MailboxSeq is the stream sequence of the last copy the context handled from its own subject.
-	MailboxSeq uint64
-	// RegistrationSeq and RegistrationStream are the registration in force by the pair
-	// ResolveRegistration returns for it: RegistrationSeq a sequence of ENVOY_NOTIFICATIONS, and
-	// RegistrationStream the SHA-256 of the identity of ENVOY_NOTIFICATIONS that sequence is of, as
-	// 64 lowercase hexadecimal characters. ReadSeq is valid only for that resolved pair.
+	MailboxStreamID    string
+	MailboxSubject     string
+	MailboxSeq         uint64
 	RegistrationSeq    uint64
 	RegistrationStream string
-	// ReadSeq is the context's merged-view cursor.
-	ReadSeq uint64
-	// SourceStreamID and SourceSeq are the highest source the context handled: "" and 0 together
-	// before it handles its first copy, and neither alone.
-	SourceStreamID string
-	SourceSeq      uint64
-	// AccountedSeq and AccountedAt are the retention watermark: AccountedAt is a catch-up service
-	// time, never a host clock, and zero until the first watermark, which AccountedSeq 0 then reads
-	// as expired.
-	AccountedSeq uint64
-	AccountedAt  time.Time
-	// Outcome is why the last write advanced the position, and Repeats how many frames the
-	// position filter dropped or the receiver answered already-applied.
-	Outcome PositionOutcome
-	Repeats uint64
+	ReadSeq            uint64
+	SourceStreamID     string
+	SourceSeq          uint64
+	AccountedSeq       uint64
+	AccountedAt        time.Time
+	Outcome            PositionOutcome
+	Repeats            uint64
 }
 
 type legacyPositionWire struct {
@@ -117,8 +95,6 @@ func PredecessorProgressKey(sid, ctx, predecessor string) (string, error) {
 	return PredecessorProgressKeyToken + "." + pred, nil
 }
 
-// checkContext refuses sid and ctx unless they are a session id of the native path and a context
-// id.
 func checkContext(sid, ctx string) error {
 	_, err := underContext("", sid, ctx)
 	return err
@@ -153,7 +129,6 @@ func (p NativePosition) KeySubject() (string, error) {
 	return keySubject(PositionsBucket, key, err)
 }
 
-// parseSessionMailbox reads the session and context a session context's mailbox subject names.
 func parseSessionMailbox(subject string) (sid, ctx string, ok bool) {
 	rest, found := strings.CutPrefix(subject, SessionMailboxPrefix)
 	if !found {
@@ -242,8 +217,6 @@ func DecodeNativePosition(raw []byte) (NativePosition, error) {
 		AccountedSeq: r.integer("accounted_seq", JSONSequenceMax),
 		Repeats:      r.integer("repeats", JSONSequenceMax),
 	}
-	// A context that has handled no copy yet names no source: an empty source_stream_id and
-	// source_seq 0, which only come together.
 	if (p.SourceStreamID == "") != (p.SourceSeq == 0) {
 		r.fail("source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet")
 	}

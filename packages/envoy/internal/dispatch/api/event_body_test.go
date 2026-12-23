@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// eventPayloads is the payload of every event of the issue of type, oldest first, as raw JSON.
 func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType string) []map[string]any {
 	t.Helper()
 	rows := decodeBody[[]struct {

@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The session-position vectors, packages/contracts/fixtures/envoy-native/position.json, which
-// src/envoy-native-records.test.ts runs too.
-
 package native_test
 
 import (

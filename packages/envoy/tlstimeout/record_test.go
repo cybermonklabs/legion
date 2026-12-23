@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// curlStandIn is a stand-in curl (the Recorder's Curl) in a directory of the test's own: each run
-// appends a line `ran` to runs, writes its arguments to argv, one a line, and its environment to
-// env, and then does what then says, such as print the four timings `-w` asks for and exit as a
-// curl that gave up does.
 func curlStandIn(t *testing.T, then string) (program, argv, env string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -40,7 +36,6 @@ func curlStandIn(t *testing.T, then string) (program, argv, env string) {
 	return program, argv, env
 }
 
-// curlRuns is how many times the stand-in curl at program ran.
 func curlRuns(t *testing.T, program string) int {
 	t.Helper()
 	written, err := os.ReadFile(filepath.Join(filepath.Dir(program), "runs"))
@@ -53,11 +48,8 @@ func curlRuns(t *testing.T, program string) int {
 	return strings.Count(string(written), "ran\n")
 }
 
-// curlTimesOut is a curl whose handshake did not finish within its --max-time: curl prints the
-// timings it has, time_appconnect 0 for the handshake that never ended, and exits 28.
 const curlTimesOut = "printf '0.012 0.034 0.000 1.000'\nexit 28\n"
 
-// writeFiles writes each file of files, by its path under root, making its directories.
 func writeFiles(t *testing.T, root string, files map[string]string) string {
 	t.Helper()
 	for name, content := range files {
@@ -72,8 +64,6 @@ func writeFiles(t *testing.T, root string, files map[string]string) string {
 	return root
 }
 
-// cgroupV1 is a cgroup v1 tree as an issue pod's reads: a quota of two CPUs, its usage in
-// nanoseconds and its process count.
 func cgroupV1(t *testing.T) string {
 	return writeFiles(t, t.TempDir(), map[string]string{
 		"cpu/cpu.cfs_quota_us":         "200000\n",
@@ -84,7 +74,6 @@ func cgroupV1(t *testing.T) string {
 	})
 }
 
-// recordKeys are the keys of a record line, in their order, the child's CPU among them.
 var recordKeys = []string{
 	"host", "event", "go_dns_s", "go_connect_s", "go_tls_start_s", "go_tls_done_s", "go_tls_version", "go_tls_curve", "go_error",
 	"curl_namelookup_s", "curl_connect_s", "curl_appconnect_s", "curl_total_s", "curl_exit",
@@ -92,17 +81,12 @@ var recordKeys = []string{
 	"cpu_quota_us", "cpu_period_us", "cpu_usage_s", "pids", "bound_s", "at",
 }
 
-// childlessKeys are recordKeys without the child's CPU, the keys of a record with no ChildCPU.
 func childlessKeys() []string {
 	return slices.DeleteFunc(slices.Clone(recordKeys), func(key string) bool { return strings.HasPrefix(key, "child_") })
 }
 
-// seconds is a figure of seconds as a record writes one: three decimals.
 var seconds = regexp.MustCompile(`^(0|[1-9][0-9]*)\.[0-9]{3}$`)
 
-// parseRecord reads the one record line written holds: the client it names, its keys in order and
-// each key's value, a quoted value unquoted. It fails the test where written is not exactly one
-// such line.
 func parseRecord(t *testing.T, written string) (client string, keys []string, values map[string]string) {
 	t.Helper()
 	line, ok := strings.CutSuffix(written, "\n")
@@ -141,13 +125,8 @@ func parseRecord(t *testing.T, written string) (client string, keys []string, va
 	return client, keys, values
 }
 
-// startPlain is a test process's Start (Recorder.Start): cmd.Start, with nothing to do once the
-// wait is over, since a test process reaps no child it did not start.
 func startPlain(cmd *exec.Cmd) (func(), error) { return func() {}, cmd.Start() }
 
-// recordRig is a Recorder whose every seam is the test's: a stand-in curl started by startPlain,
-// stamps in a directory of the test's own, a cgroup tree of the test's, a bound of a second and a
-// fixed time.
 type recordRig struct {
 	r               *Recorder
 	stderr          *logtest.Buffer
@@ -249,11 +228,9 @@ func TestARecordIsOneLineOfEveryField(t *testing.T) {
 // record with no ChildCPU writes no child keys. A host the Go probe is refused at ends at once.
 func TestARecordWritesADashForEachFigureItCouldNotRead(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// rig changes the recorder of each row; want is the fields the row checks.
-		rig  func(t *testing.T, rig *recordRig)
-		want map[string]string
-		// absent are keys the line does not hold.
+		name   string
+		rig    func(t *testing.T, rig *recordRig)
+		want   map[string]string
 		absent []string
 	}{
 		{
@@ -381,8 +358,6 @@ func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 		"tok3nInPathNotASecret", "tok3nInQueryNotASecret", "tok3nInHeaderNotASecret", "tok3nInCookieNotASecret",
 	}
 	held := t.TempDir()
-	// Every proxy variable is set, so none of the machine's own decides the row: an empty one names
-	// no proxy, and one that carries a password is a credential.
 	for name, value := range map[string]string{
 		"GH_TOKEN": secrets[0], "GITHUB_TOKEN": secrets[1],
 		"HTTPS_PROXY": "http://someone:" + secrets[2] + "@127.0.0.1:9", "https_proxy": "http://127.0.0.1:3128",
@@ -423,7 +398,6 @@ func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 			}
 		}
 	}
-	// What the shell the stand-in is adds to its environment itself.
 	shells := map[string]bool{"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true}
 	kept := map[string]string{}
 	for _, entry := range strings.Split(strings.TrimSuffix(string(env), "\n"), "\n") {
@@ -653,8 +627,6 @@ func TestARecordKeepsItsStampPrivateAndRefusesALink(t *testing.T) {
 	t.Run("a stamp made", func(t *testing.T) {
 		rig := newRecordRig(t, curlTimesOut)
 		rig.r.Record(testport.Refused(t))
-		// The type and the permission bits alone: a directory made under a TMPDIR whose directory
-		// is setgid, as an issue pod's scratch is, takes that bit too.
 		for path, mode := range map[string]os.FileMode{rig.r.StampDir: os.ModeDir | 0o700, filepath.Join(rig.r.StampDir, "agent-secrets"): 0o600} {
 			info, err := os.Lstat(path)
 			if err != nil || info.Mode().Type()|info.Mode().Perm() != mode {
@@ -663,9 +635,7 @@ func TestARecordKeepsItsStampPrivateAndRefusesALink(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct {
-		name string
-		// plant makes the stamp directory dir a link, or its stamp, and answers the file the link
-		// names.
+		name  string
 		plant func(t *testing.T, dir string) string
 	}{
 		{

@@ -8,8 +8,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/covered-repositories", Auth: authAny,
 		Sight: sightOpenOnly,
-		// Reads pull_request_heads and projects in one statement, for two service credentials alone.
-		Read: readNoHistory,
+		Read:  readNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +
 			"request head, open, merged or closed, and every project's default repository, each owner/name in lower " +
 			"case, once each, sorted by name. A pull request of a fork's parent that Dispatch read through the fork " +

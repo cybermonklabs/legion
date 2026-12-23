@@ -75,10 +75,6 @@
     "packages/envoy-client/src/__tests__/session-reply-grant.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls live NATS reply delivery and permission refusals across an external running NATS server process."
-    },
-    "packages/pi-legion/extensions/legion-phase-stall-omp.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Delays a loopback HTTP stand-in answer to a real spawned Oh My Pi subprocess checking its own wall-clock bound."
     }
   }
 }

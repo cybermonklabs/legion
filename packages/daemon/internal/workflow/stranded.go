@@ -54,11 +54,6 @@ type ReleasedWake struct {
 	Stuck   bool
 }
 
-// strandedReleaseWakes is the token of each released claim whose wake ran out of
-// StrandedReleaseWake: the wakes whose stuck clock started more than that ago, and the ones
-// already marked stuck, which is the same fact recorded. A claim with no wake is not here, whatever
-// wake another claim of its role has, and neither is one whose clock is younger than the bound:
-// the pod it is coming back as is still being built.
 func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]bool {
 	woken := make(map[claim.Token]bool, len(wakes))
 	for _, wake := range wakes {
@@ -181,7 +176,6 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	if err != nil {
 		return nil, err
 	}
-	// Read each place's latest stored run once, including the run ended by a task stop.
 	var keys []string
 	seen := make(map[string]bool, len(claims))
 	for _, c := range claims {
@@ -214,45 +208,15 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		if !ok || root.AwaitingPerson() {
 			continue
 		}
-		// The tree must be running — this generation of it, by the one rule every reader of that
-		// question asks (record.TreeRuns): the workflow has opened its lifecycle and not closed
-		// it, the root does not linger, and the root is not itself waiting in the line for the
-		// tree to be opened. A root that waits there — one that never ran, a re-admitted one, one
-		// reopened inside its own linger, whose readmit cleared the linger while the ended run's
-		// lifecycle still stands open — is live for the ancestry hold's purposes (record.TreeLive)
-		// but runs nothing yet, and its architect's task comes with its promotion, so nothing of it
-		// is stranded. Nor is anything of a root waiting on a person, whose architect its answer
-		// resumes.
 		if _, runs := running[root.Key]; !runs {
 			continue
 		}
-		// A released claim is held to R6's one fact and nothing else: it is stranded only once a
-		// wake of that claim has run out of StrandedReleaseWake with no turn, and then whatever its
-		// role, since the pod the wake was taken for never came back.
 		if c.Released() && !woken[c.Token] {
 			continue
 		}
-		// A claim the project release stopped is no claim nothing will wake: the daemon's next
-		// boot starts it whatever its role (booted), except a claim the boot leaves to its stopped
-		// task's restart (LeftToTaskRestart), and the release holds every start of this process
-		// until then, so no move the report could name would bring it back sooner. A claim the
-		// boot leaves to its task gets its work when the task, started again, reaches the step it
-		// stood stopped at, and no other start of its role acts while the task's stop holds the
-		// issue (StoppedStepRole).
 		if c.ProjectReleased() {
 			continue
 		}
-		// current is the phase the start that would wake the claim names; the architect's names
-		// none. A child's own architect is no phase worker, in accepting or elsewhere, so none is
-		// reported here (the default case). A failed one has its report already: a worker-died
-		// to the architect above it (Engine.claimFailed), and the daemon starts it again at its
-		// child's next phase start (Engine.reviveArchitect). A stranded claim goes to the
-		// controller, whose remedy is an operator's retry, which a claim the daemon starts again
-		// does not need. A claim whose agent the operator or the controller stopped or suspended
-		// is that caller's own move: a retry undoes the stop, and the suspension waits for its
-		// holder's resume or one that outranks it (supervise.Claim.HeldAgainst). One the
-		// child's leave suspended or retired comes back at the child's next first phase start. One
-		// that its own exit retired is reported nowhere, as Stranded's comment says.
 		var current phase.Phase
 		switch {
 		case claim.IsTreeArchitect(c.Role, issue.Key, issue.Tree):
@@ -267,9 +231,6 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 			if !works {
 				continue
 			}
-			// The start that would wake a worker of a running step names the phase its step runs
-			// as, and a held issue's or a held task's start the phase the issue stands in, as for a
-			// stopped task's step.
 			current = issue.Phase
 			if issue.Hold == nil && !step.Held && step.Phase != "" {
 				current = step.Phase
@@ -305,13 +266,10 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 	return stranded, nil
 }
 
-// mayStrand is whether c stands in a state Stranded reports a claim in: suspended, failed or
-// retired.
 func mayStrand(c supervise.Claim) bool {
 	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
 }
 
-// worksItsRolesStep compares a claim with the worker recorded for this task's place.
 func worksItsRolesStep(c supervise.Claim, issue record.Issue, step record.RunningStep, runs []record.Run) bool {
 	run, ran := record.RunOfStep(runs, issue.Key, step)
 	if ran && run.Ref.Generation() != issue.Generation {
@@ -321,14 +279,11 @@ func worksItsRolesStep(c supervise.Claim, issue record.Issue, step record.Runnin
 	return err == nil && worker == c.Token
 }
 
-// stoppedStep is the step a stop of an issue's task ended, and whether there is one, as
-// record.Store.StoppedStep answers it.
 type stoppedStep struct {
 	step record.RunningStep
 	ok   bool
 }
 
-// strandedStep finds the running or stopped step whose stored run names c.
 func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim,
 	runs []record.Run, stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
 	for _, step := range issue.Running {
