@@ -727,6 +727,10 @@ that names the owner, the earlier event and that event's last publish error. The
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
+`envoy_dispatch_projects_closing` counts the projects whose switch to private is closing, and `envoy_dispatch_projects_closing_oldest_seconds` is how long the oldest of them has been closing, in whole seconds, or 0 when none is.
+Each scrape reads both from the database, so every server process answers the same values: an alert takes their `max`, not their `sum`.
+A scrape whose read fails, or takes longer than 2 seconds, logs a warning and writes no sample of either, so a reader sees both series absent rather than a number nothing read.
+
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until

@@ -182,11 +182,12 @@ func newDriveRig(t *testing.T) *driveWorld {
 // under source-maps/<it>.
 const driveSourceMap = "index-drive.js.map"
 
-// waitReadWork joins the startup marker, every read stage (including a timed-out stage), the
-// statistics those stages started, and the writes the request or its stages detached. No request
-// is in flight when it starts. Stages register before launching, and finish before statistics
-// are joined, so none can start a refresh after this barrier looked for it. The raw pool keeps
-// this barrier's own project lookup out of the request's traced SQL.
+// waitReadWork joins the startup marker, the start raise of every project's visibility revision,
+// every read stage (including a timed-out stage), the statistics those stages started, and the
+// writes the request or its stages detached. No request is in flight when it starts. Stages
+// register before launching, and finish before statistics are joined, so none can start a refresh
+// after this barrier looked for it. The raw pool keeps this barrier's own project lookup out of the
+// request's traced SQL.
 func (w *driveWorld) waitReadWork(ctx context.Context) error {
 	s := w.rig.served
 	if s.bootMark != nil {
@@ -195,6 +196,9 @@ func (w *driveWorld) waitReadWork(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		}
+	}
+	if err := s.revisions.Await(ctx); err != nil {
+		return fmt.Errorf("the start raise: %w", err)
 	}
 	if err := s.readWorkers.WaitContext(ctx); err != nil {
 		return fmt.Errorf("read stages: %w", err)

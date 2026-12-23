@@ -814,7 +814,21 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
+	if !options.floorUnwaited {
+		awaitStartRaise(t, served)
+	}
 	return mux, database, deps, served
+}
+
+// awaitStartRaise waits for served's start raise of every project's visibility revision
+// (startServedRevisions), which register starts as detached work, so no answer that states a
+// project's visibility waits behind it, and none of its statements, transactions or rows lands
+// among what a test watches: a connection's statements, a database fingerprint, the transaction
+// ids held, or a pool of one connection. Called before the test's first request, it waits for
+// that raise alone, the one detached work a server has then.
+func awaitStartRaise(t testing.TB, served *server) {
+	t.Helper()
+	testwait.Returns(t, "the start raise of every project's visibility revision", served.detached.Wait)
 }
 
 // processDefaultLogger is the default logger as the test binary starts, before any test makes
@@ -2759,7 +2773,9 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	handler := http.NewServeMux()
 	// Every server mounts GET /ws/live, the event feed's socket, which a revoked cookie is refused
 	// too.
-	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
+	served := register(handler, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	awaitStartRaise(t, served)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)

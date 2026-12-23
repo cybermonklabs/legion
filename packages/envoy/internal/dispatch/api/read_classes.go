@@ -47,7 +47,12 @@ const (
 	//     (snippetReader), never a read-only token's;
 	//   - a compaction's rewrite and delete in doc_updates and doc_compaction_owed;
 	//   - a search's record, the insert into search_records each search the search routes serve
-	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
+	//     makes once it has answered (storeSearchRecord), so a read-only token still searches;
+	//   - the raise of one project's visibility_revision in project_visibility_states above the
+	//     highest revision this process answered for it, before an answer below it, which only a
+	//     restore of the database calls for (access.ReadAtServedRevision), and the start raise of
+	//     every project's, which each such read waits on until it is done
+	//     (access.RaiseEveryVisibilityRevision, startServedRevisions).
 	//
 	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
 	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark
@@ -156,6 +161,11 @@ type readEntry struct {
 // TextWithSchemaVersion, TextWithTokenAndBlocks, Blocks and BlockPath, each through its
 // readDocument).
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
+
+// visibilityRevisionNote is the WriteNote of each read that answers a project's visibility
+// revision (access.ReadAtServedRevision).
+const visibilityRevisionNote = "It answers once this process's start raise has raised every project's visibility_revision in project_visibility_states, on the server's own context (access.RaiseEveryVisibilityRevision, startServedRevisions). " +
+	"Where the project's row holds a revision below the highest this process answered for the project, which only a restore of the database leaves, it raises that row's revision above it in a transaction of its own on the request's context before it answers (access.RaiseVisibilityRevision)."
 
 // asOfDescription is the paragraph that routes() adds to the description of each GET row whose
 // query the as_of gate reads (one that is not apiRoute.decoded), from the row's read class

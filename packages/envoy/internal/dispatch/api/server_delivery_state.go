@@ -24,10 +24,12 @@ type serverDeliveryState struct {
 	// on every server register mounts: it starts its listening connection on the first of them to
 	// subscribe and stops it with the last.
 	eventRelay *eventStreamRelay
-	// detached is the server's work that no request waits for: every keyed write's handler
-	// (keyedWrites, which runs it on a context the client's going away does not cancel), every
-	// delivery a handler started and did not wait for (a broadcast's recipients, a sweep's resumed
-	// attempts), and the comment lists' warm-up (Background.WarmCommentLists). A request's work
+	// detached is the server's work that no request waits for, but for the start raise of every
+	// project's visibility revision (startServedRevisions), which each answer that states a
+	// project's visibility waits for until it is done: every keyed write's handler (keyedWrites,
+	// which runs it on a context the client's going away does not cancel), every delivery a handler
+	// started and did not wait for (a broadcast's recipients, a sweep's resumed attempts), the
+	// comment lists' warm-up (Background.WarmCommentLists) and that start raise. A request's work
 	// runs on a context the request's end does not cancel, and shutdown waits for all of it
 	// (waitBackground) before the database pool closes. Request deliveries must outlive SIGTERM,
 	// which cancels lifetime before HTTP drains.

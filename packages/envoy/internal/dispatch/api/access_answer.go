@@ -8,12 +8,14 @@ package api
 // names and no other caller (accessAccount).
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // projectAccessAnswerQuery is GET /projects/{key}/membership's query: the person asked about, or
@@ -70,7 +72,9 @@ func (s *server) accessAccount(w http.ResponseWriter, r *http.Request) bool {
 // getProjectAccessAnswer answers GET /projects/{key}/membership (access.Answer): the project's
 // owner and visibility, the person's member kind and whether they see the project, and the
 // project's Slack channels; with no person, whether the project is public. A key no project holds
-// is 404 PROJECT_NOT_FOUND, the one 404 the broker reads as an answer about a project.
+// is 404 PROJECT_NOT_FOUND, the one 404 the broker reads as an answer about a project. Its
+// visibility revision is never below one this process answered for the project
+// (access.ReadAtServedRevision).
 func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) {
 	if !s.accessAccount(w, r) {
 		return
@@ -80,8 +84,11 @@ func (s *server) getProjectAccessAnswer(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	key := r.PathValue("key")
 	person := strings.TrimSpace(v2Query[projectAccessAnswerQuery](r).Person)
-	answer, err := access.Answer(r.Context(), pool, r.PathValue("key"), person)
+	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
+		func(answer model.AccessAnswer) int64 { return answer.VisibilityRevision },
+		func(ctx context.Context) (model.AccessAnswer, error) { return access.Answer(ctx, pool, key, person) })
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return

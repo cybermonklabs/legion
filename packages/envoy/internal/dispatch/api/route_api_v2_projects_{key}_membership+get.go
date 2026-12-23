@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"project holds where it does not see the project, and 403 ACCESS_ACCOUNT_REQUIRED where it does. A key no " +
 			"project holds is 404 PROJECT_NOT_FOUND.",
 		Handler:  s.getProjectAccessAnswer,
-		Read:     readNoHistory,
+		Read:     readNoHistoryNoted(visibilityRevisionNote),
 		Query:    projectAccessAnswerQuery{},
 		Shape:    routeShape{Status: http.StatusOK, Response: model.AccessAnswer{}},
 		Resource: "membership", Kind: kindSingleton,

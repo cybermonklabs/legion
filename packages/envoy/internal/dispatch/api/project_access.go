@@ -30,13 +30,16 @@ type projectAccessInput struct {
 
 // getProjectAccess answers GET /projects/{key}/access: the project's owner, visibility, list and
 // Slack channels, as the caller's viewer reads them, so a project it does not see answers as a key
-// no project holds, and to an administrator every project's it reaches (adminReaches).
+// no project holds, and to an administrator every project's it reaches (adminReaches). Its
+// visibility revision is never below one this process answered for the project
+// (access.ReadAtServedRevision).
 func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
-	if s.adminReaches(r, viewer, r.PathValue("key")) {
+	key := r.PathValue("key")
+	if s.adminReaches(r, viewer, key) {
 		viewer = *model.ServerViewer
 	}
 	pool, err := s.readyPool()
@@ -44,7 +47,12 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := access.ReadProject(r.Context(), pool, r.PathValue("key"), access.VisibilityArgument(viewer))
+	visibility := access.VisibilityArgument(viewer)
+	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
+		func(answer model.ProjectAccess) int64 { return answer.VisibilityRevision },
+		func(ctx context.Context) (model.ProjectAccess, error) {
+			return access.ReadProject(ctx, pool, key, visibility)
+		})
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
@@ -188,11 +196,19 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 
 // writeProjectAccess runs write, one access write of r's project, in a transaction of its own, after
 // the locks an access write takes (access.LockForAccessWrite; removed is the person a removal takes
-// off the list, empty for any other write), under which it holds by to mayChangeAccess again. Once
-// the transaction commits it publishes the events write appended and answers what write answered.
+// off the list, empty for any other write), under which it holds by to mayChangeAccess again. It
+// begins once the process's start raise is done (startServedRevisions), and where write's answer
+// holds a visibility revision below the highest this process answered for the project, which only
+// a restore of the database leaves, it raises the project's revision above that before it commits,
+// under the owner lock the write holds. Once the transaction commits it publishes the events write
+// appended and answers what write answered.
 func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by model.Actor, removed string,
 	write func(ctx context.Context, tx pgx.Tx, key string) (model.ProjectAccess, []model.Event, error)) {
 	ctx, key := r.Context(), r.PathValue("key")
+	if err := s.revisions.Await(ctx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -208,10 +224,17 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		s.writeAccessError(w, r, err)
 		return
 	}
+	if floor := s.revisions.Floor(key); answer.VisibilityRevision < floor {
+		if answer.VisibilityRevision, err = access.RaiseVisibilityRevision(ctx, tx, key, floor); err != nil {
+			s.writeAccessError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.revisions.Served(key, answer.VisibilityRevision)
 	s.publish(ctx, appended...)
 	WriteJSON(w, http.StatusOK, answer)
 }

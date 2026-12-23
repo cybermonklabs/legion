@@ -210,6 +210,12 @@ var (
 		`|state\s*=\s*'reconnect_required'\s*,\s*access_token\s*=\s*null\s*,\s*refresh_token\s*=\s*null` +
 		`|refresh_claimant\s*=\s*null\s*,\s*refresh_claim_until\s*=\s*null)` +
 		`\b.*\bwhere\b.*\brefresh_claimant\s*=\s*\$\d+::uuid)`)
+	// visibilityRevisionRaise is the one write of project_visibility_states a read may make: the
+	// raise of one project's visibility revision (access.RaiseVisibilityRevision), which an answer
+	// below what the process answered for the project and the process's start raise send.
+	visibilityRevisionRaise = regexp.MustCompile(`(?is)^\s*update\s+project_visibility_states\s+` +
+		`set\s+visibility_revision\s*=\s*next_visibility_revision\(\s*visibility_revision\s*,\s*\$2\s*\)\s+` +
+		`where\s+project_key\s*=\s*\$1\s+returning\s+visibility_revision\s*$`)
 )
 
 // driveWritesOf is writesOf (read_only_token_test.go) over statement with a compaction's set
@@ -229,7 +235,9 @@ func driveWritesOf(statement string) ([]string, bool) {
 // the event horizon (writesOf reads an upsert as the insert it is), a project's term statistics,
 // GitHub's rate limits, GitHub snippet caches, proofs and read claims, the statements of a linked
 // GitHub account's token refresh and no other write of github_connections (refreshUpdate), a
-// compaction's rewrite and delete of a document's updates, and a search's record.
+// compaction's rewrite and delete of a document's updates, a search's record, and the raise of a
+// project's visibility revision and no other write of project_visibility_states
+// (visibilityRevisionRaise).
 func readMayWrite(verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "session_owners", "text_trees", "route_roster", "event_horizon", "search_records":
@@ -247,6 +255,8 @@ func readMayWrite(verb, table, statement string) bool {
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
 		return verb == "delete"
+	case "project_visibility_states":
+		return verb == "update" && visibilityRevisionRaise.MatchString(statement)
 	}
 	return false
 }

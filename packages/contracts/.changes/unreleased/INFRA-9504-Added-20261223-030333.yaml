@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents' `ProjectAccess` and `AccessAnswer` carry two required
+  properties: `closing`, true while the project's switch to private is closing, when
+  `visibility` still reads `public`, and `visibility_revision`, an integer of microseconds that
+  only rises, at each write of the project's visibility or closing mark and at each Dispatch
+  process's start, and never goes below one a Dispatch process answered for the project.
+time: 2026-12-23T03:03:33Z
+custom:
+    Issue: INFRA-9504

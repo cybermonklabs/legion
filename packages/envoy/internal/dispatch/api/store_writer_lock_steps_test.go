@@ -1753,7 +1753,9 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 	call := http.NewServeMux()
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.
-	testcleanup.Add(t, Register(call, t.Context(), callDeps).Wait)
+	served := register(call, t.Context(), callDeps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	awaitStartRaise(t, served)
 	rig.call = call
 	rig.direct = directServer(callDeps)
 

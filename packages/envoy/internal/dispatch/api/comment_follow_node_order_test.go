@@ -52,7 +52,9 @@ func TestACommentInAnAskThreadTakesItsAuthorsNodesInAscendingOrder(t *testing.T)
 	callDeps := rig.deps
 	callDeps.Store = call
 	routes := http.NewServeMux()
-	testcleanup.Add(t, Register(routes, t.Context(), callDeps).Wait)
+	served := register(routes, t.Context(), callDeps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	awaitStartRaise(t, served)
 	backend := singleConnectionBackend(t, ctx, call)
 
 	// Neither node is in the store before this: the person has written nothing, and the broker's

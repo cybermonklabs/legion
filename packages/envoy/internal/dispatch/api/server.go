@@ -341,13 +341,13 @@ type Deps struct {
 	// a fixed date still has each drain bounded bodyDrainLimit past the wall clock's now.
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
-	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
-	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
-	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
-	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
-	// holds the server's clock still, as many of this package's do, still has these waits end on
-	// the wall clock.
+	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
+	// before it reads its change cursor or takes its feed again (intake, seedEvents), and the start
+	// raise's wait before it tries again (startServedRevisions). The event stream relay's waits run
+	// on the relay's own clock (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves
+	// it; only a test sets another, a clocktest fake it moves to each wait armed on it. It is not
+	// Clock, so a test that holds the server's clock still, as many of this package's do, still has
+	// these waits end on the wall clock.
 	PollClock clock.Clock
 	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
 	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
@@ -375,7 +375,8 @@ type Deps struct {
 	// a former head (recordCIExpiry).
 	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
-	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
+	// behind an earlier event (registerHeldGauges) and of the closing projects
+	// (registerClosingGauges) to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
@@ -916,6 +917,7 @@ type server struct {
 	serverAuthState
 	serverIssueMapsState
 	serverSessionsState
+	serverVisibilityState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -996,10 +998,10 @@ type RouteMux interface {
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
-// request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
-// settled, and until the hub, every live socket (and every subscription it ran), the relay and the
-// test hooks' listener have ended. Call it only after lifetime has been cancelled and before the
-// database pool closes.
+// request (a broadcast's recipients), the comment lists' warm-up (WarmCommentLists) and the start
+// raise of every project's visibility revision (startServedRevisions) have settled, and until the
+// hub, every live socket (and every subscription it ran), the relay and the test hooks' listener
+// have ended. Call it only after lifetime has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -1085,13 +1087,13 @@ type Background struct {
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past
-// its client, and for the comment lists' warm-up, then for every live socket and the
-// subscriptions it ran, serving none that opens from then on (liveSocketSet.wait), then for the
-// hub's goroutines, the relay's and the test hooks' listener. The detached work comes first
-// because lifetime does not stop a keyed handler or a delivery: a keyed handler is bounded by
-// IdempotencyRunLimit, and each delivery's listener calls have a receipt timeout. Queued publishes
-// also have the NATS exit deadline, if supplied; no such deadline changes the database work this
-// wait holds the pool open for.
+// its client, for the comment lists' warm-up and for the start raise of every project's visibility
+// revision, then for every live socket and the subscriptions it ran, serving none that opens from
+// then on (liveSocketSet.wait), then for the hub's goroutines, the relay's and the test hooks'
+// listener. The detached work comes first because lifetime does not stop a keyed handler or a
+// delivery: a keyed handler is bounded by IdempotencyRunLimit, and each delivery's listener calls
+// have a receipt timeout. Queued publishes also have the NATS exit deadline, if supplied; no such
+// deadline changes the database work this wait holds the pool open for.
 func (s *server) waitBackground() {
 	s.detached.Wait()
 	s.liveSockets.wait()
@@ -1283,9 +1285,10 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
 // not dial or read the nil Store: whatever reaches the database or the network starts later, from
 // a handler, the relay's first subscriber or the hub's, or on a goroutine of its own, as the event
-// log's boot mark does (takeBootMark), for a server that has a Store. The test hooks' listener is
-// one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
-// since a process has to be listening before another process calls a hook.
+// log's boot mark does (takeBootMark) and the start raise of every project's visibility revision
+// (startServedRevisions), for a server that has a Store. The test hooks' listener is one of those:
+// it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own, since a process
+// has to be listening before another process calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
@@ -1322,8 +1325,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	s.eventRelay = newEventStreamRelay(s, lifetime)
 	s.takeBootMark()
+	s.startServedRevisions()
 	s.mentions = s.startMentionSender()
 	s.registerHeldGauges(deps.Metrics)
+	s.registerClosingGauges(deps.Metrics)
 	s.unguardedReplacements = registerUnguardedReplacements(deps.Metrics)
 	s.documentRepairs = registerDocumentRepairs(deps.Metrics)
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)

@@ -31,7 +31,9 @@ func TestIssuePatchNamesItsTransactionOnlyUnderTestHooks(t *testing.T) {
 			callDeps := deps
 			callDeps.Store, callDeps.TestHooksEnabled = callStore, hooks
 			callHandler := http.NewServeMux()
-			testcleanup.Add(t, Register(callHandler, t.Context(), callDeps).Wait)
+			served := register(callHandler, t.Context(), callDeps)
+			testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+			awaitStartRaise(t, served)
 
 			holder, err := database.Pool.Begin(ctx)
 			if err != nil {

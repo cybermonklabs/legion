@@ -1360,6 +1360,7 @@ func heldDismissalHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	served := register(mux, t.Context(), deps)
 	served.inboxStatementBound = pastTheRun
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	awaitStartRaise(t, served)
 	return mux, pid
 }
 

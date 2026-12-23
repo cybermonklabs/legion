@@ -110,6 +110,7 @@ func jitOnRoutes(t *testing.T, database *store.Store, deps Deps) (http.Handler, 
 	// Registered after the one-connection store, so this server's wait runs before that store
 	// closes.
 	testcleanup.Add(t, served.waitBackground)
+	awaitStartRaise(t, served)
 	return routes, jitOn, sent
 }
 

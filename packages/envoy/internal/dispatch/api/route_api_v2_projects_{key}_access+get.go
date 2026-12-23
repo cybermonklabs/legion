@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential does. The record is not the content: an administrator reads none of a private project's issues, " +
 			"documents or sessions unless its list names them.",
 		Handler:     s.getProjectAccess,
-		Read:        readNoHistory,
+		Read:        readNoHistoryNoted(visibilityRevisionNote),
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		OAuthScopes: v2PersonScope,
 		Resource:    "access", Kind: kindSingleton,

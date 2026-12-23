@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch keeps each project's closing mark and visibility revision in a new table,
+  `project_visibility_states`, one row for each project, which a migration fills from the
+  projects. The access record's answers (GET and PUT `/projects/{key}/access`, PUT and DELETE
+  `/projects/{key}/access/persons/{email}`) and the membership answer (GET
+  `/projects/{key}/membership`), at `/api/v1` and `/api/v2`, carry `closing` and
+  `visibility_revision`. The revision is an integer of microseconds that only rises: the
+  database raises it at every write of a visibility or a closing mark, whoever writes it, each
+  process raises every project's at its start and answers none of these before that, and no
+  process answers a revision below the highest it answered for the project, also after a restore
+  of the database. A closing project still answers `visibility: public`. `/metrics` adds
+  `envoy_dispatch_projects_closing` and `envoy_dispatch_projects_closing_oldest_seconds`, read
+  from the database at each scrape.
+time: 2026-12-23T03:03:33Z
+custom:
+    Issue: INFRA-9504
