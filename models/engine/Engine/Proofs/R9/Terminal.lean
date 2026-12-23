@@ -6,7 +6,7 @@ open Engine.V6 TimedFleet
 
 private abbrev terminalEvent (id : Nat) : TimedFleet.Event := .base (.terminal (.answer id))
 
-private theorem terminalEffectOfCommit {req : TerminalRequest} {s t : World}
+theorem terminalEffectOfCommit {req : TerminalRequest} {s t : World}
     (commit : TerminalCommit req s t) : TerminalEffect req t := by
   cases commit <;> simp [TerminalEffect, World.stopFamily, Issue.withStop, put] <;> rfl
 
@@ -82,6 +82,20 @@ theorem terminalSubmissionOrigin (r : Runner Original) (n id : Nat)
   exact stored
 
 #print axioms terminalSubmissionOrigin
+
+/-- A forged request for a not-yet-existing issue never enters the outbox.
+Later creation or process recovery cannot turn it into a pending request. -/
+theorem terminalCannotBeSubmittedBeforeIssueExists (r : Runner Original) (n id : Nat)
+    (req : TerminalRequest) (absent : (world (r.state n)).dispatch.issues req.key.issue = none)
+    (proposed : (fleet (r.state (n + 1))).finalRequests id = some req) :
+    ¬ Seen r n (.base (.terminal (.submit id))) := by
+  intro chosen
+  obtain ⟨recorded, _, authority, exactPayload⟩ := terminalSubmissionOrigin r n id chosen
+  have same := Option.some.inj (exactPayload.symm.trans proposed)
+  subst recorded
+  cases req <;> obtain ⟨row, found, _⟩ := authority <;> rw [absent] at found <;> cases found
+
+#print axioms terminalCannotBeSubmittedBeforeIssueExists
 
 private theorem terminalNativeEdgeKeepsMode {rules : Rules} {s t : RuleRunner.State} {p : Part}
     {e : RuleRunner.Event} {act : TerminalAction} (step : RuleRunner.Step rules s p e t)
