@@ -38,14 +38,19 @@ func TestAConfirmedRegistrationClassifiesAFollowWithoutReadingItsRecords(t *test
 	follow := *h.Value
 	follow.StatusBefore = listenerwire.CatchupStatusRegistered
 	revision := h.Revision
-	for range 1000 {
-		follow.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
-		revision = r.writer.WriteHead(c.sid, c.ctx, follow, revision)
-	}
-	r.writer.Landed(c.sid, c.ctx, revision)
-	retained := len(c.records())
-	if retained < 1000 {
-		t.Fatalf("the head subject retains %d records, want at least 1,000", retained)
+	// The bucket keeps one version of each key, so a write that replaces one the source has not
+	// copied yet leaves that one out of the head subject: write again until 1,000 are retained.
+	retained := 0
+	for round := 0; retained < 1000; round++ {
+		if round == 3 {
+			t.Fatalf("the head subject retains %d records after %d rounds of writes, want at least 1,000", retained, round)
+		}
+		for range 1000 - retained {
+			follow.Change = listenerwire.CatchupHeadChange{ID: newChangeID(), Identity: listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}, Kind: listenerwire.CatchupChangeFollow, Topics: []listenerwire.CatchupHeadTouch{}}
+			revision = r.writer.WriteHead(c.sid, c.ctx, follow, revision)
+		}
+		r.writer.Landed(c.sid, c.ctx, revision)
+		retained = len(c.records())
 	}
 	if err := server.service.Stop(testnats.Context(t)); err != nil {
 		t.Fatal(err)
