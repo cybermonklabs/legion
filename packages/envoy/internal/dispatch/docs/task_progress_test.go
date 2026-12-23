@@ -598,6 +598,10 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 		service, fake := newTaskProgressServiceOn(t, traced)
 		var waited, armed bool
 		service.taskProgressTest = &taskProgressTest{waiting: func(_ time.Time, ok bool) {
+			// RunWoken arms an immediate timer to start the boot pass. Observe only later waits.
+			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
+				return
+			}
 			waited = true
 			armed = armed || ok
 		}}

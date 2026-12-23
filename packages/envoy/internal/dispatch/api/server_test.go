@@ -243,6 +243,12 @@ type testServerOptions struct {
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
+	// admins and accessAccounts are DepsInput.Admins and DepsInput.AccessAccounts: the people the
+	// member routes and every project's access record admit, and the service-account tokens, each a
+	// subject of its issuer, the access answers admit. Nil names none, as a deployment that sets
+	// neither.
+	admins         []string
+	accessAccounts []ServiceSubject
 	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
 	// is, because the verifier's DPoP replay store is a table of it (dpopreplay.NewDPoPProofs); nil
@@ -725,6 +731,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		HorizonStallAfter:        horizontest.StallWarning,
 		HorizonWarnEvery:         horizontest.StallWarning,
 		OIDC:                     options.oidc,
+		Admins:                   options.admins,
+		AccessAccounts:           options.accessAccounts,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
