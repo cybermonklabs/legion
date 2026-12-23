@@ -28,8 +28,6 @@ type AgentSecrets struct {
 	brokerURL                 string
 }
 
-// readTmuxLaunch stages only this launch's key in the same file layout as a pod
-// enrollment. The input is a daemon-written file, not an environment value.
 func readTmuxLaunch(path string) (*AgentSecrets, string, error) {
 	if !filepath.IsAbs(path) {
 		return nil, "", errors.New("expected an absolute GitHub launch file")
@@ -77,24 +75,14 @@ func (a *AgentSecrets) commandEnv(env []string) []string {
 	return env
 }
 
-// enrollmentFile is what `agent-secrets` reads beside key.pem (Plan A Task 14: `<key dir>/enrollment`).
 const enrollmentFile = "enrollment"
 
-// keygenTimeout bounds `agent-secrets keygen`, a local key generation.
 const keygenTimeout = 30 * time.Second
 
-// renewRestartDelay is the wait before a renewer that exited is started again.
 const renewRestartDelay = 5 * time.Second
 
-// permanentRenewExitCode is agent-secrets' documented exitRenewRefused. It crosses the process
-// boundary because a terminal broker refusal (a pod renewal without its token, or an enrollment
-// that has ended) must stop restarting the renewer rather than crash-loop one that cannot succeed.
-// The shim and its agent keep running, with no renewer, until the pod is relaunched.
 const permanentRenewExitCode = 76
 
-// lastLineWriter forwards a child stream while retaining its final nonblank line for the shim's
-// terminal log. exec.Cmd waits for its copy goroutine before Wait returns, so Last is complete
-// when startRenewer classifies the child's exit.
 type lastLineWriter struct {
 	partial string
 	last    string
@@ -118,9 +106,6 @@ func (w *lastLineWriter) Last() string {
 	return w.last
 }
 
-// identity runs `agent-secrets keygen --out <key dir>` once and reads the projected token: the
-// hello2 payload. It runs before the first dial, so a pod that cannot generate its key never
-// registers as one that has. The thumbprint is keygen's stdout, trimmed.
 func (s *shim) identity() (*shimwire.AgentSecretsHello, error) {
 	a := s.cfg.AgentSecrets
 	if a == nil || a.brokerURL != "" {
@@ -155,8 +140,6 @@ func (s *shim) identity() (*shimwire.AgentSecretsHello, error) {
 	return &shimwire.AgentSecretsHello{Thumbprint: thumbprint, PodToken: token}, nil
 }
 
-// readPodToken reads the projected token from its mount. The kubelet rewrites the file before the
-// token expires, so each read is the token as it is now.
 func readPodToken(a *AgentSecrets) (string, error) {
 	token, err := os.ReadFile(a.TokenFile)
 	if err != nil {
@@ -165,9 +148,6 @@ func readPodToken(a *AgentSecrets) (string, error) {
 	return strings.TrimSpace(string(token)), nil
 }
 
-// podToken is the daemon's agent-secrets-token frame: the projected token is read again and
-// answered, for an enrollment the daemon makes after the token the hello carried has expired. A
-// pane with no key directory answers a refusal naming the flag, as enroll does.
 func (s *shim) podToken(f shimwire.AgentSecretsToken) {
 	answer := func(token string, err error) {
 		result := shimwire.AgentSecretsTokenResult{ID: f.ID, OK: err == nil, PodToken: token}
@@ -188,10 +168,6 @@ func (s *shim) podToken(f shimwire.AgentSecretsToken) {
 	answer(readPodToken(s.cfg.AgentSecrets))
 }
 
-// enroll is the daemon's agent-secrets-enrollment frame: the id is written to <key dir>/enrollment
-// (0600, written whole and renamed into place), the renewer is started if it is not running, and
-// the frame is answered. A pane with no key directory answers a refusal naming the flag: the
-// daemon is the only sender, and the pane is not one it should have enrolled.
 func (s *shim) enroll(f shimwire.AgentSecretsEnrollment) {
 	answer := func(err error) {
 		result := shimwire.AgentSecretsEnrollmentResult{ID: f.ID, OK: err == nil}
@@ -254,14 +230,6 @@ func writeEnrollment(dir, id string) error {
 	return nil
 }
 
-// startRenewer runs `agent-secrets renew --pod-token-file <projected token file>` — the lease
-// heartbeat that proves the pod live to the broker — as a child of the shim, restarted after
-// renewRestartDelay only when it exits transiently, until the shim ends. Each renewal carries the
-// pod's current projected token, which the broker checks names the pod UID and service account the
-// enrollment was made for; a terminal broker refusal exits 76 and stops the renewer. The shim and
-// agent-secrets ship in one worker image, so the renewer always knows the flag. It reads
-// AGENT_SECRETS_URL and AGENT_SECRETS_KEY_DIR from the shim's own environment, where the runtime
-// set them. One renewer per shim: a second enrollment frame starts no second one.
 func (s *shim) startRenewer(enrollmentID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -321,8 +289,6 @@ const inactiveGitHubHosts = "github.com:\n    user: x-access-token\n    oauth_to
 
 const gitHubCredentialAdapter = "gh-git-credential"
 
-// Stock gh replaces Git's configured helper with GH_PATH auth git-credential.
-// Only that protocol goes to Legion; the gh on PATH continues to use the relay.
 const gitHubCredentialScript = `#!/bin/sh
 if [ "$#" -eq 3 ] && [ "$1" = auth ] && [ "$2" = git-credential ]; then
     case "$3" in
@@ -332,12 +298,8 @@ fi
 exit 2
 `
 
-// prepare leaves a permanent socket configuration in the agent's private config directory.
-// The broker client has its own directory and can remove its files on exit without sending
-// the agent back to the network. Until enrollment, the socket does not exist.
 func (g *gitHubSession) prepare(env []string) error {
 	if shimwire.EnvValue(env, "LEGION_ROLE") == "" {
-		// Direct worker-shim users with no Legion role need no transport.
 		return nil
 	}
 	base, err := filepath.EvalSymlinks("/tmp")
@@ -393,15 +355,12 @@ func (g *gitHubSession) environment(env, trusted []string) []string {
 		shimwire.GitCredentialConfigDir+"="+gitConfig)
 }
 
-// A gh clone starts before any repository config can provide useHttpPath.
-// Append just this setting so Git still reads the rest of its own configuration.
 func gitHubCredentialPathEnv(env []string) []string {
 	count := 0
 	if raw := shimwire.EnvValue(env, "GIT_CONFIG_COUNT"); raw != "" {
 		var err error
 		count, err = strconv.Atoi(raw)
 		if err != nil || count < 0 || count > len(env)/2 {
-			// Let Git report the invalid configuration rather than hide it.
 			return env
 		}
 	}
@@ -436,8 +395,6 @@ func (g *gitHubSession) publish(hosts []byte) error {
 	return os.Rename(staged, filepath.Join(g.dir, "hosts.yml"))
 }
 
-// githubSessionStep is called in stream order. A start follows the daemon's
-// signed step update at Cipher. No role or profile comes from the worker.
 func (s *shim) githubSessionStep(f shimwire.GitHubSessionStep) error {
 	if err := f.Validate(); err != nil {
 		return err
@@ -494,8 +451,6 @@ func (s *shim) runGitHubSession(ctx context.Context, a *AgentSecrets, g *gitHubS
 	defer writer.Close()
 	relay := filepath.Join(g.dir, "relay")
 	defer func() {
-		// A client killed before its defers run can leave files that prevent the
-		// next step from binding the same socket path.
 		for _, name := range []string{"github.sock", "config.yml", "hosts.yml"} {
 			_ = os.Remove(filepath.Join(relay, name))
 		}
@@ -532,7 +487,6 @@ func (s *shim) runGitHubSession(ctx context.Context, a *AgentSecrets, g *gitHubS
 		for range wait {
 		}
 	}()
-	// The client's own startup deadline is 20 seconds, before writing ready and closing FD 3.
 	if err := ready.SetReadDeadline(time.Now().Add(22 * time.Second)); err != nil {
 		return err
 	}
@@ -540,8 +494,6 @@ func (s *shim) runGitHubSession(ctx context.Context, a *AgentSecrets, g *gitHubS
 	data, err := io.ReadAll(io.LimitReader(ready, int64(len("unconfigured\n")+1)))
 	stopRead()
 	if err == nil && string(data) == "unconfigured\n" {
-		// No socket or real credential was published. This role can
-		// receive a prompt but its GitHub CLI stays on the dead socket.
 		return ctx.Err()
 	}
 	if err != nil || string(data) != "ready\n" {

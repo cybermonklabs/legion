@@ -47,7 +47,7 @@ type pilotGrantDecisionError string
 
 func (e pilotGrantDecisionError) Error() string { return string(e) }
 
-func cmdGitHubSession(args []string, stderr io.Writer) int {
+func cmdGitHubSession(args []string, stderr io.Writer, ancestorOwner func(path string, uid int) int) int {
 	flags := newFlagSet(githubSessionForm, stderr)
 	dir := flags.String("runtime-dir", "", "absolute path to an empty 0700 directory owned by this user")
 	profile := flags.String("profile", "", "the launcher's approved GitHub App profile")
@@ -83,7 +83,7 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 			return exitUsageError
 		}
 	}
-	root, err := openGitHubSessionDir(*dir)
+	root, err := openGitHubSessionDir(*dir, ancestorOwner)
 	if err != nil {
 		report(err)
 		return exitUsageError
@@ -119,8 +119,6 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 		report(errors.New("AGENT_SECRETS_URL must name the session's broker"))
 		return exitUsageError
 	}
-	// The launcher has already enrolled. Do not enroll the machine, start a sign-in, or
-	// wait for a key file to appear while the launcher waits for readiness.
 	var signer Signer
 	keyDir := os.Getenv("AGENT_SECRETS_KEY_DIR")
 	if *profile == githubSessionAlias && !filepath.IsAbs(keyDir) {
@@ -149,8 +147,6 @@ func cmdGitHubSession(args []string, stderr io.Writer) int {
 		var refusal *apiError
 		if *profile == githubSessionAlias && target == "" && errors.As(err, &refusal) &&
 			refusal.Status == http.StatusForbidden && refusal.Code == "GITHUB_SESSION_PROFILE_ABSENT" {
-			// This is not readiness. A worker can continue without GitHub,
-			// and the process still reports failure to its direct caller.
 			if _, writeErr := io.WriteString(ready, "unconfigured\n"); writeErr != nil {
 				report(writeErr)
 			}
@@ -222,8 +218,6 @@ func githubSessionReleaseNameOK(requested, released string, pilot bool, decision
 	if requested != githubSessionAlias {
 		return released == requested
 	}
-	// The authenticated request decision and grant release must agree.
-	// The client does not hold a second copy of the deployment's policy.
 	return !pilot && released != "" && released != requested && len(decisions) == 1 &&
 		decisions[0].Decision == "automatic" && decisions[0].Name == released
 }
@@ -237,8 +231,6 @@ func githubSessionInstallationBinding(held AirlockName, password string) bool {
 	if json.Unmarshal([]byte(held.Value), &value) != nil || len(value.Installations) != len(held.Slots) {
 		return false
 	}
-	// The password must be an owner-slot placeholder of this exact profile. Sending it in
-	// Authorization binds the App. Cipher, not this relay, chooses the request's installation.
 	foundPassword := false
 	seen := make(map[string]struct{}, len(value.Installations))
 	for owner, installation := range value.Installations {
@@ -254,7 +246,7 @@ func githubSessionInstallationBinding(held AirlockName, password string) bool {
 	return foundPassword
 }
 
-func openGitHubSessionDir(dir string) (*os.Root, error) {
+func openGitHubSessionDir(dir string, ancestorOwner func(path string, uid int) int) (*os.Root, error) {
 	private := errors.New("--runtime-dir is not a private directory (absolute, canonical, owned by this user, mode 0700)")
 	canonical, err := filepath.EvalSymlinks(dir)
 	if err != nil || !filepath.IsAbs(dir) || canonical != dir {
@@ -267,8 +259,6 @@ func openGitHubSessionDir(dir string) (*os.Root, error) {
 	if uid, ok := fileOwner(info); !ok || uid != os.Geteuid() {
 		return nil, private
 	}
-	// ListenUnix must use a pathname even though writes below can use an open directory.
-	// Do not bind a socket where another user can replace one of its parent directories.
 	for child := dir; ; {
 		parent := filepath.Dir(child)
 		if parent == child {
@@ -279,6 +269,9 @@ func openGitHubSessionDir(dir string) (*os.Root, error) {
 			return nil, private
 		}
 		owner, ok := fileOwner(info)
+		if ok && ancestorOwner != nil {
+			owner = ancestorOwner(parent, owner)
+		}
 		if !ok || owner != 0 && owner != os.Geteuid() ||
 			info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0 {
 			return nil, errors.New("--runtime-dir is not a private directory: an ancestor can be replaced by another user")
@@ -328,7 +321,6 @@ func (g githubSessionGrant) route(sentinel string, redirects *githubSessionRedir
 		return nil, errors.New("the Airlock release supplied no usable CA certificate")
 	}
 	api := githubSessionTransport(proxyURL, roots)
-	// Only the broker's API tunnel uses its signing root. Storage uses normal TLS trust.
 	download := githubSessionTransport(proxyURL, nil)
 	return &githubSessionRoute{
 		Handler: newGitHubSessionRelay(sentinel, g.airlock.ProxyPassword, g.pilot, g.uploads, api, download, redirects, stderr),
@@ -528,17 +520,13 @@ func githubSessionTransport(proxyURL *url.URL, roots *x509.CertPool) *http.Trans
 		TLSClientConfig: &tls.Config{RootCAs: roots}, TLSHandshakeTimeout: 10 * time.Second,
 		MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 30 * time.Second,
 		DisableCompression: true,
-		// Cipher attributes a CONNECT to one caller. A fresh CONNECT gives each request its
-		// own correlation ID and rechecks liveness even for a signed storage URL.
-		DisableKeepAlives: true,
+		DisableKeepAlives:  true,
 		GetProxyConnectHeader: func(context.Context, *url.URL, string) (http.Header, error) {
 			basic := base64.StdEncoding.EncodeToString([]byte(caller + rand.Text() + ":" + password))
 			return http.Header{"Proxy-Authorization": {"Basic " + basic}}, nil
 		},
 	}
 	if proxyURL.Scheme == "https" {
-		// DialTLSContext reaches the outer HTTPS proxy. TLSClientConfig verifies the
-		// different TLS peer inside CONNECT, without trusting system roots for Cipher's API leaf.
 		transport.DialTLSContext = (&tls.Dialer{NetDialer: dialer}).DialContext
 	}
 	return transport
@@ -553,8 +541,6 @@ func githubSessionCallerPart(s string) string {
 	return s
 }
 
-// Stock gh follows redirects itself and sends the next HTTP request over the same Unix socket.
-// Remember only approved redirect URLs briefly so callers cannot use it to open arbitrary tunnels.
 type githubSessionRedirects struct {
 	mu   sync.Mutex
 	urls map[string]time.Time

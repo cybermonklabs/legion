@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// controllerSpec is the launch of the project's controller the daemon launches itself
-// (`controller: daemon`): no issue, no tree, no repository, under the project's controller token.
 func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
 	t.Helper()
 	prompt := filepath.Join(t.TempDir(), "controller-root.md")
@@ -35,11 +33,6 @@ func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
 	}
 }
 
-// A controller pane is told the controller's marker in place of a tree pane's tree, issue and the
-// issue key a tree pane stamps its commits with, and the empty Slack channel list the plugin
-// requires of a daemon-launched controller in place of the workspace: exactly the runtime's own
-// names for a tree pane, less those four, plus the controller's two (controllerOwned) and the
-// composed ones, which every pane carries (composed), so a spec can override none of them.
 func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	t.Parallel()
 	spec := controllerSpec(t, "omp")
@@ -70,7 +63,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 			want[name] = true
 		}
 	}
-	delete(want, "LEGION_GIT_CREDENTIAL_CONFIG_DIR") // this row uses the legacy Git bundle path
+	delete(want, "LEGION_GIT_CREDENTIAL_CONFIG_DIR")
 	maps.Copy(want, controllerOwned)
 	maps.Copy(want, composed)
 	names := map[string]bool{}
@@ -82,8 +75,6 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	}
 }
 
-// The controller works no checkout: its pane starts in <state_dir>/controller, made on the way, and
-// opens a window of its own named for it, which no issue's window ever is (an issue key holds a `-`).
 func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 	t.Parallel()
 	f := newFakeServerRuntime(t, staticCredential, nil)
@@ -120,14 +111,6 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 	}
 }
 
-// A project with no GitHub owner to mint for (runtime.ErrNoGitHubOwner: its App installed on no
-// account) still runs the controller the daemon launches, with gh acting as nobody, as `legion
-// controller start` and the sandbox runtime do there: the launch succeeds, the controller's gh
-// directory is an empty 0700 one — whatever an earlier launch left there removed — named by
-// GH_CONFIG_DIR with the tokens emptied, and the refresher leaves it be without logging a failure.
-// The controller's launch asks its own function (Options.ControllerCredential), as its refresh
-// does, so that is what refuses here; any other role with no owner is still refused through
-// Options.GitHubBundles.
 func TestAControllerWithNoGitHubOwnerRunsWithGhActingAsNobody(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

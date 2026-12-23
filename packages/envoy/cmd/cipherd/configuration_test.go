@@ -136,15 +136,6 @@ func TestTmuxLauncherThumbprintConfiguration(t *testing.T) {
 	}
 }
 
-// The fixtures of TestTheBootServesUnderItsConfigurationsDigest, each the subject of an input the
-// boot reads from its configuration: otherPrefixSecret is stored under loaderOtherPrefix,
-// launcherSecret is owned by the service loaderLauncher, which BROKER_SERVICES does not register,
-// devBoundSecret lists the registered service loaderWorker among its requesters and stores an
-// account other than loaderDevAccount, projectSecret carries a dispatch-project tag,
-// uppercaseSecret has an uppercase name, appSecret is a shared github-app secret served
-// through its own profile, which loaderPerson's session asks for through the github_app field,
-// and azureSecret is the name an azure-login mint is asked for (its MintRequest's Source), a name
-// that is also a ServiceAccount's; no store holds it.
 const (
 	loaderOtherPrefix = "example/other-secrets/"
 	loaderWorker      = "worker"
@@ -160,12 +151,8 @@ const (
 	azureSecret       = "azure.acme.login"
 )
 
-// otherPrefixID is the name in the store of otherPrefixSecret: its slug under loaderOtherPrefix.
 var otherPrefixID = loaderOtherPrefix + strings.TrimPrefix(policytest.ID(otherPrefixSecret), policytest.Prefix)
 
-// loaderSecrets is a store of the six stored secrets of the constants above (otherPrefixSecret,
-// launcherSecret, devBoundSecret, projectSecret, uppercaseSecret and appSecret), each as its input
-// needs it.
 func loaderSecrets() *memory.Store {
 	other := policytest.Secret(otherPrefixSecret, "shared", policy.TierAgent, "other")
 	other.Name = otherPrefixID
@@ -179,9 +166,6 @@ func loaderSecrets() *memory.Store {
 		policytest.TypeSecret(appSecret, "shared", policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 }
 
-// configurationBoot is one boot of the broker from cfg on a database of its own, as main builds
-// it: the policy its loader's first load published (policyLoader), and the request machine over
-// that policy (newRequestMachine).
 type configurationBoot struct {
 	cfg     config.Config
 	st      *store.Store
@@ -189,9 +173,6 @@ type configurationBoot struct {
 	machine *requests.Machine
 }
 
-// bootConfiguration boots cfg over loaderSecrets, with appSecret's own profile as the profiles
-// file, and fails t unless the head the first load commits carries the digest of
-// cfg.PolicyConfiguration (policy.Configuration.Descriptor), which it answers beside the boot.
 func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, string) {
 	t.Helper()
 	st, secretStore := storetest.Open(t), loaderSecrets()
@@ -211,8 +192,6 @@ func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, stri
 	return configurationBoot{cfg: cfg, st: st, current: current, machine: newRequestMachine(cfg, st, current, secretStore, fresh, nil, nil, nil, nil, nil)}, digest
 }
 
-// servedOutcome is what the boot's policy does with the secret a session asks for as name, stored
-// under id: "served", the reason it is refused, or "absent".
 func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
 	return func(_ *testing.T, b configurationBoot) string {
 		set := b.current.Get()
@@ -226,10 +205,6 @@ func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
 	}
 }
 
-// mintOutcome is what the boot's google-service-account and anthropic-federation minters answer a
-// mint of devBoundSecret, each refused before any call is made: "unbound" where the configuration
-// binds no account to it, and "bound to <account>" where it binds one its stored value does not
-// name.
 func mintOutcome(t *testing.T, b configurationBoot) string {
 	var answers []string
 	for _, secretType := range []string{policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation} {
@@ -246,11 +221,6 @@ func mintOutcome(t *testing.T, b configurationBoot) string {
 	return strings.Join(answers, ", ")
 }
 
-// azureLoginOutcome is what the boot's azure-login minter answers an agent-tier mint of
-// azureSecret, refused before any file or cluster is read: "the projected token's secret" where
-// the configuration names azureSecret in BROKER_AZURE_LOGIN_SECRET, whose token only a human-tier
-// release gets, and "its own ServiceAccount" where it names none, so the minter asks for that
-// ServiceAccount's token and, with no BROKER_AZURE_ISSUER, refuses.
 func azureLoginOutcome(t *testing.T, b configurationBoot) string {
 	_, err := b.machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin)})
 	switch {
@@ -262,9 +232,6 @@ func azureLoginOutcome(t *testing.T, b configurationBoot) string {
 	return fmt.Sprint(err)
 }
 
-// gitHubFieldOutcome is the boot's request machine's answer to a session of loaderPerson asking
-// for appSecret through the github_app field (CreateNarrowed): "granted", or which of the field's
-// two lists refused it.
 func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -301,15 +268,6 @@ func gitHubFieldOutcome(t *testing.T, b configurationBoot) string {
 	return fmt.Sprintf("%+v, %v", req, err)
 }
 
-// TestTheBootServesUnderItsConfigurationsDigest boots the broker as main does from config.Load's
-// configuration on a database of its own (bootConfiguration): the head its loader commits
-// carries the digest of cfg.PolicyConfiguration, and the policy, the minters and the request
-// machine answer as that configuration says. Each row then changes one input the boot reads, in
-// cfg.PolicyConfiguration alone, and boots again on a database of its own: the head carries the
-// changed configuration's digest, which is another, and what that input decides - a secret the
-// policy serves, the account the service-account minters are bound to, the github_app field's
-// answer, the secret the azure-login minter gives the broker's projected token - changes as the
-// changed configuration says.
 func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 	t.Parallel()
 	settings := map[string]string{

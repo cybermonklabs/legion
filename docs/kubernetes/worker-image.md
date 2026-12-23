@@ -1,6 +1,6 @@
 # Worker image
 
-Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role of the deployment's `roles`
+Every Legion agent process under `runtime: kubernetes` — architect, planner, implementer, tester, reviewer, merger, and each role an issue's plan defines
 — runs from one image, `ghcr.io/cybermonklabs/legion-worker` (public), on Oh My Pi or, for a phase worker `worker_backends` puts on `claude`, on Claude Code.
 It carries:
 
@@ -38,7 +38,7 @@ It carries:
   there is no Claude Code in the image to fall back to.
   And `@sjawhar/claude-envoy` from the same commit at `/opt/legion/claude-envoy` — the plugin root a phase worker on the `claude` backend loads:
   Its `dist/envoy-channel.js` is the worker's MCP server for the Legion tool, the claim, Envoy tools, and the phase reminder.
-  Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`; a role the deployment defines loads the implementer's Legion plugin alone.
+  Claude Code loads the role's generated Legion plugin and one plugin for each community package Legion pins, under that package's original name, from `legion/roles/<role>/`.
   Those plugins include the helpers the skills run, with their executable paths intact.
   claude-envoy ships as a build of that commit's source, which the image's `plugin` stage makes (`scripts/build.ts --out` on the Bun `.bun-version` pins).
   No commit holds its `dist/` and `legion/`, which the repository ignores (`.gitignore`), so a checkout has them only once it is built there, and the image installs no npm release of it.
@@ -267,7 +267,7 @@ It carries:
 - WebKit's host libraries:
   the 56 Debian packages Playwright 1.64.1, the version `packages/dispatch` locks, names for WebKit on Debian 13, so a role runs the Dispatch browser suite's WebKit projects as the runtime user, which cannot run Playwright's `install-deps`.
   The image carries the libraries and not the browser, which `bun run e2e:install` downloads.
-  The build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)), so a Playwright bump whose WebKit needs a library the image lacks fails the test target `//packages/daemon:worker_image` in its merge group;
+  The build launches that Playwright's WebKit once ([The image is probed before it publishes](the-image-is-probed-before-it-publishes.md#the-image-is-probed-before-it-publishes)); if the image lacks a library WebKit needs, the `Worker Image` workflow's build fails;
 
 - a generic toolchain for the repositories the workers work, specific to none of them:
   `uv` and `uvx`; `node`, `npm`, `npx` and `corepack` from Node 24 LTS, with `pnpm`, `pnpx`, `yarn` and `yarnpkg` linked to corepack's shims (the links `corepack enable` would write, which uid 1000 cannot);

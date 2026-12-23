@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An agent may execute the installed scripts while the daemon replaces them.
-// Run jj first in each round because Install writes it last.
 func TestTheScriptsInstallWritesRunWhileTheProcessForks(t *testing.T) {
 	legion, err := exec.LookPath("true")
 	if err != nil {
@@ -22,7 +20,6 @@ func TestTheScriptsInstallWritesRunWhileTheProcessForks(t *testing.T) {
 	root := t.TempDir()
 	names := []string{"jj", "git", "legion"}
 	const installs = 150
-	// One bound for every run: each script execs true at once.
 	ctx := testwait.Context(t)
 	testexec.RunsBeside(t, len(names)*installs, func(i int) error {
 		if i%len(names) == 0 {

@@ -130,7 +130,7 @@ Each item below names an observation, then what it judges; an item that names no
   — `"Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project <PROJECT>, in Dispatch, and move it to todo again.\n\n<!-- legion-outbox:<id> -->"` (`RefuseRecording` in `packages/daemon/internal/workflow/repository.go`, and `messageSeparator`, `messageMarkerOpen` and `messageMarkerClose` in `packages/daemon/internal/record/outbox_messages.go`).
   Dispatch takes a bearer session's actor id from the request body (`packages/envoy/internal/dispatch/api/server.go`, `bearerSessionActor`), so the note shows what Dispatch holds, never who posted it;
   what shows the daemon declined the issue is its own state read.
-  A message its author deleted reads with `deleted_at` set and no body (dispatch://INFRA-1523), and is no note ([`lib/multi-repo-none-note.jq`](../lib/multi-repo-none-note.jq), tested by `bun test scripts/e2e/lib`).
+  A message its author deleted reads with `deleted_at` set and no body (dispatch://INFRA-1523), and is no note ([`lib/multi-repo-none-note.jq`](../lib/multi-repo-none-note.jq)).
 
 - `negative repo-edit before|after <run id>? <child>`
 
@@ -146,20 +146,10 @@ Each item below names an observation, then what it judges; an item that names no
   The closing is `"Legion moves the issue at its next event or at Legion's next boot, once both Legion Apps are installed on <X>."`, whose `<X>` is Dispatch's spelling and is compared with `LEGION_E2E_REPO_X` case-insensitively.
   Since dispatch://INFRA-4401 (#4493) the daemon reads no repository mapping, so a mapped X is told that closing too, and a message with another closing, the one a mapped X was told before (`"Legion moves the issue itself once it serves the repository that Dispatch resolves the issue to."`) among them, fails the check.
   The check accepts each refusal the daemon writes between them: `the <role> App is not installed on <X>.` or `the implement and review Apps are not installed on <X>.`, then `Install it on <X>, or set another repository (…).`.
-  A message its author deleted is no note ([`lib/multi-repo-kept-note.jq`](../lib/multi-repo-kept-note.jq), tested by `bun test scripts/e2e/lib`).
+  A message its author deleted is no note ([`lib/multi-repo-kept-note.jq`](../lib/multi-repo-kept-note.jq)).
 
 **The two-call baseline protocol** (`negative pr-in-x`, `negative repo-edit`):
 `before` mints a fresh run id, captures the baseline under `$MULTIREPO_EVIDENCE_DIR/runs/<run id>/baseline.json` (the directory made with a plain `mkdir`, the file written with `set -o noclobber` — both fail loudly rather than overwrite, so two overlapping `before` calls for the same issue can never collide), binds it to the project, the daemon URL and the issue's own generation, and prints `BASELINE <name>: captured` — never `PASS`, since capturing a baseline is not an acceptance judgment.
 `after` takes that exact run id back (rejecting one that is not a bare id
 — no `/`, no `..`) and refuses a missing, foreign (another issue, operation, project or daemon URL than the baseline's, or a generation that moved since
 — a hand-over or re-admission mid-control), or stale (more than 24 hours old) baseline before judging anything.
-
-`scripts/e2e/lib/multi-repo-acceptance.test.ts` checks that a failed Dispatch read never prints the bearer.
-`scripts/e2e/lib/multi-repo-second-owner.test.ts` checks credential isolation and redacted evidence for `second-owner`.
-Both share `scripts/e2e/lib/multi-repo-acceptance-harness.ts`.
-For `second-owner`, the fake `kubectl exec` runs `lib/as-role.py` locally against a fake, deterministic `/proc`-shaped tree built per test (`fakeProcTree` in `multi-repo-proc-tree.ts`, wired in through `MULTIREPO_PROC_ROOT` and the `MULTIREPO_TEST_SEAM` marker it requires):
-scanning the host's own `/proc` would pick a sibling session's process on a shared devbox.
-The test uses image binaries stood in under `MULTIREPO_TRUSTED_ROOT`, a Unix socket owned by the process named in the fixture, and a GitHub stub for the two receive-pack requests (`MULTIREPO_GITHUB_URL`, same marker).
-The controls reject a transplanted `GH_CONFIG_DIR`, a missing relay or socket, a socket owned by the wrong process, and a relay with the wrong profile. The Git controls check that an agent's `~/.netrc` cannot replace T's token and that a redirected GitHub test URL requires the test marker.
-The evidence guards check that prompt and instruction markers, environment values and tokens never reach the evidence, including a 130 KB prompt and a refusal that echoes a token.
-The live acceptance on the deployment's own repositories is the operator's; this suite does not run it.

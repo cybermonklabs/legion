@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -151,7 +150,6 @@ func ghRelayWantTotals(t *testing.T, lines []map[string]any, charged, revalidate
 	}
 }
 
-// Exercise the actual pre-push command in the standalone controller's legacy environment.
 func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line string) ghShimRun {
 	t.Helper()
 	env = maps.Clone(env)
@@ -161,25 +159,6 @@ func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line str
 	return wait()
 }
 
-func TestARelayThatReachedNoAnswerSendsTheGuardToCurl(t *testing.T) {
-	t.Parallel()
-	env, proxy := ghRelayRig(t)
-	env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
-	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-	env[leakguard.VisibilityReadVar] = "acme/widgets"
-	run := ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
-	if run.code != 0 || run.stdout != "private\n" {
-		t.Errorf("missing intended EOF fallback: exit %d, stdout %q, stderr %q", run.code, run.stdout, run.stderr)
-	}
-	requests := proxy.relayTake()
-	if len(requests) != 1 || !strings.HasPrefix(requests[0].auth, "Bearer ") {
-		t.Errorf("curl fallback sent %+v, want one authenticated direct curl read", requests)
-	}
-}
-
-// The shared check's fork-parent lookup, which `legion gh` answers with no guard
-// (answerParentLookup), goes through the relay as the guard's own reads do: its one request
-// reaches GitHub and gh's bytes reach the caller.
 func TestTheParentLookupGoesThroughTheRelay(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

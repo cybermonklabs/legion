@@ -11,25 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// wrappedTools are the Git and Jujutsu commands installed into the pane's
-// launcher directory. The shim resolves stock gh separately.
 var wrappedTools = []string{"git", "jj"}
 
-// CheckLauncherFirst refuses a PATH that is not led by the daemon's launcher directory under the
-// state directory stateDir (workerbin.LauncherDir), the one the daemon's own boot and
-// `legion config check` hold both the daemon's PATH and `runtime.tmux.pane_env`'s to. It names
-// the directory when the PATH does not hold it at all, and otherwise the entry that leads instead,
-// with every directory before the launcher directory that holds git or jj.
-//
-// First, and not merely present: a launch prefix that runs `mise x` keeps only the first entry of
-// pane's PATH ahead of the directories mise prepends (omplaunch.keepPathHead), so Git or Jujutsu
-// in a mise directory would precede the wrappers.
-// PI_SHELL_PREFIX covers the agent's bash tool alone.
-//
-// It reads paths and stats nothing inside the launcher directory: the first boot of a deployment
-// runs this check before workerbin.Install has written a single wrapper there, and a daemon whose
-// PATH is right must start and write them rather than refuse. The directories before it are
-// stated, for the reason's text alone.
 func CheckLauncherFirst(path, stateDir string) error {
 	launcher := workerbin.LauncherDir(stateDir)
 	entries := filepath.SplitList(path)
@@ -44,15 +27,6 @@ func CheckLauncherFirst(path, stateDir string) error {
 	return nil
 }
 
-// launchPath is the PATH a launch's pane exports and tells its shim (shimShellCommand): the
-// launcher directory first, then the pane's own PATH — panePath, the operator's
-// `runtime.tmux.pane_env` PATH where they set one and the daemon's own as the pane environment
-// carries it where they set none — with the launcher directory removed so it leads once.
-//
-// The launcher directory always leads, so a pane's gh, git and jj stay the wrappers that directory
-// holds and nothing an operator adds answers first (CheckLauncherFirst, which boot holds the
-// daemon's PATH and `pane_env`'s to). Every other entry of panePath keeps its place, duplicates
-// and all.
 func launchPath(panePath, launcher string) string {
 	dirs := filepath.SplitList(panePath)
 	entries := append(make([]string, 0, 1+len(dirs)), launcher)
@@ -64,23 +38,10 @@ func launchPath(panePath, launcher string) string {
 	return strings.Join(entries, string(filepath.ListSeparator))
 }
 
-// paneLaunchPath is the PATH r's launches give their panes (launchPath): the launcher directory
-// under r's state directory first, then the pane's own PATH, which is the operator's
-// `runtime.tmux.pane_env` PATH where they set one and the daemon's own as the pane environment
-// carries it where they set none.
 func (r *Runtime) paneLaunchPath() string {
 	return launchPath(cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), workerbin.LauncherDir(r.stateDir))
 }
 
-// shadowingTheWrappers is the parenthesis the refusal carries when a directory before the launcher
-// directory holds a gh, a git or a jj: that directory and what it holds, each of them a program a
-// pane would run in place of the wrapper. It is empty when none of the entries holds one, which is
-// still a refusal — the next installation in such a directory would be answered first.
-//
-// Each entry is read as the resolver that answers a pane's own tool reads it (lookpath.On, one
-// entry at a time): an executable file wins, and a relative entry is passed over and never
-// stated, since what it names is the directory the daemon happens to run in, which is nothing
-// this refusal can tell an operator about.
 func shadowingTheWrappers(before []string) string {
 	var said []string
 	for _, dir := range before {
@@ -100,7 +61,6 @@ func shadowingTheWrappers(before []string) string {
 	return " (" + strings.Join(said, "; ") + ")"
 }
 
-// spokenList is words as a sentence names them: `a gh`, `a gh and a git`, `a gh, a git and a jj`.
 func spokenList(words []string) string {
 	if len(words) < 2 {
 		return strings.Join(words, "")

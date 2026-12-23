@@ -79,8 +79,6 @@ func (s *Server) githubWriteIntent(w http.ResponseWriter, r *http.Request, info 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), githubWriteLookupBound)
 	defer cancel()
-	// Preparation may inspect a workflow definition. Use the same budget and
-	// allow rules for that read as for a later recovery read.
 	marker, prepareErr := prepareGitHubWriteMarker(r.WithContext(ctx), body, gql, read)
 	if marker == nil && !dispatch {
 		return nil, true
@@ -97,12 +95,9 @@ func (s *Server) githubWriteIntent(w http.ResponseWriter, r *http.Request, info 
 	intent := &githubWriteIntent{fingerprint: key, marker: id}
 	wireMarker := id
 	if dispatch && len(wireMarker) > 16 {
-		// Workflow consumers parse the existing 16-hex run-title suffix.
 		wireMarker = wireMarker[:16]
 	}
 	if send {
-		// A workflow can lose its declared marker input while an earlier
-		// send is pending. Do not let that change bypass the pending row.
 		if marker == nil {
 			intent.body = body
 			return intent, true

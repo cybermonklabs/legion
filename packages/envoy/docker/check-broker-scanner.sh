@@ -1,6 +1,4 @@
 #!/bin/sh
-# Run against a locally built Envoy image. Optional inputs exercise the real
-# deployment-supplied bundle and rules without storing them in the image.
 set -eu
 if { [ "$#" -ne 1 ] && [ "$#" -ne 4 ]; } || [ -z "$1" ]; then
     echo 'usage: sh packages/envoy/docker/check-broker-scanner.sh IMAGE [BUNDLE_DIR PRIVATE_RULES_FILE MANIFEST_SHA256]' >&2

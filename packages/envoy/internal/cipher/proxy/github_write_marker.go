@@ -378,7 +378,6 @@ func (l githubMarkerList) find(ctx context.Context, read githubMarkerRead, want 
 		if found != nil {
 			return githubMarkerObjectResponse(resp, found), nil
 		}
-		// Use only the presence of a next relation. Its URL is not trusted.
 		next := false
 		for _, link := range resp.Header.Values("Link") {
 			next = next || githubMarkerNext.MatchString(link)
@@ -418,8 +417,6 @@ func githubMarkerReadJSON(ctx context.Context, read githubMarkerRead, method, pa
 }
 
 func githubMarkerObjectResponse(source *http.Response, body []byte) *http.Response {
-	// A list's validators, pagination and entity headers describe the list, not
-	// the object lifted from it. Keep only metadata about the fresh API call.
 	header := make(http.Header)
 	for name, value := range source.Header {
 		lower := strings.ToLower(name)
@@ -584,7 +581,6 @@ func (s githubGraphQLMarkerShape) find(ctx context.Context, read githubMarkerRea
 	}
 	var collection string
 	if s.collection == "comments" {
-		// New comments are at the end of the connection.
 		args := fmt.Sprintf("(last:%d,before:$cursor){nodes{%s} pageInfo{hasNextPage:hasPreviousPage endCursor:startCursor}}", githubMarkerPageSize, selected)
 		collection = "... on Issue { comments" + args + "} ... on PullRequest { comments" + args + "}"
 	} else {

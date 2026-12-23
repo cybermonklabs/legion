@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// standInImageGit points imageGit at a stand-in for the image's git wrapper, a script in a new
-// directory, until the test ends, and answers that directory.
 func standInImageGit(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -31,7 +29,6 @@ func standInImageGit(t *testing.T) string {
 	return dir
 }
 
-// otherGitDir is a new directory that holds an executable git that is not the image's.
 func otherGitDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -41,8 +38,6 @@ func otherGitDir(t *testing.T) string {
 	return dir
 }
 
-// standInImageJJ points imageJJ at a stand-in for the image's jj wrapper, a script in a new
-// directory, until the test ends, and answers that directory.
 func standInImageJJ(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -56,7 +51,6 @@ func standInImageJJ(t *testing.T) string {
 	return dir
 }
 
-// otherJJDir is a new directory that holds an executable jj that is not the image's.
 func otherJJDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -66,7 +60,6 @@ func otherJJDir(t *testing.T) string {
 	return dir
 }
 
-// entryNames is the names of what dir holds, in order.
 func entryNames(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -225,8 +218,6 @@ func TestInstallDoesNotFollowASymlinkAtTheLauncherDirectory(t *testing.T) {
 	}
 }
 
-// The prefix puts Legion's launcher back first even if shell startup prepends
-// another directory. It leaves the shell's gh and repeated PATH setup alone.
 func TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "state dir")
 	if err := Install(root, "/opt/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
@@ -255,8 +246,6 @@ func TestShellPrefixResolvesLegionsLauncherAheadOfAnRcsDirectories(t *testing.T)
 	}
 }
 
-// Where the image's git leads PATH, the daemon writes only its own launcher and the
-// jj wrapper, since PATH holds no image jj wrapper.
 func TestInstallInstallsThePrivateLauncher(t *testing.T) {
 	image := standInImageGit(t)
 	root := t.TempDir()
@@ -308,9 +297,6 @@ func TestInstallControllerStillDispatchesGhToLegion(t *testing.T) {
 	}
 }
 
-// Where the first git on path is not the image's, the image's git later on path included, and
-// where path holds no git at all, Install writes bin's git too: a 0700 script that execs the
-// installing legion's `legion git --after` with bin's own absolute path, both single-quoted.
 func TestInstallWritesTheGitWrapperWhereTheImagesGitDoesNotLeadPath(t *testing.T) {
 	image := standInImageGit(t)
 	for name, path := range map[string]string{
@@ -343,9 +329,6 @@ func TestInstallWritesTheGitWrapperWhereTheImagesGitDoesNotLeadPath(t *testing.T
 	}
 }
 
-// Where the image's git is the first git on path, Install writes no git into bin and removes the
-// one an earlier run wrote. So the git an agent's shell finds under Path is the image's, which is
-// what the image's jj wrapper reads before a push.
 func TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath(t *testing.T) {
 	image := standInImageGit(t)
 	root := t.TempDir()
@@ -377,11 +360,6 @@ func TestInstallWritesNoGitWrapperWhereTheImagesGitLeadsPath(t *testing.T) {
 	}
 }
 
-// Where the first jj on path after bin is not the image's jj wrapper, Install writes bin's jj: a
-// 0700 script that execs the installing legion's `legion jj --after` with bin's own absolute path,
-// both single-quoted, so a pane's push runs the step and every other command runs the next jj.
-// Where it is the image's wrapper, which runs the step itself, Install writes no jj and removes the
-// one an earlier run wrote, so a shell under Path finds the image's.
 func TestInstallWritesAJJUnlessTheImagesWrapperIsNext(t *testing.T) {
 	image := standInImageJJ(t)
 	t.Run("another jj next on PATH", func(t *testing.T) {
@@ -432,9 +410,6 @@ func TestInstallWritesAJJUnlessTheImagesWrapperIsNext(t *testing.T) {
 	})
 }
 
-// The git Install reads on path leaves out bin itself, written as it is, with a trailing slash,
-// or through a link: a daemon started from an agent's shell inherits a PATH that bin leads, and
-// bin's own git there must not decide whether bin holds one.
 func TestInstallGitWrapperSkipsItsOwnDirectory(t *testing.T) {
 	image := standInImageGit(t)
 	root := t.TempDir()
@@ -462,12 +437,6 @@ func TestInstallGitWrapperSkipsItsOwnDirectory(t *testing.T) {
 	}
 }
 
-// installScript replaces a script with a new file renamed over it, never by writing the file in
-// place. An agent runs the script by name off its PATH while the daemon may install it again, and
-// Linux refuses to run a file some process holds open for writing (ETXTBSY), so the name must never
-// stand for a file being written, nor for one half written. The test reads that from the file: a
-// descriptor opened on the old script before the install still reads the old script whole, and the
-// name stands for another file, which holds the new script, mode 0700, with nothing left beside it.
 func TestInstallScriptRenamesANewFileOverTheOldOne(t *testing.T) {
 	const before, after = "#!/bin/sh\necho before\n", "#!/bin/sh\necho after\n"
 	dir := filepath.Join(t.TempDir(), "bin")
@@ -508,8 +477,6 @@ func TestInstallScriptRenamesANewFileOverTheOldOne(t *testing.T) {
 	}
 }
 
-// Path leads with root's bin exactly once, whatever PATH the daemon inherited: a daemon started
-// from an agent's shell carries its predecessor's bin, and every other entry stays verbatim.
 func TestPathLeadsWithTheLauncherDirectoryExactlyOnce(t *testing.T) {
 	root := "/var/lib/legion"
 	bin := LauncherDir(root)

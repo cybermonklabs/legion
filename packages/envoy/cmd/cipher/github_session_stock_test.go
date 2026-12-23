@@ -53,9 +53,23 @@ const (
 )
 
 func TestGitHubSessionStockCLI(t *testing.T) {
-	binaries := filepath.SplitList(os.Getenv("GH_PILOT_TEST_BIN"))
-	if len(binaries) == 0 {
-		t.Skip("set GH_PILOT_TEST_BIN to the absolute paths of the stock GitHub CLI binaries")
+	var binaries []string
+	if root := os.Getenv("TEST_SRCDIR"); root != "" || githubSessionBazelFixture() {
+		paths := filepath.SplitList(os.Getenv("GH_PILOT_TEST_RUNFILES"))
+		if root == "" || len(paths) != 2 {
+			t.Fatal("Bazel must supply TEST_SRCDIR and both stock gh runfiles in GH_PILOT_TEST_RUNFILES")
+		}
+		for _, path := range paths {
+			if path = filepath.FromSlash(path); !filepath.IsLocal(path) {
+				t.Fatalf("stock gh runfile %q is not relative to TEST_SRCDIR", path)
+			}
+			binaries = append(binaries, filepath.Join(root, path))
+		}
+	} else {
+		binaries = filepath.SplitList(os.Getenv("GH_PILOT_TEST_BIN"))
+		if len(binaries) == 0 {
+			t.Skip("set GH_PILOT_TEST_BIN to the absolute paths of the stock GitHub CLI binaries")
+		}
 	}
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		t.Fatal("the stock CLI proof requires a real PostgreSQL via BROKER_TEST_DATABASE_URL")
@@ -76,7 +90,7 @@ func TestGitHubSessionStockCLI(t *testing.T) {
 		})
 	}
 	if len(wantVersions) != 0 {
-		t.Fatalf("stock versions missing from GH_PILOT_TEST_BIN: %v", wantVersions)
+		t.Fatalf("stock gh versions missing: %v", wantVersions)
 	}
 }
 
@@ -386,7 +400,6 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 			t.Fatalf("write to an approved storage URL got HTTP %d and %d upstream calls; want 405 and %d calls", res.StatusCode, got, afterUpload)
 		}
 
-		// Leave the actual gh configuration intact while simulating loss of the relay.
 		if err := os.Remove(filepath.Join(dir, githubSessionSocket)); err != nil {
 			t.Fatal(err)
 		}
@@ -569,12 +582,8 @@ func githubSessionBroker(t *testing.T, observe func(*http.Request)) (*ciphertest
 }
 
 func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
-	// The parent revokes the grant through the same native session as the relay.
-	// Do not inherit the runner's harness identity for this request.
 	t.Setenv("OMP_SESSION_ID", githubSessionFixtureSession)
 	t.Setenv("CODEX_THREAD_ID", "")
-	// relayGrant is the grant the relay released, as the stand shortened it: its ID, the expiry the
-	// stand gave it, and whether the broker had given it an expiry of its own.
 	type relayGrant struct {
 		id      string
 		expires time.Time
@@ -583,14 +592,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 	for _, mode := range []string{"renew", "revoke", "deadline"} {
 		t.Run(mode, func(t *testing.T) {
 			replaced := make(chan string, 4)
-			// The stand gives the grant of the relay's own first release six seconds to live
-			// before the broker answers that release, so the relay times its renewal from the
-			// expiry it is told. A grant the test released and shortened before the relay started
-			// would not do: a request reuses a live automatic grant only while more than the
-			// release deadline (25 seconds) of it is left (requests' reuseLookupQuery), so the
-			// relay would get a fresh grant of the default lifetime, which neither expires within
-			// the test nor is revoked with the test's. stand is the rig, for the observer, which
-			// the rig's server runs.
 			var stand atomic.Pointer[ciphertest.Rig]
 			var shortened atomic.Bool
 			released := make(chan relayGrant, 1)
@@ -639,7 +640,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				}
 			})
 			stand.Store(rig)
-			buildAgentSecrets(t)
 			id, key := rig.NewSession(t, rig.Operator)
 			keyDir := writeKeyDir(t, key, id)
 			signer := &fileSigner{key: key, enrollmentID: id}
@@ -650,7 +650,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				_ = cmd.Wait()
 				t.Fatalf("not ready: %q, %v: %s", line, err, diagnostics)
 			}
-			// The relay answers ready only after its release, which the stand shortened first.
 			var first relayGrant
 			select {
 			case first = <-released:
@@ -764,7 +763,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				}
 				return
 			}
-			// On successful renewal, exercise the socket past the old grant's deadline.
 			if delay := time.Until(expires) + 100*time.Millisecond; delay > 0 {
 				<-time.After(delay)
 			}
@@ -788,8 +786,6 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 func TestGitHubSessionTmuxLaunchSocket(t *testing.T) {
 	rig, upstream, _ := githubSessionBroker(t, nil)
 	id, key := rig.NewSession(t, rig.Operator)
-	// The launcher API test covers who can write these facts and how replacement
-	// fences a launch. Here the real client must use these facts to open a socket.
 	subject := google.MachineSubject(google.Identity{Account: tmuxFixtureAccount}, "fixture-daemon-key")
 	if _, err := rig.Store.Pool.Exec(t.Context(), `update launcher_credentials c set
 		operator=null, subject=$2, service=$3 from enrollments e where e.id=$1 and c.id=e.launcher_credential_id`,
@@ -816,12 +812,12 @@ func TestGitHubSessionTmuxLaunchSocket(t *testing.T) {
 			t.Fatalf("refused launch left a GitHub socket: %v", err)
 		}
 	}
-	refused(keyDir) // The daemon has not authorized a step.
+	refused(keyDir)
 	if _, err := rig.Store.Pool.Exec(t.Context(), `insert into github_role_steps (enrollment_id, step, role, active)
 		values ($1,'test-delivery','tester',true)`, id); err != nil {
 		t.Fatal(err)
 	}
-	refused(noKey) // Even an active enrollment id alone is not a credential.
+	refused(noKey)
 
 	dir := githubSessionTestDir(t)
 	cmd, ready, stop, diagnostics := startGitHubSessionWithTarget(t, rig.URL, keyDir, dir, githubSessionAlias, "")

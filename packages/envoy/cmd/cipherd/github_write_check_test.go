@@ -25,8 +25,6 @@ func TestGitHubWriteCheckerRunsBothLegionChecks(t *testing.T) {
 			legion := filepath.Join(dir, "legion")
 			checker := filepath.Join(dir, "public-leak-check.sh")
 			rules := filepath.Join(dir, "rules.toml")
-			// The executable stands in for the installed Legion binary, not for
-			// the proxy. Assert the two invocations, stdin and the limited environment.
 			if err := os.WriteFile(legion, []byte(`#!/bin/sh
 set -eu
 [ "$1" = leak-check ] && [ "$3" = 'GitHub API write' ] || exit 2

@@ -54,8 +54,6 @@ func TestGitHubGraphQLCommitContentScreen(t *testing.T) {
 				},
 			})
 			r.useGitHubAppGrant()
-			// Commit inputs name the branch without a repository node ID, so the
-			// proxy does not exempt the write based on repository visibility.
 			answer, body := r.do(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/graphql", row.body,
 				"Authorization", "token "+workerPlaceholder, "Content-Type", "application/json", "Cipher-Repository", "zed/widget")
 			if answer.StatusCode != row.status {

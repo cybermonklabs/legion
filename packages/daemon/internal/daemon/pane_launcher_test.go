@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// A tmux daemon's boot writes the panes' launcher directory (workerbin.Install) for the legion
-// overrides.paneLegion names. Where it names none, the boot writes it for its own executable, as
-// in production. Every script the directory holds execs that one legion.
-// It never writes gh over the pane's stock GitHub CLI.
-// A boot that left paneLegion unread would write this test binary into each script of the
-// named case.
 func TestTheTmuxBootWritesThePaneLauncherForTheLegionItIsGiven(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()

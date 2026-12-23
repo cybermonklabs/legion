@@ -127,7 +127,6 @@ test.each([
   ["gh_pr_review", "gh pr --repo acme/graph review 4 --approve", true],
   ["gh_issue_create", "gh -R acme/graph issue create --title x --body y", true],
   ["gh_pr_create", "gh pr -R acme/graph create --title x --body y", true],
-  // Reads stay reads, flags or not.
   ["gh_pr_comment", "gh pr -R acme/graph view 4 --comments", false],
   ["gh_pr_comment", "gh pr list --search comment", false],
   ["gh_issue_comment", "gh issue -R acme/graph view 9", false],

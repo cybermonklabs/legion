@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
-// Bound the entire fork lookup so Git does not wait indefinitely for metadata.
 var forkReadBound = 10 * time.Second
 
 const gitCredentialConfigDir = "LEGION_GIT_CREDENTIAL_CONFIG_DIR"
@@ -30,20 +29,15 @@ func init() {
 	programbound.Register(&forkReadBound)
 }
 
-// A fork may use its served parent's or source's Git credential. If metadata
-// cannot establish that route, report why without returning a credential.
 func forkUpstreamDir(ctx context.Context, ownersDir string, repo ghrepo.Repository, refused error, source gitForkSource) (dir, route string, err error) {
 	dir, route, err = readForkUpstream(ctx, ownersDir, repo, source)
 	if err != nil {
-		// A line break in the reason, such as one of curl's own, would make git show the refusal
-		// as two lines.
 		reason := strings.Join(strings.FieldsFunc(err.Error(), func(r rune) bool { return r == '\n' || r == '\r' }), " ")
 		return "", "", fmt.Errorf("%w, and %s", refused, reason)
 	}
 	return dir, route, nil
 }
 
-// Closing the pane cancels the GitHub read and stops its process group.
 func readForkUpstream(ctx context.Context, ownersDir string, repo ghrepo.Repository, source gitForkSource) (dir, route string, err error) {
 	ctx, stopHangup := hangupCancels(ctx)
 	defer stopHangup()
@@ -84,13 +78,11 @@ func readForkViaSession(ctx context.Context, repo ghrepo.Repository) (leakguard.
 		if status < 300 || status > 599 {
 			return leakguard.CurlResponse{}, fmt.Errorf("gh exited %d: %s", response.Exit, strings.TrimSpace(response.Stderr))
 		}
-		// gh exits nonzero on HTTP errors; the repository parser uses the HTTP response.
 		response.Exit = 0
 	}
 	return response, nil
 }
 
-// Read only the Git bundle's token; the API session's config is not a Git credential.
 func forkReadToken(ownersDir string, source gitForkSource, repo ghrepo.Repository) (string, error) {
 	if source.dir == "" {
 		return "", fmt.Errorf("%s is unset, so there is no token to read %s from GitHub with", source.name, repo)
@@ -107,10 +99,6 @@ func forkReadToken(ownersDir string, source gitForkSource, repo ghrepo.Repositor
 	return token, nil
 }
 
-// readForkAnswer is GitHub's answer to the fork read of repo, where it is a 200 that says repo is
-// a fork, and an error naming the answer otherwise: each error of leakguard.ReadRepositoryAnswer,
-// which reads GitHub's answer for the helper as it does for the leak guard, and then an answer
-// with no "fork" field or a false one.
 func readForkAnswer(response leakguard.CurlResponse, repo ghrepo.Repository) (leakguard.RepositoryAnswer, error) {
 	answer, err := leakguard.ReadRepositoryAnswer(response, repo.String())
 	if err != nil {

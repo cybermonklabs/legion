@@ -1,9 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's lifecycle checks: every claim's launches, suspends, resumes, deaths,
-// re-adoption, the orphan sweep, and the release that leaves the namespace as it was. The rig is
-// live_test.go.
-
 package sandbox
 
 import (
@@ -31,10 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// root-ready: the root claim spawns, provisions its workspace, and registers at generation 1. The
-// root is the run's first issue pod, so its launch is also where the run's repository gets its
-// cache: there is none before (its Sandbox recorded for the teardown first), the launch makes it,
-// and workspace-init fills the root's clone from that cache, asking GitHub only for the delta.
 func (r *liveRig) checkRootReady() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
@@ -91,7 +83,6 @@ func (r *liveRig) checkRootReady() error {
 	return nil
 }
 
-// gvisor: the root pod runs under gVisor, on the gvisor RuntimeClass.
 func (r *liveRig) checkGVisor() error {
 	root := r.claim("root")
 	if err := r.ensureRunning(root); err != nil {
@@ -127,20 +118,6 @@ func (r *liveRig) checkGVisor() error {
 	return nil
 }
 
-// resources: every container of the root's pod, its init containers included, reserves cpu and
-// memory with the request equal to the limit and equal to the issue pod's reservation the rig
-// configured (liveResources: liveIssueOverride over config.DefaultResources()), so the pod is
-// Guaranteed; carries the ephemeral-storage limit and request configured for it, equal, so GKE's
-// clamp of a limit to its request changes nothing (gkeEphemeralStorageClamped). And carries no
-// affinity but GKE Autopilot's own extended-duration one (isGKEExtendedDurationAffinity's doc
-// comment) under LEGION_E2E_PLATFORM=gke-autopilot. Inside the pod, gVisor sizes the sandbox from
-// the pod's cgroup, which the kubelet sets to the one container's limits once the init containers
-// are done: nproc is max(2, ceil(cpu limit)) and /proc/meminfo's MemTotal is within 3% of the
-// memory limit — except on GKE Autopilot's container-optimized compute platform, where a
-// sandboxed pod reads nproc 2 whatever it reserves and whatever its host holds, so the cgroup's
-// own cpu.cfs_quota_us/cpu.cfs_period_us are read directly there instead: they tracked the
-// containers' summed cpu limits exactly at every size measured on 2026-11-05 (2, 2.5, 3, 4 and 6
-// CPU, each on an 8-vCPU node, dispatch://INFRA-928/artifact/measurements-2026-11-05-md).
 func (r *liveRig) checkResources() error {
 	root := r.claim("root")
 	if err := r.ensureRunning(root); err != nil {
@@ -190,22 +167,6 @@ func (r *liveRig) checkResources() error {
 	}
 
 	if r.gke() {
-		// gVisor on GKE Autopilot's container-optimized compute platform: a sandboxed pod reads
-		// nproc 2 whatever it reserves and whatever its host holds. Measured 2026-11-05
-		// (dispatch://INFRA-928/artifact/measurements-2026-11-05-md): probe pods at 2, 2.5, 3, 4
-		// and 6 CPU, each on an 8-vCPU node, all read nproc 2, while the pod's cgroup cpu quota —
-		// read from `/sys/fs/cgroup/cpu/cpu.cfs_quota_us` and `cpu.cfs_period_us`, identically
-		// presented by every container in the pod, since one gVisor sandbox covers the whole pod —
-		// read the containers' summed cpu limits exactly at each of those sizes; the probe pods
-		// that requested 2, 3, 4 and 6 CPU also read sched_getaffinity 2 and cpuset.cpus 0-1. A pod
-		// of the same cluster placed on a node of a named machine series
-		// (cloud.google.com/machine-family) read nproc 3 at a 3-CPU limit, its whole reservation,
-		// where the nproc rule in this method's doc comment holds. The earlier reading,
-		// 2026-10-17, says the same: two debug pods summing to 2.5 and to exactly 3.0 cores (one
-		// container each at 1 and 2 cores) both reported nproc=2 on an 8-vCPU node with 7.91
-		// allocatable, while the quota tracked the configured sum exactly in both (300000/100000 =
-		// 3.0 cores; 250000/100000 = 2.5 cores). So the quota is what this check asserts here, and
-		// nproc is only logged. AWS keeps nproc below; it is proven reliable there.
 		quotaOut, err := r.execPod(root, "cat", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us")
 		if err != nil {
 			return err
@@ -256,18 +217,6 @@ func (r *liveRig) checkResources() error {
 	return nil
 }
 
-// gvisorCPUFloor is the cpu reservation a lone, small Sandbox container is admitted at on GKE,
-// never under: confirmed live, 2026-10-17, against the production GKE cluster, only for the
-// single-container probe Sandbox (its one container's cpu, 250m then, was the pod's whole cpu
-// sum) — every multi-container issue pod in this same cluster, already summing well past it, was
-// admitted at exactly its configured per-container cpu unchanged (checked directly against a real
-// production issue pod of the layout before one container, whose six containers summed past it),
-// and an issue pod's one container reserves more than the floor. So only checkImageProbe passes
-// this; checkResources passes a zero Quantity, asking for no floor. The probe's own 500m is the
-// floor itself, so guaranteedPod raises nothing for it now. AWS carries no such floor either
-// way. guaranteedPod folds it into its comparison, not the daemon's own reservation
-// (config.Reservation, config.DefaultResources(), probeReservation): those stay the production values
-// on every runtime; only this live GKE check expects what the cluster will actually admit.
 func (r *liveRig) gvisorCPUFloor() resource.Quantity {
 	if r.env.runtimeIdentityKind == "kubernetes-service-account" {
 		return resource.MustParse("500m")
@@ -275,56 +224,14 @@ func (r *liveRig) gvisorCPUFloor() resource.Quantity {
 	return resource.Quantity{}
 }
 
-// gke reports whether this run's cluster is GKE Autopilot (LEGION_E2E_PLATFORM=gke-autopilot, an
-// explicit input independent of runtimeIdentityKind and podReachability: a cluster authenticating
-// with a ServiceAccount, or unreachable from pods directly, is not necessarily GKE — a
-// self-managed cluster or an EKS cluster with IRSA could do either), the platform
-// gkeEphemeralStorageClamped's and isGKEExtendedDurationAffinity's doc comments give the live
-// evidence for. False means eks, which neither clamps ephemeral storage nor adds a NodeAffinity to
-// any pod here.
 func (r *liveRig) gke() bool {
 	return r.env.platform == "gke-autopilot"
 }
 
-// gkeEphemeralStorageClamped reports whether this run's cluster admits a container's ephemeral-
-// storage limit equal to its request, discarding whatever limit was configured: confirmed live,
-// 2026-10-17, on both a bare debug pod and every container of a real, already-running production
-// issue pod in this namespace (each carried request = limit = its configured
-// EphemeralStorageRequest, though its configured limit was higher) — a gVisor-sandboxed pod's
-// ephemeral storage is never burstable on this cluster, cpu and memory floors notwithstanding. AWS
-// admits the configured limit unchanged. checkImageProbe and checkResources both pass this to
-// guaranteedPod: checkImageProbe's reservation (probeReservation, manifest_test.go) is the
-// daemon's own fixed value, whose limit the rig cannot raise its request to, so the clamp is the
-// admitted bound to assert there; checkResources' is liveIssueOverride, whose request already
-// equals its limit, so guaranteedPod's clamp (it replaces a container's wantLimit with its
-// wantRequest) changes nothing for it.
 func (r *liveRig) gkeEphemeralStorageClamped() bool {
 	return r.gke()
 }
 
-// isGKEExtendedDurationAffinity reports whether a carries exactly the NodeAffinity GKE Autopilot
-// adds on its own to a pod carrying `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`
-// (manifest.go's safeToEvictAnnotation: the controller's pod's always, an issue pod's while its
-// reservation is Guaranteed, as every reservation of this harness is, and never the probe's —
-// probeManifest's own doc says why) to protect it from disruption for up to seven days (confirmed
-// live, 2026-10-17: a real root issue pod on the production GKE cluster carried exactly this one
-// required NodeAffinity term, keyed `cloud.google.com/extended-duration-pods`, nothing else —
-// https://docs.cloud.google.com/kubernetes-engine/docs/how-to/extended-duration-pods). It is
-// GKE's own addition, not a pod affinity or anti-affinity the pod spec asks for, and it still
-// admits the pod to any node whose pool carries that label, never a named one — so it does not
-// trip the reservation rule's intent (no pod asks for or keeps off a particular node) even though
-// it is literally a NodeAffinity. AWS adds none; a pod this doesn't match is still refused.
-//
-// The `In` operator's own values are not a fixed, tolerable literal: confirmed live, 2026-10-17,
-// on this round's own six-role root pod, GKE set them to `["2500m", "X"]` — the first exactly the
-// pod's own summed regular-container cpu limit (250+250+500+500+750+250m), the second unexplained
-// — where an earlier run's single-container probe pod case (never exercised here; the probe always
-// passes extendedDurationAffinity=false) might plausibly carry something else again. GKE computes
-// these per pod, not from a fixed set this harness could enumerate, so any non-empty `In` is
-// tolerated; only the key and the operator (`In` with values, or `Exists` with none) decide
-// whether this is the one shape GKE itself would still admit on its own — a `NotIn` or
-// `DoesNotExist` on the same key is a refusal GKE would admit too, but meaning the opposite, and
-// is never tolerated here regardless of its own values.
 func isGKEExtendedDurationAffinity(a *corev1.Affinity) bool {
 	if a == nil || a.PodAffinity != nil || a.PodAntiAffinity != nil || a.NodeAffinity == nil {
 		return false
@@ -351,18 +258,6 @@ func isGKEExtendedDurationAffinity(a *corev1.Affinity) bool {
 	}
 }
 
-// guaranteedPod is the reservation rule the rig's pods are held to, since the rig configures no
-// cpu or memory request below a limit (liveIssueOverride): it carries no affinity but GKE's own
-// extended-duration one when extendedDurationAffinity allows it (isGKEExtendedDurationAffinity's
-// doc has the evidence; the probe never carries it and always passes false), its qosClass is
-// Guaranteed, and every container — the init containers included — reserves cpu and memory with
-// the request equal to the limit and at least the reservation configured for it (cpu floored at
-// cpuFloor, zero off GKE and for every issue pod on it), and carries the
-// ephemeral-storage request and limit configured for it, the request under the limit, except that
-// ephemeralStorageClamped asks for the limit to equal the request instead of the configured limit
-// (GKE's own admission, gkeEphemeralStorageClamped's doc has the evidence): want's entry for each
-// regular container by name, and init for every init container (nil when the pod has none to
-// hold). A container want does not name is a refusal: nothing a Legion pod runs is unreserved.
 func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements, init *corev1.ResourceRequirements, cpuFloor resource.Quantity, ephemeralStorageClamped, extendedDurationAffinity bool) error {
 	if pod.Spec.Affinity != nil && !(extendedDurationAffinity && isGKEExtendedDurationAffinity(pod.Spec.Affinity)) {
 		return fmt.Errorf("carries an affinity, which no Legion pod asks for: %+v", pod.Spec.Affinity)
@@ -422,9 +317,6 @@ func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements,
 	return nil
 }
 
-// worker-shares-issue-pod: another role of the same issue starts in the root's existing issue pod.
-// Its process locator has the same pod UID and the same one container, and no init container runs
-// again.
 func (r *liveRig) checkWorkerSharesIssuePod() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	if err := r.ensureRunning(root); err != nil {
@@ -462,12 +354,6 @@ func (r *liveRig) checkWorkerSharesIssuePod() error {
 	return nil
 }
 
-// suspend: stopping the worker's process leaves its issue Sandbox, pod, root role and the pod's
-// own disk intact — the disk lives and dies with the pod, and a role stop takes neither. The
-// stopped locator probes Gone; the root remains Alive in the same container. The issue's Sandbox
-// owns no claim of its own any more (INFRA-80), so there is no PVC under the name an issue's
-// Sandbox-owned volume carried (IssueClaimName, now the project controller's alone): what is there
-// is the pod's, named for the pod and owned by it.
 func (r *liveRig) checkSuspend() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	if err := r.ensureRunning(root); err != nil {
@@ -513,7 +399,6 @@ func (r *liveRig) checkSuspend() error {
 	if out, err := r.kubectl("get", "pvc", IssueClaimName(worker.token), "--ignore-not-found", "-o", "name"); err != nil || strings.TrimSpace(out) != "" {
 		return fmt.Errorf("the issue has a Sandbox-owned claim %s (%q, %v); its Sandbox owns no volume claim template, so nothing may answer to that name", IssueClaimName(worker.token), strings.TrimSpace(out), err)
 	}
-	// The worker and the root are claims of one issue, so either token names its pod's disk.
 	disk, err := r.assertPodOwnedDisk(worker)
 	if err != nil {
 		return err
@@ -524,15 +409,6 @@ func (r *liveRig) checkSuspend() error {
 	return nil
 }
 
-// role-isolation: a second role of the issue starts as a process of the root's pod's one container,
-// in namespaces of its own (`legion launcher role-init`). Entered as it runs (roleEnter), it reads
-// its own gh bundle at GHConfigDir; finds the roles directory empty, so no sibling's gh, private,
-// state, agent-secrets or launcher token directory, nor its own launcher token, is there; and its
-// /proc lists its own role-init as PID 1, its shim and its agent, and none of the root's. The
-// container, which holds every role's directories, sees both roles' role-inits. The second role then
-// stops while the root stays Alive. That a role cannot signal a process outside its namespaces is
-// roleinit_test's (TestRoleInit…, "signal-outside"): a signal sent from here would prove only
-// what the harness's own namespaces allow.
 func (r *liveRig) checkRoleIsolation() error {
 	root, second := r.claim("root"), r.claim("second")
 	if err := r.ensureRunning(root); err != nil {
@@ -580,8 +456,6 @@ func (r *liveRig) checkRoleIsolation() error {
 		}
 	}
 	note("operator", "inside %s: %s lists %v; %s is empty (the container's lists %v)", second.role, GHConfigDir, strings.Fields(own), RolesDir, strings.Fields(inContainer))
-	// One line a process: its pid, argv[1] and argv[2] (each alone, as the shim and role-init are
-	// told apart by position, never by a word anywhere in an argv), then its whole argv.
 	const processes = `for d in /proc/[0-9]*; do printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
 	listing, err := r.exec(second, "sh", "-c", processes)
 	if err != nil {
@@ -629,9 +503,6 @@ func (r *liveRig) checkRoleIsolation() error {
 	return nil
 }
 
-// resume: the first worker comes back as a new process generation of the same agent in the same
-// issue pod beside the root, from the session the table holds for it (recordSession). Its pod
-// never went, so the marker on that pod's disk still holds both its incarnations.
 func (r *liveRig) checkResume() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	if err := r.ensureSuspended(worker); err != nil {
@@ -663,9 +534,6 @@ func (r *liveRig) checkResume() error {
 		return err
 	}
 	note("operator", "exec cat %s: %v", worker.marker, lines)
-	// The marker is the issue pod's (SandboxName), shared by every resident role that started in
-	// it — the architect's own root-ready launch and any sibling role's first launch are also in
-	// there — so only worker's own "implementer:" lines are its to check.
 	own := roleIncarnations(lines, worker.role)
 	if len(own) != 2 || own[0] != old.Incarnation || own[1] != loc.Incarnation {
 		return fmt.Errorf("the marker's %s lines are %v (of %v shared by the issue pod's resident roles), want exactly [%s %s]", worker.role, own, lines, old.Incarnation, loc.Incarnation)
@@ -673,10 +541,6 @@ func (r *liveRig) checkResume() error {
 	return nil
 }
 
-// stalePluginBlocked reports why stale-plugin-install cannot run: it needs the two checkout
-// tarballs named in these four variables together, so one set or none. Its
-// negative control needs no tarball of its own: it names the published pi-legion@9.6.1 by exact
-// version, which the install script resolves through the registry inside the pod.
 func stalePluginBlocked(r *liveRig) string {
 	if r.env.piLegionTarball != "" && r.env.piEnvoyTarball != "" && r.env.piLegionVersion != "" &&
 		r.env.piEnvoyVersion != "" {
@@ -685,9 +549,6 @@ func stalePluginBlocked(r *liveRig) string {
 	return "LEGION_E2E_PI_LEGION_TARBALL/PI_ENVOY_TARBALL/PI_LEGION_VERSION/PI_ENVOY_VERSION are unset"
 }
 
-// pluginPackageInfo reads an installed plugin's package.json through node, as the wrapper's own
-// install check does. version is pkg.version; contract is pkg.legion.daemonApiVersion as a
-// string, or "" when the package names none, as pi-envoy's does.
 func (r *liveRig) pluginPackageInfo(c *liveClaim, path string) (version, contract string, err error) {
 	const script = `const pkg = require(process.argv[1]); console.log(pkg.version); console.log(pkg.legion && typeof pkg.legion.daemonApiVersion === 'number' ? pkg.legion.daemonApiVersion : '');`
 	out, err := r.exec(c, "node", "-e", script, path)
@@ -702,8 +563,6 @@ func (r *liveRig) pluginPackageInfo(c *liveClaim, path string) (version, contrac
 	return version, contract, nil
 }
 
-// containsConsecutive reports whether needle occurs, in order and contiguously, somewhere in
-// haystack.
 func containsConsecutive(haystack, needle []string) bool {
 	if len(needle) == 0 || len(haystack) < len(needle) {
 		return false
@@ -716,23 +575,6 @@ func containsConsecutive(haystack, needle []string) bool {
 	return false
 }
 
-// stale-plugin-install (LEGION-164): a relaunch the supervisor marks as installing a stale-plugin
-// pair keeps the worker's issue pod and installs the daemon-named pi-legion and pi-envoy under the
-// generation's own directory, rather than replacing the pod or loading the image's copies: the
-// pod's uid and creation time are unchanged, its Sandbox is Running (never suspended for a
-// replacement — the unchanged pod uid already proves that, and with it that nothing was
-// provisioned again), the installed pi-legion declares this run's contract, and the shim that
-// forked the agent — the one process of the launch chain whose own cmdline the agent's own execs
-// (into the install script, then the stub, then `sleep infinity`) never touch — names the two
-// installed --extension roots. Its negative control relaunches again naming the published
-// pi-legion@9.6.1 by exact version — the daemon resolves it to @sjawhar/pi-legion@9.6.1 before
-// `bun add` ever sees it (LEGION-164), and bun fetches it from the registry inside the pod, so
-// a devbox run proves the version→package mapping end to end, not just a tarball install. That
-// release declares another contract: the install still lands (so the earlier generation's own
-// directory is gone, replaced by this one's `rm -rf .../g*`) but the wrapper's own check ends the
-// child before `exec`, which the runtime reports Gone, and the pod is still the one this check
-// started with. kill-role-init, the next check to touch worker, resumes it with ensureRunning on a
-// plain launch, so this check leaves no resume of its own after the negative control.
 func (r *liveRig) checkStalePluginInstall() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	if err := r.ensureSuspended(worker); err != nil {
@@ -748,8 +590,6 @@ func (r *liveRig) checkStalePluginInstall() error {
 		return err
 	}
 
-	// The worker is suspended, so the tarballs go where it will read them through the container
-	// every role shares: its state home is on the issue's volume.
 	dir := roleStateHome(claim.Agent(worker.role)) + "/stage4a-plugin-tarballs"
 	if _, err := r.execPod(worker, "mkdir", "-p", dir); err != nil {
 		return err
@@ -832,15 +672,6 @@ func (r *liveRig) checkStalePluginInstall() error {
 	}
 	note("operator", "/proc/%s/cmdline (the shim, never replaced by the agent's own execs): carries %v", shim, want)
 
-	// The negative control: the published pi-legion@9.6.1 by exact version. The daemon's loader
-	// (config.readPluginSource) and the release's linked bare versions admit only an exact
-	// version, an absolute tarball path, or an http(s) URL — never a dist-tag or a range — and
-	// installBlock's bunSpec turns that version into @sjawhar/pi-legion@9.6.1 before bun ever
-	// sees it (LEGION-164), so bun fetches it from the registry inside the pod: a devbox run
-	// proves the version→package mapping end to end, not just a tarball install. The install
-	// still lands — so the earlier generation's own directory is gone once this one's own `rm -rf
-	// .../g*` has run — but the wrapper's own check ends the child before `exec`, and the runtime
-	// observes it Gone.
 	mark := r.obs.mark()
 	negLoc, err := r.resumeWithPlugins(worker, worker.session, &runtime.PluginInstall{PiLegion: "9.6.1", PiEnvoy: envoyTar, Contract: api.DaemonAPIVersion()})
 	if err != nil {
@@ -872,11 +703,6 @@ func (r *liveRig) checkStalePluginInstall() error {
 	return nil
 }
 
-// same-agent-negative: a resume naming a session the table does not hold never starts a fresh
-// agent. The role launcher's start refuses before any child runs (sessionWritten's lookup in the
-// session table, packages/daemon/internal/launcher/launcher.go), so Resume fails synchronously —
-// there is no process to observe Gone — and the shared pod stays available to peers. A file on the
-// pod's disk would decide nothing either way: the launcher never looks there.
 func (r *liveRig) checkSameAgentNegative() error {
 	root, second := r.claim("root"), r.claim("second")
 	if err := r.ensureSuspended(second); err != nil {
@@ -885,21 +711,11 @@ func (r *liveRig) checkSameAgentNegative() error {
 	if err := r.ensureRunning(root); err != nil {
 		return err
 	}
-	// The marker is the issue pod's (SandboxName), shared by every resident role that started in
-	// it; second's own "tester:" lines include role-container-isolation's gen-1 line only once
-	// its stub agent's write has actually landed on the pod's disk — a race against how quickly
-	// that check moved on to suspend it (it waits only for the hello, never the write). Snapshot
-	// second's own lines now, before this check's own writes, so what follows asserts only what
-	// this check itself causes.
 	before, err := r.markerLines(second)
 	if err != nil {
 		return err
 	}
 	beforeOwn := len(roleIncarnations(before, second.role))
-	// absent is a session *name* the table does not hold, not a place on any disk: it keeps the
-	// ompSessionsDir spelling only because that is the shape Oh My Pi recorded sessions under, and
-	// the launcher refuses it from the table before any child runs — nothing creates or needs this
-	// directory, which no pod mounts any more.
 	absent := ompSessionsDir + "/absent-" + SandboxName(second.token) + "-" + string(second.role) + ".jsonl"
 	_, err = r.resume(second, absent)
 	if err == nil {
@@ -930,10 +746,6 @@ func (r *liveRig) checkSameAgentNegative() error {
 		return err
 	}
 	note("operator", "resumed correctly as %s; exec cat %s: %v", short(fixed.Incarnation), second.marker, lines)
-	// Only second's own "tester:" lines are its to check (the marker is shared by every resident
-	// role of the issue pod); the refused generation above never started a child, so it never
-	// wrote one — this asserts only the one new line this check's own correct resume caused,
-	// never assuming role-isolation's earlier gen-1 line had already landed.
 	own := roleIncarnations(lines, second.role)
 	if len(own) != beforeOwn+1 || own[len(own)-1] != fixed.Incarnation {
 		return fmt.Errorf("the marker's %s lines went from %v to %v (of %v shared by the issue pod's resident roles): want exactly one more, the last %s", second.role, roleIncarnations(before, second.role), own, lines, fixed.Incarnation)
@@ -947,7 +759,6 @@ func (r *liveRig) checkSameAgentNegative() error {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// descendants lists pid and every process descended from it, in the container's PID namespace.
 const descendants = `want=" $1 "; found=1
 while [ -n "$found" ]; do
   found=
@@ -959,13 +770,6 @@ while [ -n "$found" ]; do
 done
 for p in $want; do [ -d "/proc/$p" ] && echo "$p"; done; true`
 
-// kill-role-init: the operator SIGKILLs the worker's role-init from the issue pod's one container,
-// whose PID 1, the launcher, is every role's and is never the target. Every process of the
-// worker's namespaces ends with it; the launcher reports that generation's exit, which the runtime
-// reports Gone for that role process alone; the root stays Alive in the same pod; and
-// Resume(prev=dead) starts a new generation in that pod, the Sandbox's generation unchanged. This
-// is no pod replacement — only one role's processes died — so the pod's own disk is the same claim
-// it was, the same uid, and the workspace on it is the one the dead generation worked in.
 func (r *liveRig) checkKillRoleInit() error {
 	root, worker := r.claim("root"), r.claim("worker")
 	if err := r.ensureRunning(root); err != nil {
@@ -1059,8 +863,6 @@ func firstLine(s string) string {
 	return line
 }
 
-// lineContaining returns the first line of text that contains want, or "" when none does; the
-// callers assert want is there first, so "" never reaches a note.
 func lineContaining(text, want string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if strings.Contains(line, want) {
@@ -1070,8 +872,6 @@ func lineContaining(text, want string) string {
 	return ""
 }
 
-// stale-incarnation: across the kill and the relaunch, nothing about the old process reaches the
-// new one.
 func (r *liveRig) checkStaleIncarnation() error {
 	if r.killed.fresh.Incarnation == "" {
 		return errors.New("kill-role-init did not run; stale-incarnation rides its relaunch")
@@ -1121,8 +921,6 @@ func (r *liveRig) checkStaleIncarnation() error {
 	return nil
 }
 
-// respawn-before-register: a role stopped before its first hello starts again in the existing issue
-// pod at a new process generation. The new hello carries only the second generation's boot token.
 func (r *liveRig) checkRespawnBeforeRegister() error {
 	fresh := r.claim("fresh")
 	if err := r.ensureRunning(r.claim("root")); err != nil {
@@ -1139,7 +937,7 @@ func (r *liveRig) checkRespawnBeforeRegister() error {
 		return fmt.Errorf("the claim registered before its first suspend: %+v", regs)
 	}
 	note("runtime", "Spawn returned %s; suspended before any hello (its token is withheld from the resolver: %d hellos refused, none registered)", short(first.Incarnation), r.reg.refusals(fresh.token))
-	fresh.state = stateNone // the machine's view: never registered, so the next launch is a Spawn
+	fresh.state = stateNone
 	since := time.Now()
 	second, err := r.spawn(fresh, true)
 	if err != nil {
@@ -1160,17 +958,6 @@ func (r *liveRig) checkRespawnBeforeRegister() error {
 	return nil
 }
 
-// independent-provision: a new tree's root and its child, spawned at once, each get an issue pod of
-// their own: a Sandbox owning no volume claim template at all, a disk of its own that is that pod's
-// generic ephemeral volume — named for the pod, owned by it, Bound, and no other issue's — a clone
-// with no lock beside it and a jj workspace of that issue alone, standing at the repository's
-// default branch as GitHub names it (its init log names the branch, and the workspace's @- is the
-// clone's <default branch>@origin), each clone passing git fsck. Nothing orders the two
-// provisions: each works on its own disk. Its negative control is
-// the other issue's workspace: the root's pod cannot list the child's workspace directory, which
-// exists in the child's pod, and the child's pod cannot list the root's. Which node each pod lands
-// on is not checked: no pod asks for or keeps off another pod's node (LEGION-632), and what a pod
-// asks of its node is the `resources` check's.
 func (r *liveRig) checkIndependentProvision() error {
 	root := r.claim("root")
 	if err := r.ensureRunning(root); err != nil {
@@ -1183,8 +970,6 @@ func (r *liveRig) checkIndependentProvision() error {
 	for i, c := range []*liveClaim{root2, child} {
 		wg.Go(func() { _, errs[i] = r.spawn(c, true) })
 	}
-	// Each live Spawn of a new issue pod waits for its node, its pod's provisioning and its
-	// launcher's hello, its waits liveBootTimeout apiece, so the pair takes minutes when it passes.
 	testwait.Returns(r.t, "the two Spawns", wg.Wait, testwait.Span(3*liveBootTimeout))
 	if err := errors.Join(errs...); err != nil {
 		return err
@@ -1242,8 +1027,6 @@ func (r *liveRig) checkIndependentProvision() error {
 		if err != nil {
 			return err
 		}
-		// git reads a ref name literally, where a jj revset would parse it: the colocated clone's
-		// refs/remotes/origin/<default branch> is the commit jj's <default branch>@origin names.
 		head, err := r.exec(c, "git", "--git-dir="+clone+"/.git", "rev-parse", "--verify", "refs/remotes/origin/"+r.defaultBranch+"^{commit}")
 		if err != nil {
 			return err
@@ -1263,7 +1046,6 @@ func (r *liveRig) checkIndependentProvision() error {
 	if pvcs["root2"] == pvcs["child2"] {
 		return fmt.Errorf("root2 and child2 run on one disk, uid %s", pvcs["root2"])
 	}
-	// The negative control: each pod holds its own issue's workspace and cannot see the other's.
 	for _, pair := range [][2]*liveClaim{{root2, child}, {child, root2}} {
 		own, other := pair[0], pair[1]
 		theirs, _ := workspace.Location(TreeRoot, r.env.repo, other.issue)
@@ -1282,10 +1064,6 @@ func (r *liveRig) checkIndependentProvision() error {
 	return nil
 }
 
-// second-owner proves that the pod's stock gh uses its private relay config
-// while Git reads and has write access across owners using its own bundle.
-// The harness starts no GitHub step, so the API call must fail at the absent
-// socket. A receive-pack advertisement checks Git write access without a push.
 func (r *liveRig) checkSecondOwner() error {
 	c := r.claim("second-owner")
 	cache := CacheSandboxName(r.env.project, c.repo)
@@ -1349,8 +1127,6 @@ test ! -e ` + shellQuote(socket)
 	if err != nil {
 		return err
 	}
-	// The bundle holds one directory per installed owner; the run's two owners must be among
-	// them, and another directory is no failure of this proof.
 	if got := strings.Fields(owners); !slices.Contains(got, own) || !slices.Contains(got, other) {
 		return fmt.Errorf("%s's LEGION_GH_OWNERS_DIR lists %v, want %s and %s among them", c.name, got, own, other)
 	}
@@ -1392,9 +1168,6 @@ printf '%s\n' "$header" | curl -sS -o /dev/null -H @- -w '%{http_code} %{content
 	return nil
 }
 
-// asAgent runs script with sh in the claim's container under its stub agent's own environment,
-// read from /proc/<pid>/environ, as the agent's bash tool would run it: an exec carries none of
-// the variables the agent's launcher start command told it.
 func (r *liveRig) asAgent(c *liveClaim, script string) (string, error) {
 	pid, err := r.agentPid(c)
 	if err != nil {
@@ -1403,7 +1176,6 @@ func (r *liveRig) asAgent(c *liveClaim, script string) (string, error) {
 	return r.exec(c, "sh", "-c", `xargs -0 sh -c 'script=$1; shift; exec env -i "$@" sh -c "$script"' agent-env "$2" <"/proc/$1/environ"`, "as-agent", pid, script)
 }
 
-// templateNames are the names of a Sandbox's volume claim templates.
 func templateNames(s *sandbox) []string {
 	names := make([]string, 0, len(s.Spec.VolumeClaimTemplates))
 	for _, t := range s.Spec.VolumeClaimTemplates {
@@ -1412,17 +1184,6 @@ func templateNames(s *sandbox) []string {
 	return names
 }
 
-// re-adopt: a fresh runtime and listener take over every live claim, with nothing relaunched; a
-// separate issue pod killed while no runtime ran is reported dead with its recorded incarnation,
-// and its disk went with it. The Agent Sandbox controller (sandbox_controller.go's reconcilePod,
-// v1.0.3) recreates a Running Sandbox's pod under the identical name the moment the old one is
-// gone — the name is deterministic (resolvePodName) and the Pod is Owns()-watched — so only the
-// killed pod's own uid ever actually ends; the daemon's own evaluate() reports a differently-uid'd
-// pod at that name as NotRecordedProcess, never Gone, and the supervisor treats the two
-// identically (machine.go). The replacement pod's disk is a claim of its own: the same name, since
-// Kubernetes names it for the pod, owned by the new pod, and a new uid — the killed pod's went
-// with it (INFRA-80). The claim then resumes into that fresh disk from the session table, which is
-// where everything it carries across the replacement now lives.
 func (r *liveRig) checkReAdopt() error {
 	victim := r.claim("orphan")
 	for _, name := range []string{"root", "worker", "fresh", "root2", "child2", "orphan"} {
@@ -1494,12 +1255,6 @@ func (r *liveRig) checkReAdopt() error {
 		if !ok || !sameLocator(alive.Locator, loc) {
 			return fmt.Errorf("%s never reached alive at its recorded %s within %s", c.name, loc.Incarnation, liveGoneLimit)
 		}
-		// A role launcher that has not yet redialed the fresh listener retries with backoff, and a
-		// fresh sweep can run before its next hello. It is legitimately Uncertain until it connects
-		// (observe.go's "disconnected" branch); the supervisor's judge() only counts the streak
-		// and re-arms the same probe, never a deadline (TestADisconnectedLauncherAtReadoptionIs-
-		// UncertainThenAliveNeverRelaunched). Anything else before alive — a different locator (something
-		// was relaunched) or a death verdict — is a bug, not a race.
 		for _, o := range r.obs.since(mark) {
 			if o.Locator.Claim != c.token || o.Kind == runtime.Alive {
 				continue
@@ -1562,13 +1317,6 @@ func (r *liveRig) checkReAdopt() error {
 	return nil
 }
 
-// orphan-sweep: a Sandbox of the project that no claim records survives a sweep inside the grace;
-// past it, it survives while its tree's lifecycle is open (a claim launched after the daemon read
-// the claims it sweeps with), and is deleted once its tree's cleanup confirmed, by a fresh runtime
-// as by any: what a launch that reached the API after its tree's cleanup listed it leaves. The
-// issue's disk goes too, by the pod rather than the Sandbox: the Sandbox owns no claim, its delete
-// takes its pod, and the pod's own ephemeral volume is deleted with the pod. A suspended claim's
-// Sandbox, of a live tree, survives every sweep.
 func (r *liveRig) checkOrphanSweep() error {
 	orphan, suspended := r.claim("orphan"), r.claim("second")
 	if err := r.ensureRunning(r.claim("root")); err != nil {
@@ -1638,15 +1386,6 @@ func (r *liveRig) checkOrphanSweep() error {
 	return nil
 }
 
-// cleanup-reaps-the-issue: the two halves of what a stop now leaves, on the run's first issue,
-// which no later check needs. Release ends only the named role process: the shared issue Sandbox,
-// the root process and the pod they live in stay, and so does the pod's own disk, which lives
-// exactly as long as that pod. Then the tree's cleanup — the daemon's durable whole-issue effect,
-// which this direct runtime harness calls itself since it has no store or outbox — deletes every
-// issue Sandbox of the tree and hands none over (CleanupTree), and the issue is left nothing: its
-// pod goes with its Sandbox, and the disk goes with the pod. The check's name said the opposite
-// before INFRA-80, when a released role left the issue's volume for a cleanup that could hand it
-// to another tree.
 func (r *liveRig) checkCleanupReapsTheIssue() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
@@ -1671,12 +1410,6 @@ func (r *liveRig) checkCleanupReapsTheIssue() error {
 	if s.mode() != modeRunning {
 		return fmt.Errorf("Release(%s) changed issue Sandbox %s to %s", worker.name, name, s.mode())
 	}
-	// The root must not die with its sibling's release. Its launcher can still be redialling the
-	// listener the previous check restarted (orphan-sweep waits for every agent's hello, not for
-	// its launcher, whose hello the listener authenticates with a read of the role's Secret the
-	// client may throttle), and an unconnected launcher reads Uncertain; so the root is polled
-	// until Alive, any other verdict failing at once, then probed again after liveSettle, so a root
-	// that reads Alive and dies moments later fails too.
 	var last runtime.Observation
 	var verdict error
 	err = r.poll(liveGoneLimit, "root "+string(root.token)+" to read Alive after Release("+worker.name+")", func() (bool, error) {
@@ -1716,7 +1449,6 @@ func (r *liveRig) checkCleanupReapsTheIssue() error {
 	if settled.Kind != runtime.Alive {
 		return fmt.Errorf("root %s read Alive after Release(%s), and %s later is %s: %s", root.token, worker.name, liveSettle, settled.Kind, settled.Detail)
 	}
-	// The released worker and the root are claims of one issue, so either token names its pod's disk.
 	disk, err := r.assertPodOwnedDisk(worker)
 	if err != nil {
 		return err
@@ -1724,8 +1456,6 @@ func (r *liveRig) checkCleanupReapsTheIssue() error {
 	note("runtime", "Release(%s) ended only that role; issue Sandbox %s and root %s stayed Alive", worker.name, name, root.token)
 	note("operator", "the pod's own disk %s: uid %s, %s, owned by %s", disk.name, short(disk.uid), disk.phase, disk.owner)
 
-	// The tree's cleanup, the effect a daemon runs once every stored claim of the tree has retired.
-	// Every claim of this tree is a claim of this one issue, so the run is done with all four.
 	if err := r.rt.CleanupTree(r.ctx, root.tree); err != nil {
 		return fmt.Errorf("CleanupTree(%s): %w", root.tree, err)
 	}
@@ -1747,15 +1477,6 @@ func (r *liveRig) checkCleanupReapsTheIssue() error {
 	return nil
 }
 
-// issue-suspend-resume: the whole of INFRA-80 on an issue of its own. Its role runs, its session is
-// in the table, and the issue is then closed the way the daemon's durable close effect closes one:
-// SuspendIssue suspends the Sandbox, waits its pod out and deletes the Sandbox with the role
-// Secrets it owned. Nothing of the issue is left — the Sandbox is gone, and the pod's own disk went
-// with the pod — so the resume that follows is a launch from nothing: a new Sandbox, a new pod, and
-// that pod's own disk, under the same name, since Kubernetes derives it from the pod's, with a new
-// uid and the new pod as its owner. The agent carries on all the same, resumed from the session the
-// table holds, and its environment says its workspace was recreated since that session was last
-// written — the disk the earlier turns worked on is gone, and only what was pushed is in this one.
 func (r *liveRig) checkIssueSuspendResume() error {
 	c := r.claim("closed")
 	if err := r.ensureRunning(c); err != nil {
@@ -1768,8 +1489,6 @@ func (r *liveRig) checkIssueSuspendResume() error {
 		return err
 	}
 	note("operator", "%s runs in pod uid %s on its pod's own disk %s (uid %s), owned by %s", c.name, short(old.Sandbox.PodUID), disk.name, short(disk.uid), disk.owner)
-	// authorize is the store's check of the close against the issue's starts, stops and stored
-	// roles; the harness is the store here, and this close is the one it means to make.
 	if err := r.rt.SuspendIssue(r.ctx, c.issue, c.tree, func(context.Context) (bool, error) { return true, nil }); err != nil {
 		return fmt.Errorf("SuspendIssue(%s): %w", c.issue, err)
 	}

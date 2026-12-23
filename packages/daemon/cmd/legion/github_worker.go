@@ -16,7 +16,6 @@ import (
 func registerLegacyGh(*cobra.Command, io.Writer, io.Writer) {}
 
 func configurePrePushGitHub(options *leakguard.Options, _ string, _ io.Writer) (func(int), func(context.Context) (int, bool)) {
-	// Workers never turn a failed socket read into a direct API request.
 	options.NoDirectGitHub = true
 	return nil, nil
 }

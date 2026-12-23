@@ -20,11 +20,8 @@ import (
 func githubWriteChecker() proxy.GitHubWriteCheck {
 	// BROKER_GITHUB_WRITE_CHECK_LEGION: absolute path to the packaged Legion scanner executable.
 	legion := os.Getenv("BROKER_GITHUB_WRITE_CHECK_LEGION")
-	// PUBLIC_LEAK_CHECK: absolute path to the mounted checker entry point.
 	check := os.Getenv("PUBLIC_LEAK_CHECK")
-	// LEGION_LEAK_CHECKER_MANIFEST_SHA256: digest of the mounted checker manifest.
 	manifest := os.Getenv("LEGION_LEAK_CHECKER_MANIFEST_SHA256")
-	// LEGION_PRIVATE_NAME_RULES_FILE: absolute path to the mounted private-name rules file.
 	rules := os.Getenv("LEGION_PRIVATE_NAME_RULES_FILE")
 	if !filepath.IsAbs(legion) || !filepath.IsAbs(check) || !filepath.IsAbs(rules) || len(manifest) != 64 {
 		return nil
@@ -43,8 +40,6 @@ func githubWriteChecker() proxy.GitHubWriteCheck {
 			cmd := exec.CommandContext(ctx, legion, "leak-check", kind, "GitHub API write")
 			cmd.Env = env
 			cmd.Stdin = strings.NewReader(write.Text)
-			// The text checker can print matched text. Never retain either output.
-			// SIGTERM lets Legion stop its own checker subprocess before exiting.
 			cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 			cmd.WaitDelay = 2 * time.Second
 			if err := cmd.Run(); err != nil {

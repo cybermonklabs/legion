@@ -42,8 +42,6 @@ const (
 // write. Only GitHub's own response about the actual target can exempt a write.
 func (s *Server) githubWriteRefusal(r *http.Request, request *proxyrules.Request, host, token string, gql githubGraphQL) (status int, why string) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
-		// Preserve REST reads of escaped paths, while still asking the
-		// existing policy parser whether the method has been overridden.
 		method := *request
 		method.Path, method.RawPath = "/", ""
 		if proxyrules.PathUnder("/", &method) {
@@ -119,8 +117,6 @@ func (s *Server) githubWriteRefusal(r *http.Request, request *proxyrules.Request
 // move a repository are scanned even if a request happens to name a private repo.
 func (s *Server) githubWriteTarget(r *http.Request, host, token string, gql githubGraphQL) (string, int64, bool) {
 	resolve := func(id int64) string {
-		// Only reuse the binder's answer under the token that will make the
-		// write. The fresh visibility read also checks the ID against that name.
 		if id == 0 || token == "" {
 			return ""
 		}
@@ -142,7 +138,6 @@ func (s *Server) githubWriteTarget(r *http.Request, host, token string, gql gith
 	} else if name.repositoryID != 0 {
 		repository = resolve(name.repositoryID)
 	}
-	// Do not infer visibility through an ambiguous encoding of the route.
 	if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path || strings.ContainsAny(r.URL.Path, "\\;%") {
 		return repository, 0, false
 	}
@@ -211,8 +206,6 @@ func privateMutationRepositoryID(gql githubGraphQL) int64 {
 		input, _ := gql.variables[args[3].text].(map[string]any)
 		id, _ = input[target].(string)
 	case args[2].kind == 'p' && args[2].text == "{" && args[len(args)-1].kind == 'p' && args[len(args)-1].text == "}":
-		// Inline inputs on this exemption path only name the target. Other
-		// inline inputs are scanned, not guessed from nested object fields.
 		field := args[3 : len(args)-1]
 		if len(field) >= 3 && field[0].kind == 'n' && field[0].text == target && field[1].kind == 'p' && field[1].text == ":" {
 			if len(field) == 3 && field[2].kind == 's' {
@@ -324,8 +317,6 @@ func githubWriteText(r *http.Request, body []byte, gql githubGraphQL) (string, b
 	} else if kind != "" && kind != "text/plain" {
 		return "", false
 	}
-	// JSON decoding recovers the GraphQL document, but its string literals
-	// have escapes of their own. Reuse the account binder's tokenizer.
 	for _, token := range gql.tokens {
 		if token.kind == 's' {
 			line(token.text)
@@ -389,8 +380,6 @@ func appendGitHubWriteBase64(encoded string, text *strings.Builder) bool {
 func githubWriteGraphQLCommitContent(gql githubGraphQL, text *strings.Builder) bool {
 	tokens := gql.tokens
 	if strings.ContainsRune(gql.document, '\ufeff') {
-		// GraphQL ignores BOMs between tokens. The shared tokenizer does
-		// not, so it can hide a field from this scan inside an opaque token.
 		for _, tok := range tokens {
 			if tok.kind == 'o' && strings.ContainsRune(tok.text, '\ufeff') {
 				return false
@@ -401,8 +390,6 @@ func githubWriteGraphQLCommitContent(gql githubGraphQL, text *strings.Builder) b
 	for i := 0; i+2 < len(tokens); i++ {
 		if tokens[i].kind != 'n' || tokens[i].text != "createCommitOnBranch" ||
 			!graphQLPunct(tokens, i+1, "(") || graphQLPunct(tokens, i+2, "$") {
-			// A name followed by a variable definition is an operation
-			// name, not a call. Field arguments always start with a name.
 			continue
 		}
 		end, closed := graphqlSkipBalanced(tokens, i+2, "(", ")")
@@ -448,14 +435,12 @@ type githubCommitContentScan struct {
 func (s *githubCommitContentScan) inspect(value githubCommitValue, part githubCommitPart) bool {
 	tokens := value.tokens
 	if graphQLPunct(tokens, 0, "$") {
-		// A request can reuse one large variable in many different calls.
 		key := githubCommitVariable{tokens[1].text, part}
 		if _, done := s.seen[key]; done {
 			return true
 		}
 		v, ok := s.variables[key.name]
 		if !ok {
-			// The shared parse does not resolve variable defaults.
 			return false
 		}
 		if s.seen == nil {
@@ -488,7 +473,6 @@ func (s *githubCommitContentScan) inspect(value githubCommitValue, part githubCo
 			}
 			return true
 		}
-		// GraphQL coerces a single addition object to a one-item list.
 		return s.inspect(value, githubCommitAddition)
 	case githubCommitContents:
 		if len(tokens) != 0 {

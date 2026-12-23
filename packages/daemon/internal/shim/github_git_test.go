@@ -48,8 +48,6 @@ func TestStockGhCloneUsesIndependentGitCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stop at the network boundary: keep gh's real -c arguments and let real Git
-	// resolve the credential it would send for the clone URL, without dialing it.
 	const gitSeam = `#!/bin/sh
 set -eu
 clone() {

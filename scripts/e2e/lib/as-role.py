@@ -363,7 +363,6 @@ def main():
     argv = argv_of(cmdline)
     environ = environment_of(proc_root, pid)
 
-    # The agent can rewrite its environment. Check it, but do not take API credentials from it.
     env_match = (
         environ.get("LEGION_GH_OWNERS_DIR") == OWNERS_DIR
         and environ.get("GH_CONFIG_DIR") == os.path.dirname(relay_dir)

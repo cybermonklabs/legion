@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ReadPhaseCompletion reads only the fields needed to judge a queued level-entry resume.
 func ReadPhaseCompletion(ctx context.Context, pool *Pool, token claim.Token) (supervise.WorkRevision, supervise.PhaseCompletion, error) {
 	var revision, completionRevision int64
 	var completion supervise.PhaseCompletion
@@ -30,8 +29,6 @@ func ReadPhaseCompletion(ctx context.Context, pool *Pool, token claim.Token) (su
 	return supervise.WorkRevision(revision), completion, nil
 }
 
-// upsertClaimAndWork writes ordinary claim fields, then the explicit work operations carried by
-// this decision, under the same row lock and in the same transaction.
 func upsertClaimAndWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	if err := upsertClaim(ctx, tx, c); err != nil {
 		return err
@@ -82,8 +79,6 @@ func advancePhaseWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	return nil
 }
 
-// lockCompletionTarget checks the actual registered session before an ordinary claim upsert can
-// overwrite it. The row lock keeps that session and revision stable through the retirement.
 func lockCompletionTarget(ctx context.Context, tx pgx.Tx, c *supervise.Claim) error {
 	completion := c.CompletionWrite
 	if completion.Revision == 0 {
@@ -100,7 +95,6 @@ func lockCompletionTarget(ctx context.Context, tx pgx.Tx, c *supervise.Claim) er
 	return nil
 }
 
-// writePhaseCompletion installs only the retirement's explicit proposal, at its current revision.
 func writePhaseCompletion(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	completion := c.CompletionWrite
 	if completion.Revision == 0 {
