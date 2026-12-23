@@ -51,17 +51,19 @@ split groups take; a group whose modules do not read the file writes the same di
 its key. A change to a module runs every group's action again, and a pull request's selection
 (bazel-diff) reaches every group's target, since both hash inputs and not outputs; a group whose
 directory comes out the same keeps its key, so its result comes from the cache wherever an earlier
-run stored one for those inputs. The real-stack groups are the lists of
-`packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
-runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
-to, so a pull request that adds a spec changes one group and edits no list of them. A group added
-at the end changes the number the hash is taken modulo, and so the group of every spec placed by
-its hash: a change that adds one names each such spec in the group it ran in first. The files no
-group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run. The stub specs, the
-layout rows among them, are one group, which serves the web build and starts no server; a
-real-stack group starts its own file store, database and servers. The concurrent-edit witness,
-the lane's longest spec, runs in two parts (Playwright's `--shard`). A group target that is not
-`external` may be served from the cache, and the daily run with no cache compares it.
+run stored one for those inputs. The real-stack and stub groups are the lists of
+`packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time, corrected by
+what its group took uncached, so each group runs about 35 s of rows over its four workers; a spec
+those lists do not name joins the group of its stack its path hashes to, so a pull request that
+adds a spec changes one group and edits no list of them. A group added at the end changes the
+number the hash is taken modulo, and so the group of every spec placed by its hash: a change that
+adds one names each such spec in the group it ran in first. The files no group holds are
+`e2e/browser-step-specs.bzl`'s, which the step targets run. A stub group serves the web build and
+starts no server; a real-stack group starts its own file store, database and servers. A spec
+longer than one group, the concurrent-edit witness among them, runs in parts (Playwright's
+`--shard`), each on the shard numbers `BROWSER_SPLIT_SPECS` lists for it, so a spec that gains a
+part moves no other spec's target. A group target that is not `external` may be served from the
+cache, and the daily run with no cache compares it.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
