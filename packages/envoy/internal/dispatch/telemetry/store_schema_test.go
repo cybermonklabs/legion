@@ -357,7 +357,13 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "state_unknown_intervals",
 	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
-	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews)
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects)
+
+// storedCIObjects are the table and views of 20261223060000_stored_ci_segments that legion_reader does
+// not read: the CI rows the CI refresh stores, the set forms of the CI views that it reads, the design
+// gates' set form the timeline refresh reads, and the stored visit segments the two segment views read.
+var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
+	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments"}
 
 // timelineViews are the views of the timeline migration, 20261222030000_issue_timeline, of the
 // tree migration, 20261222030200_tree_facts, the visit versions of
@@ -406,7 +412,8 @@ var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures",
 // sampleValues stand for a parameterized view's parameter, by its type: a read of the view with
 // them reads no issue, as no project is named NONE, and no repository, as none is named NONE-%.
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
-	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']"}
+	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
+	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
 
 // sampleArguments gives each parameterized view of the store the argument list a read of it takes,
 // with a sample value (sampleValues) for each parameter system.tables lists for it

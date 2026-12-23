@@ -78,7 +78,10 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The segments read the issue's stored rows: its timeline row (visits, the queue's stays, design
+	// gates) and its CI row (the CI's intervals).
 	refreshTimeline(t, store)
+	refreshCI(t, store)
 
 	want := strings.Join([]string{
 		"implementer\t1\tci\t2400\t7200\t['10:10-10:40','11:00-11:10']",
@@ -115,7 +118,7 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		t.Errorf("control: the queue counted beside CI reads %q, want 7800 against the visit's 7200", got)
 	}
 
-	const public = "SELECT count() FROM events.stage_visit_segments_public(project = 'TL', issue_key = 'TL-81')"
+	const public = "SELECT count() FROM events.stage_visit_segments_public WHERE project = 'TL' AND issue_key = 'TL-81'"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("without a visibility snapshot the reader sees %s rows, want none", got)
 	}
@@ -235,6 +238,7 @@ FROM numbers(8000)`
 		t.Fatal(err)
 	}
 	refreshTimeline(t, store)
+	refreshCI(t, store)
 	const query = "SELECT segment, seconds, visit_seconds, length(spans) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-87') " +
 		"ORDER BY indexOf(['ci', 'merge_queue', 'spec_lock', 'other'], segment)"
 	want := "ci\t16000\t18000\t1\nmerge_queue\t0\t18000\t0\nspec_lock\t0\t18000\t0\nother\t2000\t18000\t1"

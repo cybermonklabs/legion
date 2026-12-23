@@ -19,6 +19,7 @@ import (
 // request credited in another project keeps its heads there. A latest-head-only join loses work.
 func TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps(t *testing.T) {
 	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
 	f := newTimelineFixture(t)
 	f.issue("TL-91", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	f.dispatch("TL-91", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "acme/widgets", "number": 91, "to": "TL-91"})
@@ -119,7 +120,9 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 	if got, want := timelineRows(t, store, scopes), "1\t0\t0\t1"; got != want {
 		t.Errorf("cross-project and cross-issue controls: got %q, want %q", got, want)
 	}
-	const public = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-91')), (SELECT count() FROM events.issue_ci_totals_public(project = 'TL', issue_key = 'TL-91'))"
+	// legion_reader reads the issue's stored CI (events.issue_ci_rows), so the CI refresh stores it first.
+	refreshCI(t, store)
+	const public = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-91')), (SELECT count() FROM events.issue_ci_totals_public WHERE project = 'TL' AND issue_key = 'TL-91')"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0\t0" {
 		t.Errorf("without a visibility snapshot the reader sees %q, want neither jobs nor totals", got)
 	}
@@ -151,23 +154,11 @@ VALUES ('ZZ',88000,'2026-12-10 09:00:00','acme/widgets',91,'ZZ-91','2026-12-10 0
 }
 
 // changeCIHeadFilter mutates the production heads view for a control and
-// restores it on cleanup.
+// restores it on cleanup: the set form events.pull_request_heads_of, which the
+// one-issue CI views read, as its newest migration writes it.
 func changeCIHeadFilter(t *testing.T, store *telemetrytest.Store, condition string) {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222150033_issue_ci_wait.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var original string
-	for _, statement := range statements {
-		if strings.Contains(statement, "CREATE OR REPLACE VIEW events.pull_request_heads\n") {
-			original = statement
-		}
-	}
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.pull_request_heads_of\n")
 	if !strings.Contains(original, "head_sha != ''") {
 		t.Fatal("control cannot find the production head filter")
 	}
@@ -570,6 +561,7 @@ FROM numbers(8000)`
 // PR rows stay visible, but the combined total must not expose private time.
 func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
 	f := newTimelineFixture(t)
 	f.issue("TL-98", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
 	for _, pr := range []struct {
@@ -602,7 +594,16 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), runs); err != nil {
 		t.Fatal(err)
 	}
-	const query = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-98')), (SELECT count() FROM events.issue_ci_totals_public(project = 'TL', issue_key = 'TL-98'))"
+	refreshCI(t, store)
+	const query = "SELECT (SELECT count() FROM events.issue_ci_jobs_public(project = 'TL', issue_key = 'TL-98')), (SELECT count() FROM events.issue_ci_totals_public WHERE project = 'TL' AND issue_key = 'TL-98')"
+	// publicRepos reads view's public twin of TL-98: events.issue_ci_waits_public is a plain view of
+	// the stored CI, the other two take the issue as parameters.
+	publicRepos := func(view string) string {
+		if view == "issue_ci_waits" {
+			return "SELECT repo FROM events.issue_ci_waits_public WHERE project = 'TL' AND issue_key = 'TL-98' ORDER BY repo"
+		}
+		return "SELECT repo FROM events." + view + "_public(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
+	}
 	snapshot := func(eventID uint64, private bool) {
 		t.Helper()
 		projects := []telemetry.Visibility{{Project: "TL", EventID: eventID, Visibility: model.ProjectPublic, Repositories: []string{"acme/public", "acme/private"}}}
@@ -618,7 +619,7 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 		t.Errorf("public control: got %q, want both jobs and one total", got)
 	}
 	for _, view := range []string{"issue_ci_waits", "issue_ci_runs", "pull_request_heads"} {
-		query := "SELECT repo FROM events." + view + "_public(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
+		query := publicRepos(view)
 		if got := store.Query(t, telemetrytest.Reader, query); got != "acme/private\nacme/public" {
 			t.Errorf("%s public control: got %q, want both repositories", view, got)
 		}
@@ -629,7 +630,7 @@ func TestIssueCIWaitPublicTotalHidesPrivateJobs(t *testing.T) {
 	}
 	for _, view := range []string{"issue_ci_waits", "issue_ci_runs", "pull_request_heads"} {
 		args := "(project = 'TL', issue_key = 'TL-98') ORDER BY repo"
-		if got := store.Query(t, telemetrytest.Reader, "SELECT repo FROM events."+view+"_public"+args); got != "acme/public" {
+		if got := store.Query(t, telemetrytest.Reader, publicRepos(view)); got != "acme/public" {
 			t.Errorf("%s mixed visibility: got %q, want only acme/public", view, got)
 		}
 		if got := timelineRows(t, store, "SELECT repo FROM events."+view+args); got != "acme/private\nacme/public" {

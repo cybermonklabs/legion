@@ -15,21 +15,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The timeline migration's refreshable views: the refresh that stores each stale issue's visits
-// and segments in events.issue_timeline_rows, and the reconcile that marks again each issue changed
-// 10 to 25 minutes before.
+// The refreshable views of the timeline: the refresh that stores each stale issue's visits and
+// segments in events.issue_timeline_rows, and the reconcile that marks again each issue changed 10
+// to 25 minutes before (20261222030000_issue_timeline); the CI refresh that stores each stale
+// issue's CI in events.issue_ci_rows, and the mark of each issue whose stored CI moves by the clock
+// (20261223060000_stored_ci_segments).
 const (
 	timelineRefresh   = "issue_timeline_rows_refresh"
 	timelineReconcile = "timeline_changes_reconcile"
+	ciRefresh         = "issue_ci_rows_refresh"
+	ciDue             = "timeline_changes_ci_due"
 )
 
-// holdTimelineRefreshes moves the refresh's and the reconcile's schedules to once a year, as the
-// admin login, so that only the test's own runs (refreshTimeline, reconcileTimeline) happen and
-// none lands between a test's write and its read. A stopped view (SYSTEM STOP VIEW) would refuse
-// those runs too.
+// holdTimelineRefreshes moves the refreshable views' schedules to once a year, as the admin login,
+// so that only the test's own runs (refreshTimeline, reconcileTimeline, refreshCI) happen and none
+// lands between a test's write and its read. A stopped view (SYSTEM STOP VIEW) would refuse those
+// runs too. A view that a store migrated only part way does not hold yet is left out.
 func holdTimelineRefreshes(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
-	for _, view := range []string{timelineRefresh, timelineReconcile} {
+	for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		if count(t, store, "SELECT count() FROM system.tables WHERE database = 'events' AND name = '"+view+"'") == 0 {
+			continue
+		}
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER TABLE events."+view+" MODIFY REFRESH EVERY 1 YEAR APPEND"); err != nil {
 			t.Fatalf("hold events.%s's schedule: %v", view, err)
 		}
@@ -61,6 +68,12 @@ func refreshTimeline(t *testing.T, store *telemetrytest.Store) {
 func reconcileTimeline(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	runRefreshable(t, store, timelineReconcile)
+}
+
+// refreshCI runs the CI refresh now (runRefreshable).
+func refreshCI(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	runRefreshable(t, store, ciRefresh)
 }
 
 // restoreAll marks every issue of the store changed and refreshes until every one is stored again,

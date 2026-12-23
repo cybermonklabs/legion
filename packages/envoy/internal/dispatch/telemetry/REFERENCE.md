@@ -1788,13 +1788,29 @@ An open job is `still_running` when its matching parent run's latest captured st
 
 An open jobless attempt is `end_missing` when its captured status is complete without an end or its start, falling back to its queue time, is at least 35 days old. GitHub [limits a workflow run to 35 days](https://docs.github.com/en/actions/reference/limits). Otherwise, a superseded attempt is `unknown`, an active captured status is `still_running`, and any other status is `unknown`. Open jobs and jobless attempts, jobs that did not run, and invalid run intervals have separate counts. An oversize-delivery marker for a later action can supersede the captured state even if an older action arrives afterward. A marker has no run attempt, so a delayed marker may conservatively mark an earlier attempt unknown.
 
-The CI views and their `_public` counterparts take `project` and `issue_key` as parameters. For example:
+The one-issue CI views and the `_public` views of the heads, jobs and runs take `project` and `issue_key` as parameters. For example:
 
 ```sql
 SELECT * FROM events.issue_ci_waits(project = 'VLX', issue_key = 'VLX-4526');
 ```
 
+Since migration `20261223060000_stored_ci_segments`, `events.pull_request_heads`, `events.issue_ci_run_attempts`, `events.issue_ci_jobs`, `events.issue_ci_runs` and `events.issue_ci_summary` are each their set form of the one issue (`events.pull_request_heads_of` and the others below), so the rules are written once. A set form takes `issues`, an array of (`project`, `issue_key`), and gives the rows of each of those issues; the CI refresh reads it for its batch.
+
 The parameters let the store read the issue's PR heads and CI facts by their keys. A public view also excludes private repositories; a public issue total is withheld when it includes jobs or runs from a private repository. The totals are raw CI observations, not the R16 wait inside a step: they are not clipped to an issue's life or to times when no agent works. `issue_intervals` and the stored `issue_timeline` do not include CI segments; `events.stage_visit_segments` gives the CI inside each stage visit. A marker without any captured job or run remains in `events.ci_markers`; these views cannot derive its time interval.
+
+**`legion_reader`'s CI time and visit segments read stored rows** (migration `20261223060000_stored_ci_segments`). `events.issue_ci_waits_public`, `events.issue_ci_totals_public` and `events.stage_visit_segments_public` are plain filtered reads of each issue's stored rows, with their columns, types and order and their privacy rules, which they apply at the read; they take no parameters, so a reader names the issue in the `WHERE`, as for the other per-issue views (`SELECT * FROM events.issue_ci_waits_public WHERE project = 'VLX' AND issue_key = 'VLX-4526'`). No reader but the tests named their parameters. The reason is the speed bar of 2026-12-23 04:07Z (see "Each issue's timeline"): as parameterized views over the live CI views, with a window function and three joins at each read, they took ClickHouse 1.0 to 1.8 s to analyse and plan for one issue on empty tables, and they could not read a project at all.
+Each issue's CI is a row of `events.issue_ci_rows`, written by the CI refresh (`events.issue_ci_rows_refresh`): every 30 seconds it computes again the issues whose CI row is stale, at most 250, with the timeline refresh's rule and log (`events.timeline_changes`) from a mark of its own, and replaces their rows. The CI is a refresh of its own because it is the heaviest part. On a local store at the volume test's scale (2,922 issues; 1.84 million job and 0.79 million run deliveries; a shared 8-CPU box, `max_threads = 2`), a timeline refresh of 2,000 issues that also computed the CI took 100 to 105 s and 2.9 to 3.3 GB, past its definer's 2,000,000,000 bytes, against 44 to 46 s and 1.4 GB without it. A CI refresh of 250 issues took 8.8 to 10.1 s and 0.27 to 0.30 GB, and one of 500 took 15 to 17.5 s and 0.43 to 0.58 GB. So about 3,400 issues take 14 CI refreshes, about 7 minutes.
+**So each of the three is as far behind the issue's newest change as the refresh that stores it**: the CI, up to 30 seconds and a CI refresh, longer during a burst (250 issues a refresh); a visit and its other claims, as `events.issue_timeline` is. An open visit's segments run to now at the read. An open CI job counts as `end_missing` 6 hours after its open start, and an open jobless attempt 35 days after, with no new event: each CI row stores when that next happens (`ci_due`), and every minute `events.timeline_changes_ci_due` marks changed each issue whose time has passed, so its stored CI follows within about a minute and a half. An issue the CI refresh has not stored has no row in `events.issue_ci_waits_public` or `events.issue_ci_totals_public`, and its visit segments have no `ci` time.
+An insert into `events.ci_jobs_by_head`, `events.ci_runs_by_head` or `events.ci_markers` marks changed each issue that a pull request whose head the inserted rows name is credited to, as a pull request delivery already does. The insert reads `events.pull_request_head_events` by head through the projection `by_head` (every column, ordered by `repository`, `head_sha`), and the credits of those pull requests alone. A marker that names no head marks no issue.
+
+After Dispatch applies the migration, an agent runs these once: the first two build the projection in the parts of `events.pull_request_head_events` written before it (a mutation each replica runs; until it ends, an insert's mark reads such a part in the table's own order, by repository); the third marks every stored issue changed, so both refreshes compute it again (the timeline refresh fills `segment_claims`, the CI refresh every CI row). Until an issue's CI row is stored, the three views give it as the paragraph above says:
+
+```sql
+ALTER TABLE events.pull_request_head_events CLEAR PROJECTION by_head SETTINGS mutations_sync = 2;
+ALTER TABLE events.pull_request_head_events MATERIALIZE PROJECTION by_head SETTINGS mutations_sync = 2;
+INSERT INTO events.timeline_changes (project, issue_key)
+SELECT DISTINCT project, issue_key FROM events.issue_timeline_rows;
+```
 
 The migration fills none of `events.pull_request_head_events`, `events.ci_jobs_by_head` and `events.ci_runs_by_head` from rows already stored. Until an agent's one-time fill runs after the apply, heads, jobs and runs delivered before the apply are absent, and no count shows them as missing. `events.ci_runs` keys an attempt by repository, run id and attempt number. So its merges can replace one unnumbered attempt of a run with another, and a read with `FINAL` always does: a fill from it cannot restore such an attempt. `events.bus` keeps each delivery the reader inserted, so a fill that reads the run deliveries from it, as `events.ci_runs_mv` does, restores such an attempt while its delivery is there. From the apply on, `events.ci_runs_by_head` also keys an unnumbered attempt by its start, so distinct starts stay apart.
 
@@ -2056,7 +2072,7 @@ The pull-request rows of `events.issue_ci_summary`.
 
 ### events.issue_ci_waits_public
 
-The public rows of `events.issue_ci_waits`.
+The public rows of `events.issue_ci_waits`, read from each issue's stored CI row (`events.issue_ci_rows`' `ci_waits`), so as far behind the issue's newest change as the CI refresh is (see "CI on an issue's pull requests"). It takes no parameters: name the issue in the `WHERE`. A pull request of a repository in `events.private_repositories`, and every row until Dispatch's first visibility snapshot, is left out at the read.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2108,7 +2124,7 @@ The issue-total rows of `events.issue_ci_summary`.
 
 ### events.issue_ci_totals_public
 
-The public rows of `events.issue_ci_totals`.
+The public rows of `events.issue_ci_totals`, read from each issue's stored CI row (`events.issue_ci_rows`' `ci_total`), so as far behind the issue's newest change as the CI refresh is (see "CI on an issue's pull requests"). It takes no parameters: name the issue in the `WHERE`. The total of an issue with a pull request of a repository in `events.private_repositories` (the repositories of its stored `ci_waits`), and every total until Dispatch's first visibility snapshot, is left out at the read.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2131,6 +2147,135 @@ The public rows of `events.issue_ci_totals`.
 | `run_missing_count` | `UInt64` | Closed jobs with no known run interval, excluding jobs that did not run or have an invalid interval, plus closed jobless workflow attempts. |
 | `unsplit_missing_count` | `UInt64` | Closed jobless attempts whose elapsed interval is unknown. |
 
+### events.issue_ci_rows
+
+Each issue's CI, stored one row per issue by the CI refresh (`events.issue_ci_rows_refresh`; see "CI on an issue's pull requests"), for `events.issue_ci_waits_public`, `events.issue_ci_totals_public` and `events.stored_visit_segments`. Read it with `FINAL`, which keeps the newest row. Each tuple holds its view's columns but `project` and `issue_key`, in the view's order. `legion_reader` does not read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `ci_waits` | `Array(Tuple(repo String, number UInt64, job_count UInt64, run_only_count UInt64, open_count UInt64, still_running_count UInt64, end_missing_count UInt64, unknown_open_count UInt64, open_since Nullable(DateTime64(3, 'UTC')), did_not_run_count UInt64, invalid_run_count UInt64, observed_queue_seconds Nullable(Float64), observed_run_seconds Nullable(Float64), observed_unsplit_seconds Nullable(Float64), unsplit_share Nullable(Float64), queue_missing_count UInt64, run_missing_count UInt64, unsplit_missing_count UInt64))` | Each credited pull request's CI, as `events.issue_ci_waits` gives it; empty where the issue has no CI. |
+| `ci_total` | `Array(Tuple(job_count UInt64, run_only_count UInt64, open_count UInt64, still_running_count UInt64, end_missing_count UInt64, unknown_open_count UInt64, open_since Nullable(DateTime64(3, 'UTC')), did_not_run_count UInt64, invalid_run_count UInt64, observed_queue_seconds Nullable(Float64), observed_run_seconds Nullable(Float64), observed_unsplit_seconds Nullable(Float64), unsplit_share Nullable(Float64), queue_missing_count UInt64, run_missing_count UInt64, unsplit_missing_count UInt64))` | The issue's CI total, as `events.issue_ci_totals` gives it: one element, or none where the issue has no CI. |
+| `ci_due` | `Nullable(DateTime64(3, 'UTC'))` | `events.issue_ci_summary_of`' `ci_due` of the issue's total: when its stored CI next moves by the clock alone. `events.timeline_changes_ci_due` marks the issue changed once it has passed. |
+| `ci_claims` | `Array(Tuple(from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC')))` | `events.issue_ci_summary_of`' `ci_claims` of the issue's total: the CI's claims, rank 1, on its stage visits' time. |
+| `through` | `Tuple(changed_at DateTime64(3, 'UTC'), project String, issue_key String)` | The CI refresh's mark after it computed them, as `events.issue_timeline_rows`' `through` is the timeline refresh's. |
+| `computed_at` | `DateTime64(3, 'UTC')` | When the CI refresh computed them. |
+
+### events.pull_request_heads_of
+
+`events.pull_request_heads`' rows for each issue of `issues`, an `Array(Tuple(String, String))` of (`project`, `issue_key`): `events.pull_request_heads(project = 'ACME', issue_key = 'ACME-12')` is this view of `[('ACME', 'ACME-12')]`. A pull request credited to two of the issues gives its heads under each. The CI refresh reads it for its batch.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.pull_request_heads`. |
+| `issue_key` | `String` | As `events.pull_request_heads`. |
+| `repo` | `LowCardinality(String)` | As `events.pull_request_heads`. |
+| `number` | `UInt64` | As `events.pull_request_heads`. |
+| `head_sha` | `String` | As `events.pull_request_heads`. |
+| `from_at` | `DateTime64(3, 'UTC')` | As `events.pull_request_heads`. |
+| `to_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.pull_request_heads`. |
+
+### events.issue_ci_run_attempts_of
+
+`events.issue_ci_run_attempts`' rows for the heads of every issue of `issues` (as `events.pull_request_heads_of` takes it).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `LowCardinality(String)` | As `events.issue_ci_run_attempts`. |
+| `head_sha` | `String` | As `events.issue_ci_run_attempts`. |
+| `run_id` | `UInt64` | As `events.issue_ci_run_attempts`. |
+| `run_attempt` | `UInt32` | As `events.issue_ci_run_attempts`. |
+| `name` | `String` | As `events.issue_ci_run_attempts`. |
+| `status` | `String` | As `events.issue_ci_run_attempts`. |
+| `conclusion` | `String` | As `events.issue_ci_run_attempts`. |
+| `run_started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_run_attempts`. |
+| `updated_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_run_attempts`. |
+| `created_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_run_attempts`. |
+| `received_at` | `DateTime64(3, 'UTC')` | As `events.issue_ci_run_attempts`. |
+| `action_rank` | `UInt8` | As `events.issue_ci_run_attempts`. |
+
+### events.issue_ci_jobs_of
+
+`events.issue_ci_jobs`' rows for every issue of `issues` (as `events.pull_request_heads_of` takes it).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_ci_jobs`. |
+| `issue_key` | `String` | As `events.issue_ci_jobs`. |
+| `repo` | `LowCardinality(String)` | As `events.issue_ci_jobs`. |
+| `number` | `UInt64` | As `events.issue_ci_jobs`. |
+| `head_sha` | `String` | As `events.issue_ci_jobs`. |
+| `job_id` | `UInt64` | As `events.issue_ci_jobs`. |
+| `run_id` | `UInt64` | As `events.issue_ci_jobs`. |
+| `run_attempt` | `Nullable(UInt32)` | As `events.issue_ci_jobs`. |
+| `name` | `String` | As `events.issue_ci_jobs`. |
+| `status` | `String` | As `events.issue_ci_jobs`. |
+| `conclusion` | `String` | As `events.issue_ci_jobs`. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_jobs`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_jobs`. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_jobs`. |
+| `superseded` | `UInt8` | As `events.issue_ci_jobs`. |
+| `is_open` | `UInt8` | As `events.issue_ci_jobs`. |
+| `did_not_run` | `UInt8` | As `events.issue_ci_jobs`. |
+| `invalid_run` | `UInt8` | As `events.issue_ci_jobs`. |
+| `observed_queue_seconds` | `Nullable(Float64)` | As `events.issue_ci_jobs`. |
+| `observed_run_seconds` | `Nullable(Float64)` | As `events.issue_ci_jobs`. |
+| `open_start` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_jobs`. |
+| `open_state` | `String` | As `events.issue_ci_jobs`. |
+
+### events.issue_ci_runs_of
+
+`events.issue_ci_runs`' rows for every issue of `issues` (as `events.pull_request_heads_of` takes it).
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_ci_runs`. |
+| `issue_key` | `String` | As `events.issue_ci_runs`. |
+| `repo` | `LowCardinality(String)` | As `events.issue_ci_runs`. |
+| `number` | `UInt64` | As `events.issue_ci_runs`. |
+| `head_sha` | `String` | As `events.issue_ci_runs`. |
+| `run_id` | `UInt64` | As `events.issue_ci_runs`. |
+| `run_attempt` | `Nullable(UInt32)` | As `events.issue_ci_runs`. |
+| `name` | `String` | As `events.issue_ci_runs`. |
+| `status` | `String` | As `events.issue_ci_runs`. |
+| `conclusion` | `String` | As `events.issue_ci_runs`. |
+| `queued_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_runs`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_runs`. |
+| `completed_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_runs`. |
+| `superseded` | `UInt8` | As `events.issue_ci_runs`. |
+| `observed_elapsed_seconds` | `Nullable(Float64)` | As `events.issue_ci_runs`. |
+
+### events.issue_ci_summary_of
+
+`events.issue_ci_summary`' rows for every issue of `issues` (as `events.pull_request_heads_of` takes it), each pull request's row and the issue's total row (`repo` `''`), with two more columns that the CI refresh stores.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_ci_summary`. |
+| `issue_key` | `String` | As `events.issue_ci_summary`. |
+| `repo` | `LowCardinality(String)` | As `events.issue_ci_summary`. |
+| `number` | `UInt64` | As `events.issue_ci_summary`. |
+| `job_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `run_only_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `private_repo_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `open_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `still_running_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `end_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `unknown_open_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `open_since` | `Nullable(DateTime64(3, 'UTC'))` | As `events.issue_ci_summary`. |
+| `did_not_run_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `invalid_run_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `observed_queue_seconds` | `Nullable(Float64)` | As `events.issue_ci_summary`. |
+| `observed_run_seconds` | `Nullable(Float64)` | As `events.issue_ci_summary`. |
+| `observed_unsplit_seconds` | `Nullable(Float64)` | As `events.issue_ci_summary`. |
+| `unsplit_share` | `Nullable(Float64)` | As `events.issue_ci_summary`. |
+| `queue_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `run_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `unsplit_missing_count` | `UInt64` | As `events.issue_ci_summary`. |
+| `ci_due` | `Nullable(DateTime64(3, 'UTC'))` | The earliest moment an open job or run of the row moves to `end_missing` by the clock alone: a job 6 hours after its open start, a run 35 days after. NULL where none does. |
+| `ci_claims` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | The intervals the row's CI time unions, each (from, to): a closed job's queue and its execution, and a completed workflow attempt that no captured job can belong to. `events.stored_visit_segments` cuts a stage visit's time by them. |
+
 ### Each stage visit's segments
 
 Migration `20261222163556_stage_visit_segments` cuts each stage visit's time (`events.stage_visits`, from its start to its end, or to now while it is open) into segments by what held the issue's work at each moment. A moment takes the first of these that covers it, so the segments never overlap and add up to the visit:
@@ -2144,18 +2289,18 @@ Migration `20261222163556_stage_visit_segments` cuts each stage visit's time (`e
 4. `other`: the rest of the visit, where the issue's records name none of the above.
 
 Each visit with a start has four rows, one per segment, a segment no moment takes with 0 seconds. A visit whose start is missing has no length to split and no row. `spans` holds the segment's pieces of the visit in order, so a deployment can cut `other` again by sources of its own, such as the time its transcripts show lost to a restart or a compaction.
-The visits are the issue's stored row's (`events.issue_timeline_rows`, read by key), as far behind the issue's newest change as the refresh above says (`computed_at`), and an issue no refresh has stored yet has no row: the live `events.stage_visits`, analysed again inside a parameterized view at each read, would cost its second of 2 CPUs every time. The CI, queue and gate spans that cut them are read live. Each visit is cut by one sweep over its claims' ends, sorted once, so a read grows with the issue's CI intervals, not with their square: `TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits` reads 8,000 jobs in one visit under `legion_dispatch_reader`'s limits.
-The view takes `project` and `issue_key` as parameters, as the CI views it reads do:
+The visits, and the claims that cut them, are the issue's stored rows', read by key (`events.stored_visit_segments`): its timeline row's visits and `segment_claims` (the queue's stays, the design gates and the spec reviews, which the timeline refresh computes) and its CI row's `ci_claims` (`events.issue_ci_rows`), each as far behind the issue's newest change as its refresh (`computed_at` is the timeline row's), and an issue no refresh has stored yet has no row. Each visit is cut by one sweep over its claims' ends, sorted once, so a read grows with the issue's CI intervals, not with their square: `TestStageVisitSegmentsReadManyJobsUnderTheReaderLimits` reads 8,000 jobs in one visit under `legion_dispatch_reader`'s limits.
+`events.stage_visit_segments` takes `project` and `issue_key` as parameters:
 
 ```sql
 SELECT stage, visit, segment, seconds FROM events.stage_visit_segments(project = 'ACME', issue_key = 'ACME-12') ORDER BY started_at, segment;
 ```
 
-The view restates `events.issue_ci_summary`'s rules for which job or attempt gives which interval; `TestStageVisitSegmentsAddUpToTheVisit` holds the two to the same seconds over its fixture. `legion_reader` reads `events.stage_visit_segments_public`, which keeps the visits of a project marked public, once Dispatch's first visibility snapshot says which repositories are private, and leaves out an issue with a credited pull request in a private repository, whose CI and queue seconds would show that repository's work.
+The CI claims are `events.issue_ci_summary_of`' `ci_claims`, the intervals the summary unions, so the visits' `ci` seconds and the CI total agree; `TestStageVisitSegmentsAddUpToTheVisit` holds the two to the same seconds over its fixture. `legion_reader` reads `events.stage_visit_segments_public`, a plain view with no parameters (name the issue in the `WHERE`), which keeps the visits of a project marked public, once Dispatch's first visibility snapshot says which repositories are private, and leaves out an issue with a credited pull request in a private repository, whose CI and queue seconds would show that repository's work; the rule applies at the read.
 
 ### events.stage_visit_segments
 
-One row per stage visit with a start and per segment: the visit's seconds in that segment.
+One row per stage visit with a start and per segment: the visit's seconds in that segment, from the issue's stored rows (`events.stored_visit_segments`).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2177,7 +2322,7 @@ One row per stage visit with a start and per segment: the visit's seconds in tha
 
 ### events.stage_visit_segments_public
 
-The rows of `events.stage_visit_segments` of a project marked public, after Dispatch's first visibility snapshot, of an issue with no credited pull request in a private repository.
+The rows of `events.stage_visit_segments` of a project marked public, after Dispatch's first visibility snapshot, of an issue with no credited pull request in a private repository, read from the issue's stored rows (`events.stored_visit_segments`). It takes no parameters: name the issue in the `WHERE`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2195,6 +2340,38 @@ The rows of `events.stage_visit_segments` of a project marked public, after Disp
 | `seconds` | `Float64` | As `events.stage_visit_segments`. |
 | `visit_seconds` | `Float64` | As `events.stage_visit_segments`. |
 | `spans` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | As `events.stage_visit_segments`. |
+
+### events.issue_design_gate_holds_of
+
+Each issue of `issues` (as `events.pull_request_heads_of` takes it) with a designGate change, and the holds of its closed design gates on its time, as `events.stage_visit_segments` cuts by them: a step's gate closed until the next designGate change of the same step or of no step, and a stepless gate closed until the next stepless change to another value, each to 2200-01-01 while it stays. The timeline refresh reads it for its batch.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue. |
+| `holds` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | Each hold, (from, to). |
+
+### events.stored_visit_segments
+
+Each stage visit's segments, as `events.stage_visit_segments` gives them, for every issue: from the issue's timeline row (its visits and `segment_claims`) and its CI row (`ci_claims`), each read by key, as their refreshes last computed them. An open visit runs to now at the read. `events.stage_visit_segments` and `events.stage_visit_segments_public` read it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.stage_visit_segments`. |
+| `issue_key` | `String` | As `events.stage_visit_segments`. |
+| `stage` | `String` | As `events.stage_visit_segments`. |
+| `visit` | `UInt16` | As `events.stage_visit_segments`. |
+| `vid` | `String` | As `events.stage_visit_segments`. |
+| `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visit_segments`. |
+| `ended_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visit_segments`. |
+| `open` | `UInt8` | As `events.stage_visit_segments`. |
+| `sessions` | `Array(String)` | As `events.stage_visit_segments`. |
+| `computed_at` | `DateTime64(3, 'UTC')` | As `events.stage_visit_segments`. |
+| `segment` | `String` | As `events.stage_visit_segments`. |
+| `seconds` | `Float64` | As `events.stage_visit_segments`. |
+| `visit_seconds` | `Float64` | As `events.stage_visit_segments`. |
+| `spans` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | As `events.stage_visit_segments`. |
+| `private_repo_count` | `UInt64` | As `events.stage_visit_segments`. |
 
 ### What the timeline does not hold
 
@@ -2462,6 +2639,7 @@ Each issue's stage visits, segments, life, state spans and pull requests as `eve
 | `life` | `Tuple(issue_type String, filed_at DateTime64(3, 'UTC'), done_at Nullable(DateTime64(3, 'UTC')))` | Its type, filing and last move to done while it is done, as `events.issue_lives` gives them; the window views count finished issues by it, so an issue filed and done in one instant, which has no segment, is finished all the same. An issue the store holds no issue event of has `('', 1970-01-01 00:00:00.000, NULL)`. |
 | `spans` | `Array(Tuple(field String, role String, step String, value String, started_at DateTime64(3, 'UTC'), ended_at Nullable(DateTime64(3, 'UTC'))))` | Its state spans, each with `events.issue_state_spans`' columns. Empty in a row stored before migration `20261223050000_stored_timeline_readers` until the refresh computes the issue again. |
 | `pull_requests` | `Array(Tuple(repo String, number UInt64, opened_at Nullable(DateTime64(3, 'UTC')), reviewed_at Nullable(DateTime64(3, 'UTC')), approved_at Nullable(DateTime64(3, 'UTC')), queued_at Nullable(DateTime64(3, 'UTC')), merged_at Nullable(DateTime64(3, 'UTC')), closed_at Nullable(DateTime64(3, 'UTC')), code_owner_wait_s Nullable(Float64), queue_wait_s Nullable(Float64), awaiting_approval_since Nullable(DateTime64(3, 'UTC')), in_queue_since Nullable(DateTime64(3, 'UTC')), queue_removals UInt32, queue_stays Array(Tuple(DateTime64(3, 'UTC'), Nullable(DateTime64(3, 'UTC'))))))` | Its credited pull requests, each with `events.issue_pull_requests`' columns. Empty in a row stored before migration `20261223050000_stored_timeline_readers` until the refresh computes the issue again. |
+| `segment_claims` | `Array(Tuple(from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC'), rank UInt8))` | Its claims on its stage visits' time that the refresh reads with its other parts, each (from, to, rank): a stay in the merge queue (rank 2) and a closed design gate or the root's wait on a person's review of a spec version (rank 3), each to 2200-01-01 while open. CI's claims are its CI row's (`events.issue_ci_rows`' `ci_claims`). Empty in a row stored before migration `20261223060000_stored_ci_segments` until the refresh computes the issue again. |
 | `through` | `Tuple(changed_at DateTime64(3, 'UTC'), project String, issue_key String)` | The refresh's mark after it computed them: a place in `events.timeline_changes`' order before which every change is done. The same in each row of one refresh; the next refresh reads the greatest, from the projection `through_max`. |
 | `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed them. |
 
