@@ -3861,15 +3861,6 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 		"the %s's agent runs no step of any task of the plan of %s, so the completion completes no phase; this completion changed nothing", role, issue)}
 }
 
-// NotCurrentPhase is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's completion on issue of a
-// step its task no longer runs, stands being the phase the task stands in now. The workflow core
-// answers it in these words, and the completion route answers a tester's completion of a step that
-// already took one before it writes a record, since that record would become the phase's newest.
-func NotCurrentPhase(role claim.Role, stands phase.Phase, issue string) *Refusal {
-	return &Refusal{Status: 409, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
-		"the %s does not run phase %s of %s; this completion changed nothing", role, stands, issue)}
-}
-
 // InvalidReturnTo is the 400 INVALID_RETURN_TO refusal of a completion whose returnTo, returnTo,
 // is below 1 and so names no step of a task. The completion route answers it before anything is
 // recorded, and the workflow core answers it the same way for a report that reaches it.

@@ -49,10 +49,10 @@ func TestATestersNewFailAtTheSameHeadAfterItsReturnIsTaken(t *testing.T) {
 }
 
 // A tester's pass moves its task on to reviewing, and the tester then sends a fail of the testing
-// it left, whose pass the step already took. The route refuses it 409 HANDOFF_NOT_CURRENT_PHASE in
-// the workflow core's words before it writes a test record, so the newest test record is still the
-// pass's, at its version, and nothing else changes: no key is stored, the tester's row and the
-// issue's phase stay as they were.
+// it left, whose pass the step already took. The workflow core's judgment refuses it 409
+// HANDOFF_NOT_CURRENT_PHASE before the route writes a test record, and spends its key, so the
+// same fail sent again is answered 409 HANDOFF_ALREADY_RECORDED. Neither writes a record or moves
+// the tester's row or the issue's phase: the newest test record is still the pass's, at its version.
 func TestATestersCompletionOfAStepItsTaskLeftWritesNoRecord(t *testing.T) {
 	const issue = "LEGION-208"
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
@@ -74,17 +74,27 @@ func TestATestersCompletionOfAStepItsTaskLeftWritesNoRecord(t *testing.T) {
 	req.Verdict, req.GrantID = "fail", tester.grant(t)
 	refusedSaying(t, h.complete(req), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE",
 		"the tester does not run phase reviewing of LEGION-208; this completion changed nothing")
-	if !reflect.DeepEqual(h.handoffs.written, records) {
-		t.Fatalf("the handoff records after the refusal = %+v, want those before it, %+v", h.handoffs.written, records)
-	}
-	if newest := h.handoffs.written[len(h.handoffs.written)-1].record; newest.ID != passed.ID || newest.Version != passed.Version {
+	if newest := records[len(records)-1].record; newest.ID != passed.ID || newest.Version != passed.Version {
 		t.Fatalf("the newest handoff record = %+v, want the pass's, %s version %d", newest, passed.ID, passed.Version)
 	}
-	if after := completionKeys(t, h, issue); !slices.Equal(after, keys) {
-		t.Fatalf("the completion keys after the refusal = %q, want those before it, %q", after, keys)
+	spent := append(slices.Clone(keys), testerKey(headSHA, "fail"))
+	slices.Sort(spent)
+	changedNothing := func(after string) {
+		t.Helper()
+		if !reflect.DeepEqual(h.handoffs.written, records) {
+			t.Fatalf("the handoff records after %s = %+v, want those before it, %+v", after, h.handoffs.written, records)
+		}
+		if got := completionKeys(t, h, issue); !slices.Equal(got, spent) {
+			t.Fatalf("the completion keys after %s = %q, want those before it and the fail's spent key, %q", after, got, spent)
+		}
+		if got := phaseRowOf(t, h, issue, claim.RoleTester); got == nil || !reflect.DeepEqual(*got, *row) {
+			t.Fatalf("the tester's row after %s = %+v, want it as it stood before, %+v", after, got, *row)
+		}
+		assertIssuePhase(t, h, phase.Reviewing)
 	}
-	if after := phaseRowOf(t, h, issue, claim.RoleTester); after == nil || !reflect.DeepEqual(*after, *row) {
-		t.Fatalf("the tester's row after the refusal = %+v, want it as it stood before, %+v", after, *row)
-	}
-	assertIssuePhase(t, h, phase.Reviewing)
+	changedNothing("the refusal")
+
+	req.GrantID = tester.grant(t)
+	refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	changedNothing("the fail sent again")
 }

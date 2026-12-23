@@ -626,13 +626,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		returnTo = *req.ReturnTo
 	}
 	// A tester's completion of a step its task has left, where its row there holds the completion
-	// that step took, is one the workflow core refuses as not current: its left-phase rule takes
-	// only a report the step never took. It may be that completion sent again after the move back it
-	// caused, and the move back raised the task's pass, which is part of the key, so it is also read
-	// under its key at each lower pass. Either way it is answered before its record is written, since
-	// a record written for it would stand as the phase's newest. A completion at the step the task
-	// stands at keeps its own pass's key alone, so a report the step takes again at the same commit
-	// is a fact of its own.
+	// that step took, may be that completion sent again after the move back it caused, and the move
+	// back raised the task's pass, which is part of the key, so it is also read under its key at each
+	// lower pass. Any other such completion is refused by the workflow core's judgment before a
+	// record is written, since its left-phase rule takes only a report the step never took, and the
+	// refusal spends the key, so that completion sent again is answered as already recorded
+	// (answerKeyApplied). A completion at the step the task stands at keeps its own pass's key alone,
+	// so a report the step takes again at the same commit is a fact of its own.
 	leftTaken := recordBacked && role == claim.RoleTester && of != stands && position.roleRow(role).Completed()
 	keys := []string{eventID}
 	if leftTaken {
@@ -667,11 +667,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// task, so its report is refused here, past the key a retry of a report taken before the stop is
 	// answered by, and before the record is written.
 	if refusal := stoppedTaskReport(position, role, of); refusal != nil {
-		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
-		return
-	}
-	if leftTaken {
-		refusal := intake.NotCurrentPhase(role, position.standsAt(), grant.Issue)
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}

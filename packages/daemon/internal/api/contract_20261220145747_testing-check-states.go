@@ -21,9 +21,10 @@ package api
 // Where the answer carries no serial, as every record of a Dispatch that stores none does, the
 // verdict decides the move as before. The completion's key keeps the verdict as sent in both. A
 // tester's completion sent again after the move it was taken for sent its task back is found
-// under its key at the pass it was taken at and answered 409 HANDOFF_ALREADY_RECORDED, and a
-// tester's completion of a step its task left after that step took one is answered 409
-// HANDOFF_NOT_CURRENT_PHASE; neither writes a test record.
+// under its key at the pass it was taken at and answered 409 HANDOFF_ALREADY_RECORDED. A tester's
+// completion of a step its task left after that step took one is answered 409
+// HANDOFF_NOT_CURRENT_PHASE with its key spent, so the same completion sent again is answered 409
+// HANDOFF_ALREADY_RECORDED. None of these writes a test record.
 const testingCheckStatesContract = 20261220145747
 
 func init() {
