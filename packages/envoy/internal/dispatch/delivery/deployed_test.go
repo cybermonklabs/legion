@@ -1,8 +1,5 @@
 package delivery
 
-// The issue.deployed event (deployed.go): when the timeline writes it, what it carries, that it is
-// written once, and that both the intake and the reconcile write it.
-
 import (
 	"context"
 	"encoding/json"
@@ -21,16 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deployedIssue is the issue the deployed tests attribute their pull requests to, and
-// deployedOtherIssue the one a pull request outside the deploy repository names.
 const (
 	deployedIssue      = "DEPL-1"
 	deployedOtherIssue = "DEPL-2"
 )
 
-// seedDeployedIssues writes the two deployed issues in the project that owns acme/widgets
-// (seedDeliveryProject), since an attribution holds an issue to the repository the pull request
-// is in.
 func seedDeployedIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	seedDeliveryProject(t, ctx, pool)
@@ -48,9 +40,6 @@ func seedDeployedIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// seedMergedPullRequest stores a complete, attributed pull request of repo merged at merged, its
-// attribution inputs read and naming issue, so the reconcile's own re-attribution resolves the
-// same issue and its inputs backfill leaves the row alone.
 func seedMergedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, merged time.Time, issue string) {
 	t.Helper()
 	created := merged.Add(-time.Hour)
@@ -63,8 +52,6 @@ func seedMergedPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-// seedDeployRun stores a deploy run of acme/widgets on main, created at created, whose one
-// production job (seedDeliverySettings' name) concluded with conclusion at done.
 func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID int64, created, done time.Time, conclusion DeliveryJobConclusion) {
 	t.Helper()
 	const repo = "acme/widgets"
@@ -82,7 +69,6 @@ func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID in
 	}
 }
 
-// deployedEvent is one stored issue.deployed event, as the daemon's decoder and the API read it.
 type deployedEvent struct {
 	Seq     int
 	Actor   model.Actor
@@ -90,7 +76,6 @@ type deployedEvent struct {
 	Payload map[string]json.RawMessage
 }
 
-// deployedEvents reads issue's stored issue.deployed events, oldest first.
 func deployedEvents(t *testing.T, ctx context.Context, pool *store.Pool, issue string) []deployedEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select seq, actor, notify, payload from events where issue_key = $1 and type = $2 order by id`, issue, DeployedEventType)
@@ -119,7 +104,6 @@ func deployedEvents(t *testing.T, ctx context.Context, pool *store.Pool, issue s
 	return found
 }
 
-// deployedEventAt reads the marker of repo#number.
 func deployedEventAt(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) *time.Time {
 	t.Helper()
 	var at *time.Time
@@ -129,8 +113,6 @@ func deployedEventAt(t *testing.T, ctx context.Context, pool *store.Pool, repo s
 	return at
 }
 
-// requireDeployedEvent holds that issue carries exactly one issue.deployed, by the system actor,
-// quiet, whose payload is exactly {repo, number, run_id, completed_at} with the given values.
 func requireDeployedEvent(t *testing.T, ctx context.Context, pool *store.Pool, issue, repo string, number int, runID int64, completedAt string) {
 	t.Helper()
 	found := deployedEvents(t, ctx, pool, issue)
@@ -154,9 +136,6 @@ func requireDeployedEvent(t *testing.T, ctx context.Context, pool *store.Pool, i
 	}
 }
 
-// TestDeployedEventWaitsForAShippingRun: a merged pull request attributed to an issue writes no
-// event while no deploy is attributed to it: with no deploy run at all, with one created before
-// its merge, and with a failed one created after it.
 func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -191,12 +170,6 @@ func TestDeployedEventWaitsForAShippingRun(t *testing.T) {
 	pass("a failed deploy created after the merge")
 }
 
-// TestDeployedEventIsWrittenOncePerPullRequest: a pull request attributed to the deploy of a run
-// created after the merge whose production job succeeded writes one issue.deployed on its issue,
-// with the payload the daemon decodes, and sets the marker to the database's now(), not the
-// calling process's clock (here two hours ahead of the database's); a second pass writes none and
-// leaves the marker; a pull request outside the deploy repository, merged before that run, writes
-// none.
 func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -243,10 +216,6 @@ func TestDeployedEventIsWrittenOncePerPullRequest(t *testing.T) {
 	}
 }
 
-// TestReconcileWritesTheDeployedEvent: a deploy run the reconcile catches (the deploy workflow's
-// run listing, as TestReconcileCatchesAMissedDeployRun) is recorded as a deploy, the same pass
-// attributes to it a pull request stored earlier, whose merge its commit holds (GitHub's compare
-// answers behind), and writes the issue's event.
 func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -286,11 +255,6 @@ func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	}
 }
 
-// TestIntakeWritesTheDeployedEvent: a deploy run's envelope the intake handles (route, as the
-// durable hands it over) stores the run and its jobs and records its deploy. The pull request the
-// deploy ships writes no event until the reconcile's attribution step attributes it, and the next
-// envelope the intake handles then writes the issue's event. The envelope names only the run; its
-// facts come from GitHub, as intake.go requires.
 func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -339,8 +303,6 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	}
 }
 
-// shippedRun is GitHub's answer for deploy run id of acme/widgets: on main, created at 02:00 on
-// 2024-01-01, completed with success at 02:10.
 func shippedRun(id int64) map[string]any {
 	return map[string]any{
 		"id": id, "head_sha": fmt.Sprintf("%040d", id), "html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
@@ -352,8 +314,6 @@ func shippedRun(id int64) map[string]any {
 	}
 }
 
-// shippedRunJobs is GitHub's jobs listing for shippedRun: the one production job, succeeded at
-// 02:10, the completion the event names.
 func shippedRunJobs() map[string]any {
 	return map[string]any{
 		"jobs": []map[string]any{

@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The live Delivery hub hashes each run and pull request it sends, so a read that answers rows
-// tied on its order in another order makes it send them again unchanged. Production's reads flip
-// between a sequential scan, which answers a table's rows as they lie (an update writes a row's
-// new version after the rest), and an index scan, which answers the index's order. Each test here
-// writes tied rows out of the order the read promises, reads under both plans, writes one row
-// again as it was, and reads again: every read must answer the one order.
-
-// plannedPools is a pool on pool's database for each storetest plan, in storetest.Plans' order.
 func plannedPools(t *testing.T, pool *store.Pool) []*store.Pool {
 	t.Helper()
 	pools := make([]*store.Pool, len(storetest.Plans))
@@ -27,9 +19,6 @@ func plannedPools(t *testing.T, pool *store.Pool) []*store.Pool {
 	return pools
 }
 
-// TestARunsJobsComeBackInOneOrder: a run's jobs come back by when each started, a job that never
-// started last, then by name, from every job read, the read of some jobs by name and the read of
-// the named and the failed ones included.
 func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -48,7 +37,6 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 	} {
 		listed[job.Name] = job
 	}
-	// GitHub's listing order, which is neither the start order nor the name order.
 	listing := []string{"test / unit", "notify-slack", "deploy", "setup", "build"}
 	write := func(runID int64, names []string) {
 		t.Helper()
@@ -99,7 +87,6 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ListRunJobsForRuns: %v", err)
 			}
-			// notify-slack is named and did not fail; deploy is named and failed, and comes back once.
 			timelineNames := []string{"notify-slack", "deploy"}
 			timelineNamed, err := ListRunJobsForRuns(ctx, planned, "acme/widgets", runs, timelineNames)
 			if err != nil {
@@ -124,15 +111,11 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 		}
 	}
 	check("as written")
-	// A later listing writes one job again as it was.
 	write(810, []string{"test / unit"})
 	write(811, []string{"deploy"})
 	check("after a job was written again unchanged")
 }
 
-// TestPullRequestsMergedTogetherComeBackInOneOrder: both pull request reads answer by merge time,
-// then by id ("owner/repo#N" in byte order, the order applyDelta.ts's ORDERS.prs keeps), which
-// decides each run's prs and the waiting list.
 func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -141,7 +124,6 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 	at := merged.Add(time.Hour)
 	other := changeTestPR(5, merged, "feat: gadgets")
 	other.Repo, other.URL = "acme/gadgets", "https://github.com/acme/gadgets/pull/5"
-	// Written neither in merge order nor in id order.
 	prs := []DeliveryPullRequest{
 		changeTestPR(7, merged, "feat: seven"), changeTestPR(12, merged, "feat: twelve"), other,
 		changeTestPR(3, merged, "feat: three"), changeTestPR(20, earlier, "feat: twenty"),
@@ -184,15 +166,12 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 		}
 	}
 	check("as written")
-	// A reconcile pass writes a pull request again as it was.
 	if err := UpsertPullRequest(ctx, pool, prs[0]); err != nil {
 		t.Fatalf("UpsertPullRequest again: %v", err)
 	}
 	check("after a pull request was written again unchanged")
 }
 
-// TestRunsStartedTogetherComeBackInOneOrder: listRunsStartedIn answers runs that started in one
-// instant by run id, which decides the Pipeline's last failing run of a job.
 func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -223,7 +202,6 @@ func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {
 		}
 	}
 	check("as written")
-	// A reconcile pass writes a run again as it was.
 	if err := UpsertRun(ctx, pool, changeTestRun(901, DeliveryRunKindDeploy, from, started)); err != nil {
 		t.Fatalf("UpsertRun 901 again: %v", err)
 	}

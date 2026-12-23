@@ -9,18 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// jobsFinalProofVersion is the migration that adds the two proof columns of a run's final job
-// listing, delivery_runs.jobs_final_attempt and jobs_final_digest.
-const jobsFinalProofVersion = 20261223010000
+const jobsFinalProofVersion = 20261223215101
 
-// runJobsFinalProofDownByStatement runs 20261223010000_delivery_runs_jobs_final_attempt.down.sql on
-// store's database as `psql -v ON_ERROR_STOP=1 -f` runs a file with autocommit: each statement on
-// its own, each its own transaction, stopping at the first that fails. It answers that statement's
-// error. Sending the whole file in one Exec would run it as one implicit transaction, which an
-// operator's psql run does not.
 func runJobsFinalProofDownByStatement(t *testing.T, store *Store) error {
 	t.Helper()
-	down, err := migrationFiles.ReadFile("migrations/20261223010000_delivery_runs_jobs_final_attempt.down.sql")
+	down, err := migrationFiles.ReadFile("migrations/20261223215101_delivery_runs_jobs_final_attempt.down.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +25,6 @@ func runJobsFinalProofDownByStatement(t *testing.T, store *Store) error {
 	return nil
 }
 
-// jobsFinalProofColumns is how many of the two proof columns delivery_runs holds.
 func jobsFinalProofColumns(t *testing.T, store *Store) int {
 	t.Helper()
 	var columns int
@@ -45,7 +37,6 @@ func jobsFinalProofColumns(t *testing.T, store *Store) int {
 	return columns
 }
 
-// jobsFinalProofVersionRecorded is whether schema_migrations records the migration's version.
 func jobsFinalProofVersionRecorded(t *testing.T, store *Store) bool {
 	t.Helper()
 	var recorded bool
@@ -55,8 +46,6 @@ func jobsFinalProofVersionRecorded(t *testing.T, store *Store) bool {
 	return recorded
 }
 
-// deliveryRunsChangedIgnoresProof is whether delivery_runs_changed() ignores jobs_final_attempt, as
-// the up file's body does and 0100_delivery_changes' does not.
 func deliveryRunsChangedIgnoresProof(t *testing.T, store *Store) bool {
 	t.Helper()
 	var body string

@@ -13,9 +13,6 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-// A held message is a write the server has not stored yet, so the page draws it through the
-// renderer, as the message it becomes will be drawn: its paragraphs stay paragraphs. Drawn as
-// one line of plain words, the turn would run both paragraphs into one.
 test("a held message keeps its line breaks, drawn as the message it becomes", async () => {
   const held = {
     draft: { draft: { body: "First **line**.\n\nSecond line." } },

@@ -232,7 +232,6 @@ type CompactSample = Omit<CompactRowProps, "layout" | "selection" | "time"> & {
 
 type SampleId = (typeof COMPACT_ROWS)[number]["id"];
 
-/** The sample list uses its own list items, focus order, marking state and navigation. */
 function CompactHost() {
   const [marked, setMarked] = useState<ReadonlySet<SampleId>>(() => new Set());
   const [focused, setFocused] = useState<SampleId | null>(null);
@@ -349,6 +348,7 @@ export function Page() {
             <Kind key={kind.kind} value={kind} />
           ))}
         </div>
+        {/* design-allow handHeader: a gallery of the forms side by side, not a card's byline */}
         <div className="flex flex-wrap items-center gap-4">
           <Person value={{ kind: "person", name: "Ada Kim-Williams", href: "#row" }} />
           <Person
