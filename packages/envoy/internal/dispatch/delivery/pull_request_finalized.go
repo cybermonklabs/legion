@@ -80,10 +80,6 @@ func FinalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 }
 
 func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int) ([]model.Event, error) {
-	return finalizeObservedPullRequest(ctx, tx, broker, repo, number, false)
-}
-
-func finalizeObservedPullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, unavailable bool) ([]model.Event, error) {
 	var issue *string
 	var task *string
 	var state, base, commit string
@@ -114,9 +110,15 @@ func finalizeObservedPullRequest(ctx context.Context, tx pgx.Tx, broker *events.
 		return nil, nil
 	}
 	var unreadReason *string
-	if state == "merged" && unavailable {
-		outcome, mergedCommit = "unread", nil
-		unreadReason = new("GitHub did not confirm the protected base")
+	if state == "merged" {
+		unavailable, err := protectedBaseNeedsDefault(ctx, tx, repo, base)
+		if err != nil {
+			return nil, err
+		}
+		if unavailable {
+			outcome, mergedCommit = "unread", nil
+			unreadReason = new("GitHub did not confirm the protected base")
+		}
 	}
 	repo = strings.ToLower(repo)
 	var previous string

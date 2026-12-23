@@ -59,6 +59,15 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 			if stop == "rename-label" {
 				fields = map[string]any{"labels": []string{"Legion"}}
 				write(http.StatusOK)
+				var event engineevent.IssueLabelsChangedEngine
+				var raw json.RawMessage
+				if err := database.Pool.QueryRow(ctx, `select engine_payload from events where issue_key=$1
+					and type='issue.labels_changed' order by seq desc limit 1`, root).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &event); err != nil || !event.Payload.Legion {
+					t.Fatalf("case-only rename removed Legion on the engine feed: %s (%v)", raw, err)
+				}
 				for _, key := range open {
 					assertState(key, "in_progress", 1)
 				}

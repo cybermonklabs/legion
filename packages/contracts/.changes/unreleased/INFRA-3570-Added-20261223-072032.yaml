@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch issue records carry the workflow mode and epochs. Readers accept records from older servers that omit those fields.
+body: Dispatch issue records carry the workflow mode and epochs. Readers accept records from older servers that omit those fields. The optional `include=pull_request_heads` issue read returns `IssuePullRequestHead` records with an attributed pull request's source branch and head commit.
 time: 2026-12-23T07:20:32Z
 custom:
   Issue: INFRA-3570

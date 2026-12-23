@@ -2861,9 +2861,9 @@ const issuePullRequestStatement = `
 	`
 
 const issuePullRequestHeadsStatement = `
-	select repo, number, state, head_ref, head_sha from pull_request_heads
-	where issue_key = $1 and head_ref <> '' and head_sha <> ''
-	order by repo, number
+	select h.repo, h.number, h.state, h.head_ref, h.head_sha from pull_request_heads h
+	where h.issue_key = $1 and h.head_ref <> '' and h.head_sha <> '' and ` + delivery.HeadWinsItsSpellings + `
+	order by h.repo, h.number
 `
 
 // scanIssuePullRequest decodes the row issuePullRequestStatement answers. Its address is the url
