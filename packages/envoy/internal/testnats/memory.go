@@ -46,6 +46,21 @@ func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
+// StartClusterConfigOnMemoryFilesystem is StartClusterConfig with every member's directory, and
+// with it its JetStream store, made under /dev/shm and removed when the test ends, as
+// StartClusterOnMemoryFilesystem makes them. A row that bounds its wall-clock time on these servers'
+// answers must not also time a disk that other pods share: a write-back or a sync there can hold a
+// store write, and every answer that waits on it, for most of a second. Before it starts a member it
+// fails the test unless /dev/shm is a memory filesystem with room bytes free (requireMemoryRoom).
+func StartClusterConfigOnMemoryFilesystem(t testing.TB, n int, config string, room uint64) *Cluster {
+	t.Helper()
+	requireMemoryFilesystem(t, memoryRoot)
+	requireMemoryRoom(t, memoryRoot, room)
+	cluster := noFileStoreLimit.startCluster(t, memoryRoot, n, config)
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 // StartClusterWithCalloutOnMemoryFilesystem is StartClusterWithCallout with its file stores under
 // /dev/shm, subject to the same filesystem check as StartClusterOnMemoryFilesystem.
 func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {

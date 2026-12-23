@@ -72,6 +72,9 @@ type Options struct {
 	// test that waits for a crashed or stopped owner's key to age out sets short; 0 for its fixed
 	// settings' own. A test that sets it runs its owners at LivenessEvery.
 	LivenessAge time.Duration
+	// StoreRoom is the room of the in-memory stores that a world built with these options gives
+	// its rig (RigConfig.StoreRoom); Stores reads none of it.
+	StoreRoom uint64
 }
 
 // LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
@@ -347,13 +350,21 @@ type RigConfig struct {
 	// Placement is a case's starting state of the stores, nil for nativeaccounts.AccountOf's: the
 	// layout's crossings and every operator's pick of an account follow it.
 	Placement nativeaccounts.Placement
+	// StoreRoom, when nonzero, keeps every member's JetStream store under /dev/shm once it has
+	// StoreRoom bytes free (testnats.StartClusterConfigOnMemoryFilesystem); 0 keeps each store
+	// under the test's temporary directory.
+	StoreRoom uint64
 }
 
 // StartRig starts a rig of config and returns once it is ready.
 func StartRig(t testing.TB, config RigConfig) *Rig {
 	t.Helper()
 	users := newUsers(t, config)
-	return &Rig{Cluster: testnats.StartClusterConfig(t, 3, users.authorization(t)), Users: users}
+	authorization := users.authorization(t)
+	if config.StoreRoom > 0 {
+		return &Rig{Cluster: testnats.StartClusterConfigOnMemoryFilesystem(t, 3, authorization, config.StoreRoom), Users: users}
+	}
+	return &Rig{Cluster: testnats.StartClusterConfig(t, 3, authorization), Users: users}
 }
 
 // Connect is a connection to member's client URL as user, with opts after the user's own options,

@@ -62,6 +62,13 @@ const SlowDeleteAnswer = 750 * time.Millisecond
 // seconds (52 ms), so the row weighs the takeover's round trips as well as its delete waits.
 const TakeoverRoundTrip = 45 * time.Millisecond
 
+// ReplicaLossStoreRoom is the room under /dev/shm that each cluster of a row bounded by
+// ReplicaLossBound or RetryBound checks for before its members keep their stores there
+// (RigConfig.StoreRoom): the row times the servers' answers, and on a disk that other pods share a
+// store write can wait most of a second on their write-back. One arm's 15-second rows and its
+// 120-second row, run together, hold under 2 MiB there; 8 MiB is each cluster's room with margin.
+const ReplicaLossStoreRoom = 8 << 20
+
 // AwaitRenewal waits, reading as the operator of the liveness bucket's account, for partition's
 // owner to renew its liveness key next, and answers the time the bucket stored the renewal.
 func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {
