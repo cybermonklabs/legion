@@ -12,6 +12,9 @@ import (
 // GivenUpClient is givenUpClient for the package's external tests.
 var GivenUpClient = givenUpClient
 
+// GivenUpRegistryOptions is givenUpRegistryOptions for the package's external tests.
+var GivenUpRegistryOptions = givenUpRegistryOptions
+
 // GivenUpRegistry is givenUpRegistry for the package's external tests.
 var GivenUpRegistry = givenUpRegistry
 

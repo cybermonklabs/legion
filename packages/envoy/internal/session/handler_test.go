@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -24,7 +25,11 @@ func TestHandleAgentMessageDecidesOnTheRowAndTheRecord(t *testing.T) {
 	// No row here judges an age, and the registry fixture has no TTL that could expire
 	// ses_recorded first.
 	client := session.GivenUpClient(t)
-	sessions := session.GivenUpRegistry(t, client)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, slices.Delete(session.GivenUpRegistryOptions(t), 1, 2)...)
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.Put("ses_recorded", session.SessionEntry{MachineID: "test-machine", Dir: "/test"}); err != nil {
 		t.Fatalf("register ses_recorded: %v", err)
 	}
