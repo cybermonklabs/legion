@@ -165,12 +165,13 @@ type walkedStep struct {
 	tasks   map[string]taskRow
 }
 
-// taskRow is the task's state, position, step wait, and whether its implementer's run is open.
+// taskRow records the task's state, position, wait and open runs.
 type taskRow struct {
-	state    record.TaskState
-	position int
-	wait     record.StepWait
-	open     bool
+	state        record.TaskState
+	position     int
+	wait         record.StepWait
+	open         bool
+	implementing bool
 }
 
 // takenPrompt is a prompt an agent was given, with that agent.
@@ -1058,9 +1059,13 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 // waits for, and whether a run of its steps is open.
 func (r *tasksRig) taskRows() map[string]taskRow {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait, exists (select 1 from step_starts s
-			where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.role = 'implementer' and s.run = $2)
-		from plan_tasks t where t.issue = $1 and t.generation = (select max(generation) from plan_tasks where issue = $1)`,
+	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait,
+			runs.open, runs.implementing from plan_tasks t
+		cross join lateral (
+			select count(*) > 0 as open, coalesce(bool_or(s.role = 'implementer'), false) as implementing
+			from step_starts s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.run = $2
+		) runs
+		where t.issue = $1 and t.generation = (select max(generation) from plan_tasks where issue = $1)`,
 		r.key, string(record.RunOpen))
 	if err != nil {
 		r.t.Fatalf("read the tasks of %s: %v", r.key, err)
@@ -1070,11 +1075,11 @@ func (r *tasksRig) taskRows() map[string]taskRow {
 	for rows.Next() {
 		var task, state, wait string
 		var position int
-		var open bool
-		if err := rows.Scan(&task, &state, &position, &wait, &open); err != nil {
+		var open, implementing bool
+		if err := rows.Scan(&task, &state, &position, &wait, &open, &implementing); err != nil {
 			r.t.Fatal(err)
 		}
-		tasks[task] = taskRow{state: record.TaskState(state), position: position, wait: record.StepWait(wait), open: open}
+		tasks[task] = taskRow{state: record.TaskState(state), position: position, wait: record.StepWait(wait), open: open, implementing: implementing}
 	}
 	if err := rows.Err(); err != nil {
 		r.t.Fatal(err)

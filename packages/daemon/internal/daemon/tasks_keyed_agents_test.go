@@ -116,7 +116,7 @@ func TestKeyedAgentsWorkAcrossTheTasksOfOnePlan(t *testing.T) {
 		if x.tasks["y"].wait != record.StepWaitAgent {
 			t.Fatalf("while the step of x ran, y stood %+v: want its step waiting for its agent, k", x.tasks["y"])
 		}
-		if stood := y.tasks["x"]; (stood.position < 2 && !stood.state.StepsPassed()) || stood.open {
+		if stood := y.tasks["x"]; (stood.position < 2 && !stood.state.StepsPassed()) || stood.implementing {
 			t.Fatalf("when y started implementing, x stood %+v; want its implementation passed with no open implementation run", stood)
 		}
 		if y.session != x.session || y.token != x.token {
