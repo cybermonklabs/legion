@@ -443,9 +443,6 @@ func (s *server) recordResultUnderOwnerLocks(
 	if _, err := lockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	if err := refuseUncoveredCheck(ctx, tx, caller, check.IssueKey, input.Check); err != nil {
-		return recordedCheckResult{}, indexedCheck{}, err
-	}
 	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
