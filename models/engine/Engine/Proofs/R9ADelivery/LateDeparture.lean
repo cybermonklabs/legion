@@ -709,7 +709,8 @@ theorem stableStaleIncumbentEventuallyLeaves (r : Runner Original) (n id : Nat) 
     have stale := stableWhileRunning m (Nat.le_trans after moved) stored
     obtain ⟨x, issue, _⟩ := stale.2.2.1
     have uniform : r.policy m = Original := by simp [Runner.policy]
-    refine ⟨m, moved, _, ?_, ?_⟩
+    let next := {r.state m with fleet := NativeTiming.retireOlder (timed (r.state m)) id attempt}
+    refine ⟨m, moved, next, ?_, ?_⟩
     · rw [uniform]
       exact .retireOlder _ id attempt x stored issue (Or.inr stale) (by rw [stale.2.1]; decide)
     · rw [uniform]
@@ -759,13 +760,16 @@ private theorem noEmptyCutPendingGrant (merge : OpaqueMerge.State) (id : Nat) :
   subst id
   cases unanswered
 
+private theorem emptyAndLiveEffects (merge : OpaqueMerge.State) (addr : NativeDrain.Addr) :
+    ((completedEmptyCut merge).native.drain.rows 0).effects addr =
+      ((settleLive merge).native.drain.rows 0).effects addr := rfl
+
 private theorem emptyCutCovered (merge : OpaqueMerge.State) :
     (completedEmptyCut merge).native.drain.coveredAtSwitch (completedEmptyCut merge).fleet 0 1 := by
   apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noEmptyCutPendingGrant merge)
   intro addr effect found
-  have seen : ((settled merge).native.drain.rows 0).effects addr = some effect := by
-    obtain ⟨kind, id⟩ := addr
-    cases kind <;> exact found
+  have seen := (sameCoveredRows merge addr).symm.trans
+    ((emptyAndLiveEffects merge addr).symm.trans found)
   rcases effectsOnlyThree merge addr effect seen with rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
 
 private def legacyInstalled (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -893,7 +897,7 @@ private theorem exactInstalledLegacy (merge : OpaqueMerge.State) :
     1, .a2, .a1, false, ⟨concluded, rfl, rfl⟩, by decide, by decide, ?_⟩
   intro k installed known
   have point : k = 14 ∨ k = 15 := by omega
-  rcases point with rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl, rfl, rfl⟩
+  rcases point with rfl | rfl <;> exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl⟩
 
 /-- The same actual A2 start and covered A1 cutover precede the exact work-7
 source. The old reader makes the original delivery trigger executable, but
@@ -931,6 +935,108 @@ theorem preCASWorkDoesNotUseLegacySource (merge : OpaqueMerge.State) :
 
 #print axioms postCASWorkSevenIsLegacy
 #print axioms preCASWorkDoesNotUseLegacySource
+
+private def legacyFenceAgain (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := legacyInstalled merge
+  let f := NativeDrain.reflect s.fleet 0 legacyRow .a1 2
+  let d := s.native.drain.setControl 0 {phase := .draining .a1 .a2, epoch := 2}
+  let debts := Original.afterNativeDutyDrain s 0 f (.fence 0 .a2)
+  {s with fleet := f, native := {s.native with drain := d, dutyDrain := debts}}
+
+private theorem legacyFenceAgainEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (legacyInstalled merge) .dispatch (.drain (.fence 0 .a2)) (legacyFenceAgain merge) :=
+  .drain _ rfl (.fence _ _ 0 legacyRow .a1 .a2 rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+private def legacyDrainingRow : Issue := {legacyRow with modeEpoch := 2}
+
+private def legacyDrainingCheck (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := legacyFenceAgain merge
+  let f := NativeDuties.recordCheck s.fleet key legacyDrainingRow subject (some .holds) 7
+  let d := s.native.duties.markSource (.check subject) key 7
+  {s with fleet := f, native := {s.native with duties := d, choice := s.native.captureChoice s.fleet f}}
+
+private theorem legacyDrainingCheckEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (legacyFenceAgain merge) .dispatch legacyCheck (legacyDrainingCheck merge) :=
+  .duties _ trivial (.check _ _ _ key subject (some .holds) 7 legacyDrainingRow rfl rfl rfl
+    (by intro h; cases h) ⟨rfl, rfl⟩) (by intro i h; cases h)
+
+private theorem noGrantAfterLegacyCheck (merge : OpaqueMerge.State) (id : Nat) :
+    ¬ NativeDrain.HeldPendingGrant (legacyDrainingCheck merge).fleet 0 id := by
+  rintro ⟨res, held, exactId, _, _, _, unanswered, _⟩
+  change res ∈ [slot] at held
+  have same := List.mem_singleton.mp held
+  subst res
+  change 3 = id at exactId
+  subst id
+  cases unanswered
+
+private theorem legacyAbortCoverage (merge : OpaqueMerge.State) :
+    (legacyDrainingCheck merge).native.drain.coveredAtSwitch (legacyDrainingCheck merge).fleet 0 3 := by
+  let s := completedEmptyCut merge
+  have noHandover := NativeDrain.State.handoverGrantsNoneHeld s.native.drain s.fleet 0 .a1 1
+    (noEmptyCutPendingGrant merge)
+  have rows : ((legacyDrainingCheck merge).native.drain.rows 0) = s.native.drain.rows 0 := by
+    change ((s.native.drain.handoverGrants s.fleet 0 .a1 1).rows 0) = _
+    rw [noHandover]
+  apply NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ _ _ (noGrantAfterLegacyCheck merge)
+  intro addr effect stored
+  change ((legacyDrainingCheck merge).native.drain.rows 0).effects addr = some effect at stored
+  change ∃ d, ((legacyDrainingCheck merge).native.drain.rows 0).dispositions addr = some d
+  rw [rows] at stored ⊢
+  have found := (sameCoveredRows merge addr).symm.trans
+    ((emptyAndLiveEffects merge addr).symm.trans stored)
+  rcases effectsOnlyThree merge addr effect found with rfl | rfl | rfl <;> exact ⟨.completed, rfl⟩
+
+private def legacyDrainingCheckedRow : Issue :=
+  {legacyDrainingRow with closeBasis := {basis with results := put basis.results subject (some .holds)}}
+
+private def legacyAbortAgain (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := legacyDrainingCheck merge
+  let f := NativeDrain.reflect s.fleet 0 legacyDrainingCheckedRow .a1 3
+  let d := (s.native.drain.handoverGrants s.fleet 0 .a1 3).setControl 0 {phase := .active .a1, epoch := 3}
+  let debts := Original.afterNativeDutyDrain s 0 f (.abortSwitch 0 2)
+  {s with fleet := f, native := {s.native with drain := d, dutyDrain := debts}}
+
+private theorem legacyAbortAgainEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (legacyDrainingCheck merge) .dispatch (.drain (.abortSwitch 0 2)) (legacyAbortAgain merge) := by
+  have cover : (legacyDrainingCheck merge).native.dutyDrain.covered (legacyDrainingCheck merge).fleet 0 .a1 1 := by
+    constructor
+    · intro _ _ missing; cases missing
+    · intro _ _ missing; cases missing
+  exact .drain _ rfl (.abortSwitch _ _ 0 legacyDrainingCheckedRow .a1 .a2 2 rfl (by intro h; cases h) rfl rfl rfl
+    (legacyAbortCoverage merge)) (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
+    (Or.inr (Or.inr cover))
+
+/-- The old decider can open a new source during its own drain and then
+abort back to A1. This does not meet the active-A1 trigger exclusion at
+the check cut, and the drain is not the A2-origin late-duty cut. -/
+theorem legacyOriginDrainCanOpenThenReturn (merge : OpaqueMerge.State) :
+    ∃ installed fenced cut restored,
+      RuleRunner.Step Original (completedEmptyCut merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) installed ∧
+      RuleRunner.Step Original installed .dispatch (.drain (.fence 0 .a2)) fenced ∧
+      RuleRunner.Step Original fenced .dispatch legacyCheck cut ∧
+      DutyExecutable cut key legacyWork ∧ (world cut).currentArchitect key 3 ∧
+      ((cut.native.drain.ledger cut.fleet 0).phase = .draining .a1 .a2) ∧
+      (∀ old, ¬ DutyDrainAt cut 0 old) ∧
+      RuleRunner.Step Original cut .dispatch (.drain (.abortSwitch 0 2)) restored ∧
+      (restored.native.drain.ledger restored.fleet 0).phase = .active .a1 ∧
+      DutyOpen restored key legacyWork ∧ DutyClock restored legacyWork = DutyClock cut legacyWork ∧
+      (world restored).currentArchitect key 3 ∧ ¬ ActiveDeliveryReader restored key 3 := by
+  refine ⟨legacyInstalled merge, legacyFenceAgain merge, legacyDrainingCheck merge, legacyAbortAgain merge,
+    legacyInstallEdge merge, legacyFenceAgainEdge merge, legacyDrainingCheckEdge merge, ?_,
+    ⟨rfl, rfl⟩, rfl, ?_, legacyAbortAgainEdge merge, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, ⟨rfl, rfl⟩, ?_⟩
+  · refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩,
+      ⟨slot, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+    rintro ⟨_, _, unregistered, _⟩
+    cases unregistered
+  · rintro _ ⟨_, _, phase⟩
+    cases phase
+  · rintro (unconfigured | ⟨⟨_, _, _, _, notA1, _⟩, _⟩)
+    · cases unconfigured
+    · cases notA1
+
+#print axioms legacyOriginDrainCanOpenThenReturn
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
