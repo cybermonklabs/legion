@@ -16,8 +16,6 @@ import (
 
 const takeoverHostFixturePath = "../../../contracts/fixtures/takeover-host-frames.json"
 
-// The two callers publish under the key main gave Dispatch's takeover copy and under the key the
-// copy gets now; the host must still write Dispatch's copy after either.
 type takeoverHostFrames struct {
 	Subject        string `json:"subject"`
 	CallerMainForm string `json:"caller_main_form"`

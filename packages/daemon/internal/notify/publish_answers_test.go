@@ -24,10 +24,11 @@ import (
 const capturedAnswersDir = "testdata/publish"
 
 const (
-	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
-	capturedSizeListener    = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
-	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
-	capturedEpochListener   = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
+	capturedListener            = "1917c68c619e8ead89046ff83011df4e392d5810"
+	capturedSizeListener        = "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf"
+	capturedReceiptListener     = "d05a4bb416e691aafc56df0016894fd367116e2a"
+	capturedEpochListener       = "e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7"
+	capturedReservedKeyListener = "0000000000000000000000000000000000000000"
 )
 
 const capturedNamed = "\x00named"
@@ -70,6 +71,9 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
 		status: 403, errorHas: listenerwire.PublishDeniedPrefix},
+	"403-reserved-key": {listener: capturedReservedKeyListener, reading: readRetried,
+		status: 403, fields: map[string]any{"reason": nil, "code": nil},
+		errorHas: "only the Legion daemon's own broker token may publish under"},
 	"413-forward-too-large": {listener: capturedSizeListener, reading: readMessageRefused,
 		status: 413, errorHas: "bytes, its headers included, against the server's max payload of"},
 	"413-forward-relay-room": {listener: capturedSizeListener, reading: readMessageRefused,

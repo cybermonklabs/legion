@@ -163,6 +163,18 @@ The publish route refuses `dedupe_key` values beginning with `agent.takeover.` w
 The send route refuses the target session `takeover`, including surrounding whitespace, with `400` naming `target_session`.
 Those forms belong to the listener's takeover copies.
 
+`ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`).
+Its decision allows such a publish only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
+`observe`, the mode when the variable is empty or unset, publishes as before and writes the decision on the request's `listener publish` record line as `legion_key_policy` and `legion_key_verdict` (`allow` or `refuse`).
+`enforce` answers a refused publish `403` with the retryable `APIError` naming `dedupe_key`, which the daemon's outbox retries under the same key, before any envelope, cache entry or frame exists.
+Any other value stops the listener at startup.
+The check reads only `dedupe_key`: a publish by `idempotency_key` is stored under `publish.<key>` and is never in the family.
+Enable enforcement only after accepted publishes from every deployed daemon's actual credential path record `allow`.
+Bind each observation to the running listener's build and configuration revision through the workload inventory.
+Inventory every listener that writes the stream, including listeners with shared credentials or no identity.
+Observation alone closes no suppression path: every writer must enforce, and ids already stored by permissive writers can suppress publishes for 72 hours after the last such writer leaves.
+A permissive writer that returns restarts that interval at its later departure.
+
 Every listener but an edge one holds a request made with a broker token to the private projects that token names on `/v1/roles/set`, `/v1/roles/{role}`, `/v1/messages/publish`, `/v1/interests/subscribe`, `/v1/sessions`, `/v1/sessions/{session_id}/successors`, `/v1/registry/{session_id}` (stopped sessions included), `/v1/interests/`, `/v1/interests/{session_id}`, `/v1/legion/agents`, `/v1/legion/agents/sessions/{session_id}`, `/v1/legion/agents/roles/{role_token}` and `/v1/messages/send` (stopped sessions and the Legion hand-off included), and holds each frame its relay hands a session registered with such a token to the same projects, by the session's replicated registration entry and, on its own agent subject, by what the frame's envelope carries, from the private projects Dispatch keeps in `envoy_private_projects`; a session whose scope no registration of this build recorded is held as one of a private project the token does not name while such a project exists. The README's "Private projects on a shared listener" gives each refusal and what a listener does while it cannot read that bucket.
 
 ## Session state

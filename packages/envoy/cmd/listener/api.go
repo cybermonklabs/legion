@@ -1102,6 +1102,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
 			return
 		}
+		if contracts.IsLegionDaemonKey(request.DedupeKey) {
+			record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
+			if record.legionKey.refuses() {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, legionKeyRefusal, "dedupe_key")
+				return
+			}
+		}
 		if request.DedupeKey != "" && request.Source == "dispatch" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")
 			return

@@ -1177,8 +1177,6 @@ func callerKeyPastWithdrawn(t *testing.T, key, source string, credential callerK
 	}
 }
 
-// takeoverSpellings are the two takeover key forms a kept lane can hold for a publish.
-// message: the one main wrote for every source and the one Dispatch's copy gets now.
 var takeoverSpellings = []string{bus.PublishDedupePrefix, bus.PublishDedupePrefix + "takeover."}
 
 func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {

@@ -142,6 +142,8 @@ The three share one module, which pins their dependency versions, and one image;
 - The listener derives key-based storage ids and delivery-record keys through `bus.MsgIDKey`.
   Publisher-owned keys keep their existing bases; caller keys get the `envoy.caller.` prefix, which no publisher writes.
   The daemon's `legion-` family retains its existing base for retry compatibility.
+  `ENVOY_LEGION_KEY_POLICY` stages who may publish under that family: one decision allows only the daemon's own broker token, `observe` (the default) records it on the request record line and changes no outcome, and `enforce` refuses every other caller with a retryable `403`.
+  Enforcement follows evidence from real traffic that every deployed daemon's credential is allowed, because a refused notice waits in the daemon's outbox until the listener accepts it.
   A takeover copy and its withdrawal mark instead share an id containing the original frame's stream sequence, which remains readable across listener releases.
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
