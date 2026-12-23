@@ -161,6 +161,7 @@ GROUPS = [
         "TestAPairOfADocumentDispatchNoLongerHoldsIsRecordedUnavailableWithNoRetry",
         "TestAParkedDecisionIsPublishedOnTheControllersRoleTopic",
         "TestAPauseHeldRowIsNotOverdue",
+        "TestAPauseReleaseStartsAFailingRowsOverdueClock",
         "TestAPauseReleaseStartsAHealthyRowsOverdueClock",
         "TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers",
         "TestAPauseStopTheResumeOvertakesStopsNothing",

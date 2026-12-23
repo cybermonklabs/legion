@@ -409,16 +409,22 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
-// The slot lookup yields NULL while admission holds an unfailed start. After a grant the
-// start cannot be overdue before both its own due time and the grant.
-var lifecycleOverdueSinceSQL = builtSQL(`coalesce(outbox.failing_since, case
-	when outbox.kind = ` + sqlText(string(OutboxKindSupervise)) + ` and ` + startNeedsSlot + `
-	then (select greatest(outbox.next_at, slots.admitted_at, held_pause.ended_at)
-		from slots where slots.issue = outbox.issue)
-	else greatest(outbox.next_at, held_pause.ended_at) end)`)
+var lifecycleSlotStartSQL = builtSQL(`outbox.kind = ` + sqlText(string(OutboxKindSupervise)) + ` and ` + startNeedsSlot)
+
+// Hold time never contributes to the overdue age. A live lease still counts after admission
+// releases its slot. Use the grant recorded by the claim; a lease from before this migration
+// has no recorded grant and can use a current slot if it still exists.
+var lifecycleOverdueSinceSQL = builtSQL(`case
+	when ` + lifecycleSlotStartSQL + ` and current_slot.issue is null
+		and (outbox.lease_until is null or outbox.lease_until <= $2) then null
+	else greatest(coalesce(outbox.failing_since, outbox.next_at), held_pause.ended_at,
+		case when outbox.lease_until > $2
+			then coalesce(outbox.lease_slot_admitted_at, current_slot.admitted_at)
+			else current_slot.admitted_at end) end`)
 
 var oldestOverdueLifecycleSQL builtSQL = `select greatest(extract(epoch from ($2::timestamptz - min(` + lifecycleOverdueSinceSQL + `))), 0)::double precision
 	from outbox left join project_pauses held_pause on held_pause.id = outbox.held_by_pause
+	left join slots current_slot on current_slot.issue = outbox.issue and ` + lifecycleSlotStartSQL + `
 	where outbox.project = $1 and kind in ` + lifecycleKindInList + `
 	and (lease_until > $2 or ` + outboxPauseFree + `)`
 

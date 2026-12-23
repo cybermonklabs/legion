@@ -157,7 +157,7 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 		return true, nil
 	}
 	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
-		first_publish = null, failing_since = null
+		first_publish = null, failing_since = null, lease_slot_admitted_at = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -297,7 +297,7 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		failing_since = case when $6::timestamptz is null then null else coalesce(failing_since, $6::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"),
+		lease_token = '', lease_until = null, lease_slot_admitted_at = null where id = $1 and `+heldUnder("$2"),
 		id, leaseToken, retry.NextAt, storetext.FarSideError(retry.LastError), retry.AwaitsPodAt, retry.FailedAt); err != nil {
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
@@ -309,7 +309,7 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 // leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included.
 func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
 	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4, failing_since = null,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
+		lease_token = '', lease_until = null, lease_slot_admitted_at = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
 		return fmt.Errorf("hold outbox row %d: %w", id, err)
 	}
 	return nil

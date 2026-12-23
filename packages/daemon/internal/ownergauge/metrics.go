@@ -57,26 +57,27 @@ func (g *Gauges) Serve(listener net.Listener, log *slog.Logger) func() {
 
 // Ran records a completed pass of the resume or timer loop.
 func Ran(loop string) {
-	if loop != resumeLoop && loop != timerLoop {
-		return
-	}
 	g := active.Load()
 	if g == nil {
 		return
 	}
-	at := time.Now()
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	var lastRun *time.Time
 	switch loop {
 	case resumeLoop:
-		g.resume = at
+		lastRun = &g.resume
 	case timerLoop:
-		g.timer = at
+		lastRun = &g.timer
+	default:
+		return
 	}
+	at := time.Now()
+	g.mu.Lock()
+	*lastRun = at
+	g.mu.Unlock()
 }
 
-// OutboxSwept publishes both gauges from the same successful outbox sweep.
-func (g *Gauges) OutboxSwept(at time.Time, seconds float64) {
+// OutboxRan publishes both gauges from the same successful outbox sweep.
+func (g *Gauges) OutboxRan(at time.Time, seconds float64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.outbox, g.overdue = at, seconds

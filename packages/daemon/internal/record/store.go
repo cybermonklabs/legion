@@ -1540,7 +1540,9 @@ var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from ou
 		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
 
 // claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
-var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
+var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10,
+		lease_slot_admitted_at = case when outbox.kind = $3 and ` + startNeedsSlot + `
+			then (select slots.admitted_at from slots where slots.issue = outbox.issue) end
 		where outbox.id = $8 and ` + outboxClaimable + `
 		returning ` + outboxColumns
 

@@ -235,7 +235,7 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	readOverdue := pauseErr == nil && r.ownerMetrics != nil
 	overdue, ok := r.wakeUnfinished(ctx, readOverdue)
 	if readOverdue && ok {
-		r.ownerMetrics.OutboxSwept(r.now(), overdue)
+		r.ownerMetrics.OutboxRan(r.now(), overdue)
 	}
 	return pauseErr == nil && ok
 }
