@@ -11,6 +11,7 @@ import Engine.Proofs.R9ADelivery.AttemptVacancy
 import Engine.Proofs.R9ADelivery.ParentClock
 import Engine.Proofs.R9ADelivery.AuthorityExit
 import Engine.Proofs.R9A.AdmittedSlotFrame
+import Engine.Proofs.R9ADelivery.RefusalClock
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -122,6 +123,18 @@ theorem workDutyClockPersists (r : Runner Original) (n m : Nat) (key : Escalatio
   rw [stable k, present]
 
 #print axioms workDutyClockPersists
+
+/-- Each duty class takes its clock from a durable source row.
+Ending an attempt or switching deciders does not rewrite that row. -/
+theorem dutyClockPersists (r : Runner Original) (boot : Boots r) (n m : Nat)
+    (key : EscalationKey) (duty : DutyId) (opened : DutyOpen (r.state n) key duty) (later : n ≤ m) :
+    DutyClock (r.state m) duty = DutyClock (r.state n) duty := by
+  cases duty with
+  | work id => exact workDutyClockPersists r n m key id opened later
+  | parent id => exact parentDutyClockPersists r n m key id opened later
+  | refusal id => exact refusalDutyClockPersists r boot n m key id opened later
+
+#print axioms dutyClockPersists
 
 private theorem waitDeliveryDebtOfClock (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (daemon : DaemonService r) (wake : WakeProgress r (project r input))
@@ -279,7 +292,7 @@ to a retry or held by the actual unanswered registration. -/
 theorem ordinaryNativeDepartureKeepsDebt (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (daemon : DaemonService r) (wake : WakeProgress r (project r input))
     {n m attempt : Nat} {key : EscalationKey} {duty : DutyId} (later : n ≤ m)
-    (clock : ∀ j ≥ n, DutyClock (r.state j) duty = DutyClock (r.state n) duty)
+    (opened : DutyOpen (r.state n) key duty)
     (reader : (world (r.state m)).currentArchitect key attempt)
     (ended : (world (r.state (m + 1))).daemon.attempts attempt = some ⟨key, .architect, .ended⟩)
     (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
@@ -293,6 +306,7 @@ theorem ordinaryNativeDepartureKeepsDebt (r : Runner Original) (input : InputTra
     have impossible := congrArg Attempt.phase (Option.some.inj (ended.symm.trans still.2))
     cases impossible
   have vacant := exactArchitectEndLeavesVacancy r boot m key attempt reader ended
+  have clock (j : Nat) (after : n ≤ j) := dutyClockPersists r boot n j key duty opened after
   have after := Nat.le_trans later (Nat.le_succ m)
   apply accountableDepartureKeepsDebt later reader gone accountable (clock (m + 1) after)
   rcases vacantNativeIssueOwesOrWaits r boot (m + 1) key current held native vacant with owes | ⟨ask, waiting, answer⟩
@@ -518,7 +532,7 @@ theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : In
     (current : (timed (r.state n)).current key) (running : (world (r.state n)).currentArchitect key id)
     (native : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key)
     (held : (fleet (r.state n)).hasAdmittedSlot key)
-    (clock : ∀ j ≥ n, DutyClock (r.state j) duty = DutyClock (r.state n) duty)
+    (opened : DutyOpen (r.state n) key duty)
     (stamped : ((r.state n).native.drain.rows key.issue).effects (.start, id) = some
       ⟨id, .start, .a2, ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch⟩) :
     DeliveryOutcome r (project r input) n key duty ∨
@@ -536,7 +550,7 @@ theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : In
   · have prior := (accountable m later (Nat.le_refl _)).1
     have ended := architectLossEndsExactAttempt r boot m key id prior gone
     have after := Nat.le_trans later (Nat.le_succ m)
-    rcases ordinaryNativeDepartureKeepsDebt r input boot daemon wake later clock prior ended
+    rcases ordinaryNativeDepartureKeepsDebt r input boot daemon wake later opened prior ended
       (fun h lower upper => (accountable h lower upper).2) (keepsRun (m + 1) after)
       (slotThroughCurrentRun r boot n key keepsRun held (m + 1) after) owns with settled | departed
     · exact Or.inl settled

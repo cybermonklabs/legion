@@ -538,8 +538,7 @@ theorem acceptedFreshDeliveryOrSwitch (r : Runner Original) (input : InputTrace)
     (first : FirstExecutable r n ticket.key duty) (before : n ≤ send) (after : send < accepted)
     (role : ticket.role = .architect)
     (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key)
-    (received : Seen r accepted (.connected id))
-    (clock : ∀ m ≥ n, DutyClock (r.state m) duty = DutyClock (r.state n) duty) :
+    (received : Seen r accepted (.connected id)) :
     DeliveryOutcome r (project r input) n ticket.key duty ∨
       ((world (r.state (accepted + 1))).currentArchitect ticket.key id ∧
         DutyClock (r.state (accepted + 1)) duty = DutyClock (r.state n) duty ∧
@@ -555,10 +554,11 @@ theorem acceptedFreshDeliveryOrSwitch (r : Runner Original) (input : InputTrace)
   obtain ⟨running, owner, stamped, execution⟩ := acceptedSentNativeGeneration r input boot causal after role
     stored sent received (keepsRun _ later)
   have slot := slotThroughCurrentRun r boot n ticket.key keepsRun first.1.2.2.1 (accepted + 1) later
-  have clockAt := clock (accepted + 1) later
+  have clockAt := dutyClockPersists r boot n (accepted + 1) ticket.key duty first.1.1 later
+  have opened : DutyOpen (r.state (accepted + 1)) ticket.key duty := Classical.byContradiction
+    (fun closed => settled (Or.inr ⟨accepted + 1, later, Or.inr (Or.inr closed)⟩))
   rcases nativeReaderDeliveryOrDepartureOrFence r input boot causal daemon wake (accepted + 1) ticket.key duty id
-    (keepsRun _ later) running owner slot
-    (fun m afterReady => (clock m (Nat.le_trans later afterReady)).trans clockAt.symm) stamped with
+    (keepsRun _ later) running owner slot opened stamped with
     outcome | departure | ⟨fence, future, target, actual⟩
   · rcases outcome with ⟨h, earlier, reader, accountable, readNow, _⟩ | ⟨m, afterReady, wrote⟩
     · have same := Option.some.inj (readNow.1.symm.trans running.1)
