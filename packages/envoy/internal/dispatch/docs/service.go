@@ -102,147 +102,148 @@ type VersionedStore interface {
 }
 
 type Service struct {
-	srv                                                *roomServer
-	store                                              *store.Store
-	persistence                                        VersionedStore
-	events                                             *events.Broker
-	identity                                           identity.Identity
-	origins                                            text.Origins
-	formGate                                           atomic.Pointer[FormGate]
-	places                                             *spellPlaces
-	spellEvents                                        atomic.Pointer[metrics.Counter]
-	settle                                             time.Duration
-	resumePeriod                                       time.Duration
-	markWait                                           time.Duration
-	unrecordedMarkTTL                                  time.Duration
-	editNoticeQuiet                                    time.Duration
-	shutdownDrain                                      clock.Deadline
-	clock                                              clock.Clock
-	excerptClock                                       clock.Clock
-	buildCommit                                        string
-	markingRule                                        int
-	blockIndexBound                                    int
-	horizonOnce                                        sync.Once
-	eventHorizon                                       *events.Horizon
-	objectPassFinished                                 atomic.Int64
-	maxPendingItems                                    int
-	afterEditNoticeIDs                                 func(ids []string)
-	afterEditNoticeRead                                func(artifactID string)
-	rooms                                              sync.Map
-	shutdownRooms                                      sync.Map
-	nextConnection                                     atomic.Uint64
-	stopping                                           atomic.Bool
-	quiescing                                          atomic.Bool
-	afterSettleWarm                                    func(room string)
-	afterSettleLock                                    func(room string)
-	afterSettleTransaction                             func(room string)
-	beforeAwarenessWatch                               func(room string, aw *awareness.Awareness)
-	beforeAwarenessRecord                              func(room string, aw *awareness.Awareness, entries []awarenessEntry)
-	beforeAwarenessAnswerRecord                        func(room string, aw *awareness.Awareness, entries []awarenessEntry)
-	beforeAwarenessResolve                             func(room string, batch map[uint64]awarenessEntry)
-	beforeSettleStart                                  func(room string)
-	afterReadWarm                                      func(room string)
-	afterMarkMiss                                      func(room string)
-	afterCaptureAuthorsTake                            func(room string)
-	afterCaptureFork                                   func(room string)
-	afterForkRead                                      func(room string)
-	afterAnchorRefresh                                 func(artifactID string, refreshed int)
-	checkRendering                                     func(at string, write *liveWrite)
-	beforePublish                                      func(write *liveWrite)
-	afterSettleAuthorsTake                             func(room string)
-	afterSettleRead                                    func(room string)
-	afterSettleTreeRead                                func(room string, read *pmdoc.Node)
-	afterSettleReadBeforeLock                          func(room string)
-	beforeSpellingTry                                  func(try int, run *spellRun)
-	beforeSettleVersionRender                          func(room string, read *pmdoc.Node, reused bool)
-	afterSettleReconcile                               func(room string)
-	afterSettleVersionRead                             func(room string)
-	afterSettleRepairCounted, afterSettleRepairChecked func(room string)
-	spellingRepairs                                    struct{ rounds, counts atomic.Uint64 }
-	afterSettleVersionWrite                            func(room string) error
-	afterBlockIndexWrite                               func(artifactID string) error
-	afterExcerptRead                                   func(artifactID string)
-	afterExcerptLock                                   func(artifactID string)
-	taskProgressTest                                   *taskProgressTest
-	beforeSettleCommit                                 func(room string)
-	beforeObserveUpdate                                func(room string)
-	afterCreditUpdate                                  func(room string)
-	afterLiveCommit                                    func(room string)
-	beforeFlushMeasure                                 func(room string)
-	afterBackfillRead                                  func(room string)
-	afterPublishRefused                                func(room string)
-	afterStateLookup                                   func(room string)
-	beforeCloseBehindHeadLock                          func(room string)
-	afterRoomCloseReserved                             func(room string)
-	afterRoomClosePinned                               func(room string)
-	afterRoomClosed                                    func(room string)
-	beforeFailedEviction                               func(room string)
-	beforeRefusedAppendClose                           func(room string)
-	beforeParkedAppend                                 func(room string)
-	betweenCloseSnapshotReads                          func(room string)
-	settlementWoke                                     func(room string)
-	admissionRendered                                  func(room string)
-	afterSocketIssueRead                               func(room string)
-	afterLoadDeletesRead                               func(room string)
-	afterLoadDeletesVerified                           func(room string)
-	afterSocketAdmitted                                func(room string)
-	afterSocketPreload                                 func(room string, loaded *persistence.LoadResult)
-	beforeUnloadEndsLoad                               func(room string)
-	retireEntered                                      func(room string)
-	afterRetireReserved                                func(room string)
-	afterRetireLeft                                    func(room string)
-	awaitingRetirement                                 func(room string)
-	bootstrapping                                      func(room string, state []byte)
-	inServiceTransaction                               func(txn *crdt.Transaction)
-	markTimer                                          func(time.Duration) (<-chan time.Time, func() bool)
-	now                                                func() time.Time
-	settles                                            duty.Work
-	evictions                                          duty.Work
-	refusals                                           duty.Work
-	pageApplies                                        sync.Map
-	pageCheckJudged                                    func(crdt.InsertedItem)
-	beforePeerApply                                    func(room string)
-	afterGuardedRefusal                                func(room string, won []crdt.ID, err error)
-	gateMu                                             sync.Mutex
-	nextSettleTimer                                    atomic.Uint64
-	roomGenerations                                    atomic.Uint64
-	timerMu                                            sync.Mutex
-	timers                                             map[uint64]clock.Timer
-	suppressMu                                         sync.Mutex
-	suppressed                                         map[string][]*suppressSlot
-	serviceOrigins                                     sync.Map
-	conditionalGates                                   sync.Map
-	rebuilding                                         sync.Map
-	preloads                                           sync.Map
-	schemaAdmissions                                   schemaAdmissions
-	schemaRechecks                                     schemaRecheckCounts
-	renderings                                         sync.Map
-	renderPaths                                        renderPathCounts
-	commitHooks                                        commitHooks
-	forkTrees                                          forkTreeCounts
-	instances                                          sync.Map
-	roomLoads                                          sync.Map
-	reads                                              *documentReads
-	roomCap                                            int
-	connectionCap                                      int
-	roomSlots                                          roomSlots
-	residentRooms                                      atomic.Int64
-	connections                                        atomic.Int64
-	documentSockets                                    sync.Map
-	schemaSwitches                                     atomic.Uint64
-	residentBytes                                      atomic.Int64
-	appendFigures                                      roomAppendFigures
-	settlementWakeups                                  atomic.Uint64
-	warmingAppends                                     atomic.Bool
-	hooks                                              *testHooks
-	compactions                                        *compactionQueue
-	processID                                          string
-	roomSyncSender                                     *roomSyncSender
-	catchUps                                           *roomCatchUps
-	awarenessRelay                                     *awarenessRelay
-	roomQueries                                        *roomQueries
-	hostname                                           string
-	logger                                             *slog.Logger
+	srv                         *roomServer
+	store                       *store.Store
+	persistence                 VersionedStore
+	events                      *events.Broker
+	identity                    identity.Identity
+	origins                     text.Origins
+	formGate                    atomic.Pointer[FormGate]
+	places                      *spellPlaces
+	spellEvents                 atomic.Pointer[metrics.Counter]
+	settle                      time.Duration
+	resumePeriod                time.Duration
+	markWait                    time.Duration
+	unrecordedMarkTTL           time.Duration
+	editNoticeQuiet             time.Duration
+	shutdownDrain               clock.Deadline
+	clock                       clock.Clock
+	excerptClock                clock.Clock
+	buildCommit                 string
+	markingRule                 int
+	blockIndexBound             int
+	horizonOnce                 sync.Once
+	eventHorizon                *events.Horizon
+	objectPassFinished          atomic.Int64
+	maxPendingItems             int
+	afterEditNoticeIDs          func(ids []string)
+	afterEditNoticeRead         func(artifactID string)
+	rooms                       sync.Map
+	shutdownRooms               sync.Map
+	nextConnection              atomic.Uint64
+	stopping                    atomic.Bool
+	quiescing                   atomic.Bool
+	afterSettleWarm             func(room string)
+	afterSettleLock             func(room string)
+	afterSettleTransaction      func(room string)
+	beforeAwarenessWatch        func(room string, aw *awareness.Awareness)
+	beforeAwarenessRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeAwarenessAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeAwarenessResolve      func(room string, batch map[uint64]awarenessEntry)
+	beforeSettleStart           func(room string)
+	afterReadWarm               func(room string)
+	afterMarkMiss               func(room string)
+	afterCaptureAuthorsTake     func(room string)
+	afterCaptureFork            func(room string)
+	afterForkRead               func(room string)
+	afterAnchorRefresh          func(artifactID string, refreshed int)
+	checkRendering              func(at string, write *liveWrite)
+	beforePublish               func(write *liveWrite)
+	afterSettleAuthorsTake      func(room string)
+	afterSettleRead             func(room string)
+	afterSettleTreeRead         func(room string, read *pmdoc.Node)
+	afterSettleReadBeforeLock   func(room string)
+	beforeSpellingTry           func(try int, run *spellRun)
+	beforeSettleVersionRender   func(room string, read *pmdoc.Node, reused bool)
+	afterSettleReconcile        func(room string)
+	afterSettleVersionRead      func(room string)
+	afterSettleRepairCounted    func(room string)
+	afterSettleRepairChecked    func(room string)
+	spellingRepairs             struct{ rounds, counts atomic.Uint64 }
+	afterSettleVersionWrite     func(room string) error
+	afterBlockIndexWrite        func(artifactID string) error
+	afterExcerptRead            func(artifactID string)
+	afterExcerptLock            func(artifactID string)
+	taskProgressTest            *taskProgressTest
+	beforeSettleCommit          func(room string)
+	beforeObserveUpdate         func(room string)
+	afterCreditUpdate           func(room string)
+	afterLiveCommit             func(room string)
+	beforeFlushMeasure          func(room string)
+	afterBackfillRead           func(room string)
+	afterPublishRefused         func(room string)
+	afterStateLookup            func(room string)
+	beforeCloseBehindHeadLock   func(room string)
+	afterRoomCloseReserved      func(room string)
+	afterRoomClosePinned        func(room string)
+	afterRoomClosed             func(room string)
+	beforeFailedEviction        func(room string)
+	beforeRefusedAppendClose    func(room string)
+	beforeParkedAppend          func(room string)
+	betweenCloseSnapshotReads   func(room string)
+	settlementWoke              func(room string)
+	admissionRendered           func(room string)
+	afterSocketIssueRead        func(room string)
+	afterLoadDeletesRead        func(room string)
+	afterLoadDeletesVerified    func(room string)
+	afterSocketAdmitted         func(room string)
+	afterSocketPreload          func(room string, loaded *persistence.LoadResult)
+	beforeUnloadEndsLoad        func(room string)
+	retireEntered               func(room string)
+	afterRetireReserved         func(room string)
+	afterRetireLeft             func(room string)
+	awaitingRetirement          func(room string)
+	bootstrapping               func(room string, state []byte)
+	inServiceTransaction        func(txn *crdt.Transaction)
+	markTimer                   func(time.Duration) (<-chan time.Time, func() bool)
+	now                         func() time.Time
+	settles                     duty.Work
+	evictions                   duty.Work
+	refusals                    duty.Work
+	pageApplies                 sync.Map
+	pageCheckJudged             func(crdt.InsertedItem)
+	beforePeerApply             func(room string)
+	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
+	gateMu                      sync.Mutex
+	nextSettleTimer             atomic.Uint64
+	roomGenerations             atomic.Uint64
+	timerMu                     sync.Mutex
+	timers                      map[uint64]clock.Timer
+	suppressMu                  sync.Mutex
+	suppressed                  map[string][]*suppressSlot
+	serviceOrigins              sync.Map
+	conditionalGates            sync.Map
+	rebuilding                  sync.Map
+	preloads                    sync.Map
+	schemaAdmissions            schemaAdmissions
+	schemaRechecks              schemaRecheckCounts
+	renderings                  sync.Map
+	renderPaths                 renderPathCounts
+	commitHooks                 commitHooks
+	forkTrees                   forkTreeCounts
+	instances                   sync.Map
+	roomLoads                   sync.Map
+	reads                       *documentReads
+	roomCap                     int
+	connectionCap               int
+	roomSlots                   roomSlots
+	residentRooms               atomic.Int64
+	connections                 atomic.Int64
+	documentSockets             sync.Map
+	schemaSwitches              atomic.Uint64
+	residentBytes               atomic.Int64
+	appendFigures               roomAppendFigures
+	settlementWakeups           atomic.Uint64
+	warmingAppends              atomic.Bool
+	hooks                       *testHooks
+	compactions                 *compactionQueue
+	processID                   string
+	roomSyncSender              *roomSyncSender
+	catchUps                    *roomCatchUps
+	awarenessRelay              *awarenessRelay
+	roomQueries                 *roomQueries
+	hostname                    string
+	logger                      *slog.Logger
 }
 
 func (s *Service) log() *slog.Logger {
