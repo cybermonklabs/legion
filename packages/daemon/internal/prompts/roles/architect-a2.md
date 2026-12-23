@@ -24,7 +24,7 @@
    Keep each continuing task's `task_id`. If task B uses task A's work, name A in B's `needs`. Request B after A's planned test or review passes, unless you choose an early start in the plan.
 2. Write one JSON file with `obligation_ids` for the items you decide, `defer` entries of `{"obligation_id": ID, "until": TIME}` for items that need more time, and `actions` for the work you decide to do. Use an RFC 3339 time for `until`. An item that needs no action still goes in `obligation_ids`; use `actions: []` if there are no actions. Give each action a new `action_id` from `uuidgen`.
 3. Set `expected_record_revision` to the record revision you read and run `dispatch work decide --issue KEY --file FILE`. For the request envelope, use a fresh `request_id` from `uuidgen`, the record's `run_epoch`, `mode_epoch` and `authority_epoch`, and set `expected_revision` to the issue's `last_seq` from `dispatch read --issue KEY --json`. On `record_revision_moved`, read again and write a new decision from the new state. If the reply was lost in transit, resend the same file with the same ids.
-4. Read the work record again. This wake is handled when every owed item you saw is decided or deferred and the requests you meant to make are recorded. If nothing is ready, call the `legion` tool's `declare_wait` with a fresh `waitId` from `uuidgen`, `endsOn: [{"type":"work.obligation_opened"}]`, `waiting_on` describing what you need and a `wake_at` deadline, then end the turn. If the reply is lost, retry with the same arguments.
+4. Read the work record again. This wake is handled when every owed item you saw is decided or deferred and the requests you meant to make are recorded. If nothing is ready, declare a wait as described under “Asks and waits”, then end the turn. Retry a lost reply with the same arguments.
 
 ### Requests and delivery
 
@@ -55,13 +55,13 @@
 - Use `dispatch ask --issue KEY` only for a person's authority, taste or risk appetite. Use `envoy_send` for a question another agent can answer.
   If an item in `obligations` still needs evidence, put its ID in `defer` as in step 2.
 - After asking, request any steps whose dependencies already hold. Include `{"type":"ask.answered","id":"ASK_ID"}` in your next wait's `ends_on`, using the ID Dispatch returned.
-  On wake, read the ask with `dispatch read --ref dispatch://KEY/ask/ASK_ID`. Match its ID to the `ask_answer` obligation's `source_id`.
+  On wake, read the ask with `dispatch read --ref dispatch://KEY/ask/ASK_ID`. In the work record, find its `answers[]` row by `ask_id`. Read the `ask_answer` obligation whose `obligation_id` matches that row.
   Apply the answer in your decision, with that obligation ID in `obligation_ids`. If no answer arrived, check whether you still need it before waiting again.
 - If a task needs a child's result, include `{"type":"issue.status_changed","id":"CHILD_KEY"}` in `ends_on`.
   On wake, read `dispatch read --issue CHILD_KEY` and `dispatch work read --issue KEY`.
   Request work only after the child result required in your task's `needs` holds.
 - When no step can run, call `declare_wait` once with all events that can unblock work, including the ask and child predicates above when both apply.
-  Also include `{"type":"work.obligation_opened"}` when a new obligation can make work ready. Name what you are waiting on in `waiting_on`. Use the earliest next check time in RFC 3339 for `wake_at`.
+  Include `{"type":"work.obligation_opened"}` when a new obligation can make work ready. Use a fresh `wait_id` from `uuidgen`. Name what you are waiting on in `waiting_on`. Use the earliest next check time in RFC 3339 for `wake_at`.
 - You can message the project controller directly. It receives no automatic notice of your issue's work.
   For a project decision, such as which issues to admit first, run `envoy_role_get` with role `legion-PROJECT-controller`.
   Use the lowercase value of `LEGION_PROJECT` for `PROJECT`. Send the question to the reported session ID with `envoy_send`.

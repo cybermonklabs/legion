@@ -53,8 +53,10 @@ e4_ask_answered() {
   e4_record "$issue" "$run_dir/work.json" && architect_a2_waits &&
     jq -e --arg id "$ask" 'any(.[]; .delivered_at != null and
       any(.ends_on[]; .type == "ask.answered" and .id == $id))' "$run_dir/architect-waits.json" >/dev/null &&
-    jq -e --arg id "$ask" 'any(.answers[]; .ask_id == $id and .obligation_id != null) and
-      any(.obligations[]; .source_id == $id and .kind == "ask_answer" and .state == "decided")' \
+    jq -e --arg id "$ask" '
+      [.answers[] | select(.ask_id == $id and .obligation_id != null) | .obligation_id] as $owed |
+      any(.obligations[]; .obligation_id as $obligation |
+        ($owed | index($obligation) != null) and .kind == "ask_answer" and .state == "decided")' \
       "$run_dir/work.json" >/dev/null
 }
 
