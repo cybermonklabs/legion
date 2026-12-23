@@ -537,7 +537,8 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		t.Fatalf("finish the backfill: %v", err)
 	}
 	regularThrough := now.Add(-2 * time.Hour)
-	if err := RecordReconcileProgress(ctx, pool, checksRunsStep, runsStepScope("acme/widgets", backfillWorkflow, settings.Production()), regularThrough); err != nil {
+	scope = runsStepScope("acme/widgets", backfillWorkflow, settings.Production())
+	if err := RecordReconcileProgress(ctx, pool, checksRunsStep, scope, regularThrough); err != nil {
 		t.Fatalf("record the regular step's progress: %v", err)
 	}
 	runs := []map[string]any{backfillRun(400, now.Add(-90*time.Minute)), backfillRun(401, now.Add(-30*time.Minute))}
