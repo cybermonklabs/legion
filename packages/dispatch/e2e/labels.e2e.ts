@@ -86,6 +86,41 @@ test("opens the issue label picker without downloading any issue rows @pr", asyn
   }
 });
 
+test("the label picker keeps the first project spelling when that label is not selected", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const edited = await createIssue({
+    project: "CORE",
+    title: "Editable issue",
+    labels: ["another-label"],
+  });
+  const earlier = await createIssue({
+    project: "CORE",
+    title: "Active issue",
+    labels: ["frontend"],
+  });
+  await patchIssue(earlier.key, { status: "todo" });
+  const later = await createIssue({
+    project: "CORE",
+    title: "Finished issue",
+    labels: ["Frontend"],
+  });
+  await patchIssue(later.key, { status: "done" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${edited.key}`);
+    await page.getByRole("button", { name: "Edit labels" }).click();
+    const option = page.getByRole("option", { name: /^frontend$/i });
+    await expect(option).toHaveCount(1);
+    await expect(option).toHaveText("frontend");
+    await expect(option).toHaveAttribute("aria-selected", "false");
+  } finally {
+    await context.close();
+  }
+});
+
 test("the project label answer stays the same after 100 issues reuse its labels", async ({
   browser,
 }) => {

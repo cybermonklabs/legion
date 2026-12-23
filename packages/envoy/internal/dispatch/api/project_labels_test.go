@@ -57,3 +57,30 @@ func TestProjectLabelsDoNotReadIssueRowsOrCrossProjectSight(t *testing.T) {
 		t.Fatalf("labels grew when another issue used an existing label: before %s, after %s", before, after)
 	}
 }
+
+func TestProjectLabelsKeepTheIssueListSpellingOrder(t *testing.T) {
+	t.Parallel()
+	fixture := newSightFixture(t)
+	for _, row := range []struct {
+		key, label, status string
+	}{
+		{fixture.seen.issue, "frontend", "todo"},
+		{fixture.seenWaiting, "Frontend", "done"},
+	} {
+		response := fixture.rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+row.key,
+			map[string]any{"labels": []string{row.label}, "status": row.status})
+		wantStatus(t, "set spelling on "+row.key, response, http.StatusOK)
+	}
+	handler := fixture.rig.handler
+	old := wantStatus(t, "issue list control", dispatchRequest(t, handler, http.MethodGet,
+		"/api/v1/issues?project=SEEN", nil, sightOutsider), http.StatusOK)
+	issues := decodeBody[[]struct{ Labels []string }](t, old)
+	if len(issues) != 2 || len(issues[0].Labels) != 1 || issues[0].Labels[0] != "frontend" {
+		t.Fatalf("issue list does not give lowercase first: %v", issues)
+	}
+	response := wantStatus(t, "project labels", dispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/projects/SEEN/labels", nil, sightOutsider), http.StatusOK)
+	if got := response.Body.String(); got != "{\"labels\":[\"frontend\",\"Frontend\"]}\n" {
+		t.Fatalf("project labels changed the first spelling: %s", got)
+	}
+}
