@@ -156,15 +156,21 @@ func modelProfiles() []modelProfile {
 		{"AbortMoveBeforeDone", func(r *modelRules) { r.AbortMoveBeforeDone = false }, []string{classAbortDone}},
 		{"AfterCompleteStrict", func(r *modelRules) { r.AfterCompleteStrict = false }, []string{classR27A}},
 		{"SelRecFinalRepeatable", func(r *modelRules) { r.SelRecFinalRepeatable = false }, []string{classR27ASel}},
-		{"RestoreKeyInTable", func(r *modelRules) { r.RestoreKeyInTable = false }, []string{classR27F}},
+		{"RestoreKeyInTable", func(r *modelRules) {
+			r.WayOut, r.RestoreKeyInTable = false, false
+		}, []string{classR27F}},
 		{"AtomicAdmit", func(r *modelRules) { r.AtomicAdmit = false }, []string{classTwoWrites}},
 		{"Serialize", func(r *modelRules) { r.Serialize = false }, []string{classTwoRun}},
 		{"StopEntries", func(r *modelRules) { r.StopEntries = false }, []string{classStop}},
 		{"SetCommand", func(r *modelRules) { r.SetCommand = false }, []string{classR28ASet}},
 		{"Step1Whole", func(r *modelRules) { r.Step1Whole = false }, []string{classR28H}},
 		{"ExpectedMap", func(r *modelRules) { r.ExpectedMap = false }, []string{classR28B}},
-		{"ConvertStoppable", func(r *modelRules) { r.ConvertStoppable = false }, []string{classR28AConv}},
-		{"PrepareMarksUnresolved", func(r *modelRules) { r.PrepareMarksUnresolved = false }, []string{classR28APrep}},
+		{"ConvertStoppable", func(r *modelRules) {
+			r.EveryCommandStoppable, r.ConvertStoppable = false, false
+		}, []string{classR28AConv}},
+		{"PrepareMarksUnresolved", func(r *modelRules) {
+			r.WayOut, r.EveryCommandStoppable, r.PrepareMarksUnresolved = false, false, false
+		}, []string{classR28APrep}},
 		{"CompletionSurvivesRowRestore", func(r *modelRules) { r.CompletionSurvivesRowRestore = false }, []string{classR28C}},
 	} {
 		r := currentModel
