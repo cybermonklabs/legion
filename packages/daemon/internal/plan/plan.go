@@ -143,6 +143,9 @@ type Task struct {
 	// that implements attests its own work as well. Explicit lists read from blocks name only
 	// tasks in Needs. An omitted list is nil and can retain a list filled on upgrade.
 	Attests []string
+	// AttestsUnresolved are the `attests` words that name no task of the plan and are no reference
+	// into another issue, in the block's order, as FromBlocks leaves them; Validate refuses each one.
+	AttestsUnresolved []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.

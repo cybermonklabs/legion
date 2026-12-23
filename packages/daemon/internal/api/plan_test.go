@@ -814,13 +814,51 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	}
 }
 
+// An attests word that names no task of this plan, as a missing id or a block of another document
+// of the issue, is refused naming the task and the word, and nothing is recorded: it names missing
+// work (R14). TestRegisterPlanTakesAnAttestsWordThatNamesItsOwnTask is its success twin.
+func TestRegisterPlanRefusesAnAttestsWordThatNamesNoTaskOfThePlan(t *testing.T) {
+	for _, word := range []string{"missing", "dispatch://LEGION-209/spec#b-a"} {
+		t.Run(word, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			integration := needing(taskBlock("integration", "tester reviewer"), childRef("a")+" "+childRef("b"))
+			integration.Attributes["attests"] = word + " a"
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"), integration)
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			assertPlanRefused(t, answer, PlanReason{Task: "integration",
+				Reason: "task integration attests " + word + ", which names no task of this plan."})
+			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
+				t.Fatalf("the refused plan recorded versions %+v and tasks %v", versions, tasks)
+			}
+		})
+	}
+}
+
+// The same plan whose attests word names a task of the plan, here its own task, registers: the
+// word names no needed implementation task, so it selects nothing, and the task attests a alone.
+func TestRegisterPlanTakesAnAttestsWordThatNamesItsOwnTask(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	integration := needing(taskBlock("integration", "tester reviewer"), childRef("a")+" "+childRef("b"))
+	integration.Attributes["attests"] = "integration a"
+	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"), integration)
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register plan = %d, want 200: %s", answer.Code, answer.Body)
+	}
+	w.firstStep(t)
+	if row, ok := w.storedPlan(t).TaskOf("integration"); !ok || !slices.Equal(row.Attests, []string{"a"}) {
+		t.Fatalf("integration stored attests %v, want [a]", row.Attests)
+	}
+}
+
+// An attests word that names another issue, or a task its task does not need, is ignored: the plan
+// is taken, and the task attests only the needed tasks it lists.
 func TestRegisterPlanIgnoresUnusableAttestsEntries(t *testing.T) {
 	for _, tc := range []struct{ name, word string }{
-		{"missing", "missing"},
-		{"another document", "dispatch://LEGION-209/spec#b-a"},
 		{"another issue", "dispatch://LEGION-300/artifact/plan-md#b-a"},
 		{"not a need", childRef("c")},
-		{"itself", "integration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
