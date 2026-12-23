@@ -16,8 +16,6 @@ const GithubCheckRun = "check_run"
 // GithubCheckSuite is the GitHub event of a check suite.
 const GithubCheckSuite = "check_suite"
 
-// githubCIToken is the kind token of the GitHub lane's CI subjects,
-// notifications.github.<owner>.<repo>.ci.…, which Dispatch's durable dispatch-ci reads.
 const githubCIToken = "ci"
 
 // GithubCIRepair is the token after githubCIToken on the subject Dispatch publishes its repair and
@@ -32,7 +30,6 @@ func GithubCIRepairSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
 }
 
-// dispatchCIEvents names the copy kinds Dispatch applies or parks until a handler is available.
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
@@ -160,9 +157,6 @@ type CIRepair struct {
 // IsRead reports whether the message is a read of GitHub, every reason but RepairReplay.
 func (r CIRepair) IsRead() bool { return r.Reason != RepairReplay }
 
-// repairRead is the payload of a read: the ordinary read's members, always present, with body where
-// GitHub answered one that fits, listing_result on a listing's last message alone, and W1-D's
-// delivery and cut on its marker repair alone.
 type repairRead struct {
 	Repair        bool            `json:"repair"`
 	Kind          string          `json:"kind"`
@@ -186,7 +180,6 @@ type repairRead struct {
 	Body          json.RawMessage `json:"body,omitempty"`
 }
 
-// repairReplay is the payload of a RepairReplay message: exactly these seven members.
 type repairReplay struct {
 	Repair   bool            `json:"repair"`
 	Kind     string          `json:"kind"`
@@ -211,8 +204,6 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 			replayOf = *in.ReplayOf
 			replayOf.PublishedAt = replayOf.PublishedAt.UTC()
 		}
-		// A struct of strings, numbers and raw JSON encodes unless the raw JSON is invalid, which the
-		// caller's body, a delivery's or GitHub's answer, never is.
 		payload, _ = json.Marshal(repairReplay{
 			Repair: true, Kind: in.Kind, Repo: in.Repo, Reason: in.Reason, Delivery: in.Delivery,
 			ReplayOf: replayOf, Body: rawObject(in.Body),
@@ -257,8 +248,6 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 	}
 }
 
-// rawObject is body as the payload embeds it: nil (no member) where it holds nothing, so an empty
-// answer is never written as an empty raw message, which encoding/json refuses.
 func rawObject(body json.RawMessage) json.RawMessage {
 	if len(body) == 0 {
 		return nil
@@ -299,7 +288,6 @@ func digest16(b []byte) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// errNotRepair refuses a payload that is no repair message.
 var errNotRepair = errors.New("contracts: the payload is no CI-lane repair message")
 
 // DecodeCIRepair reads a repair message's payload. It refuses one whose repair member is not true,

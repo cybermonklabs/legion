@@ -6,11 +6,6 @@ import (
 	"slices"
 )
 
-// joinKeyReasons adds to found each key that two or more steps of one join of t name, the joins in
-// step order and the keys of each in the order of the step that names one a second time: the steps
-// of one key are one agent (AgentOf), and an agent does one step at a time, so no release runs
-// such steps together. A key that one step of the join names, and a step outside it names too,
-// is no cause here: the two steps run one after the other.
 func joinKeyReasons(t Task, found *reasons) {
 	for _, j := range joins(t.Steps) {
 		named := map[string]int{}
@@ -32,37 +27,13 @@ func joinKeyReasons(t Task, found *reasons) {
 	}
 }
 
-// readsPullRequest is each role whose step reads the pull request of its task: the tester and the
-// reviewer judge its head, and the owner's acceptance reads the evidence of it. In a task with an
-// implementer, that is the pull request the implementer's step opens, and the implementer's move on
-// waits for it (the workflow's guard hasOpenOrMergedPR), so such a step before the implementer's
-// has no pull request to read, and this release refuses it. A task that needs other tasks and has
-// no step of the type implementation gets its pull request from Legion (the daemon's
-// openTaskPullRequest), and its steps read that one: their work attests the work of the tasks it
-// needs. A task that needs no task and has no implementer attests nothing, and this release
-// refuses it (noImplementer), as it refuses a task with no implementer whose step of a role of the
-// deployment has the type implementation, for which Legion opens no pull request. A role of
-// the deployment reports pass or fail and reads no pull request, so it needs no implementer before
-// it. The role decides, never the step's type.
 var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "acceptance": true}
 
-// stepReasons adds Supported's causes in the steps of t to found, in this order: each step that
-// names the key owner on a role but acceptance, or acceptance with a key but owner or with none, in
-// step order; each role named at two steps, at its first two; no implementer in a task that needs
-// no task or that has a step of the type implementation, named by its first such step; each
-// step of a role that reads a pull request before the task's implementer step, in step order, named
-// by its word as the plan writes it; each step after the implementer's whose role defs
-// (RolesOf) gives the type implementation, in step order; and every join, named by its word as the
-// plan writes it, with another reason where a role is outside runsTogether. Public joins are staged
-// off, while the stored engine still needs that role policy. A task with no implementer that needs
-// other tasks and has no implementation-type step has none of the implementer causes: its steps
-// read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
-// step, so a key on it but owner would name another agent.
 func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	firstAt := map[string]int{}
-	var roles []string // each role once, in the order of its first step
+	var roles []string
 	secondAt := map[string]int{}
-	implementerAt := 0 // the place of the first step of the implementer, 0 before it
+	implementerAt := 0
 	for i, step := range t.Steps {
 		at := i + 1
 		switch {
@@ -70,7 +41,6 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			found.yet(acceptanceNoKey, t.ID, func() string {
 				return fmt.Sprintf("step %d of task %s names acceptance with no key, which asks for a fresh agent of the role acceptance.", at, t.ID)
 			})
-		// The key owner and the role acceptance go together: either one without the other is refused.
 		case step.Key != "" && (step.Key == "owner") != (step.Role == "acceptance"):
 			found.yet(stepKey, t.ID, func() string { return fmt.Sprintf("step %d of task %s names the key %s.", at, t.ID, quoted(step.Key)) })
 		}
@@ -92,9 +62,6 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		}
 	}
 	if implementerAt == 0 {
-		// The first step of the type implementation, 0 for none: a task that needs other tasks
-		// may lack the implementer only where it has none, as record.StoredPlan.Implements and
-		// record.OwnersRetro read it, so Legion opens its pull request and its owner does its retro.
 		implementsAt := slices.IndexFunc(t.Steps, func(step Step) bool { return defs[step.Role].Type == TypeImplementation }) + 1
 		switch {
 		case len(t.Needs) == 0:
@@ -112,9 +79,6 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 		at := i + 1
 		switch {
 		case implementerAt == 0:
-			// No step is before or after an implementer the task lacks: the refusal above names
-			// the task where it has no work to read, and its steps read the pull request Legion
-			// opens for it otherwise (readsPullRequest).
 		case at < implementerAt:
 			if readsPullRequest[step.Role] {
 				found.yet(readsBeforeImplementer, t.ID, func() string {
@@ -144,19 +108,8 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 	}
 }
 
-// runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
-// the tester and the reviewer, which each read the head of the implementer's pull request and
-// report on it, so the two read one head and the task returns once for both. A join of the
-// implementer, the planner or acceptance, or of a role the issue's plan defines,
-// whatever its type, waits for a later release that says what such steps read and what their
-// return is.
 var runsTogether = map[string]bool{"tester": true, "reviewer": true}
 
-// RolesThatRunTogether is each role runsTogether holds, sorted: the roles whose steps this release
-// runs together with another step, so the starts of a join are exactly the starts of two of them
-// at one phase of one task, which the write of a start leaves side by side (record's
-// EnqueueStart). The answer is a fresh slice, so a caller that changes it leaves the next caller's
-// answer whole.
 func RolesThatRunTogether() []string {
 	return slices.Sorted(maps.Keys(runsTogether))
 }

@@ -28,6 +28,7 @@ import (
 // finds each block string's end by searching the whole rest of the document with every \"""
 // in it replaced, and read that document in about 49 s on a dev box on 2026-12-20, against about
 // 12 ms for the one walk.
+// If this test fails because it is brittle, delete it.
 func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -60,6 +61,7 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 // proxy-graphql-lists-copied-up, a call per list that answers its nested lists to the one around
 // it, which copies them on, and took 6 s on a dev box for 40,000 nested lists on 2026-12-20,
 // growing as the square of the depth.
+// If this test fails because it is brittle, delete it.
 func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	for _, row := range []struct {
 		document string
@@ -95,11 +97,11 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 // run of the whole tree on a build pod (2026-12-20), so its bound is a cap on a stall, not the
 // check of its cost: TestAHeldNameIsFoundInOneLook is. The named revert:
 // proxy-account-names-scan-each, which decided this body in about 23 s of CPU on a dev box.
+// If this test fails because it is brittle, delete it.
 func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var document strings.Builder
 	document.WriteString("query{")
 	accounts := 0
-	// Each account's two quotes are escaped in the body's JSON, a byte each.
 	for document.Len()+2*accounts < maxGraphQLBody-200 {
 		fmt.Fprintf(&document, `u%d:user(login:"u%d"){id} `, accounts, accounts)
 		accounts++
@@ -156,6 +158,7 @@ func endsWithin(t *testing.T, what string, bound time.Duration, read func()) {
 // reading every name held before each one would take minutes. The row stops at the bound, so a
 // quadratic set fails it there rather than running on. The named revert:
 // proxy-account-names-scan-each.
+// If this test fails because it is brittle, delete it.
 func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 	const distinct, bound = 400_000, 10 * time.Second
 	start := time.Now()

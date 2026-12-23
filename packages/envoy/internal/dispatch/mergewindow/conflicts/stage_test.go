@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// stagingRef is a ref the worker's rule for staging refs accepts: a UUIDv7 staging and its first push.
 const stagingRef = "automation/merge-bot/019b0420-1234-7123-8123-123456789abc/1"
 
 func TestStageKeepsTheTokenOutOfArgvAndErrors(t *testing.T) {
@@ -43,7 +42,6 @@ func TestStageKeepsTheTokenOutOfArgvAndErrors(t *testing.T) {
 	}
 	bin := t.TempDir()
 	argv := filepath.Join(bin, "argv")
-	// Record argv and make receive-pack fail with the header in stderr. Other commands use git.
 	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$@\" >> %s\nfor arg do\n if [ \"$arg\" = push ]; then\n  printf 'push-fault: %%s\\n' \"$GIT_CONFIG_VALUE_0\" >&2\n  exit 1\n fi\ndone\nexec %s \"$@\"\n", shellword.Word(argv), shellword.Word(realGit))
 	if err := testexec.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)

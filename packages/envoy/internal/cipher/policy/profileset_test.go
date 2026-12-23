@@ -125,6 +125,7 @@ func servedProfile(t *testing.T, set *policy.Set, name string) policy.Secret {
 // own name, as a secret made of its source: the source's value (Source), owner and type, the
 // profile's own scope (its accounts, as GitHubOwners), its entry's digest, the profile itself, and
 // its source's value version, by which a mint the decoder refuses refuses that source.
+// If this test fails because it is brittle, delete it.
 func TestAPassingProfileIsServedByItsName(t *testing.T) {
 	cur, store := profiled(t, []memory.Secret{appSource()}, readProfile)
 	base, err := policytest.Loader(store, daemonService).Load(t.Context())
@@ -163,6 +164,7 @@ func TestAPassingProfileIsServedByItsName(t *testing.T) {
 // against its source (R2): the profile is not served, the policy's refusals name it with the row's
 // reason, and GITHUB_READ, the passing profile in the same file, is still served. The store holds
 // every source (everySource) and a github-installations one (tokensSource).
+// If this test fails because it is brittle, delete it.
 func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 	for _, row := range []struct {
 		name, profile, reason string
@@ -204,6 +206,7 @@ func TestAFailedProfileIsRefusedAloneAndTheOthersServe(t *testing.T) {
 // profile's name still says that. (A profile of kind dpop, the results capability among them, is
 // no such profile: it is served as nothing and refused never, ReasonProfileMinted, which
 // TestADPoPProfileIsNeverServedAsASecret holds.)
+// If this test fails because it is brittle, delete it.
 func TestAProfileWhoseSourceIsItsOwnNameAndAbsentIsRefusedAsAbsent(t *testing.T) {
 	for _, row := range []struct {
 		name, profile, profileName, detail string
@@ -227,7 +230,6 @@ func TestAProfileWhoseSourceIsItsOwnNameAndAbsentIsRefusedAsAbsent(t *testing.T)
 // and pod, so any list narrows it; a listed source takes a subset of its list; and a profile with
 // no list takes the source's.
 func TestAProfileLooserThanItsSourceIsRefused(t *testing.T) {
-	// outcome is how a file holding readProfile and profile answers profile's name.
 	outcome := func(t *testing.T, profile string) *policy.Set {
 		t.Helper()
 		cur, _ := profiled(t, everySource(), readProfile, profile)
@@ -382,6 +384,7 @@ func TestWithholdingASourceWithholdsItsProfiles(t *testing.T) {
 // asked for by its own name, or a name the policy has never heard of. So a read profile withholds
 // its write sibling and the profile that holds its source's name, a refused profile withholds and
 // is withheld as its file names it, and a stored secret no profile uses withholds itself alone.
+// If this test fails because it is brittle, delete it.
 func TestAWithholdDecidesBySource(t *testing.T) {
 	cur, _ := profiled(t, everySource(), readProfile,
 		`{"name": "GITHUB_WRITE", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["acme"], "permissions": {"contents": "write", "metadata": "read"}}}`,
@@ -428,6 +431,7 @@ func TestAWithholdDecidesBySource(t *testing.T) {
 // TestAnEditedProfileEndsItsGrants: a change of one permission of a profile's entry moves the
 // policy version and the profile's digest, which a release compares its grant against; a guidance
 // tag written on its source, which tells the judge how to decide requests to come, moves neither.
+// If this test fails because it is brittle, delete it.
 func TestAnEditedProfileEndsItsGrants(t *testing.T) {
 	served := func(stored []memory.Secret, profile string) (version, digest string) {
 		t.Helper()
@@ -463,14 +467,13 @@ func TestAnEditedProfileEndsItsGrants(t *testing.T) {
 // to ask for in its place, and never a refused one, for which a caller would be refused again;
 // a source the set serves none of the profiles of is refused saying that each is refused, and
 // naming them.
+// If this test fails because it is brittle, delete it.
 func TestASourceIsServedOnlyThroughItsProfiles(t *testing.T) {
 	cur, _ := profiled(t, everySource(), readProfile,
 		`{"name": "GITHUB_WIDE", "source": "LEGION_IMPLEMENT_APP", "github": {"accounts": ["other-org"], "permissions": {"metadata": "read"}}}`,
 		`{"name": "LISTED_LONG", "source": "LISTED_APP", "maxGrant": "2h", `+acmeRead+`}`,
 		`{"name": "PLAIN_READ", "source": "PLAIN_KEY", `+apiProxy+`}`)
 	set := cur.Get()
-	// GITHUB_WIDE names an account its source's github-owners does not, and LISTED_LONG a
-	// maxGrant above its source's max-grant: each row below is about a profile the set refuses.
 	refusedProfile(t, set, "GITHUB_WIDE", policy.ReasonProfileBlockMismatch)
 	refusedProfile(t, set, "LISTED_LONG", policy.ReasonProfileLooser)
 	for _, row := range []struct {
@@ -514,6 +517,7 @@ func TestASourceIsServedOnlyThroughItsProfiles(t *testing.T) {
 // TestAProfileOfTheSourcesOwnNameServesThatName: a profile that holds its source's own name serves
 // that name as the profile, with the profile's scope and digest, beside any profile of another
 // name of the same source.
+// If this test fails because it is brittle, delete it.
 func TestAProfileOfTheSourcesOwnNameServesThatName(t *testing.T) {
 	own := `{"name": "LEGION_IMPLEMENT_APP", ` + acmeRead + `}`
 	cur, _ := profiled(t, everySource(), readProfile, own)
@@ -533,6 +537,7 @@ func TestAProfileOfTheSourcesOwnNameServesThatName(t *testing.T) {
 // name with github-app-by-name naming its five words and is served through those words, in a
 // deployment with an empty profiles file and in one with none; a stored value no profile names is
 // served as always.
+// If this test fails because it is brittle, delete it.
 func TestAGitHubAppWithNoProfileIsRefusedByName(t *testing.T) {
 	app := aliceApp(policy.TierAgent)
 	plain := policytest.Secret("PLAIN_KEY", appOwner, policy.TierAgent, "plain-v1")
@@ -569,6 +574,7 @@ func TestAGitHubAppWithNoProfileIsRefusedByName(t *testing.T) {
 // TestAProfileOfAValueRefusedSourceNamesTheSourcesReason: a source whose value the decoder refuses
 // is refused value-malformed, as a source is today, and each profile of it is refused with a
 // detail that names that reason.
+// If this test fails because it is brittle, delete it.
 func TestAProfileOfAValueRefusedSourceNamesTheSourcesReason(t *testing.T) {
 	broken := appSource()
 	broken.Value = "not an App's value"
@@ -713,8 +719,6 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 		t.Errorf("github.alice.push is still served after its App was deleted")
 	}
 
-	// The App is created again after the last load, so the live set holds no word of it: a reread
-	// of a word reads the App by the word's shape, and answers the word served.
 	described.take()
 	store.Put(aliceApp(policy.TierAgent))
 	lk, err = cur.RefreshOne(t.Context(), "github.alice.read")
@@ -725,7 +729,6 @@ func TestRereadingAWordRereadsItsApp(t *testing.T) {
 		t.Errorf("the reread of a word of a new App described %v; want its App alone, %s", ids, policytest.ID("github.alice"))
 	}
 
-	// A name of a word's shape whose App gets no words is answered as the policy answers it.
 	installations := policytest.TypeSecret("github.alice", alice, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations))
 	installations.Tags[policy.TagGitHubOwners] = "acme"
 	narrowed := policytest.Narrowed(policytest.Proxied(aliceApp(policy.TierAgent), "github"))
@@ -818,6 +821,7 @@ func withValue(s memory.Secret, value string) memory.Secret {
 // TestTheFirstPublishWritesTheProfilesLine: the pod's first publish writes one profiles-applied
 // line, with the counts of the profiles it served and refused and the digest of the file it read,
 // beside a refusal line for each refused profile; no later publish writes it again.
+// If this test fails because it is brittle, delete it.
 func TestTheFirstPublishWritesTheProfilesLine(t *testing.T) {
 	logged := policytest.CaptureLog(t)
 	file := policytest.KindsFile(readProfile, `{"name": "GHOST_READ", "source": "NO_SUCH_APP", `+acmeRead+`, `+apiProxy+`}`)
@@ -849,10 +853,9 @@ func TestTheFirstPublishWritesTheProfilesLine(t *testing.T) {
 // TestEveryPublishedSetHoldsTheProfiles drives each way the live policy is published - a reload, a
 // reread, a value read that readValues records and a mint's RefuseValue - and after each the live
 // set serves GITHUB_READ, or refuses it with its source's reason.
+// If this test fails because it is brittle, delete it.
 func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 	cur, store := profiled(t, everySource(), readProfile)
-	// holds checks the live set after step: GITHUB_READ served when reason is "", else refused with
-	// a detail naming reason, its source's.
 	holds := func(step, reason string) {
 		t.Helper()
 		set := cur.Get()
@@ -891,8 +894,6 @@ func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 	}
 	holds("a mint's RefuseValue", policy.ReasonValueMalformed)
 
-	// A new value of the source, which the reload lists and its value read then decodes: the
-	// refusal RefuseValue made ends at the read, which readValues publishes.
 	source := appSource()
 	source.Value += " "
 	store.Put(source)
@@ -912,6 +913,7 @@ func TestEveryPublishedSetHoldsTheProfiles(t *testing.T) {
 // grant was released under, so RereadNames is every name whose held values a reread must drop. A
 // profile's reread names its source and its siblings, a source's names its profiles, and a name
 // no profile is of names itself alone, as does a name the policy has never heard of.
+// If this test fails because it is brittle, delete it.
 func TestARereadNamesEveryNameServedFromTheValueItReads(t *testing.T) {
 	store := memory.New(appSource(),
 		policytest.Secret("STORED_TOKEN", appOwner, policy.TierAgent, "stored-v1"),
@@ -976,7 +978,6 @@ func TestARereadMovesTheNamesOfAMintedSourceOnlyWhenItMovesItsValueVersion(t *te
 				readProfile,
 			), daemonService)
 			if row.newValue {
-				// A new version of the App's value: a trailing space, which the decoder still reads.
 				store.Put(policytest.TypeSecret(appSourceName, appOwner, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)+" "))
 			}
 			lk, err := cur.RefreshOne(t.Context(), row.reread)

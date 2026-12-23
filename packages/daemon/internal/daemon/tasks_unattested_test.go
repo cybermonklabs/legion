@@ -78,7 +78,6 @@ func TestAnImplementationTaskWaitsForItsIndependentAttester(t *testing.T) {
 	}
 }
 
-// runAttests is the run's run_retros.task_attestations, which selects the attestation rules.
 func (r *tasksRig) runAttests() bool {
 	r.t.Helper()
 	var attests bool
@@ -89,7 +88,6 @@ func (r *tasksRig) runAttests() bool {
 	return attests
 }
 
-// attestationsOf is each passing attestation of task, `<attester>@<position>`.
 func (r *tasksRig) attestationsOf(task string) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select attester || '@' || position from task_attestations
@@ -112,7 +110,6 @@ func (r *tasksRig) attestationsOf(task string) []string {
 	return passes
 }
 
-// assertAWaitedForC fails the test unless a stood passed, not done, when c's tester was taken.
 func (r *tasksRig) assertAWaitedForC() {
 	r.t.Helper()
 	for _, step := range r.walked {

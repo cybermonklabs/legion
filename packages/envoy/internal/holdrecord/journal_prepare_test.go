@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// prepareAbortRows are TestTheHoldJournal's rows of a hold whose row was lost in prepare and
-// restored released (ReleasedPrepareAbort): hold abort is admitted on that row while the journal
-// shows prepare, its cohort delete is admitted there, and its done entry ends the journal. A
-// released row whose journal shows anything else, or no journal, deletes nothing.
 func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -13,45 +13,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// roleTypesKey is the top-level key a deployment adds types of a step to Legion's five with.
 const roleTypesKey = "role_types"
 
-// roleGrammarWords is the role grammar as a refusal states it: what roleWordShape takes.
 const roleGrammarWords = "a word of a-z, 0-9 and -, from a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits"
 
-// roleWordShape reports whether a reader of a role's name or of a type may name word as written:
-// a word of the role grammar (claim.IsRoleName, at most 32 characters) that holds no token's run
-// (tokenShaped). The grammar is the guard against a credential pasted where a name goes: a token
-// holding an upper-case letter, a "_", a "/", a "+" or a "=", as a `ghp_…`, an `sk-ant-…` or a
-// base64 token does, or longer than 32 characters, falls outside it, whatever runs it holds;
-// tokenShaped then refuses the lower-case token that fits it, such as a 32-hex API key that
-// starts with a letter. The readers of `role_types`, a project's `default_steps`, a hook's `roles`
-// and an experiment's `roles` refuse any other word by its place in its list (roleEntryAt), never
-// as written, and state roleGrammarWords; a word of this shape that is no role, or a name given
-// twice, is named. The three role-keyed settings (`worker_backends`, `role_config_files` and
-// `worker_stall_backstop_hours`) refuse by its line a name that fits neither this shape nor a
-// key's (nameShape), and leave every other name to checkDeploymentRoleKeys.
 func roleWordShape(word string) bool {
 	return claim.IsRoleName(word) && !tokenShaped(word)
 }
 
-// roleEntryAt is the refusal of the entry at index (from 0) of the list key whose word no
-// roleWordShape takes: its place, never its text, then what the entry must be (what: `a type
-// is`, `a role's name is`), as the role grammar. It is the one refusal of such an entry in every
-// list of roles' names or of types: `role_types`, a project's `default_steps`, a hook's `roles`
-// and an experiment's `roles`.
 func roleEntryAt(key string, index int, what string) error {
 	return fmt.Errorf("%s entry %d is outside the role grammar: %s %s", key, index+1, what, roleGrammarWords)
 }
 
-// builtinTypes are Legion's five types of a step, in the order a refusal lists them
-// (plan.BuiltinTypes).
 var builtinTypes = plan.BuiltinTypes()
 
-// readRoleTypes is `role_types`: the types of a step the deployment adds to Legion's five, each a
-// word of the role grammar Dispatch's step record takes (roleWordShape), none of the five and none
-// named twice. A word outside the grammar is refused by its place alone (roleEntryAt), never as
-// written; one of the five or one named twice is named.
 func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 	words, err := readStrings(value, key)
 	if err != nil || len(words) == 0 {
@@ -84,7 +59,6 @@ func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerStallBackstops, stallBackstopKey, "a Legion role", RoleConfigRoles); err != nil {
 		return err
 	}
-	// readHookRoles refuses the architect, so a hook takes every other role of an issue.
 	hookRoles := slices.DeleteFunc(slices.Clone(claim.Roles), func(role claim.Role) bool { return role == claim.RoleArchitect })
 	for index, hook := range cfg.Hooks {
 		for _, role := range hook.Roles {
@@ -116,8 +90,6 @@ func checkDefaultSteps(cfg Config) error {
 	return nil
 }
 
-// namedRoles refuses the first role in name order that key names and roles does not hold, as the
-// key's reader words a name that is not what (`an issue role`, `a Legion role`) and listing roles.
 func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.Role) error {
 	for _, role := range slices.Sorted(maps.Keys(named)) {
 		if !slices.Contains(roles, role) {
@@ -127,14 +99,6 @@ func namedRoles[V any](named map[claim.Role]V, key, what string, roles []claim.R
 	return nil
 }
 
-// Deployment is what a plan is judged against: the roles a step of a plan may name, Legion's own
-// (plan.BuiltinRoles), each with its type and its harness (BackendFor); the models a role may name
-// (ListedModels), with their safe display names
-// (ModelsShown); under the kubernetes runtime the names of the operator's pod volumes
-// (runtime.kubernetes.pod.volumes), which every issue pod carries beside its slots' volumes; and
-// whether the runtime keeps a claim's GitHub directory beside the claim's files, as tmux does
-// (runtime.GHConfigDir) and a pod, whose directory is a volume of its own, does not. A role an
-// issue's plan defines is added by the reader of that plan (plan.RolesOf).
 func (c Config) Deployment() plan.Deployment {
 	roles := plan.BuiltinRoles()
 	for name, role := range roles {

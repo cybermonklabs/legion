@@ -54,8 +54,6 @@ func write(t *testing.T, files map[string]string) func(string) {
 	return func(dir string) { testrepo.Write(t, dir, files) }
 }
 
-// Each conflicted path is at merge-tree's version of each side, the base at stage 1, the branch
-// at stage 3 and the target at stage 2; every other path is as m.Tree holds it.
 func TestConflictTreesThreeStages(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -81,8 +79,6 @@ func TestConflictTreesThreeStages(t *testing.T) {
 	}
 }
 
-// A forced path's base is a sentinel blob, differing from both sides, also where a side holds the
-// first sentinel's very bytes; the sides stay as merge-tree reported them.
 func TestConflictTreesSentinelBase(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -106,9 +102,6 @@ func TestConflictTreesSentinelBase(t *testing.T) {
 	}
 }
 
-// A one-stage entry: the target renames old/ to new/ and the branch adds old/c.txt, which
-// merge-tree reports at new/c.txt with the branch's version alone. Only the branch tree holds it,
-// and a forced base holds a sentinel there.
 func TestConflictTreesOneStageEntry(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -135,8 +128,6 @@ func TestConflictTreesOneStageEntry(t *testing.T) {
 	}
 }
 
-// A three-stage conflict where the branch empties the file: the branch tree holds the empty
-// blob, and a forced base's sentinel differs from it.
 func TestConflictTreesEmptySide(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
