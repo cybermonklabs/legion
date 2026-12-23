@@ -7,7 +7,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/cleanupwait",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",

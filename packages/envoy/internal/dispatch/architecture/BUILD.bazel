@@ -75,6 +75,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockassert",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",

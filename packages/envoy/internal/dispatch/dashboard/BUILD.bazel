@@ -37,6 +37,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockassert",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//pgconn",
