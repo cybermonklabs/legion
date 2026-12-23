@@ -75,7 +75,8 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 	key := issue.Key
 	record := engineevent.EngineWorkRecord{
 		IssueKey: key, RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch,
-		Tasks: []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
+		AuthorityEpoch: issue.AuthorityEpoch,
+		Tasks:          []engineevent.EngineWorkTask{}, SubOwnerOf: []engineevent.EngineWorkSubOwnerOf{},
 		Decisions: []engineevent.EngineWorkDecision{}, SessionRequests: []engineevent.EngineWorkSessionRequest{},
 		Reports: []engineevent.EngineWorkReport{}, Answers: []engineevent.EngineWorkAskAnswer{}, Checks: []engineevent.EngineWorkCheck{},
 		Obligations: []engineevent.EngineWorkObligation{}, Finalized: []engineevent.EngineWorkFinalized{},
@@ -118,7 +119,10 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 
 func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
 	key := record.IssueKey
-	for _, source := range []struct { sql string; target any }{
+	for _, source := range []struct {
+		sql    string
+		target any
+	}{
 		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports where issue_key = $1 and state <> 'awaiting_receipt'`, &record.Reports},
 		{`select coalesce(jsonb_agg(payload order by recorded_at, fact_id), '[]'::jsonb) from issue_session_facts where issue_key = $1`, &record.SessionFacts},
 		{`select coalesce(jsonb_agg(to_jsonb(o) order by o.owed_since, o.obligation_id), '[]'::jsonb) from (
@@ -131,7 +135,7 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 			return err
 		}
 	}
-	rows, err := tx.Query(ctx, `select repo, number, task_id, outcome, merged_commit, base_ref, protected_base, obligation_id::text
+	rows, err := tx.Query(ctx, `select repo, number, task_id, outcome, merged_commit, base_ref, protected_base, obligation_id::text, unread_reason
 		from work_pr_finalized where issue_key = $1 order by repo, number`, key)
 	if err != nil {
 		return err
@@ -140,7 +144,7 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 	for rows.Next() {
 		var finalized engineevent.EngineWorkFinalized
 		if err := rows.Scan(&finalized.Repo, &finalized.Number, &finalized.TaskID, &finalized.Outcome,
-			&finalized.MergedCommit, &finalized.BaseRef, &finalized.ProtectedBase, &finalized.ObligationID); err != nil {
+			&finalized.MergedCommit, &finalized.BaseRef, &finalized.ProtectedBase, &finalized.ObligationID, &finalized.UnreadReason); err != nil {
 			return err
 		}
 		if record.DeliverySet != nil {

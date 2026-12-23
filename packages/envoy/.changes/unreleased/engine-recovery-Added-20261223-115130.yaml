@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch stops open descendants in the same transaction as their parent and gives the project daemon a snapshot with a committed event watermark.
+time: 2026-12-23T11:51:30Z
+custom:
+    Issue: INFRA-3570

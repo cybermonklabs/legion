@@ -1,0 +1,79 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "basis_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "close_basis_holds": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "eligibility_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "eligible": {
+      "type": "boolean"
+    },
+    "goal_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "goal_opened_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "legion": {
+      "type": "boolean"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_state": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue_key",
+    "status",
+    "revision",
+    "run_epoch",
+    "mode",
+    "mode_epoch",
+    "mode_state",
+    "legion",
+    "eligible",
+    "eligibility_revision",
+    "close_basis_holds",
+    "basis_revision",
+    "goal_id",
+    "goal_opened_at",
+    "created_at"
+  ],
+  "type": "object"
+}

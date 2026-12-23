@@ -37,7 +37,7 @@ func TestRuntimeHandleReadsCurrentReportsAndKeepsCheckout(t *testing.T) {
 		token.Session, token.Scope, token.Projects = "legion-runtime:"+project, "legion-runtime", []string{project}
 		rig.broker.Says(project, token)
 	}
-	path := "/api/v2/runtime-handles/"+handle
+	path := "/api/v2/runtime-handles/" + handle
 	got := rig.serve(caller.presenting(t, http.MethodGet, path, "WORK", nil))
 	var resolved engineevent.EngineRuntimeHandle
 	if err := json.Unmarshal(got.Body.Bytes(), &resolved); got.Code != http.StatusOK || err != nil || resolved.Brief == nil || *resolved.Brief != "Use the provided checkout" || resolved.Checkout == nil || resolved.Checkout.CopyKey == nil || *resolved.Checkout.CopyKey != "shared" || resolved.Checkout.PodKey == nil || *resolved.Checkout.PodKey != "separate" || len(resolved.Inputs) != 1 {
@@ -53,9 +53,8 @@ func TestRuntimeHandleReadsCurrentReportsAndKeepsCheckout(t *testing.T) {
 			t.Fatalf("token %s extracted another runtime's handle: %s", name, got.Body)
 		}
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set run_epoch = 2 where key = $1`, key); err != nil {
-		t.Fatal(err)
-	}
+	stop := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]string{"status": "backlog"}, "alice")
+	requireWorkEngineStatus(t, stop, http.StatusOK)
 	got = rig.serve(caller.presenting(t, http.MethodGet, path, "WORK", nil))
 	if err := json.Unmarshal(got.Body.Bytes(), &resolved); got.Code != http.StatusOK || err != nil || resolved.State != "stale" {
 		t.Fatalf("stale runtime handle: status=%d body=%s", got.Code, got.Body)

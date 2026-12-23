@@ -118,6 +118,51 @@ func TestTheDaemonConsumesEngineEvents(t *testing.T) {
 	require.Equal(t, oldIssue, stored.Subject)
 }
 
+func TestTheDaemonCannotConsumeFullIssueEvents(t *testing.T) {
+	t.Parallel()
+	grant := natsgrant.EngineDaemon("INFRA")
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: streamNamesServerGrant(grant)})
+	ctx := testnats.Context(t)
+	writer := testnats.Connect(t, hub.AdminURL)
+	js, err := writer.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}}, natsgo.Context(ctx))
+	require.NoError(t, err)
+	const engine = "notifications.dispatch.engine.INFRA.INFRA-1.issue.status_changed"
+	const full = "notifications.dispatch.issue.INFRA.INFRA-1.issue.updated"
+	ack, err := js.Publish(full, []byte("full issue"), natsgo.Context(ctx))
+	require.NoError(t, err)
+	conn, refusals := streamNamesConnection(t, hub.URL(), seed, "engine daemon")
+	create := func(filter string) []byte {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "action": "create",
+			"config": natsgo.ConsumerConfig{Durable: "legion-go-INFRA-engine", FilterSubject: filter, AckPolicy: natsgo.AckExplicitPolicy}})
+		require.NoError(t, err)
+		return body
+	}
+	prefix := "$JS.API.CONSUMER.CREATE." + bus.Stream + ".legion-go-INFRA-engine."
+	var made dispatchCIConsumerAnswer
+	decodeDispatchCI(t, dispatchCIRequest(t, conn, refusals, prefix+engine, create(engine)), &made)
+	require.Nil(t, made.Error)
+	for _, row := range []struct {
+		subject string
+		payload []byte
+	}{
+		{prefix + full, create(full)},
+		{"$JS.API.STREAM.MSG.GET." + bus.Stream, []byte(fmt.Sprintf(`{"seq":%d}`, ack.Sequence))},
+	} {
+		require.NoError(t, conn.Publish(row.subject, row.payload))
+		require.NoError(t, conn.FlushWithContext(ctx))
+		select {
+		case refusal := <-refusals:
+			require.ErrorContains(t, refusal, `Publish to "`+row.subject+`"`)
+		case <-ctx.Done():
+			t.Fatalf("engine daemon was not refused access to %s", row.subject)
+		}
+	}
+}
+
 // set is one grant as the fixtures write it.
 type set struct {
 	Publish   []string `json:"publish"`

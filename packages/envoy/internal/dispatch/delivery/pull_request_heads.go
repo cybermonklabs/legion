@@ -2215,6 +2215,8 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		where read_via is null
 		  and ((state = 'open' and checked_at is null)
 		    or (state = 'merged' and checked_at is null))
+		union
+		select repo, number from work_pr_finalized where outcome = 'unread'
 		order by repo, number
 		limit $1
 	`, limit)
@@ -3091,6 +3093,18 @@ func (a *Attributor) freshPullRequestHead(
 		return headRefresh{}, err
 	}
 	head := &read.head
+	if broker != nil && head.State == "merged" && read.readVia == "" {
+		var unread bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from work_pr_finalized
+			where repo=lower($1) and number=$2 and outcome='unread')`, head.Repo, head.Number).Scan(&unread); err != nil {
+			return headRefresh{}, err
+		}
+		if unread {
+			if err := ensureProtectedBase(ctx, pool, client, head.Repo, head.BaseRef); err != nil {
+				return headRefresh{}, err
+			}
+		}
+	}
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {
@@ -3561,9 +3575,10 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// whether this event's stamp can replace the one the row holds.
 	state, stated := envelopeHeadState(payload)
 	if state == "merged" && payload["action"] == "closed" {
-		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil && !cannotSeeRepository(err) {
-			// A finalized merge is not overwritten on replay. Keep the delivery retryable
-			// rather than cement an unprotected classification from a temporary read error.
+		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil {
+			if writeErr := in.recordUnreadFinalization(ctx, repoFull, number, payload["base_ref"], attributed.issueKey); writeErr != nil {
+				return nil, markHeadNotStored(writeErr)
+			}
 			return nil, markHeadNotStored(fmt.Errorf("seed protected default for %s before finalizing: %w", repoFull, err))
 		}
 	}

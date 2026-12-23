@@ -82,8 +82,13 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 		}
 	}
 	if _, err := tx.Exec(ctx, `update issues set status='done', closed_at=clock_timestamp(),
-		claimed_by=null, claimed_at=null where key=$1`, issue.Key); err != nil {
+		run_epoch=run_epoch+1, architect_session_attempt=null where key=$1`, issue.Key); err != nil {
 		return zero, err
+	}
+	if before.Claim != nil {
+		if err := writeIssueClaim(ctx, tx, issue.Key, nil); err != nil {
+			return zero, err
+		}
 	}
 	after, err := s.loadIssue(ctx, tx, issue.Key)
 	if err != nil {
@@ -93,6 +98,7 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if err != nil {
 		return zero, err
 	}
+	payload.PreviousRunEpoch = before.RunEpoch
 	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, "issue.closed", payload); err != nil {
 		return zero, err
 	}
@@ -118,8 +124,24 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if err != nil {
 		return zero, err
 	}
+	descendants, err := openWorkDescendants(ctx, tx, issue.Key)
+	if err != nil {
+		return zero, err
+	}
+	writer := issueWriter{actor: actor.Recorded(), credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
+	appendRow := func(row model.Event) (*model.Event, error) {
+		event, err := s.deps.Events.Append(ctx, tx, row)
+		return &event, err
+	}
+	children, err := s.stopWorkDescendants(ctx, tx, appendRow, writer, issue.Key, descendants)
+	if err != nil {
+		return zero, err
+	}
 	if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
 		*pending = append(*pending, appended)
+		for _, child := range children {
+			*pending = append(*pending, *child)
+		}
 	}
 	return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(appended.Seq)})
 }

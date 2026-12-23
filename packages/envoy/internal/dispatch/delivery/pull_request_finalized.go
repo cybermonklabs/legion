@@ -83,8 +83,9 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	var issue *string
 	var task *string
 	var state, base, commit string
-	err := tx.QueryRow(ctx, `select coalesce(b.issue_key,h.issue_key),b.task_id,h.state,h.base_ref,h.merge_commit_sha
+	err := tx.QueryRow(ctx, `select coalesce(b.issue_key,h.issue_key,f.issue_key),coalesce(b.task_id,f.task_id),h.state,h.base_ref,h.merge_commit_sha
 		from pull_request_heads h left join work_pr_bindings b on b.repo=lower(h.repo) and b.number=h.number
+		left join work_pr_finalized f on f.repo=lower(h.repo) and f.number=h.number and f.outcome='unread'
 		where lower(h.repo)=lower($1) and h.number=$2 and h.read_via is null
 		order by (h.repo=$1) desc,h.repo limit 1`, repo, number).Scan(&issue, &task, &state, &base, &commit)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && issue == nil) {
@@ -153,7 +154,7 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::uuid)
 		on conflict (repo,number) do update set issue_key=excluded.issue_key, task_id=excluded.task_id,
 			outcome=excluded.outcome, merged_commit=excluded.merged_commit, base_ref=excluded.base_ref,
-			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id`,
+			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id, unread_reason=null`,
 		*issue, repo, number, task, outcome, mergedCommit, base, protected, obligationID); err != nil {
 		return nil, err
 	}

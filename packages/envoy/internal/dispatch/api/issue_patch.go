@@ -510,7 +510,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// write of needs_add or needs_remove: it reads the links it merges into under these locks,
 	// which every write of an issue's links takes, so two such writes of one issue merge one after
 	// the other and each keeps the change of the other.
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	mayStop := input.Status != nil && isWorkStopStatus(status) || input.Labels != nil
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren || mayStop
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	// The lock step below reads each target's and the parent's project again, and asks
@@ -616,6 +617,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	for _, below := range inheriting {
 		named = append(named, below.Key)
+	}
+	var stopChildren []string
+	if mayStop {
+		stopChildren, err = openWorkDescendants(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		named = append(named, stopChildren...)
 	}
 	// A listed child's status depends on its chain in its own project even when the child is open.
 	// A reopen can also change the chain in a project that does not itself hold the rule.
@@ -754,6 +763,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		afterParent = parent
 	}
 	statusChanged := input.Status != nil && before.Status != status
+	stopping := statusChanged && isWorkStopStatus(status) ||
+		input.Labels != nil && slices.Contains(before.Labels, "legion") && !slices.Contains(labels, "legion")
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
 	var labelsAfter *[]string
 	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
@@ -822,13 +833,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	// Closing an issue releases whatever claim it held: the work is finished, so nobody is
-	// on it. No other status move touches the claim — a claim is an explicit act
-	// (issue_claim.go), and the status is also how humans track work.
-	// previousClaim is set only when this write closes the issue, so it alone says both that a
-	// claim is being released and whose it was.
+	// Stop and close release the claim in the same commit that changes the run.
 	var previousClaim *model.IssueClaim
-	if closing {
+	if closing || stopping {
 		previousClaim = before.Claim
 	}
 	// Every provided column lands in one UPDATE, updated_at with it; a components-only PATCH
@@ -905,6 +912,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	// A needs_add or needs_remove that changes no link writes nothing, so a write of it alone
 	// appends no event.
+	if stopping {
+		sets = append(sets, "run_epoch = run_epoch + 1", "architect_session_attempt = null")
+	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
@@ -1012,7 +1022,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	if previousClaim != nil {
-		// Closing releases the claim through the one writer of those columns.
 		if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1276,17 +1285,29 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, before, after, changedFields, call.writeID)
+	appendRow := func(row model.Event) (*model.Event, error) { return s.queueEvent(ledger, row) }
+	engineEvents, err := issueEngineEvents(appendRow, call.writer, before, after, changedFields, call.writeID, nil)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, engineEvents...)
 	if previousClaim != nil {
-		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
+		reason := "stopped"
+		if closing {
+			reason = "closed"
+		}
+		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, reason, payload.Ancestors))
 		if err != nil {
 			return issueWriteResult{}, err
 		}
 		appended = append(appended, released)
+	}
+	if stopping {
+		stopped, err := s.stopWorkDescendants(ctx, tx, appendRow, call.writer, key, stopChildren)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, stopped...)
 	}
 	if statusChanged && after.Parent != nil {
 		childEvent, err := s.queueChildStatusEvent(ledger, actor, before.Status, after)

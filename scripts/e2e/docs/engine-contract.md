@@ -21,6 +21,12 @@ Set `ENGINE_CONTRACT_EVIDENCE_DIR` to keep output in a directory you choose, or 
 | `hold-control` | An issue update commits and holds the issue's later events for 10 seconds. After restart, it precedes the later event on both issue subjects. A restart with the gate unset publishes another update even though the hold setting is present. |
 | `tokens` | Dispatch distinguishes a personal token, the project's daemon token and two separate session tokens. It refuses an invalid token. |
 | `runtime-token` | Dispatch accepts the runtime credential for a work-record read. The verdict is `SKIP` with a reason on a build that does not serve the work-record route. |
+| `stop-epoch` | A person stops and resumes an issue through the CLI. Its open descendants stop in the same commit. A child moved to another parent keeps its run. |
+| `replay` | The issue resumes at the new epoch. The daemon reads that epoch and a watermark in one snapshot, then receives each held publication once. Its NATS credential cannot create a full-issue consumer or get an unfiltered stored message. |
+| `request-answer` | The connection closes after the first authority write commits. A retry returns the stored answer. The previous authority epoch cannot make a new decision. |
+| `work-record` | A held start is published once after restart, and a runtime handle stops being actionable when its issue stops. |
+| `finalized` | Dispatch records a merge into a protected base and a merge into an unprotected base while the issue is stopped. The next run's work record retains both. |
+| `recovery` | Runs the five rows above against the same checkout, with a fresh rig and separate evidence directory for each row. |
 
 `PASS` and `SKIP` both exit 0.
 The combined runner reads the verdict line to tell them apart.
