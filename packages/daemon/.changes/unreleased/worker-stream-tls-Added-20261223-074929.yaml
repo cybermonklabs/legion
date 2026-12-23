@@ -1,0 +1,5 @@
+kind: Added
+body: 'The daemon can serve its HTTPS API and secure WebSocket worker stream on one port. The launcher and shim verify the daemon with a configured certificate authority. Existing Unix and TCP worker streams are unchanged.'
+time: 2026-12-23T07:49:29Z
+custom:
+    Issue: INFRA-9380
