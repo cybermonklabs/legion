@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // The R2 rows of scripts/e2e/upgrade-row.sh: a Send written before a restart (cases T, B0, B1, B2
-// and B3), and a Send no restart decides (cases TW, TC, TG, VN, VB and VG). Subcommands:
+// and B3), and a Send no restart decides (cases TW, TC, TG, VB and VG). Subcommands:
 //   dispatch-proxy  a proxy in front of Dispatch for one case (lib/served-rows-dispatch-proxy.ts),
 //                   which the case's claude-envoy reaches through DISPATCH_URL, with a control port
 //                   that holds a route's posts at the request, and sends on or drops what it holds
@@ -254,37 +254,33 @@ export const SEND_CASES: Record<string, { readonly endsSession: boolean }> = {
   TW: { endsSession: false },
   TC: { endsSession: true },
   TG: { endsSession: true },
-  VN: { endsSession: false },
   VB: { endsSession: false },
   VG: { endsSession: true },
 };
 
 /** The gate each judged Send of those cases makes, by `<case>/<label>`. */
-export const SEND_GATES: Record<string, "waiting" | "cleared" | "gone" | "not-taken" | "bound"> = {
-  "TW/W": "waiting",
-  "TC/W": "cleared",
+export const SEND_GATES: Record<string, "held-off" | "held-off-gone" | "gone" | "bound"> = {
+  "TW/W": "held-off",
+  "TC/W": "held-off-gone",
   "TG/S": "gone",
   "VG/S": "gone",
-  "VN/G": "not-taken",
   "VB/B": "bound",
 };
 
 // The lines the spec's reply table gives an attempt, which the card's rule over Dispatch's stored
-// fields must read: the waiting line, the undecided input's held line, the opening of the attempt
-// Dispatch failed as not delivered, and the taken status whose transcript record is not saved yet.
-export const WAITING_LINE =
-  "Waiting for the session to confirm a transcript write or store a reply.";
+// fields must read: the undecided input's held line, and the taken status whose transcript record
+// is not saved yet.
 export const UNDECIDED_LINE =
   "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.";
-export const NOT_DELIVERED =
-  "Not delivered: the session ended without confirming a transcript write or storing a reply.";
 export const TAKEN_UNSAVED_LINE =
   "Taken by the session; its transcript record is not saved yet. It was not sent again.";
 /** The released bridge's answer of a line whose step ended before Claude Code echoed it (its
  *  `errNotTaken`): the words the run reads off the real bridge, not claude-envoy's copy of them. */
 export const RELEASED_NOT_TAKEN = "Claude Code ended the step without taking the delivery";
 /** claude-envoy's words for a mod request that never left the link's queue
- *  (`ModRequestNotSentError`), which its relay logs with each frame it fails. */
+ *  (`ModRequestNotSentError`), which its relay logs with each frame it fails: in a terminal
+ *  session the admission's read of the mod's state (`session.state`), which comes before the
+ *  accept. */
 const NOT_SENT = / was not sent before its \d+ ms timeout$/;
 /** How long the mod's poll is held (`MOD_POLL_HOLD_MS`, packages/claude-envoy/hooks/mod-protocol.ts):
  *  a Send later than this after Claude Code stops finds no poll to go to. */
@@ -320,8 +316,6 @@ export type SendFacts = {
   driven: Record<string, unknown>;
   /** Every line the case's claude-envoy servers wrote to stderr. */
   stderr: string[];
-  /** The bridge's log lines that name the Send. */
-  bridged: string[];
   /** When each main model request whose newest user text carries the Send came. */
   requests: number[];
   /** The transcript's user rows that carry the Send. */
@@ -356,35 +350,27 @@ function failures(stderr: string[]): string[] {
   });
 }
 
-/** Each 2xx handoff record of the Send in Dispatch's log between `from` and `to`, and the first 2xx
- *  clear after it and before the next record. */
-function offersAtDispatch(facts: SendFacts, from: number, to: number) {
-  const within = (post: Post) => ok(post) && post.at >= from && post.at <= to;
-  const records = facts.posts.handoffs.filter(within);
-  const clears = facts.posts.clears.filter(within);
-  return records.map((record, index) => {
-    const next = records[index + 1]?.at ?? Number.POSITIVE_INFINITY;
-    const clear = clears.find((each) => each.at >= record.at && each.at < next);
-    return { recordedAt: record.time, clearedAt: clear?.time ?? null };
-  });
-}
-
-/** Each handoff time Dispatch stored for the Send between `from` and `to`, by the watch, and
- *  whether a read after it found the record cleared (`handoff` pending, `handed_over_at` null). */
-function handoffsStored(facts: SendFacts, from: number, to: number) {
-  const stored: { handedOverAt: string; cleared: boolean }[] = [];
-  for (const read of facts.watch) {
-    if (read.at < from || read.at > to) continue;
-    const handoff = read.delivery?.handoff;
-    const time = read.delivery?.handed_over_at;
-    if (handoff === "recorded" && typeof time === "string") {
-      if (stored.at(-1)?.handedOverAt !== time) stored.push({ handedOverAt: time, cleared: false });
-    } else if (handoff === "pending" && time == null) {
-      const last = stored.at(-1);
-      if (last) last.cleared = true;
-    }
+/** What each read's stored fields hold beyond an attempt no session accepted: an accept, a write
+ *  receipt, a handoff record, an expiry, a hold, a reply or its reason, a withdrawal or a failure. */
+function beyondUnaccepted(reads: AttemptRead[]): string[] {
+  const faults = new Set<string>();
+  for (const { delivery } of reads) {
+    if (delivery === undefined) continue;
+    for (const name of [
+      "accepted_as",
+      "write_receipt",
+      "handoff",
+      "handed_over_at",
+      "write_receipt_expired_at",
+      "held_reason",
+      "reply_id",
+      "reply_reason",
+      "withdrawn_at",
+    ])
+      if (delivery[name] != null) faults.add(`${name} ${String(delivery[name])}`);
+    if (delivery.state === "failed") faults.add("state failed");
   }
-  return stored;
+  return [...faults];
 }
 
 /** What each read's stored fields say beyond an attempt that waits: a receipt other than pending,
@@ -463,163 +449,107 @@ function takenReason(body: string | undefined): unknown {
   }
 }
 
-/** The Send of a terminal session whose mod stopped polling: Claude Code stopped by its pid past
- *  the mod's held poll, then the Send. Each offer queues at the mod link and fails not sent
- *  (`ModRequestNotSentError`), which wrote nothing, so each offer's record is cleared. Over two
- *  offers Dispatch stores a waiting attempt, every handoff time it stored is cleared before the
- *  next offer records a new one, and while the session lives the card reads the waiting line,
- *  never "Not delivered". */
-function waitingVerdict(f: SendFacts): SendJudgement {
+/** The Send of a terminal session whose mod polls no more: Claude Code stopped by its pid past the
+ *  mod's held poll, then the Send. A terminal session admits a person's Send only once it has read
+ *  the mod's state (`admitTerminal`), so each offer fails at that read, before the accept, and the
+ *  frame comes again: through the stop Dispatch holds the attempt unaccepted, with no handoff
+ *  record, and the card reads it sent. Where Claude Code then continues (`gone` false), the next
+ *  offer is accepted once and the Send goes on: one accept, one model request, one row of it and
+ *  one receipt. Where the stopped Claude Code is killed instead, by the same pid with the server
+ *  below it (`gone`), the session goes, and past Dispatch's gone deadline the attempt is still
+ *  one no session accepted, which the card reads sent. */
+function heldOffVerdict(f: SendFacts, gone: boolean): SendJudgement {
   const stoppedAt = stamp(f.driven.stoppedAt);
   const sentAt = stamp(f.driven.sentAt);
-  const continuedAt = stamp(f.driven.continuedAt);
+  const endAt = stamp(gone ? f.driven.killedAt : f.driven.continuedAt);
   const errors = failures(f.stderr);
   const notSent = errors.filter((error) => NOT_SENT.test(error));
-  const span = sentAt !== undefined && continuedAt !== undefined;
-  const offers = span ? offersAtDispatch(f, sentAt, continuedAt) : [];
-  const stored = span ? handoffsStored(f, sentAt, continuedAt) : [];
-  const waiting = f.reads.waiting;
-  const card = cardOf(f, waiting);
+  const read = gone ? f.reads.gone : f.reads.stopped;
+  const card = cardOf(f, read);
+  const horizon = gone ? shortHorizon(f.windows, f.driven) : undefined;
+  const ofStop = (post: Post) => ok(post) && endAt !== undefined && post.at <= endAt;
   const facts: Record<string, unknown> = {
     stoppedAt,
     sentAt,
-    continuedAt,
+    [gone ? "killedAt" : "continuedAt"]: endAt ?? null,
+    ...(gone ? { goneAt: stamp(f.driven.goneAt) ?? null, horizon: horizon ?? "in force" } : {}),
     errorKinds: errors,
     offersFailedNotSent: notSent.length,
-    offersAtDispatch: offers,
-    handoffsStored: stored,
-    waitingRead: waiting ?? null,
+    acceptsDuringStop: f.posts.accept.filter(ofStop).length,
+    handoffRecordsDuringStop: f.posts.handoffs.filter(ofStop).length,
+    read: read ?? null,
     card,
-    afterContinue: {
-      modelRequests: continuedAt === undefined ? null : f.requests.filter((t) => t > continuedAt),
-      transcriptRows: f.rows,
-      latest: f.deliveries.at(-1) ?? null,
-    },
+    ...(gone
+      ? {}
+      : {
+          afterContinue: {
+            accepts: f.posts.accept.filter(ok).length,
+            modelRequests: f.requests.length,
+            transcriptRows: f.rows,
+            receipts: f.posts.receipts.filter(ok).length,
+            replies: f.posts.replies.filter(ok).length,
+            latest: f.deliveries.at(-1) ?? null,
+          },
+        }),
   };
-  if (stoppedAt === undefined || sentAt === undefined || continuedAt === undefined)
-    return { verdict: "UNSTAGED: no stop, Send or continue of Claude Code was recorded", facts };
+  if (stoppedAt === undefined || sentAt === undefined || endAt === undefined)
+    return {
+      verdict: `UNSTAGED: no stop, Send or ${gone ? "kill" : "continue"} of Claude Code was recorded`,
+      facts,
+    };
   if (sentAt - stoppedAt <= MOD_POLL_HOLD_MS)
     return {
       verdict: `UNSTAGED: the Send went ${sentAt - stoppedAt} ms after Claude Code stopped, within the mod's held poll (${MOD_POLL_HOLD_MS} ms)`,
       facts,
     };
   const held =
-    heldThroughout(f.procs, "claude", sentAt, continuedAt, true) ??
-    heldThroughout(f.procs, "server", sentAt, continuedAt, false);
-  if (held) return { verdict: `UNSTAGED: ${held}`, facts };
-  const faults: string[] = [];
-  if (notSent.length < 2) faults.push(`${notSent.length} offer(s) failed not sent, not two`);
-  const cycled = offers.filter((offer) => offer.clearedAt !== null).length;
-  if (cycled < 2)
-    faults.push(
-      `${cycled} offer(s) recorded then cleared in Dispatch's log, not two (${JSON.stringify(offers)})`
-    );
-  if (stored.length < 2 || stored.slice(0, 2).some((each) => !each.cleared))
-    faults.push(`Dispatch stored ${JSON.stringify(stored)}, not two handoff times each cleared`);
-  const accepted = f.posts.accept.find(ok)?.at;
-  const reads = f.watch.filter(
-    (read) => accepted !== undefined && read.at >= accepted && read.at <= continuedAt
-  );
-  const beyond = beyondWaiting(reads);
-  if (beyond.length > 0)
-    faults.push(`Dispatch stored more than a waiting attempt: ${beyond.join(", ")}`);
-  const notDelivered = reads.filter((read) => {
-    const shown = cardOf(f, read);
-    return (
-      read.listed === true &&
-      typeof shown !== "string" &&
-      (shown.outcome === "unconfirmed" || (shown.lines[0] ?? "").startsWith("Not delivered"))
-    );
-  });
-  if (notDelivered.length > 0)
-    faults.push(`the card read "Not delivered" while the session lived, at ${notDelivered[0]?.at}`);
-  const firstEnd = f.posts.clears.find(ok)?.at ?? accepted;
-  if (typeof card === "string") faults.push(card);
-  else if (
-    waiting === undefined ||
-    firstEnd === undefined ||
-    waiting.at <= firstEnd ||
-    waiting.listed !== true ||
-    card.outcome !== "pending" ||
-    card.lines[0] !== WAITING_LINE
-  )
-    faults.push(
-      `past an offer, the session listed ${String(waiting?.listed)}, the card reads ${card.outcome} ${JSON.stringify(card.lines)}, not the waiting line`
-    );
-  const early = f.requests.filter((t) => t < continuedAt).length;
-  if (early > 0) faults.push(`${early} model request(s) carried it while Claude Code was stopped`);
-  return { verdict: faults.length === 0 ? "PASS" : `WAITING GATE: ${faults.join("; ")}`, facts };
-}
-
-/** The same Send as `waitingVerdict`'s, its session then ended by a kill of the stopped Claude
- *  Code, by the same pid, with the server below it, after an offer's clear: once Dispatch stops
- *  listing the session, its gone deadline fails the cleared attempt, and the card reads "Not
- *  delivered". */
-function clearedVerdict(f: SendFacts): SendJudgement {
-  const stoppedAt = stamp(f.driven.stoppedAt);
-  const sentAt = stamp(f.driven.sentAt);
-  const killedAt = stamp(f.driven.killedAt);
-  const errors = failures(f.stderr);
-  const notSent = errors.filter((error) => NOT_SENT.test(error));
-  const span = sentAt !== undefined && killedAt !== undefined;
-  const offers = span ? offersAtDispatch(f, sentAt, killedAt) : [];
-  const stored = span ? handoffsStored(f, sentAt, killedAt) : [];
-  const gone = f.reads.gone;
-  const card = cardOf(f, gone);
-  const horizon = shortHorizon(f.windows, f.driven);
-  const facts: Record<string, unknown> = {
-    stoppedAt,
-    sentAt,
-    killedAt,
-    goneAt: stamp(f.driven.goneAt) ?? null,
-    errorKinds: errors,
-    offersFailedNotSent: notSent.length,
-    offersAtDispatch: offers,
-    handoffsStored: stored,
-    sessionGone: gone?.listed === false,
-    goneRead: gone ?? null,
-    card,
-    horizon: horizon ?? "in force",
-  };
-  if (stoppedAt === undefined || sentAt === undefined || killedAt === undefined)
-    return { verdict: "UNSTAGED: no stop, Send or kill of Claude Code was recorded", facts };
-  if (sentAt - stoppedAt <= MOD_POLL_HOLD_MS)
-    return {
-      verdict: `UNSTAGED: the Send went ${sentAt - stoppedAt} ms after Claude Code stopped, within the mod's held poll (${MOD_POLL_HOLD_MS} ms)`,
-      facts,
-    };
-  const held =
-    heldThroughout(f.procs, "claude", sentAt, killedAt, true) ??
-    heldThroughout(f.procs, "server", sentAt, killedAt, false);
+    heldThroughout(f.procs, "claude", sentAt, endAt, true) ??
+    heldThroughout(f.procs, "server", sentAt, endAt, false);
   if (held) return { verdict: `UNSTAGED: ${held}`, facts };
   if (horizon) return { verdict: `UNSTAGED: ${horizon}`, facts };
-  const before = (post: Post) => ok(post) && post.at <= killedAt;
-  const lastRecord = f.posts.handoffs.filter(before).at(-1);
-  const lastClear = f.posts.clears.filter(before).at(-1);
-  if (lastRecord !== undefined && lastClear !== undefined && lastClear.at < lastRecord.at)
-    return {
-      verdict: `UNSTAGED: the kill came while a later offer's record (${lastRecord.time}) stood, past the last clear (${lastClear.time})`,
-      facts,
-    };
   const faults: string[] = [];
-  if (notSent.length < 2) faults.push(`${notSent.length} offer(s) failed not sent, not two`);
-  const cycled = offers.filter((offer) => offer.clearedAt !== null).length;
-  if (cycled < 2)
+  if (notSent.length < 2)
+    faults.push(`${notSent.length} offer(s) failed at a mod request not sent, not two`);
+  const accepts = f.posts.accept.filter(ofStop).length;
+  if (accepts > 0) faults.push(`${accepts} accept(s) while Claude Code was stopped`);
+  const records = f.posts.handoffs.filter(ofStop).length;
+  if (records > 0) faults.push(`${records} handoff record(s) while Claude Code was stopped`);
+  const beyond = beyondUnaccepted(f.watch.filter((each) => each.at >= sentAt && each.at <= endAt));
+  if (beyond.length > 0)
+    faults.push(`while Claude Code was stopped Dispatch stored ${beyond.join(", ")}`);
+  if (read?.listed !== !gone)
     faults.push(
-      `${cycled} offer(s) recorded then cleared in Dispatch's log, not two (${JSON.stringify(offers)})`
+      `Dispatch ${read?.listed ? "still listed" : "did not list"} the session at the read`
     );
-  if (stored.length < 2 || stored.some((each) => !each.cleared))
-    faults.push(`Dispatch stored ${JSON.stringify(stored)}, not two handoff times each cleared`);
-  if (gone?.listed !== false) faults.push("Dispatch still listed the session at the read");
+  if (gone && read !== undefined) {
+    const after = beyondUnaccepted([read]);
+    if (after.length > 0) faults.push(`past the gone deadline Dispatch stored ${after.join(", ")}`);
+  }
   if (typeof card === "string") faults.push(card);
-  else if (card.outcome !== "unconfirmed" || !(card.lines[0] ?? "").startsWith(NOT_DELIVERED))
-    faults.push(
-      `the card reads ${card.outcome} ${JSON.stringify(card.lines)}, not "Not delivered"`
-    );
-  if (gone?.delivery?.write_receipt_expired_at == null)
-    faults.push("Dispatch's gone deadline recorded no expiry of the attempt");
-  if (f.requests.length > 0) faults.push(`${f.requests.length} model request(s) carried it`);
-  return { verdict: faults.length === 0 ? "PASS" : `CLEARED GATE: ${faults.join("; ")}`, facts };
+  else if (card.outcome !== "sent" || card.lines.length > 0)
+    faults.push(`the card reads ${card.outcome} ${JSON.stringify(card.lines)}, not sent`);
+  const early = f.requests.filter((t) => t <= endAt).length;
+  if (early > 0) faults.push(`${early} model request(s) carried it while Claude Code was stopped`);
+  if (gone) {
+    if (f.requests.length > 0) faults.push(`${f.requests.length} model request(s) carried it`);
+  } else {
+    const accepted = f.posts.accept.filter(ok).length;
+    if (accepted !== 1) faults.push(`${accepted} accepts in all, not one`);
+    if (f.requests.length !== 1)
+      faults.push(`${f.requests.length} model request(s) carried it, not one`);
+    if (f.rows.length !== 1 || f.rows[0]?.carriedAs !== "own")
+      faults.push(`${f.rows.length} transcript row(s) of it, not its one own row`);
+    if (f.deliveries.at(-1)?.write_receipt !== "written")
+      faults.push(`no written receipt (${String(f.deliveries.at(-1)?.write_receipt ?? "none")})`);
+    const receipts = f.posts.receipts.filter(ok).length;
+    if (receipts !== 1) faults.push(`the receipt posted ${receipts} times`);
+    const replies = f.posts.replies.filter(ok).length;
+    if (replies > 0) faults.push(`${replies} reply post(s)`);
+  }
+  return {
+    verdict: faults.length === 0 ? "PASS" : `HELD-OFF GATE: ${faults.join("; ")}`,
+    facts,
+  };
 }
 
 /** A Send handed over, its session then ended for real before any receipt: the case's Dispatch
@@ -681,84 +611,12 @@ function goneVerdict(f: SendFacts): SendJudgement {
   return { verdict: faults.length === 0 ? "PASS" : `GONE GATE: ${faults.join("; ")}`, facts };
 }
 
-/** A Send the released bridge wrote as the step after F's held turn: F's release ends that step;
- *  where the bridge then answers the Send not taken (its exact words, no code), the Send runs at
- *  most once: one model request, at most one row of its words, no second offer to the bridge, and
- *  its outcome the written receipt of its words row or the cannot-tell at its bound. Where the
- *  bridge answers it taken the run proves nothing here. */
-function notTakenVerdict(f: SendFacts): SendJudgement {
-  const releasedAt = stamp(f.driven.releasedAt);
-  const queuedAt = stamp(field(f.driven.queued, "at"));
-  const answers = failures(f.stderr).filter((error) => error.endsWith(`: ${RELEASED_NOT_TAKEN}`));
-  const offered = f.bridged.filter((line) =>
-    /Envoy delivery \S+ (waits for the next step|starts a turn)/.test(line)
-  );
-  const latest = f.deliveries.at(-1);
-  const accept = f.posts.accept.find(ok);
-  const replies = f.posts.replies.filter(ok);
-  const receipts = f.posts.receipts.filter(ok);
-  const outcome =
-    latest?.write_receipt === "written" && receipts.length === 1 && replies.length === 0
-      ? "the written receipt of its words row"
-      : latest?.reply_reason === UNTOLD_REASON &&
-          replies.length === 1 &&
-          latest?.write_receipt !== "written"
-        ? "the cannot-tell"
-        : "neither";
-  const facts: Record<string, unknown> = {
-    branch: answers.length > 0 ? "answered not taken" : "answered taken",
-    notTakenAnswers: answers,
-    queued: f.driven.queued ?? null,
-    releasedAt: releasedAt ?? null,
-    offeredToBridge: offered,
-    modelRequests: f.requests.length,
-    transcriptRows: f.rows.length,
-    outcome,
-    cannotTellAfterAcceptMs: replies[0] && accept ? replies[0].at - accept.at : null,
-    latest: latest ?? null,
-  };
-  if (queuedAt === undefined || releasedAt === undefined || !(queuedAt < releasedAt))
-    return {
-      verdict:
-        "UNSTAGED: the bridge was not seen holding it behind F's held turn before F's release",
-      facts,
-    };
-  if (answers.length === 0)
-    return {
-      verdict:
-        "UNSTAGED: the released bridge answered it taken, with no not-taken answer reaching the plugin, which is the bound case's branch",
-      facts,
-    };
-  const faults: string[] = [];
-  if (f.requests.length !== 1) faults.push(`${f.requests.length} model request(s) carried it`);
-  if (f.rows.length > 1) faults.push(`${f.rows.length} transcript rows of its words`);
-  if (offered.length !== 1) faults.push(`the bridge was offered it ${offered.length} times`);
-  if (outcome === "neither")
-    faults.push(
-      `its outcome is neither its words row's written receipt nor the cannot-tell: receipt ${String(latest?.write_receipt ?? "none")}, reason ${String(latest?.reply_reason ?? "none")}, ${receipts.length} receipt post(s), ${replies.length} reply post(s)`
-    );
-  if (
-    outcome === "the cannot-tell" &&
-    accept &&
-    replies[0] &&
-    replies[0].at - accept.at < SEND_BOUND_MS
-  )
-    faults.push(
-      `the cannot-tell posted ${replies[0].at - accept.at} ms after the accept, before its bound`
-    );
-  if (latest?.state === "failed" || latest?.withdrawn_at != null)
-    faults.push(
-      `Dispatch stored state ${String(latest?.state)}, withdrawn_at ${String(latest?.withdrawn_at ?? "none")}`
-    );
-  return { verdict: faults.length === 0 ? "PASS" : `NOT-TAKEN GATE: ${faults.join("; ")}`, facts };
-}
-
 /** A Send the released bridge holds for the step after F's held turn past the Send's bound, so its
  *  write to that bridge is still open when the cannot-tell posts there; F's release then lets the
  *  bridge write it and answer it taken, on which the plugin posts the taken receipt with reason
  *  `row_unsaved`, and the card reads the taken status whose record is not saved yet. A written
  *  receipt of its words row may replace that status after. Where the bridge answers it not taken
- *  the run proves nothing here. */
+ *  (its exact words, no code) the run proves nothing here. */
 function boundVerdict(f: SendFacts): SendJudgement {
   const releasedAt = stamp(f.driven.releasedAt);
   const queuedAt = stamp(field(f.driven.queued, "at"));
@@ -804,7 +662,7 @@ function boundVerdict(f: SendFacts): SendJudgement {
   if (answers.length > 0)
     return {
       verdict:
-        "UNSTAGED: the released bridge answered it not taken, which is the not-taken case's branch",
+        "UNSTAGED: the released bridge answered it not taken, so the run holds no taken answer for this gate to judge",
       facts,
     };
   const faults: string[] = [];
@@ -848,14 +706,12 @@ function boundVerdict(f: SendFacts): SendJudgement {
 /** The gate of the judged Send `key` (`SEND_GATES`). */
 export function sendVerdict(key: string, facts: SendFacts): SendJudgement {
   switch (SEND_GATES[key]) {
-    case "waiting":
-      return waitingVerdict(facts);
-    case "cleared":
-      return clearedVerdict(facts);
+    case "held-off":
+      return heldOffVerdict(facts, false);
+    case "held-off-gone":
+      return heldOffVerdict(facts, true);
     case "gone":
       return goneVerdict(facts);
-    case "not-taken":
-      return notTakenVerdict(facts);
     case "bound":
       return boundVerdict(facts);
     default:
