@@ -1,0 +1,196 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// earlierBuildServes writes a live process of the base build as its registration writes one, and
+// answers a func that removes it. The base pin (RELEASE_ONE_BASE_COMMIT in
+// packages/envoy/scripts/dispatch-build-pins.txt) registers owner lock protocol 1, Legion state
+// intake 1 and its feature rows; it writes no server_process_comment_posts row, which is what
+// tells a process of a build before release 1 (processes.EarlierCommentPosts).
+func earlierBuildServes(t *testing.T, database *store.Store) func() {
+	t.Helper()
+	var id string
+	if err := database.Pool.QueryRow(context.Background(), `
+		with registered as (
+			insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake, heartbeat_at)
+			values (gen_random_uuid(), 'earlier-build', 1, 1, now())
+			returning instance
+		), ranks as (
+			insert into server_process_rank_lock_order (instance, rank_lock_order) select instance, 1 from registered
+		), keywords as (
+			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors) select instance, 1 from registered
+		), excerpts as (
+			insert into server_process_excerpts_owed_by_document (instance) select instance from registered
+		)
+		select instance::text from registered`).Scan(&id); err != nil {
+		t.Fatalf("write a live process of an earlier build: %v", err)
+	}
+	return func() {
+		seedExec(t, database, "remove the earlier build's process", `
+			with ranks as (
+				delete from server_process_rank_lock_order where instance = $1
+			), keywords as (
+				delete from server_process_keyword_spec_vectors where instance = $1
+			), excerpts as (
+				delete from server_process_excerpts_owed_by_document where instance = $1
+			)
+			delete from server_processes where instance = $1`, id)
+	}
+}
+
+// mirroredAttempt writes alice's issue comment of text on rig's issue mentioning S in steer, relays
+// its attempt 1, and writes its attempt 2 as the mirror leaves the comment side of an attempt a
+// base message Retry opened: pending, steer, pinned to S, its claim lapsed, and named by the
+// Retry's message-kind intent under the message's key (<id>:steer). It answers the comment's id.
+func mirroredAttempt(t *testing.T, rig *intentRig, text string) string {
+	t.Helper()
+	target := "session:" + directSession
+	post := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
+		"body": text, "mentions": []map[string]any{{"target": target, "delivery": "steer"}},
+	})).ID
+	relaySeededIntents(t, rig.served, rig.database, post)
+	seedExec(t, rig.database, "write the attempt a base message Retry opened", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, requested_by)
+		values ($1, $2, 2, 'steer', $3, 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`,
+		post, target, directSession)
+	seedExec(t, rig.database, "write the base Retry's message-kind intent", `
+		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`, created_at)
+		values ('message', $1, $2, 2, null, $3, 0, $4, 'direct', 'steer', false, $5, now() - interval '5 minutes', now() - interval '5 minutes')`,
+		post, target, "issue:"+rig.issue, directSession, model.MessageIdempotencyKey(post, "steer"))
+	return post
+}
+
+// intentKindsOfAttempt is the kinds of the delivery intents of post's attempt, sorted.
+func intentKindsOfAttempt(t *testing.T, database *store.Store, post string, attempt int) []string {
+	t.Helper()
+	var kinds []string
+	for _, intent := range intentsOf(t, database, post) {
+		if intent.Attempt == attempt {
+			kinds = append(kinds, intent.PostKind)
+		}
+	}
+	slices.Sort(kinds)
+	return kinds
+}
+
+// TestReleaseOnesRetryTakesAMirroredAttemptOnlyOnceNoBaseIsLive: release 1's comment Retry of a
+// post whose pending attempt A a message-kind intent M names, the comment side of an attempt a
+// base message Retry opened. While a base process is live, a Retry in A's mode opens no attempt,
+// answers A as it stands and commits no comment-kind intent on A, which the base's comment relay
+// would claim and publish under another key than M's; a Retry in another mode opens its attempt,
+// sent once under its own key, and settles A as a mode change does, so A is never sent. Once no
+// base process is live, a Retry in A's mode takes A: A holds a comment-kind intent beside M, the
+// relay publishes M, committed first, under its key and settles the other, and no other attempt
+// opens, so S receives the post once. A Retry that committed a comment-kind intent on A, or opened
+// an attempt in A's mode, while a base process is live fails the first row; a relay that
+// published both of A's intents sends the post twice in the second.
+func TestReleaseOnesRetryTakesAMirroredAttemptOnlyOnceNoBaseIsLive(t *testing.T) {
+	t.Parallel()
+	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		directSession: {title: "alpha", capabilities: []string{"btw", "aside", "steer"}},
+	}, nil)
+	rig := newIntentRig(t, "RTM", listener, nil, testServerOptions{})
+	target := "session:" + directSession
+	retry := func(t *testing.T, post, mode string) model.CommentDelivery {
+		t.Helper()
+		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+			map[string]any{"target": target, "delivery": mode}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the Retry in %s: status=%d body=%s", mode, response.Code, response.Body.String())
+		}
+		return decodeBody[model.CommentDelivery](t, response)
+	}
+	keysSince := func(mark int, text string) []string {
+		var keys []string
+		for _, send := range rig.listened.since(mark) {
+			if send.path == "/v1/messages/send" && send.message == text {
+				keys = append(keys, send.idempotencyKey)
+			}
+		}
+		return keys
+	}
+	attemptsOf := func(t *testing.T, post string) []model.CommentDelivery {
+		t.Helper()
+		rows, err := rig.database.Pool.Query(context.Background(), `
+			select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by attempt`, post)
+		if err != nil {
+			t.Fatalf("read the attempts of %s: %v", post, err)
+		}
+		defer rows.Close()
+		var attempts []model.CommentDelivery
+		for rows.Next() {
+			attempt, err := scanCommentDelivery(rows)
+			if err != nil {
+				t.Fatalf("read an attempt of %s: %v", post, err)
+			}
+			attempts = append(attempts, attempt)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the attempts of %s: %v", post, err)
+		}
+		return attempts
+	}
+
+	removed := earlierBuildServes(t, rig.database)
+	t.Run("a base process is live", func(t *testing.T) {
+		text := directText("A mirrored attempt retried while a base process is live")
+		post := mirroredAttempt(t, rig, text)
+		mark := rig.listened.mark()
+		answered := retry(t, post, "steer")
+		if answered.Attempt != 2 || answered.State != model.DeliveryStatePending || answered.Delivery != "steer" {
+			t.Errorf("the Retry in A's mode answered %+v, want A, attempt 2, pending in steer", answered)
+		}
+		if attempts := attemptsOf(t, post); len(attempts) != 2 {
+			t.Errorf("the Retry in A's mode left attempts %+v, want attempts 1 and 2 and no other", attempts)
+		}
+		if kinds := intentKindsOfAttempt(t, rig.database, post, 2); !slices.Equal(kinds, []string{model.IntentPostMessage}) {
+			t.Errorf("A holds intents of kinds %v, want M alone: a comment-kind intent lets the base's comment relay publish A under another key", kinds)
+		}
+
+		opened := retry(t, post, "btw")
+		relaySeededIntents(t, rig.served, rig.database, post)
+		attempts := attemptsOf(t, post)
+		if opened.Attempt != 3 || len(attempts) != 3 ||
+			attempts[1].State != model.DeliveryStateFailed || deref(attempts[1].Error) != supersededByModeChangeText ||
+			attempts[2].Delivery != "btw" || attempts[2].State != model.DeliveryStateSent {
+			t.Errorf("the Retry in btw answered attempt %d and left %+v, want A failed superseded and attempt 3 sent in btw", opened.Attempt, attempts)
+		}
+		if keys, want := keysSince(mark, text), []string{model.CommentMentionIdempotencyKey(post, target, "btw")}; !slices.Equal(keys, want) {
+			t.Errorf("S was sent the post under %v, want once under the new attempt's key %v and A never", keys, want)
+		}
+	})
+	removed()
+	t.Run("no base process is live", func(t *testing.T) {
+		text := directText("A mirrored attempt retried once no base process is live")
+		post := mirroredAttempt(t, rig, text)
+		mark := rig.listened.mark()
+		if answered := retry(t, post, "steer"); answered.Attempt != 2 {
+			t.Errorf("the Retry in A's mode answered attempt %d, want A, attempt 2", answered.Attempt)
+		}
+		if kinds, want := intentKindsOfAttempt(t, rig.database, post, 2), []string{model.IntentPostComment, model.IntentPostMessage}; !slices.Equal(kinds, want) {
+			t.Errorf("A holds intents of kinds %v, want %v: the Retry takes A beside M", kinds, want)
+		}
+		relaySeededIntents(t, rig.served, rig.database, post)
+		attempts := attemptsOf(t, post)
+		if len(attempts) != 2 || attempts[1].State != model.DeliveryStateSent {
+			t.Errorf("the attempts are %+v, want attempt 1 and A sent, and no other attempt", attempts)
+		}
+		if keys, want := keysSince(mark, text), []string{model.MessageIdempotencyKey(post, "steer")}; !slices.Equal(keys, want) {
+			t.Errorf("S was sent the post under %v, want once under M's key %v", keys, want)
+		}
+		for _, intent := range intentsOf(t, rig.database, post) {
+			if intent.Attempt == 2 && intent.State != model.IntentSent {
+				t.Errorf("A's %s intent settled %s, want sent", intent.PostKind, intent.State)
+			}
+		}
+	})
+}

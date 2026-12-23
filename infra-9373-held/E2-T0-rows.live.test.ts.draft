@@ -1,0 +1,797 @@
+// HELD (architect hold, plan v271): the T0 rows (3) and the T0 carry rows (4) of
+// packages/envoy-client/src/__tests__/release-one-stack.live.test.ts, held out of this head until
+// INFRA-187's next spec settles the flag-less kind decision and the duplicate mark
+// (delivered_as_message). Each section below names where it goes back. Not compiled.
+
+// ===== live test, module scope: the env member and the carry stack directory =====
+// const { ..., RELEASE_ONE_T0_PI_ENVOY, ... } = process.env;
+// const carryDirectory = useDispatchStackDirectory();
+// imports from "../../test/release-one-stack": killableBinary, unpackedPiEnvoy
+
+// ===== live test, describe scope: helpers only rows (3) and (4) use (after answersOf) =====
+  /** Fails, naming `what`, unless `items` lists `id` once, as kind `kind`, marked targeted
+   *  exactly where `targeted`. */
+  function expectItem(
+    items: readonly AnswerItem[],
+    id: string,
+    kind: string,
+    targeted: boolean,
+    what: string
+  ): void {
+    expect(
+      items
+        .filter((item) => item.id === id)
+        .map((item) => ({ kind: item.kind, targeted: item.targeted === true })),
+      what
+    ).toEqual([{ kind, targeted }]);
+  }
+
+  /** Fails unless `who` read its answers through `through` and no read carried release 1's flag,
+   *  `targeted_comments`, as a plugin of the merge base sends none. */
+  function expectFlaglessReads(through: RecordingProxy, who: string): void {
+    const reads = through.requests.filter(
+      (request) => request.method === "GET" && ANSWERS_ROUTE.test(request.path)
+    );
+    expect(reads.length, `${who}'s answers reads through its proxy`).toBeGreaterThan(0);
+    expect(
+      reads
+        .filter((request) => new URLSearchParams(request.search).has("targeted_comments"))
+        .map((request) => `${request.path}${request.search}`),
+      `${who}'s answers reads that carry targeted_comments`
+    ).toEqual([]);
+  }
+
+  /** Resolves once a session's take of `post` went through `through`: the base's accept of a
+   *  message attempt or release 1's take of a comment attempt. */
+  const takenThrough = (through: RecordingProxy, post: string): Promise<RecordedRequest> => {
+    const take = new RegExp(
+      `^/api/v[12]/(messages|comments)/${post}/deliveries/\\d+/(accept|state)$`
+    );
+    return until(`the session's take of ${post} through its proxy`, () =>
+      through.requests.find((request) => take.test(request.path) && request.status < 300)
+    );
+  };
+
+  /** Resolves once `through` forwarded a send to the listener whose body holds `marker`. */
+  const forwarded = (through: RecordingProxy, marker: string): Promise<RecordedRequest> =>
+    until(`a send holding ${marker} forwarded to the listener`, () =>
+      through.requests.find(
+        (request) =>
+          request.path === "/v1/messages/send" &&
+          request.body.includes(marker) &&
+          request.status < 300
+      )
+    );
+
+  const Receipt = z.object({
+    attempt: z.number(),
+    state: z.string(),
+    duplicate: z.boolean().optional(),
+    delivered_as_message: z.boolean().optional(),
+  });
+  type Receipt = z.infer<typeof Receipt>;
+
+  /** The `comment.delivery` receipts `dispatch`'s database holds for `post`. */
+  const receiptsOf = async (dispatch: DispatchStack, post: string): Promise<Receipt[]> =>
+    (
+      await dispatch.readDatabase(
+        (db) => db<{ payload: unknown }[]>`
+          select payload::jsonb as payload from events
+          where type = 'comment.delivery' and payload->>'comment_id' = ${post}
+          order by id`
+      )
+    ).map(({ payload }) => Receipt.parse(payload));
+
+  let t0Entry: string | undefined;
+
+  /** The pi-envoy of release 1's merge base that every T0 session loads, unpacked once. */
+  function t0Build(): string {
+    if (RELEASE_ONE_T0_PI_ENVOY === undefined || RELEASE_ONE_T0_PI_ENVOY === "") {
+      throw new Error(
+        "RELEASE_ONE_T0_PI_ENVOY names no packed pi-envoy of release 1's merge base, and the runner packs one only from the commit LEGION_BASE_SHA names: with LEGION_BASE_SHA unset the T0 rows have no T0 build"
+      );
+    }
+    t0Entry ??= unpackedPiEnvoy(RELEASE_ONE_T0_PI_ENVOY, path.join(scratch, "t0-pi-envoy"));
+    return t0Entry;
+  }
+
+// ===== live test, describe scope: the T0 carry stack (after startBaseFirst) =====
+  /** A post a T0 carry row follows: its id, its body, and the stand-in's count of requests when it
+   *  was written, from which on T0's lists may not hold it or must. */
+  interface CarriedPost {
+    readonly id: string;
+    readonly body: string;
+    readonly mark: number;
+  }
+
+  /** The T0 carry rows' stack once its base has been killed and release 1 serves alone. */
+  interface CarryStack {
+    readonly dispatch: DispatchStack;
+    readonly release1: PersonRequest;
+    readonly t0: OmpSession;
+    /** The proxy T0 reaches Dispatch through: the base's process, then release 1's. */
+    readonly t0Proxy: RecordingProxy;
+    readonly withdrawn: CarriedPost;
+    readonly unsent: CarriedPost;
+    readonly duplicate: CarriedPost;
+    readonly commentDuplicate: CarriedPost;
+  }
+
+  let carrying: Promise<CarryStack> | undefined;
+
+  /** The T0 carry stack, built by the first of its rows that runs, so any one of them runs alone
+   *  by `-t`. */
+  const carryStack = (): Promise<CarryStack> => {
+    carrying ??= startCarryStack();
+    return carrying;
+  };
+
+  /**
+   * The T0 carry rows' stack: the base first, T0 on the merge base's pi-envoy reaching it through a
+   * proxy, and the base's sends to the listener through another proxy, which can hold a send before
+   * it is forwarded, or forward it, so the listener stores its frame, and hold back the listener's
+   * answer until the base is killed (row 3's held listener reply in the Go harness,
+   * twobuild_release_one_test.go:514-519). Beside the base alone, while T0 runs a turn, a base
+   * direct message T0 takes into its queue that a Stop withdraws (withdrawn), and another whose
+   * send the listener stores unanswered, withdrawn the same way (duplicate); then one whose sends
+   * never pass the proxy, so its intent is unsent when the base stops (unsent). Release 1 then
+   * starts beside the base, migrates and copies them, and a person's release-1 issue post that
+   * mentions T0 is sent by the base, which holds the outbox, its answer held, and T0 shows its card
+   * (commentDuplicate). Then the base is killed and release 1 serves alone.
+   */
+  async function startCarryStack(): Promise<CarryStack> {
+    const entry = t0Build();
+    const ompBinary = running(LEGION_TEST_OMP, "LEGION_TEST_OMP");
+    const listener = running(envoy, "the Envoy stack");
+    const head = await dispatchServer();
+    const killable = killableBinary(path.join(scratch, "carry-base"), baseBinary());
+    const heldBefore = new Map<string, Gate<"forward" | "drop">>();
+    const heldAnswers = new Map<string, Gate<void>>();
+    const heldFor = <Held>(gates: ReadonlyMap<string, Held>, route: string, body: string) =>
+      route === "/v1/messages/send"
+        ? [...gates].find(([marker]) => body.includes(marker))?.[1]
+        : undefined;
+    const baseListener = startRecordingProxy(() => listener.envoyUrl, {
+      before: ({ path: route, body }) => heldFor(heldBefore, route, body)?.promise,
+      answer: ({ path: route, body }) => heldFor(heldAnswers, route, body)?.promise,
+    });
+    const letGo = (): void => {
+      for (const gate of heldBefore.values()) gate.resolve("drop");
+      for (const gate of heldAnswers.values()) gate.resolve();
+      heldBefore.clear();
+      heldAnswers.clear();
+    };
+    cleanup.push(async () => {
+      letGo();
+      await baseListener.stop();
+    });
+    const base = await startBaseFirst(carryDirectory, killable.binary, baseListener.url);
+    cleanup.push(() => base.stop());
+    const atBase = personAt(base.url);
+    let upstream = base.url;
+    const t0Proxy = startRecordingProxy(() => upstream);
+    cleanup.push(() => t0Proxy.stop());
+    const t0 = await startOmpSession(
+      ompBinary,
+      "T0c",
+      {
+        ...running(sessionStack, "the session stack"),
+        dispatchUrl: t0Proxy.url,
+        token: base.token,
+      },
+      cleanup,
+      entry
+    );
+
+    const message = async (body: string): Promise<CarriedPost> => {
+      const mark = stand().turns.length;
+      const { id } = CreatedPost.parse(
+        await atBase("POST", `/api/v1/agents/${encodeURIComponent(t0.sid)}/messages`, {
+          body,
+          delivery: "steer",
+        })
+      );
+      return { id, body, mark };
+    };
+    const withdrawnMessage = (
+      body: string,
+      sent: (post: CarriedPost) => Promise<unknown>
+    ): Promise<CarriedPost> =>
+      withHeldTurn(t0, STOPPED, async (turnId) => {
+        const post = await message(body);
+        await sent(post);
+        await takenThrough(t0Proxy, post.id);
+        const stopped = StopAnswer.parse(
+          await atBase("POST", `/api/v2/agents/${encodeURIComponent(t0.sid)}/interrupts`, {
+            turn_id: turnId,
+          })
+        );
+        expect(stopped, `the Stop of T0's turn, which withdraws ${post.id}`).toEqual({
+          outcome: "stopped",
+          withdrawn: [post.id],
+        });
+        return post;
+      });
+
+    const withdrawn = await withdrawnMessage(`Pause the rollout ${randomUUID()}`, async () => true);
+    const duplicateMarker = randomUUID();
+    heldAnswers.set(duplicateMarker, Promise.withResolvers<void>());
+    const duplicate = await withdrawnMessage(`Hold the migration ${duplicateMarker}`, () =>
+      forwarded(baseListener, duplicateMarker)
+    );
+    const unsentMarker = randomUUID();
+    heldBefore.set(unsentMarker, Promise.withResolvers<"forward" | "drop">());
+    const unsent = await message(`Read the release notes ${unsentMarker}`);
+
+    const release1Process = await base.startProcess({
+      binary: head,
+      env: { ENVOY_URL: listener.envoyUrl },
+    });
+    await until("release 1's copy of the base's messages to T0", async () => {
+      const [copied] = await base.readDatabase(
+        (db) => db<{ count: number }[]>`
+          select count(*)::int as count from comments
+          where id::text in (${withdrawn.id}, ${duplicate.id}, ${unsent.id})`
+      );
+      return copied?.count === 3 ? true : undefined;
+    });
+    const release1 = personAt(release1Process.url);
+    const carryIssue = await issueAt(release1, "CARRY", "Carry the base's posts to release 1");
+    const commentMarker = randomUUID();
+    heldAnswers.set(commentMarker, Promise.withResolvers<void>());
+    const commentMark = stand().turns.length;
+    const commentBody = `The canary is green on the carry stack ${commentMarker}`;
+    const comment = CreatedPost.parse(
+      await release1("POST", `/api/v1/issues/${carryIssue}/comments`, {
+        body: commentBody,
+        mentions: [{ target: `session:${t0.sid}` }],
+        delivery: "steer",
+      })
+    );
+    await forwarded(baseListener, commentMarker);
+    await takingTurn("T0c", commentMark, commentBody);
+
+    await killable.kill();
+    letGo();
+    upstream = release1Process.url;
+    // The killed base's claims and back-offs would hold release 1 back for their own windows; the
+    // Go harness lapses a killed base's claims the same way (twobuild_release_one_test.go:521-523).
+    await base.readDatabase(
+      (db) => db`
+        update delivery_intents set claimed_at = null, next_attempt_at = now()
+        where post_id::text in (${duplicate.id}, ${unsent.id}, ${comment.id}) and state = 'pending'`
+    );
+    await base.readDatabase(
+      (db) => db`
+        update message_deliveries set claimed_at = now() - interval '5 minutes'
+        where message_id::text in (${duplicate.id}, ${unsent.id}) and state = 'pending'`
+    );
+    return {
+      dispatch: base,
+      release1,
+      t0,
+      t0Proxy,
+      withdrawn,
+      unsent,
+      duplicate,
+      commentDuplicate: { id: comment.id, body: commentBody, mark: commentMark },
+    };
+  }
+
+// ===== live test: row (3), the T0 row (after the command-outcome row of c-direct-post) =====
+  test("c-direct-post: T0 on the merge base's pi-envoy reads its answers without the flag and lists a person's direct post, issue mention and role mention after their cards, each as an unmarked comment", async () => {
+    const entry = t0Build();
+    const dispatch = running(stack, "the Dispatch stack");
+    const t0Proxy = startRecordingProxy(() => dispatch.url);
+    cleanup.push(() => t0Proxy.stop());
+    const t0 = await startOmpSession(
+      running(LEGION_TEST_OMP, "LEGION_TEST_OMP"),
+      "T0",
+      { ...running(sessionStack, "the session stack"), dispatchUrl: t0Proxy.url },
+      cleanup,
+      entry
+    );
+    const t0Role = `legion-${PROJECT.toLowerCase()}-${issue.toLowerCase()}-tester`;
+    await claimRole(t0, t0Role);
+
+    const shown: { readonly name: string; readonly id: string; readonly body: string }[] = [];
+    for (const [name, text, write] of [
+      [
+        "a person's direct post to T0",
+        "Is the base build ready",
+        (body: string) => directPost(t0.sid, { body }),
+      ],
+      [
+        "an issue post that mentions T0",
+        "The base build needs a look",
+        (body: string) => mentionOf(`session:${t0.sid}`, body),
+      ],
+      [
+        "an issue post that mentions T0's role",
+        "The testers should read the base build",
+        (body: string) => mentionOf(`role:${t0Role}`, body),
+      ],
+    ] as const) {
+      await t0.settled();
+      const cardMark = stand().turns.length;
+      const body = `${text} ${randomUUID()}`;
+      const post = await write(body);
+      await takingTurn("T0", cardMark, body);
+      shown.push({ name, id: post.id, body });
+    }
+
+    const next = await promptedTurn(t0, "What did people write to you?");
+
+    const list = currentAnswers(next);
+    for (const post of shown) {
+      expect(
+        timesIn(list, post.body),
+        `${post.name}, in T0's model list after its card:\n${list}`
+      ).toBeGreaterThan(0);
+    }
+    const read = await answersOf(live.asPerson, t0.sid, FLAGLESS);
+    for (const post of shown) {
+      expectItem(
+        read,
+        post.id,
+        "comment",
+        false,
+        `${post.name}, in a read of T0's answers without the flag`
+      );
+    }
+    expectFlaglessReads(t0Proxy, "T0");
+  });
+
+// ===== live test: rows (4), the T0 carry rows (after the S3 row) =====
+  // c-carry-history: the T0 carry rows, on a stack of their own whose first process is the base,
+  // beside the base and then with release 1 alone (startCarryStack).
+
+  test(
+    "c-carry-history: a base direct message to T0 that Stop withdrew while T0 ran a turn comes after the copy, with release 1 serving, to T0's flag-less read as a targeted message, and T0's model list never shows it",
+    async () => {
+      useRowGuard(BASE_FIRST_LIMIT_MS);
+      const carried = await carryStack();
+      const { withdrawn, t0 } = carried;
+
+      const read = await until(`release 1's listing of ${withdrawn.id} for T0`, async () => {
+        const items = await answersOf(carried.release1, t0.sid, FLAGLESS);
+        return items.some((item) => item.id === withdrawn.id) ? items : undefined;
+      });
+
+      expectItem(
+        read,
+        withdrawn.id,
+        "message",
+        true,
+        "the withdrawn message, in a read of T0's answers without the flag"
+      );
+      await promptedTurn(t0, "What do people want from you now?");
+      expectNotListed(
+        turnsOf("T0c", withdrawn.mark),
+        withdrawn.body,
+        "the withdrawn message, in T0's model list at every request"
+      );
+      expectFlaglessReads(carried.t0Proxy, "T0");
+    },
+    BASE_FIRST_LIMIT_MS
+  );
+
+  test(
+    "c-carry-history: a base direct message to T0 whose intent is unsent when the base stops is sent by release 1 as a comment frame with a comment.delivery receipt, and T0 shows its card and lists it as an unmarked comment",
+    async () => {
+      useRowGuard(BASE_FIRST_LIMIT_MS);
+      const carried = await carryStack();
+      const { unsent, t0 } = carried;
+
+      const receipts = await until(
+        `release 1's comment.delivery receipt of ${unsent.id}`,
+        async () => {
+          const found = await receiptsOf(carried.dispatch, unsent.id);
+          return found.length > 0 ? found : undefined;
+        }
+      );
+
+      expect(receipts, "release 1's receipts of the message the base left unsent").toMatchObject([
+        { state: "sent" },
+      ]);
+      expect(receipts[0]?.duplicate ?? false, "whether its receipt reads a duplicate").toBe(false);
+      await deliveredTo(t0.sid, unsent.id);
+      expect(
+        [
+          ...new Set(
+            framesOf(running(frames, "the frame capture"), t0.sid, unsent.id).map(
+              (frame) => frame.event?.type
+            )
+          ),
+        ],
+        "the frames of the message on T0's subject"
+      ).toEqual(["comment.created"]);
+      await takingTurn("T0c", unsent.mark, unsent.body);
+      expectItem(
+        await answersOf(carried.release1, t0.sid, FLAGLESS),
+        unsent.id,
+        "comment",
+        false,
+        "the message release 1 sent, in a read of T0's answers without the flag"
+      );
+      const next = await promptedTurn(t0, "What did people write to you?");
+      const list = currentAnswers(next);
+      expect(
+        timesIn(list, unsent.body),
+        `the message release 1 sent, in T0's model list after its card:\n${list}`
+      ).toBeGreaterThan(0);
+      expectFlaglessReads(carried.t0Proxy, "T0");
+    },
+    BASE_FIRST_LIMIT_MS
+  );
+
+  test(
+    "c-carry-history: a base direct message whose base send stored its frame unanswered reaches T0 as queued input, Stop withdraws it, and release 1's first try is a duplicate whose receipt marks it delivered as a message, so T0's model list never shows it",
+    async () => {
+      useRowGuard(BASE_FIRST_LIMIT_MS);
+      const carried = await carryStack();
+      const { duplicate, t0 } = carried;
+
+      const receipts = await until(
+        `release 1's comment.delivery receipt of ${duplicate.id}`,
+        async () => {
+          const found = await receiptsOf(carried.dispatch, duplicate.id);
+          return found.length > 0 ? found : undefined;
+        }
+      );
+
+      expect(
+        receipts[0],
+        "release 1's first receipt of the message the base sent unanswered"
+      ).toMatchObject({ duplicate: true, delivered_as_message: true });
+      expectItem(
+        await answersOf(carried.release1, t0.sid, FLAGLESS),
+        duplicate.id,
+        "message",
+        true,
+        "the message a message frame delivered, in a read of T0's answers without the flag"
+      );
+      await promptedTurn(t0, "What is still open?");
+      expectNotListed(
+        turnsOf("T0c", duplicate.mark),
+        duplicate.body,
+        "the withdrawn message release 1 found delivered, in T0's model list at every request"
+      );
+      expectFlaglessReads(carried.t0Proxy, "T0");
+    },
+    BASE_FIRST_LIMIT_MS
+  );
+
+  test(
+    "c-carry-history: a release-1 issue post that mentions T0, whose base comment intent's send stored its frame unanswered, is sent again by release 1, its duplicate unmarked, and T0 lists it as an unmarked comment after its card",
+    async () => {
+      useRowGuard(BASE_FIRST_LIMIT_MS);
+      const carried = await carryStack();
+      const { commentDuplicate, t0 } = carried;
+
+      const receipts = await until(
+        `release 1's comment.delivery receipt of ${commentDuplicate.id}`,
+        async () => {
+          const found = await receiptsOf(carried.dispatch, commentDuplicate.id);
+          return found.length > 0 ? found : undefined;
+        }
+      );
+
+      expect(
+        receipts[0],
+        "release 1's first receipt of the issue post the base sent unanswered"
+      ).toMatchObject({ duplicate: true });
+      expect(
+        receipts[0]?.delivered_as_message ?? false,
+        "whether the duplicate of a comment intent's send is marked delivered as a message"
+      ).toBe(false);
+      expectItem(
+        await answersOf(carried.release1, t0.sid, FLAGLESS),
+        commentDuplicate.id,
+        "comment",
+        false,
+        "the issue post, in a read of T0's answers without the flag"
+      );
+      const next = await promptedTurn(t0, "What did people write on the issue?");
+      const list = currentAnswers(next);
+      expect(
+        timesIn(list, commentDuplicate.body),
+        `the issue post, in T0's model list after its card:\n${list}`
+      ).toBeGreaterThan(0);
+      expectFlaglessReads(carried.t0Proxy, "T0");
+    },
+    BASE_FIRST_LIMIT_MS
+  );
+
+// ===== test/release-one-stack.ts: the pieces only rows (3) and (4) use =====
+// ProxyHolds gains `answer` (the carry stack holds the listener answer of a forwarded send):
+  /** Forwards a request at once and holds the upstream's answer back from the client until the
+   *  promise settles, so the upstream has acted on a request whose caller never hears it did. */
+  readonly answer?: (request: ProxiedRequest) => Promise<void> | undefined;
+// and startRecordingProxy, after `record(answer.status);`, in place of `return answer;`:
+      const held = holds.answer?.(taken);
+      if (held === undefined) return answer;
+      const bytes = await answer.arrayBuffer();
+      await held;
+      return new Response(bytes, { status: answer.status, headers: answer.headers });
+// startOmpSession gains a last parameter `extension: string = PI_ENVOY_ENTRY`, passed as
+// `extensions: [extension]`, so T0 loads the packed build:
+/**
+ * Starts the real Oh My Pi (`binary`) in RPC mode with one pi-envoy build alone loaded (`extension`,
+ * this checkout's source entry unless a caller names a packed one), its model the stand-in under
+ * `label`, on the stack's listener and NATS, reaching Dispatch through the stack's proxy, and
+ * resolves once the listener lists the session live.
+ */
+export async function startOmpSession(
+  binary: string,
+  label: string,
+  stack: SessionStack,
+  cleanup: Cleanup,
+  extension: string = PI_ENVOY_ENTRY
+): Promise<OmpSession> {
+/**
+ * The pi-envoy build a tarball of `scripts/e2e/lib/pack-plugin.sh` holds, unpacked under
+ * `directory`: the absolute path of the one bundle its packed manifest names (`omp.extensions`).
+ */
+export function unpackedPiEnvoy(tarball: string, directory: string): string {
+  mkdirSync(directory, { recursive: true });
+  const unpacked = Bun.spawnSync(["tar", "-xzf", tarball, "-C", directory], { stderr: "pipe" });
+  if (unpacked.exitCode !== 0) {
+    throw new Error(`tar -xzf ${tarball} failed: ${unpacked.stderr.toString()}`);
+  }
+  const root = path.join(directory, "package");
+  const manifest = z
+    .object({ omp: z.object({ extensions: z.tuple([z.string()]) }) })
+    .parse(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")));
+  return path.join(root, manifest.omp.extensions[0]);
+}
+
+/** A server started through a wrapper that records its process id, so a row can kill it. */
+export interface KillableBinary {
+  /** The wrapper to start in the server's place; it becomes the server with `exec`. */
+  readonly binary: string;
+  /** Kills the server with SIGKILL and resolves once it is gone: it ends as a crash ends it, so a
+   *  send it made whose answer it never read stays unrecorded, and no shutdown of its runs. */
+  kill(): Promise<void>;
+}
+
+export function killableBinary(directory: string, binary: string): KillableBinary {
+  mkdirSync(directory, { recursive: true });
+  const wrapper = path.join(directory, "killable-dispatch");
+  const pidFile = path.join(directory, "killable-dispatch.pid");
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\nexec ${JSON.stringify(binary)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  return {
+    binary: wrapper,
+    kill: async () => {
+      const pid = Number(readFileSync(pidFile, "utf8").trim());
+      process.kill(pid, "SIGKILL");
+      await until(`the killed server ${pid} to be gone`, () => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      });
+    },
+  };
+}
+
+/* ===== scripts/release-one-stack-run.sh: the T0 packing =====
+   Header lines, after the base paragraph:
+# The T0 rows run a session on the pi-envoy build of release 1's merge base: the tarball
+# RELEASE_ONE_T0_PI_ENVOY names, or else the one this script packs with that commit's own
+# scripts/e2e/lib/pack-plugin.sh in a git worktree of LEGION_BASE_SHA (every CI leg and the grade
+# recipe set it), so every run of the label runs them. With neither, the run fails before Bun,
+# naming LEGION_BASE_SHA.
+#
+   Block, after `export DISPATCH_BASE_BINARY=...`:
+if [[ -z "${RELEASE_ONE_T0_PI_ENVOY:-}" ]]; then
+  if [[ -z "${LEGION_BASE_SHA:-}" ]]; then
+    echo "release-one-stack-run.sh: neither RELEASE_ONE_T0_PI_ENVOY nor LEGION_BASE_SHA is set, so there is no T0 build: name a packed pi-envoy of release 1's merge base, or set LEGION_BASE_SHA to that commit for this script to pack it" >&2
+    exit 1
+  fi
+  : "${TEST_TMPDIR:?release-one-stack-run.sh packs the T0 build under TEST_TMPDIR, which Bazel sets, unless RELEASE_ONE_T0_PI_ENVOY names one}"
+  checkout=$TEST_TMPDIR/release-one-t0-checkout
+  # The worktree is registered in the checkout's git directory, so it goes on every way out.
+  trap 'git -C ../.. worktree remove --force "$checkout" >/dev/null 2>&1 || true' EXIT
+  git -C ../.. worktree add --detach "$checkout" "$LEGION_BASE_SHA" >&2
+  # pack-plugin.sh refuses a checkout without the root's and the package's node_modules.
+  (cd "$checkout" && bun install --frozen-lockfile) >&2
+  RELEASE_ONE_T0_PI_ENVOY=$("$checkout/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$TEST_TMPDIR/release-one-t0-pack")
+  git -C ../.. worktree remove --force "$checkout"
+  trap - EXIT
+  export RELEASE_ONE_T0_PI_ENVOY
+fi
+
+   ===== scripts/release-one-stack-run.test.sh as it stood with the T0 rows (whole file) =====
+#!/usr/bin/env bash
+# release-one-stack-run.sh on a fixture tree, with a stub Bun, a stub git and a stub preparation: a
+# base build at the pin is taken and its server exported, one at another commit is refused before
+# Bun starts, naming RELEASE_ONE_BASE_COMMIT, and with none named the base is prepared under
+# TEST_TMPDIR. The T0 build is the one RELEASE_ONE_T0_PI_ENVOY names, or else one packed in a
+# worktree of LEGION_BASE_SHA, and with neither the run fails before Bun, naming LEGION_BASE_SHA; the
+# base's rows name a stub T0 build so they reach what they test. The stub Bun records each call,
+# DISPATCH_BASE_BINARY and RELEASE_ONE_T0_PI_ENVOY, so a row reads what reached Bun.
+set -euo pipefail
+runner=$PWD/packages/envoy-client/scripts/release-one-stack-run.sh
+work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/release-one-stack-run.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+unset DISPATCH_RELEASE_ONE_BASE_BUILD RELEASE_ONE_WEB_DIST RELEASE_ONE_T0_PI_ENVOY LEGION_BASE_SHA
+
+pin=1111111111111111111111111111111111111111
+other=2222222222222222222222222222222222222222
+tree=$work/tree
+mkdir -p "$tree/packages/envoy-client" "$tree/packages/envoy/scripts" "$tree/packages/dispatch" "$work/bin" "$work/tmp"
+printf '# fixture pins\nRELEASE_ONE_BASE_COMMIT=%s\n' "$pin" > "$tree/packages/envoy/scripts/dispatch-build-pins.txt"
+cat > "$tree/packages/envoy/scripts/dispatch-build-prepare.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$PREPARED"
+mkdir -p "$3"
+printf '%s\n' "$FIXTURE_PIN" > "$3/COMMIT"
+printf '#!/bin/sh\n' > "$3/envoy-dispatch"
+chmod +x "$3/envoy-dispatch"
+SCRIPT
+cat > "$work/bin/bun" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s | %s\n' "$*" "${DISPATCH_BASE_BINARY:-}" >> "$BUN_CALLS"
+if [ "$1" = test ]; then printf '%s\n' "${RELEASE_ONE_T0_PI_ENVOY:-}" >> "$BUN_T0"; fi
+if [ "$1" = install ]; then printf '%s | %s\n' "$*" "$PWD" >> "$BUN_INSTALLS"; fi
+SCRIPT
+# git -C <root> worktree add --detach <dir> <commit> makes <dir> with a stub pack-plugin.sh that
+# records its arguments and the commit its tree is, and packs one tarball; worktree remove deletes it.
+cat > "$work/bin/git" <<'SCRIPT'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GIT_CALLS"
+if [ "$1" = -C ]; then shift 2; fi
+if [ "$1 $2 $3" = "worktree add --detach" ]; then
+  mkdir -p "$4/scripts/e2e/lib"
+  printf '%s\n' "$5" > "$4/CHECKED_OUT"
+  cat > "$4/scripts/e2e/lib/pack-plugin.sh" <<'PACK'
+#!/usr/bin/env bash
+printf '%s | %s\n' "$*" "$(cat "$(dirname "$0")/../../../CHECKED_OUT")" >> "$PACKED_T0"
+mkdir -p "$2"
+: > "$2/sjawhar-pi-envoy-0.0.0.tgz"
+printf '%s\n' "$2/sjawhar-pi-envoy-0.0.0.tgz"
+PACK
+  chmod +x "$4/scripts/e2e/lib/pack-plugin.sh"
+elif [ "$1 $2 $3" = "worktree remove --force" ]; then
+  rm -rf -- "$4"
+fi
+SCRIPT
+chmod +x "$tree/packages/envoy/scripts/dispatch-build-prepare.sh" "$work/bin/bun" "$work/bin/git"
+export PATH="$work/bin:$PATH" BUN_CALLS="$work/bun-calls" PREPARED="$work/prepared" FIXTURE_PIN=$pin
+export BUN_T0="$work/bun-t0" BUN_INSTALLS="$work/bun-installs" GIT_CALLS="$work/git-calls"
+export PACKED_T0="$work/packed-t0"
+export TEST_TMPDIR="$work/tmp"
+
+build() {
+  mkdir -p "$work/$1"
+  printf '%s\n' "$2" > "$work/$1/COMMIT"
+  printf '#!/bin/sh\n' > "$work/$1/envoy-dispatch"
+  chmod +x "$work/$1/envoy-dispatch"
+}
+run() { (cd "$tree/packages/envoy-client" && bash "$runner" "$@"); }
+t0stub=$work/t0-stub.tgz
+: > "$t0stub"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# A base at the pin is taken: Bun runs the live test with the row argument, the base's server named.
+build at-pin "$pin"
+: > "$BUN_CALLS"
+DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-pin" RELEASE_ONE_T0_PI_ENVOY="$t0stub" run -t 'one row' > "$work/at-pin.out" 2>&1 ||
+  fail "a base at the pin was refused: $(cat "$work/at-pin.out")"
+grep -qxF "test --preload @legion/test-fixtures/row-deadline --timeout 300000 src/__tests__/release-one-stack.live.test.ts -t one row | $work/at-pin/envoy-dispatch" "$BUN_CALLS" ||
+  fail "Bun did not run the live test with -t and the base's server: $(cat "$BUN_CALLS")"
+[ ! -s "$PREPARED" ] || fail "the runner prepared $(cat "$PREPARED") for a base the caller named"
+echo "PASS: a named base at RELEASE_ONE_BASE_COMMIT is taken and its server reaches Bun"
+
+# A base at another commit is refused before Bun starts, naming the pin.
+build at-other "$other"
+: > "$BUN_CALLS"
+if DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-other" RELEASE_ONE_T0_PI_ENVOY="$t0stub" run -t 'one row' > "$work/at-other.out" 2>&1; then
+  fail "a base at another commit was taken"
+fi
+grep -qF "not RELEASE_ONE_BASE_COMMIT $pin" "$work/at-other.out" ||
+  fail "the refusal does not name RELEASE_ONE_BASE_COMMIT: $(cat "$work/at-other.out")"
+grep -qF "'$other'" "$work/at-other.out" || fail "the refusal does not name the build's commit"
+[ ! -s "$BUN_CALLS" ] || fail "Bun started for a refused base: $(cat "$BUN_CALLS")"
+echo "PASS: a named base at another commit is refused before Bun starts, naming RELEASE_ONE_BASE_COMMIT"
+
+# With no base named, the runner prepares release-one-base under TEST_TMPDIR and names its server.
+: > "$BUN_CALLS"
+RELEASE_ONE_T0_PI_ENVOY="$t0stub" run > "$work/prepared.out" 2>&1 || fail "the runner failed to prepare the base: $(cat "$work/prepared.out")"
+grep -qxF "prepare release-one-base $TEST_TMPDIR/dispatch-release-one-base" "$PREPARED" ||
+  fail "the runner prepared: $(cat "$PREPARED" 2>/dev/null)"
+grep -qF "release-one-stack.live.test.ts | $TEST_TMPDIR/dispatch-release-one-base/envoy-dispatch" "$BUN_CALLS" ||
+  fail "Bun was not given the prepared base: $(cat "$BUN_CALLS")"
+echo "PASS: with no base named, release-one-base is prepared under TEST_TMPDIR and reaches Bun"
+
+# A T0 build the caller named reaches Bun as named, and nothing is checked out or packed.
+: > "$BUN_T0"
+: > "$GIT_CALLS"
+DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-pin" RELEASE_ONE_T0_PI_ENVOY="$work/t0.tgz" LEGION_BASE_SHA=$other \
+  run > "$work/t0-named.out" 2>&1 || fail "a named T0 build was refused: $(cat "$work/t0-named.out")"
+grep -qxF "$work/t0.tgz" "$BUN_T0" || fail "Bun was not given the named T0 build: $(cat "$BUN_T0")"
+[ ! -s "$GIT_CALLS" ] || fail "the runner ran git for a T0 build the caller named: $(cat "$GIT_CALLS")"
+echo "PASS: a T0 build RELEASE_ONE_T0_PI_ENVOY names reaches Bun, and nothing is packed"
+
+# With none named, the runner packs pi-envoy in a worktree of LEGION_BASE_SHA, after an install
+# there, and hands Bun the tarball; the worktree is gone before Bun starts.
+: > "$BUN_T0"
+: > "$GIT_CALLS"
+checkout=$TEST_TMPDIR/release-one-t0-checkout
+DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-pin" LEGION_BASE_SHA=$other run > "$work/t0-packed.out" 2>&1 ||
+  fail "the runner failed to pack the T0 build: $(cat "$work/t0-packed.out")"
+grep -qxF "pi-envoy $TEST_TMPDIR/release-one-t0-pack | $other" "$PACKED_T0" ||
+  fail "nothing was packed: pack-plugin.sh did not pack pi-envoy from a worktree of LEGION_BASE_SHA: $(cat "$PACKED_T0" 2>/dev/null)"
+grep -qxF "$TEST_TMPDIR/release-one-t0-pack/sjawhar-pi-envoy-0.0.0.tgz" "$BUN_T0" ||
+  fail "Bun was not given the packed T0 build: $(cat "$BUN_T0")"
+grep -qxF -- "-C ../.. worktree add --detach $checkout $other" "$GIT_CALLS" ||
+  fail "the runner did not check out LEGION_BASE_SHA in a worktree: $(cat "$GIT_CALLS")"
+grep -qxF "install --frozen-lockfile | $checkout" "$BUN_INSTALLS" ||
+  fail "the runner did not install in the worktree: $(cat "$BUN_INSTALLS" 2>/dev/null)"
+grep -qxF -- "-C ../.. worktree remove --force $checkout" "$GIT_CALLS" ||
+  fail "the runner left the worktree registered: $(cat "$GIT_CALLS")"
+[ ! -e "$checkout" ] || fail "the worktree $checkout is still there"
+echo "PASS: with no T0 build named, pi-envoy is packed in a worktree of LEGION_BASE_SHA and reaches Bun"
+
+# With neither, the run fails before Bun starts, naming LEGION_BASE_SHA.
+: > "$BUN_CALLS"
+: > "$GIT_CALLS"
+if DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-pin" run > "$work/t0-none.out" 2>&1; then
+  fail "a run with no T0 build went on: $(cat "$work/t0-none.out")"
+fi
+grep -qF "LEGION_BASE_SHA" "$work/t0-none.out" || fail "the failure does not name LEGION_BASE_SHA: $(cat "$work/t0-none.out")"
+[ ! -s "$BUN_CALLS" ] || fail "Bun started with no T0 build: $(cat "$BUN_CALLS")"
+[ ! -s "$GIT_CALLS" ] || fail "the runner ran git with no commit to check out: $(cat "$GIT_CALLS")"
+echo "PASS: with neither RELEASE_ONE_T0_PI_ENVOY nor LEGION_BASE_SHA, the run fails before Bun, naming LEGION_BASE_SHA"
+*/
+
+/*
+Held controls, not run (the live target runs only on the grade Job):
+
+Row (3), T0:
+- Give a flag-less reader the posts as kind `message`, targeted. T0 never lists them after their
+  cards. Expected failure: "a person's direct post to T0, in T0's model list after its card",
+  Expected: > 0, Received: 0.
+- Run T0 on a pack of the head's pi-envoy. Its proxy records `targeted_comments=true`. Expected
+  failure: "T0's answers reads that carry targeted_comments", Expected: [], Received: [the read].
+
+Row (4), T0 carry:
+- List the moved, withdrawn message as kind `comment` to a reader without the flag. Expected
+  failure: "the withdrawn message, in a read of T0's answers without the flag": expected
+  kind `message`, targeted true; received kind `comment`, targeted false.
+- Decide the flag-less kind from the moved-post mark or the intent's `post_kind`. Expected failure:
+  "the message release 1 sent, in a read of T0's answers without the flag": expected kind `comment`,
+  targeted false; received kind `message`, targeted true.
+- Decide the kind from the receipt's event type alone. Expected failure: "the message a message
+  frame delivered, in a read of T0's answers without the flag": expected kind `message`, targeted
+  true; received kind `comment`, targeted false.
+- Mark a base comment intent's duplicate too. Expected failure: "whether the duplicate of a
+  comment intent's send is marked delivered as a message", Expected: false, Received: true.
+- Run T0 on the head's build, for each carry row: its proxy records the flag, as row (3)'s control.
+
+Packing control (observed before the hold):
+Delete the whole RELEASE_ONE_T0_PI_ENVOY-unset block from a scratch copy of the runner, then run
+release-one-stack-run.test.sh from that copy. The second T0 row fails:
+  FAIL: nothing was packed: pack-plugin.sh did not pack pi-envoy from a worktree of LEGION_BASE_SHA:
+  control exit=1
+The scratch copy was deleted; the workspace runner never had the control applied.
+
+Shared definitions retained in release-one-stack.live.test.ts:
+`Gate`, `PersonRequest`, `AnswerItem`, `answersOf`, `baseBinary`, `startBaseFirst`, `stand`,
+`claimRole`, `turnsOf`, `takingTurn`, `expectNotListed`, `promptedTurn`, `withHeldTurn`,
+`deliveredTo`, `CreatedPost`, `StopAnswer`, `STOPPED`, and `BASE_FIRST_LIMIT_MS`.
+When these rows return, add `const FLAGLESS = "command_outcomes=true"` at module scope.
+`test/release-one-stack.ts`'s removed unpack/kill helpers need `readFileSync` in its node:fs import.
+The draft's TypeScript sections belong inside the original describe unless their heading says
+module scope or test/release-one-stack.ts. Its shell sections restore the runner additions; the
+runner-test section is the complete pre-hold file. Restore RELEASE_ONE_T0_PI_ENVOY in the target's
+env_inherit only when these rows return.
+*/

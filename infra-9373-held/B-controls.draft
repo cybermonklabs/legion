@@ -1,0 +1,38 @@
+Held by Main's architect-hold instruction on 2026-12-23 (INFRA-187 v136/v137 pending).
+
+The working tree retains targeted_comments=true, the existing 58652639 flag-less shape, the direct-post viewer rule, and the deleted-post race fix. B-held-server-and-tests.diff restores the pre-hold snapshot over the retained tree. It is a design draft, not an approved patch. The three B-*.go.draft files preserve the full pre-hold tests and their fixtures. The combined diff also preserves both migration files, the receipt payload/contract member, relay first-send stamp, old generated descriptions and prior test expectations. gen:go produced no generated Go delta for this event payload member.
+
+Pre-hold API controls (all reverted):
+Command prefix, cwd packages/envoy:
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" /legion/scratch/tmp/impl/slot.sh go test -count=1 -v
+
+1. relay settle mark changed to `if in.duplicate`.
+-run '^(TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt|TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage|TestAPostDeletedWhileTheRelayResolvesItIsNotSent)$' ./internal/dispatch/api
+FAIL comment-kind duplicate and release-1 own-send retry:
+delivered_as_message_test.go:247: the receipts of a4127ddc-aa0e-4643-94b0-dbc5a3614334 read "sent/true/true", want "sent/true/false"
+--- FAIL: TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt/a_comment-kind_intent_a_base_process_tried,_answered_as_a_duplicate
+
+2. drop c.firstSend from mark condition, retaining post-kind check.
+-run '^(TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt|TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage)$' ./internal/dispatch/api
+FAIL own-send retry:
+delivered_as_message_test.go:247: the receipts of c4eec1ee-0d83-4378-a122-8c5ac15f7284 read "sent/true/true", want "sent/true/false"
+--- FAIL: TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt/release_1's_retry_of_its_own_send_that_a_kill_cut_short_after_its_publish
+
+3. suppress each carried post's receipt with `unowned: carriedWithNoOwner(c.comment) || c.carried`.
+-run '^TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt$' ./internal/dispatch/api
+FAIL carried first send:
+delivered_as_message_test.go:247: the receipts of 442f2d35-3a4e-4c4f-a4ad-f0d57e43f8ba read "", want "sent/false/false"
+--- FAIL: TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt/a_carried_post's_first_send,_which_is_no_duplicate
+
+Pre-hold sessionanswers step-3 controls (each reverted):
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" /legion/scratch/tmp/impl/slot.sh go test -count=1 -v -run '^TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached$' ./internal/dispatch/sessionanswers
+4. flag-less frame = reached -> direct post incorrectly kind message / targeted true, answers_flag_test.go:228.
+5. frame by event type alone -> marked broadcast copy incorrectly kind comment / targeted false, answers_flag_test.go:228.
+6. treat any duplicate as a message frame -> comment-intent duplicate mention incorrectly kind message / targeted true, answers_flag_test.go:228.
+
+Pre-hold named tests passed, before this design hold. These are historical evidence, not acceptance of the held design:
+--- PASS: TestTheAnswersViewListsADirectPostAsADirectMessage (1.76s)
+--- PASS: TestTheAnswersFlagMarksEachItemTheSessionsAttemptReached (3.40s)
+--- PASS: TestAPostDeletedWhileTheRelayResolvesItIsNotSent (1.93s)
+--- PASS: TestReleaseOneMarksADuplicateOfABaseMessageSendOnItsReceipt (2.29s)
+--- PASS: TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage (2.83s)

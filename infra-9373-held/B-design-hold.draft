@@ -1,0 +1,14 @@
+Main's 2026-12-23 instruction holds two pieces pending INFRA-187 v136/v137:
+
+1. Duplicate message-frame mark: delivered_as_message in model and contracts, relay mark, first-send timestamp column and both migration files, the claim-builder flag and return value, fingerprint exclusion, dedicated receipt-mark test.
+2. Flag-less message-kind decision: messageFrame receipt lookup, delivery_intents CutReadTables exception, step 3 of the new sessionanswers test, the route test's without-flag rows, associated controls and changed flag-less expectations.
+
+Keep the targeted_comments flag, comment-kind reached-item marking, viewer rule, existing direct-post viewer test, deleted-post resolution fix, and retired basebuild comparison test deletion. Without the flag, the response matches commit 58652639: every post is a comment and targeted marks only a post with neither issue nor document.
+
+Restoration notes:
+- B-held-server-and-tests.diff is a reverse removal diff from the retained tree to the pre-hold snapshot. It preserves test-row changes and generated descriptions as well as implementation. Do not apply without a new approved decision; it also undoes the post-hold issue-mention control fixture and selector simplification.
+- B-delivered_as_message_test.go.draft preserves the complete held receipt-mark test and its stream stand-in.
+- B-answers_flag_test.go.draft preserves all three pre-hold steps and receipt fixtures.
+- B-direct_post_answers_route_test.go.draft preserves both flag modes and malformed-input checks.
+- B-controls.draft records the held controls and pre-hold runs.
+- The kept tests still require delivery events: the v1 after reader discovers a moved post through the event log, and past-time comment_deliveries reconstructs the attempt state from receipts. The held delivery_intents receipt lookup is not needed for either purpose.

@@ -1,0 +1,558 @@
+//go:build twobuild_release_one
+
+// Rows 35 and 36 of the release-one rows (twobuild_release_one_test.go), c-rollout's step 17: the
+// two skips spec v37's guard gives the base, its kept-role expiry pass's and its comment Retry's,
+// which release 1 replaces with rules of its own, run with the base as the earlier build and this
+// tree as the later one. A failure of the base's side names the skip that the base build
+// RELEASE_ONE_BASE_COMMIT pins lacks.
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// The skips of spec v37's guard ("Attempts that a base sender must leave alone") that a failure of
+// the base's side of these rows names.
+const (
+	releaseOneLacksKeptExpirySkip = "the base build RELEASE_ONE_BASE_COMMIT pins lacks the guard's kept-role expiry skip of spec v37"
+	releaseOneLacksRetrySkip      = "the base build RELEASE_ONE_BASE_COMMIT pins lacks the guard's comment Retry skip of spec v37"
+)
+
+// releaseOneAttemptOf is attempt of post to target as the comment side holds it.
+func releaseOneAttemptOf(t *testing.T, database *store.Store, post, target string, attempt int) releaseOneAttempt {
+	t.Helper()
+	attempts := releaseOneAttempts(t, database, post)
+	for _, one := range attempts {
+		if one.Target == target && one.Attempt == attempt {
+			return one
+		}
+	}
+	t.Fatalf("%s has no attempt %d to %s: %+v", post, attempt, target, attempts)
+	return releaseOneAttempt{}
+}
+
+// releaseOneAnsweredAttempt is the attempt a comment Retry's answer names.
+func releaseOneAnsweredAttempt(t *testing.T, answer httpAnswer) int {
+	t.Helper()
+	var read struct {
+		Attempt int `json:"attempt"`
+	}
+	if err := json.Unmarshal(answer.body, &read); err != nil || read.Attempt == 0 {
+		t.Fatalf("the Retry's answer names no attempt: %v: %s", err, answer)
+	}
+	return read.Attempt
+}
+
+// ───── (35) a kept role copy's end is settled by release 1 ─────────────────
+
+// releaseOneKeptCopy is the copy the listener kept, for role's next holder, of a build's publish of
+// attempt of post: the envelope the attempt records, and the publish's key.
+type releaseOneKeptCopy struct {
+	post     listenerwire.DispatchPost
+	role     string
+	attempt  int
+	envelope string
+	key      string
+}
+
+// awaitReleaseOneKeptCopy waits until sender's build published attempt of post to role, the listener
+// kept it for the role's next holder, and the attempt reads queued under the kept copy's envelope,
+// and answers the copy; kind is the post's kind as that build's publish names it.
+func awaitReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, sender, kind, post, role string, attempt int) releaseOneKeptCopy {
+	t.Helper()
+	send := testwait.Until(t, fmt.Sprintf("the %s build's publish of %s to role %s to be kept for its next holder", sender, post, role), func() (releaseOneSend, bool) {
+		for _, send := range roll.listener.sendsOf(post, sender) {
+			if send.kept {
+				return send, true
+			}
+		}
+		return releaseOneSend{}, false
+	})
+	envelope := testwait.Until(t, fmt.Sprintf("attempt %d of %s to role %s to read queued under its kept copy's envelope", attempt, post, role), func() (string, bool) {
+		var envelope string
+		releaseOneScan(t, roll.database, "read the envelope of attempt "+fmt.Sprint(attempt)+" of "+post, `
+			select coalesce((select envelope_id from comment_deliveries
+			                 where comment_id = $1::uuid and target = $2 and attempt = $3 and state = 'queued'), '')`,
+			[]any{post, "role:" + role, attempt}, &envelope)
+		return envelope, envelope != ""
+	})
+	return releaseOneKeptCopy{post: listenerwire.DispatchPost{Kind: kind, ID: post}, role: role, attempt: attempt, envelope: envelope, key: send.key}
+}
+
+// endReleaseOneKeptCopy ends kept as a listener's walk ends a copy no session took: it stores the
+// copy on its role's kept lane, as the listener's publish route keeps one for the role's first
+// holder (bus.KeptCopyDispatchDelivery), then the copy's expiry notice (bus.KeptCopyExpiry), and
+// answers the notice's stream sequence. The listener stand-in keeps no copy on the lane, and an
+// outbox records a notice only once it has read the copy it names back from the lane
+// (noticedCopy in internal/dispatch/outbox).
+func endReleaseOneKeptCopy(t *testing.T, roll *releaseOneRoll, kept releaseOneKeptCopy, forwardUnconfirmed bool) uint64 {
+	t.Helper()
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "Kept for the role's next holder."},
+		contracts.RoleTopicPrefix+kept.role, bus.PublishDedupePrefix+kept.key)
+	item.EventID, item.SourceEventID = kept.envelope, bus.DispatchPostEventID(kept.post)
+	sequence := storeReleaseOneOnStream(t, roll, bus.KeptRoleSubject(kept.role), bus.KeptMsgID(item.DedupeKey, kept.role), item)
+	now := time.Now()
+	return storeReleaseOneOnStream(t, roll, bus.KeptExpiredSubject(kept.role), bus.KeptExpiryMsgID(kept.role, sequence), bus.KeptCopyExpiry{
+		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: kept.role, Attempt: 1, DedupeKey: item.DedupeKey,
+		Sequence: sequence, KeptAt: now.Add(-time.Hour).UnixMilli(), DroppedAt: now.UnixMilli(), ForwardUnconfirmed: forwardUnconfirmed,
+	})
+}
+
+// storeReleaseOneOnStream stores value, as JSON, on subject of the roll's stream under msgID, and
+// answers its stream sequence.
+func storeReleaseOneOnStream(t *testing.T, roll *releaseOneRoll, subject, msgID string, value any) uint64 {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := roll.js.Publish(subject, data, natsgo.MsgId(msgID), natsgo.Context(testwait.Context(t)))
+	if err != nil {
+		t.Fatalf("store %s on %s: %v", msgID, subject, err)
+	}
+	return ack.Sequence
+}
+
+// releaseOneKeptExpiryCursor is the stream sequence of the last expiry notice an outbox read past,
+// 0 before any.
+func releaseOneKeptExpiryCursor(t *testing.T, database *store.Store) uint64 {
+	t.Helper()
+	return uint64(releaseOneCount(t, database, "read the expiry notices' cursor",
+		`select coalesce((select sequence from outbox_kept_expiry_cursor), 0)`))
+}
+
+// releaseOneKeptRecords is the post kinds of the records kept_delivery_expiries holds of the end
+// of kept.
+func releaseOneKeptRecords(t *testing.T, database *store.Store, kept releaseOneKeptCopy) []string {
+	t.Helper()
+	return releaseOneStrings(t, database, "read the records of the end of "+kept.post.ID+"'s kept copy", `
+		select post_kind from kept_delivery_expiries where envelope_id = $1 and role = $2 and post_id = $3::uuid order by post_kind`,
+		kept.envelope, kept.role, kept.post.ID)
+}
+
+// releaseOneFailedReceipts is the error of each comment.delivery receipt that reports attempt of
+// post to target failed.
+func releaseOneFailedReceipts(t *testing.T, database *store.Store, post, target string, attempt int) []string {
+	t.Helper()
+	return releaseOneStrings(t, database, "read the failed receipts of attempt "+fmt.Sprint(attempt)+" of "+post, `
+		select coalesce(payload->>'error', '') from events
+		where type = 'comment.delivery' and payload->>'comment_id' = $1 and payload->>'target' = $2
+		  and (payload->>'attempt')::int = $3 and payload->>'state' = 'failed'
+		order by id`, post, target, attempt)
+}
+
+// holdReleaseOneOwnerLock takes issue's owner lock on a transaction of the test's own, as a writer
+// of the issue holds it, and answers that transaction's backend and the function that lets the
+// lock go.
+func holdReleaseOneOwnerLock(t *testing.T, database *store.Store, issue string) (pid int, letGo func()) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letGo = func() { _ = holder.Rollback(ctx) }
+	t.Cleanup(letGo)
+	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold the owner lock of %s: %v", issue, err)
+	}
+	if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend that holds the owner lock of %s: %v", issue, err)
+	}
+	return pid, letGo
+}
+
+// TestAKeptRoleCopysEndIsSettledByReleaseOne: a kept role copy ends while a base process holds the
+// outbox, for a queued release-1 attempt to that role, a release-1 Retry of a base message carried
+// to the role on an issue: the base's kept-role expiry pass takes no owner lock, the test holding
+// the issue's, leaves the attempt queued, records the copy's end and moves its cursor past the
+// notice; the next release-1 holder of the outbox settles the attempt failed, and its receipt
+// keeps the notice's forward_unconfirmed. The same holds for a release-1 Retry of a base message
+// to the role on no issue and no document, whose owner key the base reads none of, and a later
+// notice, of the base's own role message, is settled by the base. With the records of that second
+// copy's end put back past their 73 hours while the base holds the outbox, the base's prune
+// deletes the message-kind record and the comment-kind record survives; release 1 still settles
+// the attempt, and its prune then deletes the comment-kind record.
+func TestAKeptRoleCopysEndIsSettledByReleaseOne(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	dispatchSlots.reserve(t, 2)
+	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
+	head := roll.startHead(t)
+	issue := roll.makeIssue(t, base, "RKE")
+	ownIssue, _ := base.createIssueIn(t, roll.project, "Release one RKE, the base's own role message", "# Spec\n\nThe base's own role message.\n")
+	role := "r-ke-" + strings.ToLower(uniqueProjectKey(t, "R"))
+	target := "role:" + role
+
+	carried := releaseOneIssueMessage(t, base, issue, "A base message to the role, which release 1 retries.", target, nil)
+	ownerless := releaseOneRoleMessage(t, roll.database, role, "A base message to the role on no issue, which release 1 retries.")
+	own := awaitReleaseOneKeptCopy(t, roll, releaseOneBaseSender, listenerwire.DispatchPostMessage,
+		releaseOneIssueMessage(t, base, ownIssue, "The base's own message to the role.", target, nil), role, 1)
+	for _, post := range []string{carried, ownerless} {
+		awaitReleaseOneKeptCopy(t, roll, releaseOneBaseSender, listenerwire.DispatchPostMessage, post, role, 1)
+	}
+
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	retried := map[string]releaseOneKeptCopy{}
+	for _, post := range []string{carried, ownerless} {
+		answer := requireReleaseOneStatus(t, "release 1's Retry of "+post+" to the role", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+			map[string]any{"delivery": "steer", "target": target}, asReleaseOnePerson()), http.StatusCreated)
+		retried[post] = awaitReleaseOneKeptCopy(t, roll, releaseOneHeadSender, listenerwire.DispatchPostComment, post, role, releaseOneAnsweredAttempt(t, answer))
+	}
+
+	base = roll.startBase(t)
+	stop(t, head)
+	awaitReleaseOnePublisher(t, base, "the base again")
+	pid, letGo := holdReleaseOneOwnerLock(t, roll.database, issue)
+	first := endReleaseOneKeptCopy(t, roll, retried[carried], true)
+	endReleaseOneKeptCopy(t, roll, retried[ownerless], false)
+	last := endReleaseOneKeptCopy(t, roll, own, false)
+	testwait.Until(t, "the base's kept-role expiry pass to read past the notices of release 1's attempts and of its own role message while the test holds the owner lock of "+
+		issue+", taking no owner lock and reading no owner key for them ("+releaseOneLacksKeptExpirySkip+" where it does not)", func() (string, bool) {
+		cursor := releaseOneKeptExpiryCursor(t, roll.database)
+		if cursor < first && releaseOneCount(t, roll.database, "count the backends queued behind the test's owner lock",
+			`select count(*) from pg_stat_activity where $1::int = any(pg_blocking_pids(pid))`, pid) > 0 {
+			t.Fatalf("a base backend queued behind the owner lock of %s the test holds before the base's expiry pass read past the notice of release 1's queued attempt of %s (cursor %d, notice %d): %s",
+				issue, carried, cursor, first, releaseOneLacksKeptExpirySkip)
+		}
+		return fmt.Sprintf("cursor %d, notices %d to %d", cursor, first, last), cursor >= last
+	})
+	for _, post := range []string{carried, ownerless} {
+		kept := retried[post]
+		if attempt := releaseOneAttemptOf(t, roll.database, post, target, kept.attempt); attempt.State != model.DeliveryStateQueued {
+			t.Errorf("the base's kept-role expiry pass settled release 1's attempt %d of %s, which reads %s: %s", kept.attempt, post, attempt.State, releaseOneLacksKeptExpirySkip)
+		}
+		if records := releaseOneKeptRecords(t, roll.database, kept); !slices.Contains(records, listenerwire.DispatchPostComment) {
+			t.Errorf("the base's pass kept no record of the end of release 1's copy of %s, whose records are of kinds %v: %s", post, records, releaseOneLacksKeptExpirySkip)
+		}
+	}
+	letGo()
+	if settled := releaseOneAttemptOf(t, roll.database, own.post.ID, target, own.attempt); settled.State != model.DeliveryStateFailed ||
+		settled.Error == nil || *settled.Error != model.KeptDeliveryExpiredError(false) {
+		t.Errorf("the base left its own role message's attempt %+v at its kept copy's end, want it failed with %q", settled, model.KeptDeliveryExpiredError(false))
+	}
+
+	aged := retried[ownerless]
+	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostMessage) {
+		t.Errorf("the record of the end of release 1's copy of %s has no message-kind twin for the base's prune to delete, its records being of kinds %v", ownerless, records)
+	}
+	releaseOneExec(t, roll.database, "put the records of the end of "+ownerless+"'s copy past their 73 hours", `
+		update kept_delivery_expiries set recorded_at = now() - make_interval(secs => $4)
+		where envelope_id = $1 and role = $2 and post_id = $3::uuid`, aged.envelope, role, ownerless, (store.KeptDeliveryExpiryRetention + time.Hour).Seconds())
+	testwait.Until(t, "the base's prune to delete the message-kind record of the end of "+ownerless+"'s copy past its 73 hours", func() ([]string, bool) {
+		records := releaseOneKeptRecords(t, roll.database, aged)
+		return records, !slices.Contains(records, listenerwire.DispatchPostMessage)
+	})
+	if records := releaseOneKeptRecords(t, roll.database, aged); !slices.Contains(records, listenerwire.DispatchPostComment) {
+		t.Errorf("the comment-kind record of the end of release 1's copy of %s is gone with the message-kind one past 73 hours: the base pruned it (%s), or the mirror carried the delete to it",
+			ownerless, releaseOneLacksKeptExpirySkip)
+	}
+
+	head = roll.startHead(t)
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1 after the base")
+	for post, forwardUnconfirmed := range map[string]bool{carried: true, ownerless: false} {
+		kept := retried[post]
+		settled := testwait.Until(t, "release 1 holding the outbox to settle its queued attempt of "+post+" by the base's record of its kept copy's end", func() (releaseOneAttempt, bool) {
+			attempt := releaseOneAttemptOf(t, roll.database, post, target, kept.attempt)
+			return attempt, attempt.State != model.DeliveryStateQueued
+		})
+		if want := model.KeptDeliveryExpiredError(forwardUnconfirmed); settled.State != model.DeliveryStateFailed || settled.Error == nil || *settled.Error != want {
+			t.Errorf("release 1 settled its attempt of %s as %+v, want it failed with %q", post, settled, want)
+		}
+	}
+	if receipts, want := releaseOneFailedReceipts(t, roll.database, carried, target, retried[carried].attempt), model.KeptDeliveryExpiredError(true); !slices.Equal(receipts, []string{want}) {
+		t.Errorf("release 1's settle of its attempt of %s appended failed receipts %q, want one that keeps the notice's forward_unconfirmed, %q", carried, receipts, want)
+	}
+	testwait.Until(t, "release 1's prune to delete the comment-kind record of the end of "+ownerless+"'s copy, its attempt settled and the record past its 73 hours", func() ([]string, bool) {
+		records := releaseOneKeptRecords(t, roll.database, aged)
+		return records, !slices.Contains(records, listenerwire.DispatchPostComment)
+	})
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// ───── (36) the base's Retry leaves a mirrored attempt to release 1 ────────
+
+// releaseOneMirrored is a release-1 reply in the row's moved issue thread, mentioning S, whose first
+// attempt was delivered and whose pending attempt A a base message Retry then opened: the comment
+// side of the attempt the message-kind intent M names. The reply's sends are turned away
+// (failSends) from before that Retry until release; once the relay had tried M and backed off, M
+// was put an hour off and A's claim lapsed, so no relay sends A and a Retry may take it.
+type releaseOneMirrored struct {
+	post string
+	// attempt is A's, and key M's.
+	attempt int
+	key     string
+	// attempts and sent are the reply's attempts and the sends of it the listener answered, once A
+	// was opened.
+	attempts int
+	sent     int
+	release  func()
+}
+
+// mirrorReleaseOneAttempt writes a releaseOneMirrored through head and base, base holding the
+// outbox.
+func mirrorReleaseOneAttempt(t *testing.T, roll *releaseOneRoll, base, head *dispatchProcess, issue, root, s string) *releaseOneMirrored {
+	t.Helper()
+	post := releaseOneID(t, "release 1's reply in the moved thread", releaseOneCall(t, head, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A release-1 reply whose attempt a base message Retry opens.", "reply_to": root, "mentions": []map[string]string{{"target": "session:" + s}}},
+		asReleaseOnePerson()), http.StatusCreated)
+	requireReleaseOneDeliveredOnce(t, roll, post, s, releaseOneRelayWait, "the reply's first attempt")
+	stopFailing := roll.listener.failSends(func(_, key string) bool { return strings.HasPrefix(key, post) })
+	requireReleaseOneStatus(t, "the base's message Retry of "+post, releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+post+"/deliveries",
+		map[string]any{"delivery": "steer"}, asReleaseOnePerson()), http.StatusCreated)
+	a := &releaseOneMirrored{post: post}
+	releaseOneScan(t, roll.database, "read M, the message-kind intent of the base's Retry of "+post, `
+		select attempt, dedupe_id from delivery_intents where post_kind = 'message' and post_id = $1::uuid order by attempt desc limit 1`,
+		[]any{post}, &a.attempt, &a.key)
+	// M is put off only while it backs off after a try, so no try of it is in flight to claim A
+	// again, and with its claim cleared no renewal of claims keeps A's.
+	testwait.Until(t, "the base's relay to try M of "+post+" once, its send turned away, and M to back off, so M can be put off and A's claim lapsed", func() (int64, bool) {
+		quiet := releaseOneExec(t, roll.database, "put M off and lapse A's claim", `
+			with m as (
+				update delivery_intents set next_attempt_at = now() + interval '1 hour', claimed_at = null
+				where post_kind = 'message' and post_id = $1::uuid and attempt = $2 and state = 'pending'
+				  and attempt_count > 0 and next_attempt_at > now() + interval '250 milliseconds'
+				returning attempt
+			)
+			update comment_deliveries set claimed_at = now() - interval '5 minutes'
+			where comment_id = $1::uuid and target = $3 and attempt in (select attempt from m) and state = 'pending'`,
+			post, a.attempt, "session:"+s)
+		return quiet, quiet == 1
+	})
+	a.attempts = releaseOneAttemptCount(t, roll.database, post)
+	a.sent = len(roll.listener.sendsOf(post, ""))
+	a.release = func() {
+		stopFailing()
+		releaseOneExec(t, roll.database, "make the pending intents of "+post+" due", `
+			update delivery_intents set next_attempt_at = now() where post_id = $1::uuid and state = 'pending'`, post)
+	}
+	return a
+}
+
+// releaseOneAttemptCount is how many attempts of post the comment side holds, to any target.
+func releaseOneAttemptCount(t *testing.T, database *store.Store, post string) int {
+	t.Helper()
+	return releaseOneCount(t, database, "count the attempts of "+post, `select count(*) from comment_deliveries where comment_id = $1::uuid`, post)
+}
+
+// releaseOneIntentsOn is how many delivery intents of kind name attempt of post.
+func releaseOneIntentsOn(t *testing.T, database *store.Store, kind, post string, attempt int) int {
+	t.Helper()
+	return releaseOneCount(t, database, "count the "+kind+"-kind intents on attempt "+fmt.Sprint(attempt)+" of "+post, `
+		select count(*) from delivery_intents where post_kind = $1 and post_id = $2::uuid and attempt = $3`, kind, post, attempt)
+}
+
+// releaseOneCommentRetry is a person's comment Retry, on p, of post to S in mode.
+func releaseOneCommentRetry(t *testing.T, p *dispatchProcess, post, s, mode string) httpAnswer {
+	t.Helper()
+	return releaseOneCall(t, p, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
+		map[string]any{"delivery": mode, "target": "session:" + s}, asReleaseOnePerson())
+}
+
+// requireReleaseOneRetryLeavesA has who's process p Retry a's reply in A's mode while a base process
+// is live, and fails the test, naming lacks, unless the Retry answered with A as it stands, opened
+// no attempt and committed no comment-kind intent on A.
+func requireReleaseOneRetryLeavesA(t *testing.T, roll *releaseOneRoll, p *dispatchProcess, who, lacks string, a *releaseOneMirrored, s string) {
+	t.Helper()
+	answer := releaseOneCommentRetry(t, p, a.post, s, "steer")
+	if answer.status != http.StatusCreated {
+		t.Errorf("%s's comment Retry in A's mode of %s answered %s, want 201 with A as it stands%s", who, a.post, answer, lacks)
+	} else if got := releaseOneAnsweredAttempt(t, answer); got != a.attempt {
+		t.Errorf("%s's comment Retry in A's mode of %s answered attempt %d, want A, attempt %d, as it stands%s", who, a.post, got, a.attempt, lacks)
+	}
+	if got := releaseOneAttemptCount(t, roll.database, a.post); got != a.attempts {
+		t.Errorf("%s's comment Retry in A's mode of %s left %d attempts while a base process is live, want %d, no attempt opened%s", who, a.post, got, a.attempts, lacks)
+	}
+	if got := releaseOneIntentsOn(t, roll.database, "comment", a.post, a.attempt); got != 0 {
+		t.Errorf("%s's comment Retry in A's mode of %s committed %d comment-kind intents on A, attempt %d, while a base process is live, want none%s", who, a.post, got, a.attempt, lacks)
+	}
+}
+
+// releaseOneRetryInAnotherMode has who's process p Retry a's reply in btw, another mode than A's,
+// while a base process is live, fails the test unless the Retry opened its attempt, and answers
+// that attempt's send key.
+func releaseOneRetryInAnotherMode(t *testing.T, roll *releaseOneRoll, p *dispatchProcess, who string, a *releaseOneMirrored, s string) string {
+	t.Helper()
+	answer := requireReleaseOneStatus(t, who+"'s comment Retry in another mode of "+a.post, releaseOneCommentRetry(t, p, a.post, s, "btw"), http.StatusCreated)
+	if got := releaseOneAnsweredAttempt(t, answer); got == a.attempt {
+		t.Errorf("%s's comment Retry in another mode of %s answered A, attempt %d, want an attempt of its own", who, a.post, got)
+	}
+	if got := releaseOneAttemptCount(t, roll.database, a.post); got != a.attempts+1 {
+		t.Errorf("%s's comment Retry in another mode of %s left %d attempts, want %d, one opened", who, a.post, got, a.attempts+1)
+	}
+	return model.CommentMentionIdempotencyKey(a.post, "session:"+s, "btw")
+}
+
+// requireReleaseOneSentOnceUnder waits for a send of post past the first count, then fails the test
+// unless the sends past them were one stored send, by sender, every one under key.
+func requireReleaseOneSentOnceUnder(t *testing.T, roll *releaseOneRoll, post string, count int, sender, key, what string) {
+	t.Helper()
+	roll.listener.awaitSends(t, post, count+1, releaseOneRelayWait, what)
+	requireReleaseOneRetryOnce(t, roll, post, count, sender, key, what)
+}
+
+// requireReleaseOneASuperseded waits until A of a is settled, and fails the test unless it reads
+// failed with an error that says rule superseded it.
+func requireReleaseOneASuperseded(t *testing.T, roll *releaseOneRoll, a *releaseOneMirrored, s, rule, what string) {
+	t.Helper()
+	settled := testwait.Until(t, what+": A of "+a.post+" to be settled", func() (releaseOneAttempt, bool) {
+		attempt := releaseOneAttemptOf(t, roll.database, a.post, "session:"+s, a.attempt)
+		return attempt, attempt.State != model.DeliveryStatePending
+	})
+	if settled.State != model.DeliveryStateFailed || settled.Error == nil || !strings.Contains(*settled.Error, rule) {
+		t.Errorf("%s: A of %s reads %+v, want it failed, %q", what, a.post, settled, rule)
+	}
+}
+
+// The words of the error main's rules settle A with once a newer attempt overtook it: the rule for
+// a newer attempt in another mode (supersededByModeChangeText in internal/dispatch/api, which this
+// package cannot import), and the words both it and the rule for an attempt a later one delivered
+// past (mentionSupersededError there) hold.
+const (
+	releaseOneSupersededByMode = "superseded by a retry in another mode"
+	releaseOneSuperseded       = "superseded"
+)
+
+// TestTheBaseRetryLeavesAMirroredAttemptToReleaseOne: each leg runs on its own release-1 reply in a
+// moved issue thread whose pending attempt A, the comment side of an attempt a base message Retry
+// opened, named by a message-kind intent M, has a lapsed claim, the reply's sends turned away until
+// the leg's Retry has run. (i) With a base process holding the outbox, a base comment Retry in A's
+// mode, and on another reply a release-1 one, each open no attempt and commit no comment-kind
+// intent on A, and A is sent once, under M's key. (ii) With release 1 holding the outbox while a
+// base process is live, the same two Retries each open no attempt, and A is sent once, by release
+// 1, under M's key, after the last base process has ended. (iii) A Retry in another mode, by each
+// build, while a base process is live, once with each build holding the outbox, opens its attempt,
+// which is delivered once, and A is never sent: A is settled by main's rule for a newer attempt in
+// another mode where the base holds the outbox, and, read once the base has ended, by that rule or
+// the sweep's for an attempt a later one delivered past where release 1 holds it. (iv) Once the
+// last base process has ended, with release 1 holding the outbox, a release-1 comment Retry in A's
+// mode takes A: A gets a comment-kind intent beside M, the Retry opens no other attempt, and
+// release 1 publishes A once, under the key of M, the intent committed first, and settles the
+// other.
+func TestTheBaseRetryLeavesAMirroredAttemptToReleaseOne(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	dispatchSlots.reserve(t, 2)
+	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
+	head := roll.startHead(t)
+	issue := roll.makeIssue(t, base, "RRL")
+	s := releaseOneSessionID()
+	root := releaseOneIssueMessage(t, base, issue, "The moved issue thread the release-1 replies are in.", "", nil)
+	if !releaseOneMovedPost(t, roll.database, root) {
+		t.Fatalf("the base's issue message %s has no comment twin: the mirror carried nothing", root)
+	}
+	mirrored := func() *releaseOneMirrored { return mirrorReleaseOneAttempt(t, roll, base, head, issue, root, s) }
+	baseHolds := [2]*releaseOneMirrored{mirrored(), mirrored()}
+	baseHoldsOtherMode := [2]*releaseOneMirrored{mirrored(), mirrored()}
+	headHolds := [2]*releaseOneMirrored{mirrored(), mirrored()}
+	headHoldsOtherMode := [2]*releaseOneMirrored{mirrored(), mirrored()}
+	afterTheBase := mirrored()
+	builds, lacks := [2]string{"the base", "release 1"}, [2]string{": " + releaseOneLacksRetrySkip, ""}
+
+	// (i) and (iii), the base holding the outbox.
+	var otherKeys [2]string
+	for i, p := range [2]*dispatchProcess{base, head} {
+		requireReleaseOneRetryLeavesA(t, roll, p, builds[i], lacks[i], baseHolds[i], s)
+		otherKeys[i] = releaseOneRetryInAnotherMode(t, roll, p, builds[i], baseHoldsOtherMode[i], s)
+	}
+	for i := range builds {
+		baseHolds[i].release()
+		baseHoldsOtherMode[i].release()
+	}
+	for i, a := range baseHolds {
+		requireReleaseOneSentOnceUnder(t, roll, a.post, a.sent, releaseOneBaseSender, a.key,
+			"(i): A, after "+builds[i]+"'s comment Retry in A's mode, the base holding the outbox"+lacks[i])
+	}
+	for i, a := range baseHoldsOtherMode {
+		requireReleaseOneSentOnceUnder(t, roll, a.post, a.sent, releaseOneBaseSender, otherKeys[i],
+			"(iii): "+builds[i]+"'s Retry's attempt in another mode, the base holding the outbox, and never A")
+		requireReleaseOneASuperseded(t, roll, a, s, releaseOneSupersededByMode, "(iii), after "+builds[i]+"'s Retry in another mode, the base holding the outbox")
+	}
+
+	// (ii) and (iii), release 1 holding the outbox while a base process is live.
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	base = roll.startBase(t)
+	for i, p := range [2]*dispatchProcess{base, head} {
+		requireReleaseOneRetryLeavesA(t, roll, p, builds[i], lacks[i], headHolds[i], s)
+		otherKeys[i] = releaseOneRetryInAnotherMode(t, roll, p, builds[i], headHoldsOtherMode[i], s)
+	}
+	for i := range builds {
+		headHolds[i].release()
+		headHoldsOtherMode[i].release()
+	}
+	for i, a := range headHoldsOtherMode {
+		requireReleaseOneSentOnceUnder(t, roll, a.post, a.sent, releaseOneHeadSender, otherKeys[i],
+			"(iii): "+builds[i]+"'s Retry's attempt in another mode, release 1 holding the outbox while a base process is live, and never A")
+	}
+	testwait.Span(t, 20*time.Second, "A is sent by no state the row could wait on while a base process is live: release 1 holds a message-kind intent back then, and both builds' relays run on their own timers in other processes, which synctest does not reach, so only a span of their passes shows that neither sent A")
+	for i, a := range headHolds {
+		if sends := releaseOneSendsSince(roll, a.post, a.sent); len(sends) > 0 {
+			t.Errorf("(ii): A of %s was published while a base process is live, after %s's comment Retry in A's mode%s: %+v", a.post, builds[i], lacks[i], sends)
+		}
+	}
+	stop(t, base)
+	for i, a := range headHolds {
+		requireReleaseOneSentOnceUnder(t, roll, a.post, a.sent, releaseOneHeadSender, a.key,
+			"(ii): A, after "+builds[i]+"'s comment Retry in A's mode, once the last base process ended"+lacks[i])
+	}
+	for i, a := range headHoldsOtherMode {
+		requireReleaseOneASuperseded(t, roll, a, s, releaseOneSuperseded,
+			"(iii), after "+builds[i]+"'s Retry in another mode, release 1 holding the outbox, read once the last base process ended")
+	}
+
+	// (iv) the last base process has ended, and release 1 holds the outbox.
+	a := afterTheBase
+	answer := requireReleaseOneStatus(t, "(iv): release 1's comment Retry in A's mode of "+a.post, releaseOneCommentRetry(t, head, a.post, s, "steer"), http.StatusCreated)
+	if got := releaseOneAnsweredAttempt(t, answer); got != a.attempt {
+		t.Errorf("(iv): release 1's comment Retry in A's mode of %s answered attempt %d, want A, attempt %d, which it takes", a.post, got, a.attempt)
+	}
+	if got := releaseOneAttemptCount(t, roll.database, a.post); got != a.attempts {
+		t.Errorf("(iv): release 1's comment Retry in A's mode of %s left %d attempts, want %d, no other attempt opened", a.post, got, a.attempts)
+	}
+	for _, kind := range []string{"message", "comment"} {
+		if got := releaseOneIntentsOn(t, roll.database, kind, a.post, a.attempt); got != 1 {
+			t.Errorf("(iv): A of %s holds %d %s-kind intents once release 1's Retry took it, want one", a.post, got, kind)
+		}
+	}
+	a.release()
+	requireReleaseOneSentOnceUnder(t, roll, a.post, a.sent, releaseOneHeadSender, a.key, "(iv): A, which release 1's Retry took, under the key of M, the intent committed first")
+	if sends := releaseOneSendsSince(roll, a.post, a.sent); len(sends) != 1 {
+		t.Errorf("(iv): S's frames hold %d publishes of A of %s, want one: %+v", len(sends), a.post, sends)
+	}
+	testwait.Until(t, "(iv): release 1 to settle the comment-kind intent on A of "+a.post+", which it did not publish", func() (int, bool) {
+		pending := releaseOneCount(t, roll.database, "count the pending comment-kind intents on A", `
+			select count(*) from delivery_intents where post_kind = 'comment' and post_id = $1::uuid and attempt = $2 and state = 'pending'`, a.post, a.attempt)
+		return pending, pending == 0
+	})
+
+	for _, other := range append(baseHoldsOtherMode[:], headHoldsOtherMode[:]...) {
+		for _, send := range releaseOneSendsSince(roll, other.post, other.sent) {
+			if send.key == other.key {
+				t.Errorf("(iii): A of %s, which a Retry in another mode overtook, was published under M's key %s: %+v", other.post, other.key, send)
+			}
+		}
+	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}

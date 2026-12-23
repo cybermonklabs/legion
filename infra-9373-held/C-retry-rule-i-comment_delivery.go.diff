@@ -1,0 +1,106 @@
+diff --git a/packages/envoy/internal/dispatch/api/comment_delivery.go b/packages/envoy/internal/dispatch/api/comment_delivery.go
+index 2851cba35e..ac672f2501 100644
+--- a/packages/envoy/internal/dispatch/api/comment_delivery.go
++++ b/packages/envoy/internal/dispatch/api/comment_delivery.go
+@@ -22,6 +22,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
++	"github.com/sjawhar/envoy/internal/dispatch/processes"
+ 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ 	"github.com/sjawhar/envoy/internal/legionclaim"
+@@ -530,6 +531,10 @@ type claimedCommentDelivery struct {
+ 	// are the resolution that attempt was opened with - both nil for an attempt stranded before
+ 	// anything was resolved - and a resumed pin is only rechecked, never re-routed.
+ 	pending *model.CommentDelivery
++	// leftToEarlierBuild is that pending is an attempt the Retry answers as it stands and commits
++	// no intent on: the message senders of a live build before release 1 send it
++	// (attemptLeftToEarlierBuild).
++	leftToEarlierBuild bool
+ }
+ 
+ // openCommentDeliveryAttempt records a fresh attempt as pending and claimed, before anything
+@@ -581,6 +586,16 @@ func openCommentDeliveryAttempt(
+ // pinned to the same session; a Retry in the attempt's own mode, or of an attempt stranded before
+ // anything was resolved, resumes it in the asked mode.
+ //
++// A pending attempt that a live build before release 1 leaves to its message senders
++// (attemptLeftToEarlierBuild) is never resumed: a comment-kind intent on it would let that build's
++// comment relay claim it through that intent and publish it under another key than the message's,
++// so the session would receive the post twice. A Retry in its mode opens no attempt, commits no
++// intent and answers it as it stands, and those senders send it once under the message's key; a
++// Retry in another mode that finds it nobody holds settles it as a mode change does, pinned or
++// not, and opens an attempt of its own. Once no such build is live the Retry resumes it as any
++// other, and the relay publishes the intent committed first of the two it then holds
++// (relayFirstOfPair).
++//
+ // retry runs in this claim transaction once the call has taken or opened its attempt, before the
+ // commit, so the route commits that attempt's delivery intent beside it
+ // (commitMentionRetryIntent).
+@@ -624,11 +639,21 @@ func (s *server) claimCommentDeliveryAttempt(
+ 		limit 1
+ 		for update
+ 	`, stored.ID, target.Target), &takeable)
++	found := err == nil
++	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
++		return claimedCommentDelivery{}, err
++	}
++	var leftToEarlierBuild bool
++	if found {
++		if leftToEarlierBuild, err = attemptLeftToEarlierBuild(ctx, tx, pending); err != nil {
++			return claimedCommentDelivery{}, err
++		}
++	}
+ 	var superseded *model.Event
+ 	switch {
+-	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+-		return claimedCommentDelivery{}, err
+-	case err == nil && takeable && pending.SessionID != nil && pending.Delivery != target.Delivery:
++	case leftToEarlierBuild && pending.Delivery == target.Delivery:
++		claimed.attempt, claimed.pending, claimed.leftToEarlierBuild = pending.Attempt, &pending, true
++	case found && takeable && (pending.SessionID != nil || leftToEarlierBuild) && pending.Delivery != target.Delivery:
+ 		if superseded, err = s.supersedeByModeChange(ctx, tx, stored, actor, pending); err != nil {
+ 			return claimedCommentDelivery{}, err
+ 		}
+@@ -636,7 +661,7 @@ func (s *server) claimCommentDeliveryAttempt(
+ 		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, pinned, requester); err != nil {
+ 			return claimedCommentDelivery{}, err
+ 		}
+-	case err == nil && takeable:
++	case found && takeable:
+ 		if err := claimed.take(ctx, tx, &pending, target.Delivery, requester); err != nil {
+ 			return claimedCommentDelivery{}, err
+ 		}
+@@ -659,6 +684,20 @@ func (s *server) claimCommentDeliveryAttempt(
+ 	return claimed, nil
+ }
+ 
++// attemptLeftToEarlierBuild reports, in tx, whether pending is an attempt a build before release 1
++// sends: a message-kind delivery intent names it - the comment side of an attempt that build's
++// message Retry opened on a moved post - while a live process of that build still writes messages
++// (processes.EarlierCommentPosts). The liveness is read only for such an attempt.
++func attemptLeftToEarlierBuild(ctx context.Context, tx pgx.Tx, pending model.CommentDelivery) (bool, error) {
++	var named bool
++	if err := tx.QueryRow(ctx, `
++		select exists (select 1 from delivery_intents where post_kind = $4 and post_id = $1 and target = $2 and attempt = $3)
++	`, pending.CommentID, pending.Target, pending.Attempt, model.IntentPostMessage).Scan(&named); err != nil || !named {
++		return false, err
++	}
++	return processes.EarlierCommentPosts(ctx, tx)
++}
++
+ // supersedeByModeChange settles stranded, a pending attempt a Retry in another mode takes over,
+ // failed with supersededByModeChangeText, moving claimed_at so a sender still holding the old
+ // claim learns the row is no longer its own, settles that attempt's pending delivery intent as the
+@@ -1202,6 +1241,10 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
+ 	var committed retriedIntent
+ 	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
+ 		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
++			if claimed.leftToEarlierBuild {
++				attempt = *claimed.pending
++				return nil
++			}
+ 			var err error
+ 			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, eventID, eventSeq, key, target, claimed)
+ 			return err
