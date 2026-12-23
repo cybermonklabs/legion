@@ -40,7 +40,6 @@ func TestCgroupMergeInterpolatesTheWindowsEnds(t *testing.T) {
 	if d.WorkingSetBytesMax == nil || *d.WorkingSetBytesMax != 2<<30 || !cgNearPtr(d.WorkingSetBytesMean, 2<<30) {
 		t.Errorf("working set mean %v, max %v; want 2 GiB", deref(d.WorkingSetBytesMean), d.WorkingSetBytesMax)
 	}
-	// Samples at 12:00:02, :07, ..., 12:09:57 in the window: 120, never more than 5 s apart.
 	if d.Samples != 120 || d.FailedReads != 0 || d.MaxGapS > 5 || d.Restarts != 0 {
 		t.Errorf("samples %d, failed reads %d, max gap %v s, restarts %d; want 120, 0, at most 5, 0", d.Samples, d.FailedReads, d.MaxGapS, d.Restarts)
 	}
@@ -69,7 +68,6 @@ func TestCgroupMergeNeverTakesANegativeOrInflatedDeltaAcrossARestart(t *testing.
 		if d.CoresMean == nil || *d.CoresMean < 0 || *d.CoresMean > 2+1e-9 || d.CoresPeak5s == nil || *d.CoresPeak5s > 2+1e-9 {
 			t.Errorf("%s: cores_mean %v, peak %v; want between 0 and 2", c.name, deref(d.CoresMean), deref(d.CoresPeak5s))
 		}
-		// Only the 5 s across the restart is lost: 595 of 600 s at 2 cores.
 		if !cgNearPtr(d.CoresMean, 2*595.0/600) || d.Restarts != 1 || len(d.Pods) != c.wantPods {
 			t.Errorf("%s: cores_mean %v, restarts %d, pods %q; want %.4f, 1 and %d pods", c.name, deref(d.CoresMean), d.Restarts, d.Pods, 2*595.0/600, c.wantPods)
 		}
@@ -259,8 +257,6 @@ func TestCgroupMergeReadsALineWithAndWithoutMemoryMax(t *testing.T) {
 	}
 }
 
-// cgPiecewise is the dispatch role's samples every 5 s from `from` to `to`, on the 5 s grid of
-// `from`: over each 5 s the usage rises by coresAt(the interval's start) cores. skip drops samples.
 func cgPiecewise(from, to time.Time, coresAt func(time.Time) float64, skip func(time.Time) bool) []string {
 	usage := int64(5e9)
 	var out []string
@@ -275,7 +271,6 @@ func cgPiecewise(from, to time.Time, coresAt func(time.Time) float64, skip func(
 	return out
 }
 
-// replayCores is 0.5 cores before the window, `in` cores in it and 1 core after it.
 func replayCores(in float64) func(time.Time) float64 {
 	return func(at time.Time) float64 {
 		switch {
@@ -293,9 +288,6 @@ const (
 	replayDocTail = ",\n  \"sse_bytes\": 7\n}\n"
 )
 
-// cgReplayDir is a step directory whose meta.json holds the test window and end, whose
-// summary.json holds a replay block as loadgen run -allow-foreign writes it (cpu_source none, the
-// CPU fields null) with rate factor 0.5 and the reasons given, and a samples file of lines.
 func cgReplayDir(t *testing.T, lines []string, end time.Time, reasons ...string) (dir, samples string) {
 	t.Helper()
 	dir, samples = cgStepDir(t, lines)
@@ -319,8 +311,6 @@ func cgReplayDir(t *testing.T, lines []string, end time.Time, reasons ...string)
 	return dir, samples
 }
 
-// mergeReplay runs cgroup-merge on the replay step directory and reads summary.json back: its
-// bytes and its replay block.
 func mergeReplay(t *testing.T, dir, samples string) (string, replayRecord) {
 	t.Helper()
 	if err := runCgroupMerge([]string{dir, samples}); err != nil {
@@ -369,7 +359,6 @@ func TestCgroupMergeFillsTheReplayBlock(t *testing.T) {
 	if err != nil || cf == nil {
 		t.Fatalf("cgroup.json: %v", err)
 	}
-	// Samples at 12:00:00, :05, ..., 12:10:00: 121; the drain's are brackets only.
 	if d := cf.Roles["dispatch"]; !cgNearPtr(d.CoresMean, 4) || !cgNearPtr(d.CoresPeak5s, 4) || d.Samples != 121 || d.MaxGapS > 5 {
 		t.Errorf("cgroup.json dispatch: cores_mean %v, peak %v, samples %d, max gap %v; want 4, 4, 121, at most 5",
 			deref(d.CoresMean), deref(d.CoresPeak5s), d.Samples, d.MaxGapS)
@@ -476,7 +465,6 @@ func TestCgroupMergeLeavesProcReplaysAndOtherStepsAlone(t *testing.T) {
 	}
 }
 
-// deref is *p, or NaN for nil, for test messages.
 func deref(p *float64) float64 {
 	if p == nil {
 		return math.NaN()
