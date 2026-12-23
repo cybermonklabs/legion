@@ -262,17 +262,106 @@ private def badRun (merge : OpaqueMerge.State) : Runner unchecked where
     · have empty := (tailFrame merge n).2.1
       exact ⟨tailTick merge n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
 
+private def createInput : Input := .dispatch (.base (.engine (.engine (.create 0))))
+private def verdictInput : Input := .eligibility RuleRunner.grantLaunchVerdict
+private def badInputs : InputTrace :=
+  ⟨fun n => match n with | 0 => some createInput | 1 => some verdictInput | _ => none,
+  fun n => match n with | 0 => some 0 | 1 => some 1 | _ => none, {}⟩
+
+private theorem onlyInputs {n input} (found : badInputs.at n = some input) :
+    input = createInput ∨ input = verdictInput := by
+  rcases n with _ | _ | n <;> simp [badInputs, InputTrace.at] at found
+  · exact Or.inl found.symm
+  · exact Or.inr found.symm
+
+private theorem noIngress (n : Nat) (e : RuleRunner.Ingress) : badLabel n ≠ .ingress e := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> intro h <;> cases h
+
+private theorem noRequest (n : Nat) (e : RequestTransport.Event) : badLabel n ≠ .request e := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> intro h <;> cases h
+
+private theorem typedInputsFit (merge : OpaqueMerge.State) : NativeInputsFit (badRun merge) badInputs := by
+  constructor
+  · intro n entry found
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> try cases found
+    all_goals rfl
+  · intro n entry native found
+    rcases onlyInputs found with rfl | rfl
+    · cases native
+    · rcases n with _ | _ | n <;> first | rfl | cases found
+
+private theorem badFitsInputs (merge : OpaqueMerge.State) : FitsInputs (badRun merge) badInputs := by
+  refine ⟨typedInputsFit merge, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, rfl⟩
+  · intro n id
+    constructor
+    · intro found
+      rcases onlyInputs found with h | h <;> cases h
+    · exact fun h => (noIngress n _ h).elim
+  · intro n stop
+    constructor
+    · intro found
+      rcases onlyInputs found with h | h <;> cases h
+    · exact fun h => (noIngress n _ h).elim
+  · intro n id seen
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases seen
+  · intro n ask seen
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases seen
+  · intro n ep seen
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases seen
+  · intro n ep
+    constructor
+    · intro found
+      rcases onlyInputs found with h | h <;> cases h
+    · intro found
+      rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases found
+  · exact fun n id h => (noRequest n (.lose id) h).elim
+  · intro n found
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases found
+  · intro n e _ owner _
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases owner
+  · intro n req found; cases found
+  · intro n req found; cases found
+  · intro n req found; cases found
+  · intro n e owner _
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases owner
+  · intro n e owner seen command
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> try cases owner
+    all_goals cases seen <;> first | rfl | cases command
+  · intro index command found _
+    rcases index with _ | _ | index
+    · exact ⟨0, rfl⟩
+    · exact ⟨1, rfl⟩
+    · cases found
+  · intro n index found
+    rcases n with _ | _ | n
+    · have same : (0 : Nat) = index := Option.some.inj found
+      subst index
+      intro bad; cases bad
+    · have same : (1 : Nat) = index := Option.some.inj found
+      subst index
+      intro bad; cases bad
+    · cases found
+  · intro n m i j ordered found next
+    rcases n with _ | _ | n <;> rcases m with _ | _ | m <;>
+      simp [badInputs] at found next <;> omega
+
+private theorem badCausalInputs (merge : OpaqueMerge.State) : CausalInputs (badRun merge) badInputs := by
+  refine ⟨badFitsInputs merge, ?_, ?_, ?_⟩
+  · exact fun n id h => (noIngress n (.ready id) h).elim
+  · exact fun n stop h => (noIngress n (.stopFeed stop) h).elim
+  · intro n req found
+    rcases onlyInputs found with h | h <;> cases h
+
 /-- The actual receipt falsifies the exact ModeFence proposition. The infinite
 clock extension makes this a Runner, not a claim about Temporal service. -/
 theorem bootedNativeStaleSendRefutesModeFence (merge : OpaqueMerge.State) :
-    ∃ r : Runner unchecked, Boots r ∧ ∀ input : InputTrace, ¬ ModeFence r (project r input) := by
+    ∃ (r : Runner unchecked) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ ¬ ModeFence r (project r input) := by
   let r := badRun merge
-  refine ⟨r, ?_, ?_⟩
+  refine ⟨r, badInputs, ?_, badCausalInputs merge, ?_⟩
   · exact ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, fun _ h => by cases h,
       fun _ h => by cases h, rfl, rfl⟩
-  · intro input
-    have effect : (project r input).effectAt 6 0 intent :=
-      (projectedModeReceipt r input 6 0 (.send 3) intent rfl rfl).mpr ⟨rfl, rfl⟩
+  · have effect : (project r badInputs).effectAt 6 0 intent :=
+      (projectedModeReceipt r badInputs 6 0 (.send 3) intent rfl rfl).mpr ⟨rfl, rfl⟩
     exact unstampedReceiptRefutesModeFence (row := fencedRow) rfl (Nat.lt_succ_self 0) rfl effect
 
 #print axioms bootedStaleStartGrantQueue
