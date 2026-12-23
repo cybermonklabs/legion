@@ -7,3 +7,4 @@ import Engine.Proofs.R12a.Capacity
 import Engine.Proofs.R12a.DutyServiceControls
 import Engine.Proofs.R12a.ForeignRank
 import Engine.Proofs.R12a.ReportCurrent
+import Engine.Proofs.R12a.ParentCurrency
