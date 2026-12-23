@@ -673,6 +673,9 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	violations, drop, changes, signIns := identifierJudgeR4Window(database, w.before, after, w.images, processes, read, closed, w.caseTables)
 	_, launched := identifierWindowProcesses(processes, identifierTimeWindow{Start: w.before.At, End: closed})
 	delta.SignInRefreshes, delta.Launched = signIns, len(launched)
+	if w.serving != nil {
+		delta.DispatchPIDs = w.serving.dispatchPIDs()
+	}
 	for _, violation := range violations {
 		t.Errorf("%s R4 window: %s", w.label, violation)
 	}
