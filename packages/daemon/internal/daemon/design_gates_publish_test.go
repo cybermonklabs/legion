@@ -121,9 +121,6 @@ func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) 
 	return errors.New("gatePublishDispatch takes no hand-over")
 }
 func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
-func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return nil, nil
-}
 func (d *gatePublishDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }

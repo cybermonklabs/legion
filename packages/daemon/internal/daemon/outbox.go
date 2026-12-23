@@ -82,8 +82,7 @@ const (
 	// before the running row's lease renewal logs it: a start pulling an image holds the stop
 	// behind it for a minute without anything being wrong, and longer than this an operator
 	// should look at what the running row is doing.
-	heldWarnAfter   = 2 * time.Minute
-	messageReadSkew = 5 * time.Second
+	heldWarnAfter = 2 * time.Minute
 	// waitWarnAttempts is when a waiting row is logged as a warning: past the backoff's climb to
 	// its cap, a wait of about two minutes, what it waits on is not ending on its own, and an
 	// operator should look. A routine wait (wait.Routine), one nobody has to act on for Legion, is
@@ -655,6 +654,14 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // retried or finished refused, and the whole text is in the log even where the retry's or the
 // finish's own write then fails.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	if errors.Is(err, errDispatchMessageKeyExpired) {
+		if finishErr := r.finish(ctx, row); finishErr != nil {
+			r.log.Error("could not finish expired Dispatch message", "row", row.ID, "issue", row.Issue, "error", finishErr)
+			return
+		}
+		r.log.Error("gave up posting Dispatch message because its key expired", "row", row.ID, "issue", row.Issue)
+		return
+	}
 	if err != nil {
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
@@ -3026,42 +3033,26 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
-// message posts under a row's key and checks the marker first. The marker also settles a retry
-// after KEY_REUSED or after the key expires. A linked artifact is put on the issue first.
+var errDispatchMessageKeyExpired = errors.New("Dispatch message idempotency key expired")
+
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
 	}
-	marker := record.MessageMarker(row.ID)
-	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
-	if err != nil {
-		return fmt.Errorf("read Dispatch messages for %s: %w", row.Issue, err)
-	}
-	for _, body := range bodies {
-		if strings.Contains(body, marker) {
-			return nil
-		}
-	}
-	if payload.Artifact != nil {
-		refusal, err := r.messageArtifact(ctx, row, *payload.Artifact)
-		if err != nil {
-			return err
-		}
-		if refusal != nil {
-			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this message links, with status %d and code %s.", refusal.Status, refusal.Code)
-		}
+	if r.now().Sub(row.CreatedAt) >= dispatch.IdempotencyKeyTTL {
+		return errDispatchMessageKeyExpired
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
+	err := r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
 	case dispatch.Refused:
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
-			// A prior attempt may have posted before an artifact refusal changed the body. Retry
-			// without wrapping the refusal so the next marker read can find that post.
-			return fmt.Errorf("post Dispatch message for %s under %s: %v", row.Issue, key, err)
+			// This key belongs to the row. A prior build could post a different body when an
+			// artifact upload failed; retrying that row under a new key would post twice.
+			return nil
 		}
 	}
 	return fmt.Errorf("post Dispatch message for %s: %w", row.Issue, err)
@@ -3069,37 +3060,6 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 
 func messageKey(project string, row int64) string {
 	return "legion-" + project + "-outbox-" + strconv.FormatInt(row, 10)
-}
-
-// messageArtifact puts on the issue the document a message links. It reads the issue's artifacts
-// and uploads only when none has the document's name, so a row that runs again after its upload
-// writes no second version. A read or an upload Dispatch refuses the same way on every run
-// (dispatch.PermanentRefusal) is logged and answered, and the message is posted all the same with
-// a sentence that says so: the message is the issue's one word on what it carries, and a document
-// it could not hold must not cost it that (dispatch://INFRA-2704). Any other failure fails the
-// run, and the row runs again. So does an upload Dispatch filed under a slug other than the
-// name, since the link names the document by that name.
-func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, artifact record.MessageArtifact) (*dispatch.Error, error) {
-	held, err := r.dispatch.Artifacts(ctx, row.Issue)
-	if err == nil && slices.ContainsFunc(held, func(document dispatch.Artifact) bool { return document.Slug == artifact.Name }) {
-		return nil, nil
-	}
-	slug := ""
-	if err == nil {
-		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
-	}
-	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
-		r.log.Error("outbox Dispatch message's document refused by Dispatch; the message is posted and says so",
-			"row", row.ID, "issue", row.Issue, "artifact", artifact.Name, "status", refusal.Status, "code", refusal.Code, "error", err)
-		return refusal, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: %w", artifact.Name, row.Issue, err)
-	}
-	if slug != artifact.Name {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: Dispatch filed it under %s, so the message's link would name no document", artifact.Name, row.Issue, slug)
-	}
-	return nil, nil
 }
 
 // notice publishes a notice row to its architect (noticeArchitect), on that architect's own role

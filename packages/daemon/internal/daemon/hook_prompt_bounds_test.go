@@ -87,7 +87,6 @@ func TestAMessageRowAPostTriedIsNoOpenWindow(t *testing.T) {
 	if len(posting.messages) != 1 || len(retried) != 1 || !retried[0].due.After(opened.Add(time.Hour+time.Second)) {
 		t.Fatalf("UNKNOWN: %d posts and message rows %+v, not one post with the row on its retry backoff, so the row tests nothing", len(posting.messages), retried)
 	}
-	posting.bodies = append(posting.bodies, posting.messages[0])
 	posting.postErr = nil
 
 	hookRowMadeAt(t, runner, pool, loopHook, time.Now())

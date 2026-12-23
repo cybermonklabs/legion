@@ -9,15 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// MessagePost is a Dispatch message body. The runner posts it as Posted: the body, then its outbox
-// marker. Artifact, when set, is a document the body links (dispatch://<issue>/artifact/<name>):
-// the runner puts it on the issue before it posts the body, so the link never comes before its
-// document. No message of this release sets Artifact: its one producer was the pod rescue's
-// message, removed with the rescue. The field stays because the outbox decodes a
-// payload strictly and refuses an unknown field, so a row an older daemon queued with an artifact
-// must still decode and still put its document up. It, MessageArtifact and the outbox's upload
-// can go once no daemon of a release before this one shares the database and no unsent
-// dispatch_message row holds an artifact.
+// MessagePost is a Dispatch message body. The runner posts it as Posted: the body, then its outbox marker.
 //
 // HookPrompts, when set, makes the message the one that names the undelivered hook prompts to one
 // role of the issue (UndeliveredHookPrompts), and Body is the text the daemon rendered from it at
@@ -26,7 +18,6 @@ import (
 // release that names undelivered hook prompts on the issue"); Body then posts as it stands.
 type MessagePost struct {
 	Body        string                  `json:"body"`
-	Artifact    *MessageArtifact        `json:"artifact,omitempty"`
 	HookPrompts *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
 }
 
@@ -40,23 +31,9 @@ type UndeliveredHookPrompts struct {
 	Paragraphs []string   `json:"paragraphs"`
 }
 
-// MessageArtifact is the markdown document a message links. Name is the slug Dispatch files it
-// under, so the message can link it before it exists: a name that is no slug is refused, since
-// Dispatch would file it under another (its artifactSlug). Content is the markdown, at most
-// MaxMessageArtifactBytes.
-type MessageArtifact struct {
-	Name    string `json:"name"`
-	Content string `json:"content"`
-}
-
-// MaxMessageArtifactBytes is the most bytes a message's artifact may hold: Dispatch's own bound on
-// one markdown document (pmdoc.MaxDocumentBytes), past which it refuses the upload.
-const MaxMessageArtifactBytes = 1 << 20
-
 func (MessagePost) OutboxKind() OutboxKind { return OutboxKindDispatchMessage }
 
-// The outbox marker closes every message the runner posts. It names the row, so a retried row
-// finds the post it already made instead of posting twice.
+// The marker lets an operator trace the posted message back to its outbox row.
 const (
 	messageSeparator   = "\n\n"
 	messageMarkerOpen  = "<!-- legion-outbox:"

@@ -1787,6 +1787,8 @@ function renderDaemonKeyed() {
 
 package dispatch
 
+import "time"
+
 // IdempotencyKeyHeader is the request header a write names its intent with, the same on every
 // retry of that intent, and IdempotencyReplayedHeader the response header (?1) on an answer
 // Dispatch replayed from the first request under the key rather than ran again. Generated from
@@ -1796,6 +1798,9 @@ const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
 
 // IdempotencyKeyMax is the longest key Dispatch takes. Generated from IDEMPOTENCY_KEY_MAX.
 const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
+
+// IdempotencyKeyTTL is how long Dispatch keeps a key's answer. Generated from IDEMPOTENCY_KEY_TTL_MS.
+const IdempotencyKeyTTL = ${IDEMPOTENCY_KEY_TTL_MS} * time.Millisecond
 
 // The codes of the keyed layer's own answers: a key used for another request (422), a key whose
 // first request still runs (409), and a key whose request committed and whose answer was lost

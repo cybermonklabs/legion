@@ -475,9 +475,6 @@ func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWr
 func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }
-func (d *fleetHandoffs) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return nil, nil
-}
 func (d *fleetHandoffs) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }

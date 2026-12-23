@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"regexp"
 	"slices"
 	"time"
 
@@ -546,9 +545,6 @@ type OwedStart struct {
 
 // OutboxPayload is the sealed vocabulary of payloads a workflow may enqueue.
 type OutboxPayload interface{ OutboxKind() OutboxKind }
-
-// artifactSlug is the grammar of a Dispatch slug, which every reader of a dispatch:// link spells.
-var artifactSlug = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 // CatchUpHeldAt is the moment a catch-up the wake pacing holds is written at, in its row's
 // next_at and in its notice's PacedAt: a moment no clock of this daemon reaches, which is the row

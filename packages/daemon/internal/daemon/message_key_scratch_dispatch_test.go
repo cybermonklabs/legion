@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -24,45 +25,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// messageKeyTransport hides the message event until a retry reaches Dispatch. It drops the first
-// committed post's reply when drop is set, while retaining the real server's replay header.
+// messageKeyTransport can drop the reply after a real commit. It records each attempt and replay.
 type messageKeyTransport struct {
-	base            http.RoundTripper
-	mu              sync.Mutex
-	keys            []string
-	bodies          []string
-	statuses        []int
-	codes           []string
-	replayed        []string
-	drop            bool
-	refuseArtifact  bool
-	artifactRefused bool
+	base     http.RoundTripper
+	mu       sync.Mutex
+	keys     []string
+	bodies   []string
+	statuses []int
+	codes    []string
+	replayed []string
+	drop     bool
 }
 
 func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/artifacts") {
-		p.mu.Lock()
-		refuse := p.refuseArtifact && len(p.keys) == 1
-		if refuse {
-			p.artifactRefused = true
-		}
-		p.mu.Unlock()
-		if refuse {
-			return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":"CAP_EXCEEDED","error":"test refusal"}`)), Request: req}, nil
-		}
-	}
-	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/events") && req.URL.Query().Get("order") == "desc" {
-		p.mu.Lock()
-		hide := len(p.keys) < 2
-		p.mu.Unlock()
-		if hide {
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
-		}
-	}
 	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/messages") {
 		return p.base.RoundTrip(req)
 	}
@@ -144,10 +126,9 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if got := outboxRows(t, pool); got != 1 {
 		t.Fatalf("after lost reply: %d rows, want one", got)
 	}
-	// The real server committed before the proxy hid its event from the retry.
-	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
-		t.Fatalf("direct read after dropped reply: %q, %v", bodies, err)
+	bodies := storedDispatchMessageBodies(t, base, issue)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
+		t.Fatalf("direct read after dropped reply: %q", bodies)
 	}
 	now = now.Add(time.Hour)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -156,9 +137,9 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if got := outboxRows(t, pool); got != 0 {
 		t.Fatalf("after retry: %d rows, want none", got)
 	}
-	bodies, err = dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
-	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
-		t.Fatalf("direct read after retry: %q, %v; want exactly one marked message", bodies, err)
+	bodies = storedDispatchMessageBodies(t, base, issue)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
+		t.Fatalf("direct read after retry: %q; want exactly one marked message", bodies)
 	}
 	transport.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
@@ -260,9 +241,9 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		t.Fatalf("after retry: %d rows, want none", got)
 	}
 	transport.check(t, key)
-	bodies, err := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
-	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
-		t.Fatalf("messages = %q, %v; want exactly one", bodies, err)
+	bodies := storedDispatchMessageBodies(t, d.base, issue)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
+		t.Fatalf("messages = %q; want exactly one", bodies)
 	}
 }
 
@@ -332,10 +313,9 @@ func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing
 	enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, issue, record.MessagePost{Body: "Message across a daemon restart."}, now))
 	id := testwait.Receive(t, "the message's failed finish", failed)
 	first.stop()
-	direct := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
-	bodies, err := direct.MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
-		t.Fatalf("before restart: messages=%q, err=%v", bodies, err)
+	bodies := storedDispatchMessageBodies(t, base, issue)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
+		t.Fatalf("before restart: messages=%q", bodies)
 	}
 	if _, err := raw.Exec(context.Background(), "update outbox set lease_until = now() - interval '1 minute' where id=$1", id); err != nil {
 		t.Fatal(err)
@@ -348,42 +328,112 @@ func TestAMessagePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing
 		err := raw.QueryRow(context.Background(), "select exists(select 1 from outbox where id=$1)", id).Scan(&exists)
 		return err == nil && !exists
 	})
-	bodies, err = direct.MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
-		t.Fatalf("after restart: messages=%q, err=%v; want exactly one", bodies, err)
+	bodies = storedDispatchMessageBodies(t, base, issue)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(id)) {
+		t.Fatalf("after restart: messages=%q; want exactly one", bodies)
 	}
 	proxy.check(t, fmt.Sprintf("legion-LEGION-outbox-%d", id))
 }
 
-func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
+func TestLegacyDispatchMessagesKeepTheirBodyAndKeyAcrossUpgrade(t *testing.T) {
 	t.Parallel()
+	ctx := t.Context()
 	base, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, base)
 	now := time.Now().UTC()
-	row := record.OutboxRow{ID: 42, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
-	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true, refuseArtifact: true}
-	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, api.DaemonAPIVersion(), transport), log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	payload := record.MessagePost{Body: "Original message.", Artifact: &record.MessageArtifact{Name: "full-list", Content: "A full list."}}
-	if err := runner.message(context.Background(), row, payload); err == nil {
-		t.Fatal("the first reply was not dropped")
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_message_upgrade"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	err := runner.message(context.Background(), row, payload)
-	if err == nil || !strings.Contains(err.Error(), "KEY_REUSED") || permanentRefusal(row, err) {
-		t.Fatalf("KEY_REUSED must leave the row retryable, got %v", err)
+	t.Cleanup(st.Close)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := runner.message(context.Background(), row, payload); err != nil {
-		t.Fatalf("the next marker read should settle the row: %v", err)
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(m migrations.Migration) bool {
+		return m.Version == 20261223113345
+	}))
+	const oldBody = "See [the full list](dispatch://LEGION-1/artifact/full-list).\n\n\tCheck β.  \n"
+	oldPayload, err := json.Marshal(map[string]any{
+		"body": oldBody, "artifact": map[string]string{"name": "full-list", "content": "A full list."},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := st.Pool()
+	for range 2 {
+		enqueueOutbox(t, pool, record.NewStore(), record.OutboxRow{
+			Kind: record.OutboxKindDispatchMessage, Issue: issue, Payload: oldPayload, CreatedAt: now, NextAt: now,
+		})
+	}
+	var first int64
+	if err := pool.QueryRow(ctx, `select min(id) from outbox where kind = 'dispatch_message'`).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	posted := oldBody + "\n\n" + record.MessageMarker(first)
+	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true}
+	client := dispatch.New(base, api.DaemonAPIVersion(), transport)
+	direct := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	key := messageKey("LEGION", first)
+	if err := client.PostMessage(ctx, issue, posted, key); err == nil || !strings.Contains(err.Error(), "test dropped the committed reply") {
+		t.Fatalf("lost legacy reply: %v", err)
+	}
+	var refusal *dispatch.Error
+	if err := direct.PostMessage(ctx, issue, posted+"\nA full list.", key); !errors.As(err, &refusal) || refusal.Code != dispatch.IdempotencyKeyReused {
+		t.Fatalf("rewritten legacy payload did not hit the key-reuse control: %v", err)
+	}
+	for _, want := range []int{1, 0} {
+		if applied, err := st.Migrate(ctx); err != nil || applied != want {
+			t.Fatalf("migration applied %d steps, error %v; want %d", applied, err, want)
+		}
+	}
+	var keptBody string
+	var artifacts int
+	if err := pool.QueryRow(ctx, `select min(payload->>'body'), count(*) filter (where payload ? 'artifact')
+		from outbox where kind = 'dispatch_message'`).Scan(&keptBody, &artifacts); err != nil ||
+		keptBody != oldBody || artifacts != 0 {
+		t.Fatalf("migrated payload body %q, artifacts %d, error %v", keptBody, artifacts, err)
+	}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: record.NewStore(), dispatch: client,
+		log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := outboxRows(t, pool); got != 0 {
+		t.Fatalf("after replay and first delivery: %d rows, want none", got)
+	}
+	bodies := storedDispatchMessageBodies(t, base, issue)
+	if len(bodies) != 2 || !slices.Contains(bodies, posted) ||
+		!slices.Contains(bodies, oldBody+"\n\n"+record.MessageMarker(first+1)) {
+		t.Fatalf("Dispatch messages = %q; want one exact message for each stored row", bodies)
 	}
 	transport.mu.Lock()
 	defer transport.mu.Unlock()
-	if !transport.artifactRefused {
-		t.Fatal("the retry did not meet the artifact read refusal")
+	if len(transport.keys) != 3 || transport.keys[0] != key || transport.keys[1] != key ||
+		transport.keys[2] != messageKey("LEGION", first+1) || transport.replayed[1] != "?1" ||
+		transport.bodies[0] != transport.bodies[1] {
+		t.Fatalf("keys %q, replay headers %q, post bodies %q", transport.keys, transport.replayed, transport.bodies)
 	}
-	if len(transport.keys) != 2 || transport.keys[0] != transport.keys[1] || transport.keys[0] != "legion-LEGION-outbox-42" || transport.bodies[0] == transport.bodies[1] {
-		t.Fatalf("posts: keys=%q bodies=%q; want two different bodies under the same key", transport.keys, transport.bodies)
+}
+
+func storedDispatchMessageBodies(t *testing.T, base, issue string) []string {
+	t.Helper()
+	code, wire := dispatchAnswerAs(t, base, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/messages", nil, asPerson)
+	if code != http.StatusOK {
+		t.Fatalf("read stored Dispatch messages: HTTP %d: %s", code, wire)
 	}
-	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
-	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0], record.MessageMarker(row.ID)) {
-		t.Fatalf("messages = %q, %v; want exactly one marked message", bodies, err)
+	var threads []struct {
+		Message struct {
+			Body string `json:"body"`
+		} `json:"message"`
 	}
+	if err := json.Unmarshal(wire, &threads); err != nil || threads == nil {
+		t.Fatalf("read Dispatch message threads: %s (%v)", wire, err)
+	}
+	bodies := make([]string, 0, len(threads))
+	for _, thread := range threads {
+		bodies = append(bodies, thread.Message.Body)
+	}
+	return bodies
 }
