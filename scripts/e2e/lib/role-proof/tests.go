@@ -126,18 +126,19 @@ type testEntry struct {
 // with a Go file the range adds, changes or deletes, in each module of the head tree and each
 // build its test files declare. A changed _test.go file is in its own directory's test binary
 // alone, and a changed file whose build constraint is ignore alone is read by no build and
-// changes no package. Each module's selected directories are listed and type-checked in the
-// default build, with the directory of each changed file the head holds, and again in each build
-// that brings in test files the default build leaves out, whose tests alone that build
-// inventories. Such a build lists each directory with a file it brings in whose test binary links
-// a changed package in the default build or in any such build, and each other directory with such
-// a file where a test file of another build sets a tag it does not, whose extension only that
-// listing's type check finds, unless the build cannot make the directory's binary on its
-// operating system. A directory whose test files need test files of their package that their
-// build leaves out moves to the build extend finds, where inventoryExtended selects it by that
-// build's own links too and inventories its tests. For each test it walks what the test reaches
-// and records what reaches real NATS, a socket, testing/synctest, clocktest.Fake and a call that
-// does not resolve, and the boundary and clock evidence judgeTests judges.
+// changes no package. Each directory whose tests the module can read has its logic status read
+// from the default build, as the base reads it. Each module's selected directories are listed and
+// type-checked in the default build, with the directory of each changed file the head holds, and
+// again in each build that brings in test files the default build leaves out, whose tests alone
+// that build inventories. Such a build lists each directory with a file it brings in whose test
+// binary links a changed package in the default build or in any such build, and each other
+// directory with such a file that linkable names and where a test file of another build sets a
+// tag it does not, whose extension only that listing's type check finds. A directory whose test
+// files need test files of their package that their build leaves out moves to the build extend
+// finds, where inventoryExtended selects it by that build's own links too and inventories its
+// tests. For each test it walks what the test reaches and records what reaches real NATS, a
+// socket, testing/synctest, clocktest.Fake and a call that does not resolve, and the boundary and
+// clock evidence judgeTests judges.
 func (r *runner) testInventory(changes []change) []testEntry {
 	r.altered = map[string]map[string]bool{}
 	r.alteredSpecs, r.alteredLits = map[string]map[string]bool{}, map[string]map[string]bool{}
@@ -195,32 +196,44 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		changedRoots[mod][dir] = importPathOf(mod, dir)
 	}
 	fileBuilds := r.testFileBuilds()
+	linkable := r.linkable()
 	var entries []testEntry
 	for _, mod := range r.tree.modules {
 		builds := slices.SortedFunc(maps.Keys(fileBuilds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) })
 		roots, _ := r.linking(mod, goBuild{}, "rdeps", "./...")
 		selected := maps.Clone(roots)
 		maps.Copy(roots, changedRoots[mod])
-		if len(roots) > 0 {
-			l := r.list(mod, goBuild{}, "deps", slices.Sorted(maps.Values(roots)))
-			r.readLogicPackages(l, roots)
-			for _, dir := range slices.Sorted(maps.Keys(roots)) {
-				l.leftOut(dir, roots[dir])
-			}
-			entries = append(entries, r.inventoryOf(l, roots, nil)...)
-		}
 		excluded := map[goBuild]map[string]bool{}
 		for _, build := range builds {
 			var picked map[string]string
 			picked, excluded[build] = r.linking(mod, build, "rdeps", "./...")
 			maps.Copy(selected, picked)
 		}
+		read := maps.Clone(roots)
+		maps.Copy(read, selected)
+		for _, dirs := range fileBuilds[mod] {
+			for dir := range dirs {
+				if linkable[dir] {
+					read[dir] = importPathOf(mod, dir)
+				}
+			}
+		}
+		if len(read) > 0 {
+			r.readLogicPackages(r.logicListing(mod, slices.Sorted(maps.Values(read))), read)
+		}
+		if len(roots) > 0 {
+			l := r.list(mod, goBuild{}, "deps", slices.Sorted(maps.Values(roots)))
+			for _, dir := range slices.Sorted(maps.Keys(roots)) {
+				l.leftOut(dir, roots[dir])
+			}
+			entries = append(entries, r.inventoryOf(l, roots, nil)...)
+		}
 		extended := map[goBuild]*extendedRoots{}
 		for _, build := range builds {
 			dirRoots := map[string]string{}
 			only := map[string]bool{}
 			for dir, files := range fileBuilds[mod][build] {
-				if _, ok := selected[dir]; excluded[build][dir] || !ok && !extensible(fileBuilds[mod], build, dir) {
+				if _, ok := selected[dir]; !ok && !(linkable[dir] && extensible(fileBuilds[mod], build, dir)) {
 					continue
 				}
 				dirRoots[dir] = importPathOf(mod, dir)
@@ -232,9 +245,8 @@ func (r *runner) testInventory(changes []change) []testEntry {
 				continue
 			}
 			extra := r.list(mod, build, "deps", slices.Sorted(maps.Values(dirRoots)))
-			r.extend(extra, dirRoots, only, selected, extended)
+			r.extend(extra, dirRoots, only, selected, excluded[build], extended)
 			if len(dirRoots) > 0 {
-				r.readLogicPackages(extra, r.unread(dirRoots))
 				entries = append(entries, r.inventoryOf(extra, dirRoots, only)...)
 			}
 		}
@@ -318,7 +330,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 			l.incomplete("%s: the build that satisfies its constraint does not compile it either", file)
 		}
 	}
-	l.reportTypeErrors()
+	l.reportTypeErrors(rootIDs)
 	p := newProgram(l)
 	p.markAltered(r.altered, r.alteredSpecs, r.alteredLits)
 	r.progress("type check %s: %s in %s", l.where(), count(len(l.typed), "repository package", "repository packages"), r.lap("type check", started))
@@ -622,9 +634,29 @@ type logicInfo struct {
 	problem  string
 }
 
-// readLogicPackages applies the boundary row's definition to each root of a listing: a logic
-// package has a non-test Go file, and its non-test build reaches no github.com/nats-io/...
-// package, by its own import or through the repository's packages it imports, transitively.
+// logicListing lists packages of one module of the head tree, by import paths, in the default
+// build with go list -deps, which compiles nothing, for readLogicPackages to read directories
+// that only a declared build's listing reads, keeping its logs under logic.
+func (r *runner) logicListing(mod module, importPaths []string) *listing {
+	started := time.Now()
+	l := &listing{r: r, mod: mod, logs: goBuild{}.logPrefix("logic"), pkgs: map[string]*listedPkg{}}
+	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,Imports,Error"}, importPaths...)
+	stdout, exit := r.runLogged(mod, l.logs, []string{r.goWork(mod)}, "go", args)
+	if exit != 0 {
+		l.incomplete("go list -deps, which reads the logic packages, exited %d (logs/%s)", exit, r.logName(l.logs, mod, "err"))
+	}
+	if err := readListed(stdout, func(pkg *listedPkg) { l.pkgs[pkg.ImportPath] = pkg }); err != nil {
+		l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", r.logName(l.logs, mod, "out"), err)
+	}
+	r.progress("logic listing %s: %s in %s", l.where(), count(len(l.pkgs), "package", "packages"), r.lap("listing", started))
+	return l
+}
+
+// readLogicPackages applies the boundary row's definition to each root of a listing of the
+// default build: a logic package has a non-test Go file that build compiles, and its non-test
+// build reaches no github.com/nats-io/... package, by its own import or through the repository's
+// packages it imports, transitively. The head and the base read every root from the default
+// build, so a directory whose non-test files only a tag brings in is no logic package at either.
 func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 	// natsVia names the github.com/nats-io/... package a package reaches through the
 	// repository's packages, in the order go list sorts each package's imports, or "". Go's
@@ -652,20 +684,16 @@ func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 		return via
 	}
 	for dir, importPath := range roots {
-		has, problem := r.hasNonTestGoFile(dir)
 		pkg := l.pkgs[importPath]
 		switch {
-		case problem != "":
-			r.logic[dir] = logicInfo{boundary: []string{}, problem: problem}
-			continue
-		case !has:
-			r.logic[dir] = logicInfo{boundary: []string{"(no non-test Go file)"}}
-			continue
 		case pkg == nil:
 			r.logic[dir] = logicInfo{boundary: []string{}, problem: fmt.Sprintf("go list -deps gave no answer for %s (logs/%s)", importPath, r.logName(l.logs, l.mod, "err"))}
 			continue
-		case pkg.Error != nil:
+		case pkg.Error != nil && !strings.HasPrefix(pkg.Error.Err, "build constraints exclude all Go files"):
 			r.logic[dir] = logicInfo{boundary: []string{}, problem: "go list -deps: " + strings.Join(strings.Fields(strings.ReplaceAll(pkg.Error.Err, r.headTree, r.treeMark)), " ")}
+			continue
+		case len(pkg.GoFiles)+len(pkg.CgoFiles) == 0:
+			r.logic[dir] = logicInfo{boundary: []string{"(no non-test Go file)"}}
 			continue
 		}
 		var boundary []string
@@ -682,26 +710,6 @@ func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 		}
 		r.logic[dir] = logicInfo{logic: len(boundary) == 0, boundary: boundary}
 	}
-}
-
-// hasNonTestGoFile reports whether the head tree's directory holds a non-test Go file whose build
-// constraint is not ignore alone, or why it cannot be read.
-func (r *runner) hasNonTestGoFile(dir string) (bool, string) {
-	entries, err := os.ReadDir(filepath.Join(r.headTree, filepath.FromSlash(dir)))
-	if err != nil {
-		return false, fmt.Sprintf("cannot read the directory %s: %v", dir, err)
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.Type().IsRegular() || path.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(r.headTree, filepath.FromSlash(dir), name), nil, parser.PackageClauseOnly|parser.ParseComments)
-		if err != nil || buildConstraint(parsed) != "ignore" {
-			return true, ""
-		}
-	}
-	return false, ""
 }
 
 // changedDecls names, by line and column, the declarations of a changed Go file that the head

@@ -501,9 +501,9 @@ func writeCache(file string, held map[string]map[string][]string) error {
 }
 
 // namedInventory reads each test it is given, which the runner's tree declares, and the shared
-// bodies of each binary it is given: for each module, the default build's listing of their
-// directories, which reads their logic packages too and inventories the tests of that build, and
-// a listing of each other build a test or a binary is read in.
+// bodies of each binary it is given: for each module, the logic status of each of their
+// directories from the default build, as the head reads it, and a listing of each build a test or
+// a binary is read in.
 func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 	roots := map[module]map[string]string{}
 	builds := map[module]map[goBuild]map[string]string{}
@@ -532,14 +532,9 @@ func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 		add(bin.importPath, bin.build)
 	}
 	for _, mod := range slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) }) {
-		l := r.list(mod, goBuild{}, "deps", slices.Sorted(maps.Values(roots[mod])))
-		r.readLogicPackages(l, roots[mod])
+		r.readLogicPackages(r.logicListing(mod, slices.Sorted(maps.Values(roots[mod]))), roots[mod])
 		for _, build := range slices.SortedFunc(maps.Keys(builds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) }) {
-			listed := l
-			if build != (goBuild{}) {
-				listed = r.list(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build])))
-			}
-			r.inventoryOf(listed, builds[mod][build], nil)
+			r.inventoryOf(r.list(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build]))), builds[mod][build], nil)
 		}
 	}
 }

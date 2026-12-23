@@ -3,15 +3,14 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
+	"go/parser"
+	"go/token"
 	"maps"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -50,13 +49,101 @@ func extensible(builds map[goBuild]map[string][]string, build goBuild, dir strin
 	return false
 }
 
+// linkable names each directory whose test binary can link a changed package in some build: its
+// own directory holds a changed Go file, or its package's files or its test files import a
+// package whose files reach a directory with a changed non-test Go file, by the import clauses of
+// every Go file of the head tree that a go command reads, whatever its build constraint. Every
+// build's imports are among those clauses, and an import path stands for each module directory
+// that could provide it, so no build links a changed package from a directory this leaves out. A
+// file whose import clauses do not parse stands for every import.
+func (r *runner) linkable() map[string]bool {
+	pkgImports, testImports := map[string]map[string]bool{}, map[string]map[string]bool{}
+	reaches, out := maps.Clone(r.changedPkgs), maps.Clone(r.changedTests)
+	for _, file := range r.tree.sources {
+		dir := path.Dir(file)
+		mod, ok := r.moduleOf(dir)
+		if path.Ext(file) != ".go" || !ok || goToolSkips(mod, file) {
+			continue
+		}
+		test := strings.HasSuffix(file, "_test.go")
+		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(r.headTree, filepath.FromSlash(file)), nil, parser.ImportsOnly)
+		switch {
+		case err != nil && test:
+			out[dir] = true
+			continue
+		case err != nil:
+			reaches[dir] = true
+			continue
+		}
+		imports := pkgImports
+		if test {
+			imports = testImports
+		}
+		if imports[dir] == nil {
+			imports[dir] = map[string]bool{}
+		}
+		for _, spec := range parsed.Imports {
+			importPath, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				continue
+			}
+			for _, m := range r.tree.modules {
+				if rest, ok := strings.CutPrefix(importPath, m.path); ok && m.path != "" && (rest == "" || rest[0] == '/') {
+					imports[dir][path.Join(m.dir, rest)] = true
+				}
+			}
+		}
+	}
+	importers := map[string][]string{}
+	for dir, targets := range pkgImports {
+		for target := range targets {
+			importers[target] = append(importers[target], dir)
+		}
+	}
+	queue := slices.Collect(maps.Keys(reaches))
+	for len(queue) > 0 {
+		dir := queue[0]
+		queue = queue[1:]
+		for _, importer := range importers[dir] {
+			if !reaches[importer] {
+				reaches[importer] = true
+				queue = append(queue, importer)
+			}
+		}
+	}
+	maps.Copy(out, reaches)
+	for dir, targets := range testImports {
+		for target := range targets {
+			if reaches[target] {
+				out[dir] = true
+				break
+			}
+		}
+	}
+	return out
+}
+
+// goToolSkips reports whether a go command skips a file of a module of the tree: one in a
+// testdata or vendor directory, or under a directory or with a name that starts with . or _.
+func goToolSkips(mod module, file string) bool {
+	rel := file
+	if mod.dir != "." {
+		rel = strings.TrimPrefix(file, mod.dir+"/")
+	}
+	return slices.ContainsFunc(strings.Split(rel, "/"), func(e string) bool {
+		return e == "testdata" || e == "vendor" || strings.HasPrefix(e, ".") || strings.HasPrefix(e, "_")
+	})
+}
+
 // extend moves each root of a listing of a build that brings in test files the default build
 // leaves out, whose test files need test files of their package that the build leaves out too,
 // to the build extension finds for it: out of roots, only and the listing, and into extended,
-// whose directories inventoryExtended selects. A root extension finds no build for stays where a
-// build of its package selected it, and the listing's findings say why it does not type-check;
-// otherwise it leaves too, as it was listed only to find its extension.
-func (r *runner) extend(l *listing, roots map[string]string, only map[string]bool, selected map[string]string, extended map[goBuild]*extendedRoots) {
+// whose directories inventoryExtended selects. A root extension finds no build for leaves too
+// where the build cannot make its binary on its operating system, as unmade says. Otherwise it
+// stays where a build of its package selected it, and the listing's findings say why it does not
+// type-check, and where the listing holds no package for it, since then its extension is unknown;
+// it leaves where it was listed only to find an extension it does not have.
+func (r *runner) extend(l *listing, roots map[string]string, only map[string]bool, selected map[string]string, unmade map[string]bool, extended map[goBuild]*extendedRoots) {
 	started := time.Now()
 	activity := r.activity("typecheck", l.where(), len(roots))
 	defer activity.end()
@@ -66,7 +153,7 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 		build, why, unresolved, ok := l.extension(importPath)
 		checked++
 		activity.advance(checked)
-		if _, kept := selected[dir]; !ok && kept {
+		if _, kept := selected[dir]; !ok && !unmade[dir] && (kept || !l.testsReadCleanly(importPath)) {
 			continue
 		}
 		if ok {
@@ -121,20 +208,7 @@ func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots
 	if len(roots) == 0 {
 		return nil
 	}
-	l := r.list(mod, build, "deps-extended", slices.Sorted(maps.Values(roots)))
-	r.readLogicPackages(l, r.unread(roots))
-	return r.inventoryOf(l, roots, only)
-}
-
-// unread are the roots whose logic status no listing has read yet.
-func (r *runner) unread(roots map[string]string) map[string]string {
-	out := map[string]string{}
-	for dir, importPath := range roots {
-		if _, ok := r.logic[dir]; !ok {
-			out[dir] = importPath
-		}
-	}
-	return out
+	return r.inventoryOf(r.list(mod, build, "deps-extended", slices.Sorted(maps.Values(roots))), roots, only)
 }
 
 // testFileBuilds groups the _test.go files of each module of the head tree that the default build
@@ -155,13 +229,7 @@ func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
 		if !ok {
 			continue
 		}
-		rel := file
-		if mod.dir != "." {
-			rel = strings.TrimPrefix(file, mod.dir+"/")
-		}
-		if slices.ContainsFunc(strings.Split(rel, "/"), func(e string) bool {
-			return e == "testdata" || e == "vendor" || strings.HasPrefix(e, ".") || strings.HasPrefix(e, "_")
-		}) {
+		if goToolSkips(mod, file) {
 			continue
 		}
 		fb, err := readFileBuild(filepath.Join(r.headTree, filepath.FromSlash(file)), file)
@@ -214,16 +282,8 @@ func (r *runner) linking(mod module, build goBuild, step string, patterns ...str
 		r.incompleteAt(where, fmt.Sprintf("go list -deps -test, which selects the tests, exited %d (logs/%s)", exit, r.logName(prefix, mod, "err")))
 	}
 	pkgs := map[string]*listedPkg{}
-	decoder := json.NewDecoder(bytes.NewReader(stdout))
-	for {
-		pkg := &listedPkg{}
-		if err := decoder.Decode(pkg); err != nil {
-			if !errors.Is(err, io.EOF) {
-				r.incompleteAt(where, fmt.Sprintf("go list wrote output that is no JSON stream (logs/%s): %v", r.logName(prefix, mod, "out"), err))
-			}
-			break
-		}
-		pkgs[pkg.ImportPath] = pkg
+	if err := readListed(stdout, func(pkg *listedPkg) { pkgs[pkg.ImportPath] = pkg }); err != nil {
+		r.incompleteAt(where, fmt.Sprintf("go list wrote output that is no JSON stream (logs/%s): %v", r.logName(prefix, mod, "out"), err))
 	}
 	dirOf := func(id string) (string, bool) { return r.treeDir(pkgs[id]) }
 	binaries := 0

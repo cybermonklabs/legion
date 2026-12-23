@@ -73,11 +73,12 @@ func (b goBuild) logPrefix(step string) string {
 }
 
 // listFields are the fields of go list's JSON the inventory reads.
-const listFields = "ImportPath,Name,Dir,ForTest,Export,Standard,CompiledGoFiles,IgnoredGoFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors"
+const listFields = "ImportPath,Name,Dir,ForTest,Export,Standard,GoFiles,CgoFiles,CompiledGoFiles,IgnoredGoFiles,Imports,ImportMap,Deps,Module,Error,DepsErrors"
 
 type listedPkg struct {
 	ImportPath, Name, Dir, ForTest, Export string
 	Standard                               bool
+	GoFiles, CgoFiles                      []string
 	CompiledGoFiles, IgnoredGoFiles        []string
 	Imports, Deps                          []string
 	ImportMap                              map[string]string
@@ -168,8 +169,8 @@ type parsedFile struct {
 	err  error
 }
 
-// list runs go list over the import paths in the module in the build, through runGo, with its logs
-// named for the step as logPrefix names them, and reads its JSON stream.
+// list runs go list over the import paths in the module in the build, with its logs named for the
+// step as logPrefix names them, and reads its JSON stream.
 func (r *runner) list(mod module, build goBuild, step string, importPaths []string) *listing {
 	started := time.Now()
 	goarch := build.goarch
@@ -196,18 +197,18 @@ func (r *runner) list(mod module, build goBuild, step string, importPaths []stri
 		args = append(args, "-tags="+build.tags)
 	}
 	args = append(append(args, "-json="+listFields), importPaths...)
-	stdout := r.runGo(mod, l.logs, env, args)
-	decoder := json.NewDecoder(bytes.NewReader(stdout))
-	for {
-		pkg := &listedPkg{}
-		if err := decoder.Decode(pkg); err != nil {
-			if !errors.Is(err, io.EOF) {
-				l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", l.r.logName(l.logs, mod, "out"), err)
-			}
-			break
-		}
+	stdout, exit := r.runLogged(mod, l.logs, append([]string{r.goWork(mod)}, env...), "go", args)
+	if exit != 0 {
+		l.incomplete("go list -test -deps -export -compiled, which lists the tests, exited %d (logs/%s)", exit, r.logName(l.logs, mod, "err"))
+	}
+	if err := readListed(stdout, func(pkg *listedPkg) {
 		l.pkgs[pkg.ImportPath] = pkg
 		activity.advance(len(l.pkgs))
+	}); err != nil {
+		l.incomplete("go list wrote output that is no JSON stream (logs/%s): %v", l.r.logName(l.logs, mod, "out"), err)
+	}
+	if len(l.pkgs) == 0 {
+		l.incomplete("go list wrote no package stream (logs/%s)", r.logName(l.logs, mod, "out"))
 	}
 	l.gc = importer.ForCompiler(r.fset, "gc", func(id string) (io.ReadCloser, error) {
 		pkg := l.pkgs[id]
@@ -221,6 +222,22 @@ func (r *runner) list(mod module, build goBuild, step string, importPaths []stri
 	})
 	r.progress("listing %s: %s in %s", l.where(), count(len(l.pkgs), "package", "packages"), r.lap("listing", started))
 	return l
+}
+
+// readListed hands each package of go list's JSON stream to each, in order, and answers why the
+// rest is no JSON stream.
+func readListed(stdout []byte, each func(*listedPkg)) error {
+	decoder := json.NewDecoder(bytes.NewReader(stdout))
+	for {
+		pkg := &listedPkg{}
+		if err := decoder.Decode(pkg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		each(pkg)
+	}
 }
 
 // prepared is the workspace forced-order-prepare.sh prepares for a module's odatrace build, in
@@ -303,17 +320,20 @@ func buildWhere(mod module, build goBuild) string {
 	return where
 }
 
-// reportErrors adds a finding for each root go list gave no answer for, each package the listing
-// could not read, and each error a root's dependencies carry. A root whose every file the build's
-// constraints leave out is the extra builds' to read, not an error.
+// reportErrors adds a finding for each root go list gave no answer for, each package the roots'
+// builds link that the listing could not read, and each error a root's dependencies carry. A root
+// whose every file the build's constraints leave out is the extra builds' to read, not an error.
 func (l *listing) reportErrors(roots map[string]bool) {
 	for _, root := range slices.Sorted(maps.Keys(roots)) {
 		if l.pkgs[root] == nil {
 			l.incomplete("go list gave no answer for %s (logs/%s)", root, l.r.logName(l.logs, l.mod, "err"))
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(l.pkgs)) {
+	for _, id := range slices.Sorted(maps.Keys(l.linked(roots))) {
 		pkg := l.pkgs[id]
+		if pkg == nil {
+			continue
+		}
 		if pkg.Error != nil && !(roots[id] && strings.HasPrefix(pkg.Error.Err, "build constraints exclude all Go files")) {
 			l.incomplete("go list: %s: %s", id, pkg.Error.Err)
 		}
@@ -323,6 +343,24 @@ func (l *listing) reportErrors(roots map[string]bool) {
 			}
 		}
 	}
+}
+
+// linked are the packages the roots' builds link: each root, its test packages and test binary,
+// and every package any of them links. A package that only a root extend moved or dropped brought
+// in is none of them.
+func (l *listing) linked(roots map[string]bool) map[string]bool {
+	ids := map[string]bool{}
+	for root := range roots {
+		for _, id := range []string{root, root + " [" + root + ".test]", root + "_test [" + root + ".test]", root + ".test"} {
+			if pkg := l.pkgs[id]; pkg != nil {
+				ids[id] = true
+				for _, dep := range pkg.Deps {
+					ids[dep] = true
+				}
+			}
+		}
+	}
+	return ids
 }
 
 // repoDir is the head tree's directory of a listed package, when the head tree holds it.
@@ -411,12 +449,13 @@ func (l *listing) check(id string) *typedPkg {
 	return t
 }
 
-// reportTypeErrors adds a finding for each repository package of the listing that did not
-// type-check.
-func (l *listing) reportTypeErrors() {
+// reportTypeErrors adds a finding for each repository package of the listing that the roots'
+// builds link and that did not type-check.
+func (l *listing) reportTypeErrors(roots map[string]bool) {
+	linked := l.linked(roots)
 	for _, id := range slices.Sorted(maps.Keys(l.typed)) {
 		t := l.typed[id]
-		if len(t.errs) == 0 {
+		if len(t.errs) == 0 || !linked[id] {
 			continue
 		}
 		shown := t.errs
@@ -427,6 +466,27 @@ func (l *listing) reportTypeErrors() {
 		}
 		l.incomplete("%s does not type-check: %s%s", id, strings.Join(shown, "; "), more)
 	}
+}
+
+// Discovery may discard an unselected root only after reading its test packages without errors;
+// otherwise discarding it would discard the only evidence that its inventory is incomplete.
+func (l *listing) testsReadCleanly(importPath string) bool {
+	pkg := l.pkgs[importPath]
+	if pkg == nil || pkg.Error != nil || len(pkg.DepsErrors) > 0 {
+		return false
+	}
+	found := false
+	for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
+		test := l.pkgs[id]
+		if test == nil {
+			continue
+		}
+		found = true
+		if test.Error != nil || len(test.DepsErrors) > 0 || len(l.check(id).errs) > 0 {
+			return false
+		}
+	}
+	return found
 }
 
 // extension is the build that reads a root's test files where the build that brings them in

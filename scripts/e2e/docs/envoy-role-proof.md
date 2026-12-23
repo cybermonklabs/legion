@@ -38,10 +38,10 @@ No inventory is truncated.
 Every list is sorted, every path is relative to the repository or to `<out>`, and no time enters the file, so the same inputs give the same bytes.
 
 `<out>/logs/` holds the standard output, standard error and exit status of each command, as `<step>.out`, `<step>.err` and `<step>.exit`: `git-diff`, `git-archive-head`, `tar-head`, `git-archive-base`, `tar-base`, `base-tree`, `architecture-check`, `head-go-version`, `inventory-build` and `inventory`.
-Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-rdeps-<module>.*` and `go-list-rdeps-<build>-<module>.*` for the listings that select the tests, `go-list-deps-<module>.*` for the default build's listing of the logic packages and the selected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
+Each `go list` the inventory runs leaves its arguments, output, standard error and exit status there too: `go-list-<module>.args`, `.out`, `.err` and `.exit` for the edges, `go-list-rdeps-<module>.*` and `go-list-rdeps-<build>-<module>.*` for the listings that select the tests, `go-list-logic-<module>.*` for the default build's listing that reads each directory's logic status (see "boundary"), `go-list-deps-<module>.*` for the default build's listing of the selected tests, and `go-list-deps-<build>-<module>.*` for each build that brings in test files the default build leaves out.
 So does each run of `forced-order-prepare.sh` for an `odatrace` build, as `forced-order-prepare-<module>.*`.
 An extended build (see "The test and helper inventory") leaves its own selection listing as `go-list-rdeps-extended-<build>-<module>.*` and its listing of the tests it reads as `go-list-deps-extended-<build>-<module>.*`, so an extended build that is a declared build too, as `tags=a,b` is where a test file says `//go:build a && b`, overwrites no log of the declared build's listings.
-The base's own listings (see "Against the base"), `go-list-deps-<module>.*` and `go-list-deps-<build>-<module>.*` for each other build a test is read in, an extended build's too, and its runs of `forced-order-prepare.sh` leave theirs under those names with `base-` in front.
+The base's own listings (see "Against the base"), `go-list-logic-<module>.*`, `go-list-deps-<module>.*` and `go-list-deps-<build>-<module>.*` for each other build a test is read in, an extended build's too, and its runs of `forced-order-prepare.sh` leave theirs under those names with `base-` in front.
 `logs/inventory.err` holds the test inventory's progress (see "The reach of a test"), the base's under `base`, and the time each of its phases took at the head and at the base.
 `<out>/run-times.txt` holds how long each step took.
 
@@ -97,11 +97,12 @@ The runner applies none of the checker's rules itself: it reads only `depends_on
 
 ### boundary
 
-A logic package is a directory of Go files with at least one non-test Go file, whose non-test build reaches no NATS package (`github.com/nats-io/...`): its non-test files import none, and none of the repository's packages they import reaches one, transitively.
-The default build's listing of the directory's module (see "The test and helper inventory"), through the head's `go.work`, reads that build: the default build of the non-test files, with every package it imports.
+A logic package is a directory with at least one non-test Go file that the default build compiles, whose non-test build reaches no NATS package (`github.com/nats-io/...`): its non-test files import none, and none of the repository's packages they import reaches one, transitively.
+The head and the base read each directory's logic status alike, from the default build: `go list -e -deps -json=ImportPath,Dir,Standard,GoFiles,CgoFiles,Imports,Error <import paths>`, which compiles nothing, in the directory's module, through the tree's `go.work` where it uses that module, over every directory whose tests the run can read there, kept as `logs/go-list-logic-<module>.*`.
+So a directory whose non-test files only a tag or another platform brings in is no logic package at either end, and a test read in a tagged build is judged by its package's default build too.
 A third-party package's own imports are not followed; the repository's are, so a package that reaches NATS through `internal/bus` is no logic package.
 `package_boundary_imports` lists each import that reaches NATS, with the NATS package it reaches.
-A directory whose build `go list` cannot read gives no answer, and a test there that reaches real NATS is a finding that says so.
+A directory that listing cannot read gives no answer, and a test there that reaches real NATS is a finding that says so.
 
 A test of a logic package that reaches real NATS is a finding, judged against the base as "Against the base" says.
 A test reaches real NATS when its reach (see "The test and helper inventory") holds a reference to `testnats.Start*`, `testnats.URL`, `testnats.Connect`, `testnats.JetStream` (of a package whose import path ends in `/testnats`), `bustest.HeldClient` (of one that ends in `/bustest`), the NATS client's `Connect`, the NATS server's `NewServer` or `test.Run*`, or a call of `exec.Command` or `exec.CommandContext` whose constant argument names `natsd` or `nats-server`.
@@ -211,7 +212,7 @@ Each repository package of the listing, one whose `Dir` is in the head tree, is 
 Every other package is read from the export data `go list` wrote, with one `go/importer` importer for the listing.
 Only the toolchain that wrote export data reads it, so `architecture.sh` takes `go env GOVERSION` in the head tree (`logs/head-go-version.*`), prints it, and builds and runs the inventory with `GOTOOLCHAIN` set to it.
 Where a module of the head tree (a `go.mod` outside `testdata`) has a `go` line newer than that version, `go list` refuses that module under it, so the run takes the newest such line instead, `1.N` read as `go1.N.0`, and go fetches that toolchain.
-The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where a package of the listing carries an `Error`, a listed directory's package carries `DepsErrors`, a package does not type-check, or export data does not read.
+The inventory is incomplete, a finding on the boundary and clock rows naming the package and the error, where the listing exits nonzero or writes no JSON stream, a package of the listing that a listed directory's test binary links carries an `Error`, a listed directory's package carries `DepsErrors`, such a package does not type-check, or export data does not read.
 
 A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GOOS` or `_GOARCH` file name, is read in a build that brings it in:
 
@@ -220,8 +221,10 @@ A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GO
 
 - A module's test files declare each build one of them needs: each `_test.go` file of the module's directories in the head tree, outside `testdata` and `vendor` directories and directories and files whose names start with `.` or `_`, as a go command reads them.
 
-- Each declared build runs one more selection listing of the module, and one more listing of it, kept as `logs/go-list-deps-<build>-<module>.*`, over each directory that has a file needing the build, unless the build cannot make that directory's binary on its operating system, with `CGO_ENABLED=0` where the platform differs.
-  It lists such a directory where its test binary links a changed package in the default build or in any declared build, and where a test file of the directory needs a declared build that sets a tag this build does not, since only this listing's type check finds whether the directory extends to a build that links one (see below).
+- Each declared build runs one more selection listing of the module, and one more listing of it, kept as `logs/go-list-deps-<build>-<module>.*`, over each directory that has a file needing the build, with `CGO_ENABLED=0` where the platform differs.
+  It lists such a directory where its test binary links a changed package in the default build or in any declared build, and where a test file of the directory needs a declared build that sets a tag this build does not and the directory can link a changed package in some build, since only this listing's type check finds whether the directory extends to a build that links one (see below).
+  A directory can link a changed package in some build where it holds a changed Go file itself, or where its package's files or its test files import a package whose files reach a directory with a changed non-test Go file, by the import clauses of every Go file of the tree that a go command reads, whatever its build constraint, an import path standing for each module directory that could provide it: every build's imports are among those clauses, so no build links a changed package from another directory, and that directory needs no listing to find its extension.
+  A directory the build cannot make the binary of on its operating system is still listed to find its extension, and is inventoried in no build that cannot make its binary.
 
 - That build inventories the tests declared in those files alone, so no test is inventoried twice, and each test's `build` names the build it was read in (`tags=e2e`, `GOOS=darwin`), empty for the default build; `build_constraint` keeps the file's `//go:build` line.
 
@@ -230,7 +233,7 @@ A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GO
   Since a constraint can negate a tag, the extended build can link a package that no other build of the directory links: where an `a` test file calls a helper of a `b` test file beside a `c` test file and imports `Q`, which imports `P` through a file constrained `b && !c` alone, only `tags=a,b` links `P`.
   It lists, type-checks and inventories the selected directories once more, where it inventories the tests of each directory's files that needed the declared build alone, and none of a file that only the added tags bring in.
   A name that no such file declares adds no tag and leaves a selected directory's inventory incomplete, a finding naming the type checker's errors of it, whatever the extended build reads; a directory that still does not type-check, in the extended build or where no tag was added, is the finding below.
-  A directory that a declared build lists only to find its extension, and that no build selects, is inventoried in no build.
+  A directory that a declared build lists only to find its extension, and that no build selects, is inventoried in no build; where that listing holds no package for it, as when its `go list` fails, its extension is unknown, and its inventory is incomplete, as a selected directory's is.
 
 - A file of a directory the default build's listing reads that no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
 
@@ -542,8 +545,8 @@ It exits 1 when a row fails, prints each finding as `<row>: <finding>`, and prin
 ## What it needs
 
 `roles-v-architecture` needs a clone whose history holds both commits: a shallow CI checkout holds none but its head, and a clone made with `--filter=blob:none` fetches the blobs it lacks.
-It needs `go`, `git`, `tar`, `tee`, `date`, `find`, `grep`, `awk`, `sort` and `tail` on `PATH`: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`; where a module's `go` line is newer than the toolchain go picks in the head tree, `go` fetches that newer toolchain through the module proxy.
-`find`, `grep`, `awk`, `sort` and `tail` read the `go` line of each module of the head tree, to pick that toolchain.
+It needs `go`, `git`, `tar`, `tee`, `date`, `find`, `grep`, `awk`, `sort` and `tail` on `PATH`, with a `sort` that takes `-V`, as GNU `sort` does: `go` builds the inventory, runs `go list` in every module of the head tree, which reads the module proxy or the module cache for the head's dependencies, and runs the head's `architecture-check`; where a module's `go` line is newer than the toolchain go picks in the head tree, `go` fetches that newer toolchain through the module proxy.
+`find`, `grep`, `awk`, `sort -V` and `tail` read the `go` line of each module of the head tree, to pick that toolchain.
 A head tree with a test file that needs the `odatrace` tag needs `jq` and `patch` too, since the selection lists that build, for `forced-order-prepare.sh`, which copies nats-server's source out of the module cache, or fetches it from the module proxy where the cache holds none.
 It needs about 1.1 GB under `${TMPDIR:-/tmp}` for the head's and the base's trees, and about 1.6 GB at its peak, while the base's archive unpacks beside them.
 It starts no NATS, reads no database and reaches no deployed service.
