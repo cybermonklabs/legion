@@ -4,12 +4,13 @@ namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
-private def TicketFrame (s t : TimedFleet.State) : Prop :=
+private def TicketFrame (s t : TimedFleet.State) (label : Option TimedFleet.Event) : Prop :=
   ∀ id, t.starts id = s.starts id ∨
     ∃ ticket, s.starts id = none ∧ t.starts id = some ticket ∧
-      t.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩
+      t.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩ ∧
+      (label = some (.start ticket.key id) ∨ label = some (.worker ticket.key id))
 
-private theorem sameTable {s t : TimedFleet.State} (same : t.starts = s.starts) : TicketFrame s t :=
+private theorem sameTable {s t : TimedFleet.State} {label} (same : t.starts = s.starts) : TicketFrame s t label :=
   fun id => Or.inl (congrFun same id)
 
 private theorem opensArchitect {s t : Fleet.State} {k id}
@@ -26,7 +27,8 @@ private theorem opensWorker {s t : Fleet.State} {k id}
   cases ‹Engine.V7.Step _ _ (.workerIntent k id) _›
   simp [put]
 
-private theorem timedFrame {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t) : TicketFrame s t := by
+private theorem timedFrame {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t) :
+    TicketFrame s t (some e) := by
   cases move <;> try exact sameTable rfl
   case base => exact sameTable (afterBaseClockAndStarts _ _ _).2
   case start =>
@@ -34,14 +36,14 @@ private theorem timedFrame {s t : TimedFleet.State} {p e} (move : TimedFleet.Ste
     intro j
     by_cases equal : j = id
     · subst j
-      exact Or.inr ⟨⟨key, .architect, s.now + s.startLimit⟩, fresh, by simp [put], opensArchitect move⟩
+      exact Or.inr ⟨⟨key, .architect, s.now + s.startLimit⟩, fresh, by simp [put], opensArchitect move, Or.inl rfl⟩
     · exact Or.inl (by simp [put, equal])
   case worker =>
     expose_names
     intro j
     by_cases equal : j = id
     · subst j
-      exact Or.inr ⟨⟨key, .worker, s.now + s.startLimit⟩, fresh, by simp [put], opensWorker move⟩
+      exact Or.inr ⟨⟨key, .worker, s.now + s.startLimit⟩, fresh, by simp [put], opensWorker move, Or.inr rfl⟩
     · exact Or.inl (by simp [put, equal])
 
 private theorem finalizationFrame {flag s t f next p event}
@@ -53,11 +55,11 @@ private theorem finalizationFrame {flag s t f next p event}
     split <;> rfl
 
 private theorem observedFrame {s t : TimedFleet.State} {e} (o : AdmissionControls.DispatchObservation s e t) :
-    TicketFrame s t := by
+    TicketFrame s t (some e) := by
   cases o <;> exact sameTable rfl
 
 private theorem nativeFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
-    TicketFrame s.fleet t.fleet := by
+    TicketFrame s.fleet t.fleet (timedEvent e) := by
   cases move <;> try exact sameTable rfl
   case fleet => exact timedFrame (Audit.originalStep (by assumption))
   case admission =>
@@ -70,6 +72,12 @@ private theorem nativeFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.St
     | exact sameTable rfl
     | exact timedFrame (by assumption)
     | contradiction
+    | skip
+    case retire =>
+      intro id
+      rcases timedFrame (‹TimedFleet.Step _ _ (.base (.engine (.engine (.attemptEnded _)))) _›) id with same | new
+      · exact Or.inl same
+      · obtain ⟨_, _, _, _, impossible | impossible⟩ := new <;> cases impossible
   case parent =>
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with m | ⟨_, o⟩
     · exact timedFrame m
@@ -103,7 +111,7 @@ private theorem nativeFrame {s t : RuleRunner.State} {p e} (move : RuleRunner.St
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
 
 private theorem ticketFrameAt (r : Runner Original) (n : Nat) :
-    TicketFrame (timed (r.state n)) (timed (r.state (n + 1))) := by
+    TicketFrame (timed (r.state n)) (timed (r.state (n + 1))) (timedEvent (r.event n)) := by
   have step := r.valid n
   cases tag : r.senderEvent n with
   | none =>
@@ -142,7 +150,7 @@ theorem startTicketOrigin (r : Runner Original) (boot : Boots r) (n id : Nat) (t
     rw [empty] at known
     cases known
   | succ n earlier =>
-    rcases ticketFrameAt r n id with same | ⟨newTicket, absent, found, pending⟩
+    rcases ticketFrameAt r n id with same | ⟨newTicket, absent, found, pending, _⟩
     · obtain ⟨before, older, write⟩ := earlier (same.symm.trans known)
       exact ⟨before, Nat.lt_succ_of_lt older, write⟩
     · have exactTicket := Option.some.inj (found.symm.trans known)
@@ -162,8 +170,19 @@ theorem startWrittenUnique (r : Runner Original) (n m id : Nat) (a b : StartCloc
   subst m
   exact ⟨rfl, Option.some.inj (left.2.1.symm.trans right.2.1)⟩
 
+/-- Only an exact architect or worker start edge may write a new ticket. -/
+theorem startWrittenHasLabel (r : Runner Original) (n id : Nat) (ticket : StartClock)
+    (written : StartWritten r n id ticket) :
+    Seen r n (.start ticket.key id) ∨ Seen r n (.worker ticket.key id) := by
+  rcases ticketFrameAt r n id with same | ⟨actual, _, found, _, label⟩
+  · exact (Option.noConfusion (written.1.symm.trans (same.symm.trans written.2.1)) : False).elim
+  · have eq := Option.some.inj (found.symm.trans written.2.1)
+    subst actual
+    exact label
+
 #print axioms startTicketPersists
 #print axioms startTicketOrigin
 #print axioms startWrittenUnique
+#print axioms startWrittenHasLabel
 
 end Engine.V7.Contracts.Proofs.R9A

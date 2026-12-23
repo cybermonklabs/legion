@@ -66,6 +66,7 @@ private theorem nativeRelease {s t : RuleRunner.State} {p event}
     | exact Or.inl ⟨rfl, rfl⟩
     | exact liftTimedRelease (by assumption)
     | contradiction
+    | skip
     case retire =>
       obtain same | shift := liftTimedRelease (‹TimedFleet.Step _ _ (.base (.engine (.engine (.attemptEnded _)))) _›)
       · exact Or.inl same
