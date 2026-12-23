@@ -126,6 +126,19 @@ go_module_proxy_repository(
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
+# The fake's Go workspace stays separate so its fork's dependencies cannot
+# change the versions the daemon links. Use the same archive as Go does.
+go_deps.module(
+    path = "go.ate.dev/substrate",
+    version = "v0.0.0-20261222091443-ef10c1dfc027",
+)
+go_deps.archive_override(
+    path = "go.ate.dev/substrate",
+    sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",
+    strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
+    urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
+)
+
 # The Go modules the tests reach that ship .proto files next to their generated .pb.go files.
 # Gazelle would write proto_library and go_proto_library rules for them, which build protoc and
 # its C++ from source, so a machine without a C++ compiler (the worker image) could not build a
@@ -137,6 +150,10 @@ go_deps.gazelle_override(
         "gazelle:proto disable",
     ],
     path = "github.com/envoyproxy/protoc-gen-validate",
+)
+go_deps.gazelle_override(
+    directives = ["gazelle:proto disable"],
+    path = "go.ate.dev/substrate",
 )
 go_deps.gazelle_override(
     directives = ["gazelle:proto disable"],
@@ -251,6 +268,7 @@ use_repo(
     "com_google_cloud_go_kms",
     "com_google_cloud_go_secretmanager",
     "com_google_cloud_go_storage",
+    "dev_ate_go_substrate",
     "in_gopkg_evanphx_json_patch_v4",
     "in_gopkg_yaml_v3",
     "io_k8s_api",

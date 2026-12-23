@@ -1,0 +1,353 @@
+// Package atefake runs local processes behind the Agent Substrate Control API.
+package atefake
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+type Config struct {
+	StateDir string `json:"-"`
+	// CgroupRoot optionally names a delegated cgroup v2 directory. On Linux, an
+	// empty value tries the caller's own cgroup before using process groups.
+	CgroupRoot string              `json:"cgroup_root"`
+	Templates  map[string]Template `json:"templates"`
+	// Workers maps a slot name to its labels. Nil supplies the slot "local";
+	// an empty map supplies no workers.
+	Workers           map[string]map[string]string `json:"workers"`
+	TerminationBudget time.Duration                `json:"-"`
+}
+
+type Template struct {
+	Command        []string          `json:"command"`
+	WorkerSelector map[string]string `json:"worker_selector"`
+}
+
+type Paths struct {
+	Share, Volume, Metadata string
+}
+
+type actorID struct{ space, name string }
+
+type localActor struct {
+	record              *ateapi.Actor
+	policy              *ateapi.EgressPolicy
+	paths               Paths
+	proc                *process
+	processBootTemplate *ateapi.ObjectRef
+	lease               actorLease
+}
+
+type worker struct {
+	record      *ateapi.Worker
+	terminating bool
+}
+
+type Server struct {
+	ateapi.UnimplementedControlServer
+
+	mu      sync.Mutex
+	cfg     Config
+	actors  map[actorID]*localActor
+	workers map[string]*worker
+	nodes   map[string]nodeState
+	orphans map[*process]*localActor
+	faults  map[string]fault
+	closed  chan struct{}
+	drains  sync.WaitGroup
+}
+
+var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func New(cfg Config) (*Server, error) {
+	if cfg.StateDir == "" {
+		return nil, errors.New("state directory is required")
+	}
+	if cfg.TerminationBudget < 0 {
+		return nil, errors.New("termination budget cannot be negative")
+	}
+	if cfg.TerminationBudget == 0 {
+		cfg.TerminationBudget = 30 * time.Minute
+	}
+	root, err := filepath.Abs(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	cfg.StateDir = root
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	templates := make(map[string]Template, len(cfg.Templates))
+	for name, tmpl := range cfg.Templates {
+		if len(tmpl.Command) == 0 || tmpl.Command[0] == "" {
+			return nil, fmt.Errorf("template %q has no command", name)
+		}
+		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector)}
+	}
+	cfg.Templates = templates
+	workers := cfg.Workers
+	cfg.Workers = nil
+	if workers == nil {
+		workers = map[string]map[string]string{"local": nil}
+	}
+	s := &Server{cfg: cfg, actors: make(map[actorID]*localActor), workers: make(map[string]*worker, len(workers)), faults: make(map[string]fault), closed: make(chan struct{})}
+	s.nodes = make(map[string]nodeState, len(workers))
+	s.orphans = make(map[*process]*localActor)
+	for name, labels := range workers {
+		if !label.MatchString(name) {
+			return nil, fmt.Errorf("invalid worker name %q", name)
+		}
+		s.workers[name] = &worker{record: &ateapi.Worker{
+			Metadata: newMetadata("", name), WorkerNamespace: "local", WorkerPool: name,
+			WorkerPod: name, WorkerPodUid: newUID(), NodeName: name, Labels: maps.Clone(labels),
+			Status: &ateapi.WorkerStatus{State: ateapi.WorkerState_WORKER_STATE_ACTIVE},
+		}}
+		s.nodes[name] = nodeState{}
+	}
+	return s, nil
+}
+
+func (s *Server) Register(g *grpc.Server) {
+	ateapi.RegisterControlServer(g, s)
+	registerAdmin(g, s)
+}
+
+func (s *Server) Close() error {
+	s.mu.Lock()
+	select {
+	case <-s.closed:
+	default:
+		close(s.closed)
+	}
+	var err error
+	for _, a := range s.actors {
+		err = errors.Join(err, a.stop())
+	}
+	for p, a := range s.orphans {
+		if stopErr := p.stop(); stopErr != nil {
+			err = errors.Join(err, stopErr)
+		} else {
+			err = errors.Join(err, s.forgetOrphan(p, a))
+		}
+	}
+	s.mu.Unlock()
+	s.drains.Wait()
+	return err
+}
+
+func (s *Server) Paths(ref *ateapi.ObjectRef) (Paths, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, err := s.find(refID(ref))
+	if err != nil {
+		return Paths{}, err
+	}
+	return a.paths, nil
+}
+
+func refID(ref *ateapi.ObjectRef) actorID       { return actorID{ref.GetAtespace(), ref.GetName()} }
+func metaID(m *ateapi.ResourceMetadata) actorID { return actorID{m.GetAtespace(), m.GetName()} }
+
+func newUID() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+func newMetadata(space, name string) *ateapi.ResourceMetadata {
+	now := timestamppb.Now()
+	return &ateapi.ResourceMetadata{Atespace: space, Name: name, Uid: newUID(), Version: 1, CreateTime: now, UpdateTime: now}
+}
+
+func bump(m *ateapi.ResourceMetadata) {
+	m.Version++
+	m.UpdateTime = timestamppb.Now()
+}
+
+func (id actorID) validate() error {
+	if !label.MatchString(id.space) || !label.MatchString(id.name) {
+		return status.Error(codes.InvalidArgument, "actor requires an atespace and name (DNS labels)")
+	}
+	return nil
+}
+
+func (s *Server) find(id actorID) (*localActor, error) {
+	if err := id.validate(); err != nil {
+		return nil, err
+	}
+	a := s.actors[id]
+	if a == nil {
+		return nil, status.Errorf(codes.NotFound, "actor %s/%s not found", id.space, id.name)
+	}
+	return a, nil
+}
+
+func guard(m *ateapi.ResourceMetadata, uid string, version int64) error {
+	if uid != "" && uid != m.GetUid() || version != 0 && version != m.GetVersion() {
+		return status.Error(codes.Aborted, "actor or policy UID/version changed")
+	}
+	return nil
+}
+
+func (s *Server) template(ref *ateapi.ObjectRef) (Template, error) {
+	if !label.MatchString(ref.GetAtespace()) || !label.MatchString(ref.GetName()) {
+		return Template{}, status.Error(codes.InvalidArgument, "template requires an atespace and name (DNS labels)")
+	}
+	if t, ok := s.cfg.Templates[ref.GetAtespace()+"/"+ref.GetName()]; ok {
+		return t, nil
+	}
+	if t, ok := s.cfg.Templates[ref.GetName()]; ok {
+		return t, nil
+	}
+	return Template{}, status.Errorf(codes.NotFound, "template %s/%s not configured", ref.GetAtespace(), ref.GetName())
+}
+
+func (s *Server) CreateActor(ctx context.Context, r *ateapi.CreateActorRequest) (*ateapi.Actor, error) {
+	return call(ctx, s, "CreateActor", nil, func() (*ateapi.Actor, error) {
+		in := r.GetActor()
+		id := metaID(in.GetMetadata())
+		if err := id.validate(); err != nil {
+			return nil, err
+		}
+		if s.actors[id] != nil {
+			return nil, status.Error(codes.AlreadyExists, "actor already exists")
+		}
+		if _, err := s.template(in.GetActorTemplate()); err != nil {
+			return nil, err
+		}
+		if in.GetSourceTag() != nil {
+			return nil, status.Error(codes.Unimplemented, "source tags are not supported by the local fake")
+		}
+		a := proto.CloneOf(in)
+		a.Metadata = newMetadata(id.space, id.name)
+		a.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
+		root := filepath.Join(s.cfg.StateDir, "actors", a.Metadata.Uid)
+		p := Paths{Share: filepath.Join(root, "share"), Volume: filepath.Join(root, "volume"), Metadata: filepath.Join(root, "run", "ate")}
+		for _, dir := range []string{p.Share, p.Volume, p.Metadata} {
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return nil, status.Error(codes.Internal, errors.Join(err, os.RemoveAll(root)).Error())
+			}
+		}
+		entry := &localActor{record: a, paths: p}
+		if err := entry.writeMetadata(""); err != nil {
+			return nil, status.Error(codes.Internal, errors.Join(err, os.RemoveAll(root)).Error())
+		}
+		s.actors[id] = entry
+		return proto.CloneOf(a), nil
+	})
+}
+
+func (s *Server) GetActor(ctx context.Context, r *ateapi.GetActorRequest) (*ateapi.Actor, error) {
+	return call(ctx, s, "GetActor", nil, func() (*ateapi.Actor, error) {
+		a, err := s.find(refID(r.GetActor()))
+		if err != nil {
+			return nil, err
+		}
+		return proto.CloneOf(a.record), nil
+	})
+}
+
+func (s *Server) ListActors(ctx context.Context, r *ateapi.ListActorsRequest) (*ateapi.ListActorsResponse, error) {
+	return call(ctx, s, "ListActors", nil, func() (*ateapi.ListActorsResponse, error) {
+		var actors []*ateapi.Actor
+		for id, a := range s.actors {
+			if r.GetAtespace() == "" || id.space == r.GetAtespace() {
+				actors = append(actors, a.record)
+			}
+		}
+		slices.SortFunc(actors, func(a, b *ateapi.Actor) int {
+			return compareMetadata(a.GetMetadata(), b.GetMetadata())
+		})
+		actors, token, err := page(r.GetOptions(), actors)
+		return &ateapi.ListActorsResponse{Actors: actors, NextPageToken: token}, err
+	})
+}
+
+func compareMetadata(a, b *ateapi.ResourceMetadata) int {
+	if order := cmp.Compare(a.GetAtespace(), b.GetAtespace()); order != 0 {
+		return order
+	}
+	return cmp.Compare(a.GetName(), b.GetName())
+}
+
+func page[T proto.Message](opt *ateapi.ListOptions, rows []T) ([]T, string, error) {
+	offset := 0
+	if token := opt.GetPageToken(); token != "" {
+		var err error
+		offset, err = strconv.Atoi(token)
+		if err != nil || offset < 0 {
+			return nil, "", status.Error(codes.InvalidArgument, "invalid page token")
+		}
+	}
+	size := int(opt.GetPageSize())
+	if size < 0 {
+		return nil, "", status.Error(codes.InvalidArgument, "invalid page size")
+	}
+	if offset >= len(rows) {
+		return nil, "", nil
+	}
+	end := len(rows)
+	next := ""
+	if size > 0 && size < end-offset {
+		end = offset + size
+		next = strconv.Itoa(end)
+	}
+	result := make([]T, end-offset)
+	for i, r := range rows[offset:end] {
+		result[i] = proto.CloneOf(r)
+	}
+	return result, next, nil
+}
+
+func (s *Server) UpdateActor(ctx context.Context, r *ateapi.UpdateActorRequest) (*ateapi.Actor, error) {
+	return call(ctx, s, "UpdateActor", nil, func() (*ateapi.Actor, error) {
+		in := r.GetActor()
+		m := in.GetMetadata()
+		a, err := s.find(metaID(m))
+		if err != nil {
+			return nil, err
+		}
+		if m.GetUid() == "" || m.GetVersion() == 0 {
+			return nil, status.Error(codes.InvalidArgument, "update requires UID and version")
+		}
+		if err := guard(a.record.Metadata, m.GetUid(), m.GetVersion()); err != nil {
+			return nil, err
+		}
+		st := a.record.Status.State
+		if st != ateapi.ActorState_ACTOR_STATE_SUSPENDED && st != ateapi.ActorState_ACTOR_STATE_RUNNING && st != ateapi.ActorState_ACTOR_STATE_CRASHED {
+			return nil, status.Error(codes.Aborted, "actor has an unfinished transition")
+		}
+		if !proto.Equal(in.GetActorTemplate(), a.record.ActorTemplate) {
+			if st != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
+				return nil, status.Error(codes.FailedPrecondition, "template can change only while suspended")
+			}
+			if _, err := s.template(in.GetActorTemplate()); err != nil {
+				return nil, err
+			}
+			a.record.ActorTemplate = proto.CloneOf(in.GetActorTemplate())
+		}
+		a.record.WorkerSelector = proto.CloneOf(in.GetWorkerSelector())
+		bump(a.record.Metadata)
+		return proto.CloneOf(a.record), nil
+	})
+}
