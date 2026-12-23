@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -142,5 +143,40 @@ func TestEngineRequestOutboxTellsArchitectOnceOnRefusal(t *testing.T) {
 		Scan(&notices, &requests, &body)
 	if err != nil || notices != 1 || requests != 0 || !strings.Contains(body, "authority_stale") {
 		t.Fatalf("refusal replay: %d notices, %d request rows, body %q, error %v", notices, requests, body, err)
+	}
+}
+
+func TestEngineRequestWaitsForSnapshotBeforePosting(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+engineRequestTestIssue+"/architect-authority" {
+			t.Errorf("unexpected engine request: %s %s", r.Method, r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"request_id":%q,"request_kind":"architect_authority","answer":"committed","current_revision":11,"result":null}`, engineRequestTestID)
+	}))
+	defer server.Close()
+	now := time.Now().UTC()
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
+	runner, ctx := engineRequestOutboxFixture(t, client, &now)
+	ready := false
+	runner.engineProjectionReady = func() bool { return ready }
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	owed, found, err := record.ReadEngineRequest(ctx, runner.pool, engineRequestTestID)
+	if err != nil || !found || owed.State != "owed" || calls.Load() != 0 || outboxRows(t, runner.pool) != 1 {
+		t.Fatalf("before recovery: request %+v, found %t, error %v, POSTs %d", owed, found, err, calls.Load())
+	}
+	now = now.Add(time.Minute)
+	ready = true
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	committed, found, err := record.ReadEngineRequest(ctx, runner.pool, engineRequestTestID)
+	if err != nil || !found || committed.State != "committed" || calls.Load() != 1 {
+		t.Fatalf("after recovery: request %+v, found %t, error %v, POSTs %d", committed, found, err, calls.Load())
 	}
 }

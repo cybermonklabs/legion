@@ -520,7 +520,7 @@ func (s *Postgres) NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, iss
 	// leased the row while this waited for it leaves it out.
 	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and issue = $2 and payload->'hook_prompts'->>'role' = $3
-			and attempts = 0 and created_at > $5
+			and attempts = 0 and first_message_post_at is null and created_at > $5
 			and next_at > $4 and (lease_until is null or lease_until <= $4)
 		order by id limit 1 for update`,
 		string(OutboxKindDispatchMessage), issue, string(role), now, now.Add(-window)))

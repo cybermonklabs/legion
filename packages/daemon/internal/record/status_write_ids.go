@@ -71,9 +71,11 @@ func leaseHolds(row, lease string) string {
 // every attempt of a row sends the one UUID its first attempt kept.
 func (s *Postgres) PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error) {
 	var kept bool
-	err := tx.QueryRow(ctx, `insert into status_write_ids (write_id, issue, outbox_row, read_seq)
-		select $1::uuid, $2::text, $3::bigint, $4::bigint
-		where `+leaseHolds("$3", "$5")+`
+	err := tx.QueryRow(ctx, `insert into status_write_ids (write_id, issue, outbox_row, read_seq, a1_close_from_epoch)
+		select $1::uuid, $2::text, $3::bigint, $4::bigint,
+			case when o.payload->>'closedOnChecks' = 'true' and o.payload->>'kind' = 'close' and o.payload->>'status' = 'done'
+				then daemon_legacy_run_epoch(o.issue, (o.payload->>'closeGeneration')::bigint) end
+		from outbox o where o.id = $3 and `+leaseHolds("$3", "$5")+`
 		on conflict (outbox_row) do update set read_seq = excluded.read_seq
 		where status_write_ids.write_id = excluded.write_id
 		returning true`,
@@ -181,6 +183,8 @@ func (s *Postgres) SweepStatusWrites(ctx context.Context, tx pgx.Tx, project str
 	}
 	tag, err := tx.Exec(ctx, `delete from status_write_ids as w
 		where not exists (select 1 from outbox where outbox.id = w.outbox_row)
+		and (w.a1_close_from_epoch is null or exists (select 1 from engine_issues e
+			where e.issue_key = w.issue and e.run_epoch > w.a1_close_from_epoch))
 		and exists (select 1 from issues where issues.key = w.issue and issues.project = $1 and w.read_seq < issues.last_dispatch_seq)`,
 		project)
 	if err != nil {

@@ -2088,12 +2088,16 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // it here again and promote it a second time, starting its merger over a merge that has already
 // been made.
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	if issue.Status == "todo" && issue.OwnState == IssueAdmitted && issue.MembersOwed &&
-		issue.ReadmittedGeneration != 0 && issue.ReadmittedGeneration == issue.Generation && issue.CarriesRun() {
+	if awaitsReadmittedPlanPromotion(issue) {
 		return false
 	}
 	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
+}
+
+func awaitsReadmittedPlanPromotion(issue Issue) bool {
+	return issue.Status == "todo" && issue.OwnState == IssueAdmitted && issue.MembersOwed &&
+		issue.ReadmittedGeneration != 0 && issue.ReadmittedGeneration == issue.Generation && issue.CarriesRun()
 }
 
 // AwaitsPromotion says whether root waits for the promotion that opens its tree: it is a queued

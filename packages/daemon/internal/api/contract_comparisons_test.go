@@ -116,6 +116,9 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/shaping.go", "stateFor", "restore < fixAttemptsContract", "restore < *.contract"),
 		comparedIn("internal/api/shaping.go", "shapeIssue", "restore < fixAttemptsContract", "restore < *.contract"),
 	}},
+	{row: "Issue map shaping below the daemon's own contract", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "stateFor", "restore < version", "strip < version"),
+	}},
 	{row: "Value strips", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "fieldArrivals.heldBack", "restore < arrival"),
 	}},

@@ -87,6 +87,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
@@ -1961,6 +1962,8 @@ type daemonRefs struct {
 	projectEvent, foreignEvent         int64
 	replier, message, comment, mention string
 	messageAttempt, mentionAttempt     int
+	engineIssue                        engineevent.EngineSnapshotIssue
+	engineWatermark                    int64
 }
 
 // daemonStep is the step record the rig's daemon writes on the issue key: a retro's start at
@@ -1982,20 +1985,6 @@ func daemonPlan() dispatch.PlanWrite {
 		Tasks: []dispatch.PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}}
 }
 
-// daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its writes and every read, Whoami among them, on the daemon's
-// issue of P. SetStatusAtKeyed writes the status SetStatusAt wrote again, under a key of its own at
-// the sequence of the read after that write, as a route's own status write is sent (internal/api's
-// ownWriteKey). SetStatusMarked writes it once more, marked with a fresh UUID at the sequence of
-// the read after the keyed write, as the outbox sends the todo that starts a next change. The
-// document UploadArtifact writes is named for the run, as the role scripts' documents are, so each
-// run's upload is a first upload, which names no token.
-// ArtifactToken reads that document's whole-document token by the slug the upload answered, and
-// UploadArtifactOver writes the document again over that token, as the close_wait_publish row
-// writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
-// each run of the script, the first write of its run (daemonStep); PutStepRating rates that same
-// record, a retro's, PutStepExperiment writes its issue's experiment and variant onto it,
-// PutStepCommits writes onto it the commits its run started and ended at, rigCommit both, and
 // PutPlan writes a fresh default plan of the run.
 // PutAttestation writes a pass of that plan's tester, its task's third step, on the task at
 // rigCommit under that step record's id. PutProjectController publishes P's controller
@@ -2079,9 +2068,9 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.", "") })
 	name, slug := "rig-"+run+"-daemon.md", ""
-	call("UploadArtifact", false, func() error {
+	call("UploadArtifactOver first write", false, func() error {
 		var err error
-		slug, err = client.UploadArtifact(ctx, issueKey, name, "# The "+run+" run's daemon document\n")
+		slug, err = client.UploadArtifactOver(ctx, issueKey, name, "# The "+run+" run's daemon document\n", "")
 		return err
 	})
 	if refs.document == "" && slug != "" {
@@ -2219,7 +2208,65 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		}
 		return nil
 	})
-	call("Snapshot", true, func() error { _, err := client.Snapshot(ctx, rigP); return err })
+	call("Snapshot", true, func() error {
+		snapshot, err := client.Snapshot(ctx, rigP)
+		if err != nil {
+			return err
+		}
+		for _, issue := range snapshot.Issues {
+			if issue.IssueKey == issueKey {
+				refs.engineIssue, refs.engineWatermark = issue, snapshot.Watermark
+				return nil
+			}
+		}
+		return fmt.Errorf("engine snapshot of %s has no issue %s", rigP, issueKey)
+	})
+	requestID := uuid.NewString()
+	call("PostQueuedEngineRequest", false, func() error {
+		issue := refs.engineIssue
+		if issue.IssueKey != issueKey || issue.RunEpoch < 1 || issue.ModeEpoch < 1 {
+			return fmt.Errorf("no engine snapshot of %s with a live run and mode", issueKey)
+		}
+		body, err := json.Marshal(engineevent.EngineSessionFactRequest{
+			RequestID: requestID, RunEpoch: issue.RunEpoch, ModeEpoch: issue.ModeEpoch, ExpectedRevision: issue.Revision,
+			SessionAttempt: uuid.NewString(), Role: "implementer", State: "starting", Cause: "starting",
+		})
+		if err != nil {
+			return err
+		}
+		answer, err := client.PostQueuedEngineRequest(ctx, issueKey, "session_fact", requestID, body)
+		if err != nil {
+			return err
+		}
+		if run == "Q" {
+			if answer.Answer != "refused" || answer.Reason == nil || *answer.Reason != "writer_not_permitted" {
+				return fmt.Errorf("foreign session fact answered %+v, want writer_not_permitted", answer)
+			}
+			return nil
+		}
+		var result engineevent.EngineRequestSessionFactResult
+		if err := json.Unmarshal(answer.Result, &result); err != nil || answer.Answer != "committed" || result.FactID != requestID {
+			return fmt.Errorf("session fact %s answered %+v with result %+v and decode error %v, want committed with that fact id", requestID, answer, result, err)
+		}
+		return nil
+	})
+	call("EngineEventsAfter", true, func() error {
+		page, err := client.EngineEventsAfter(ctx, rigP, refs.engineWatermark)
+		if err != nil {
+			return err
+		}
+		for _, raw := range page.Events {
+			var event engineevent.RequestAnsweredEngine
+			if err := json.Unmarshal(raw, &event); err != nil {
+				return fmt.Errorf("decode engine event: %w", err)
+			}
+			if event.Type == engineevent.EngineEventRequestAnswered && event.IssueKey == issueKey && event.Payload.RequestID == requestID &&
+				event.EventSeq > refs.engineWatermark && event.Payload.RequestKind == "session_fact" && event.Payload.Answer == "committed" {
+				return nil
+			}
+		}
+		return fmt.Errorf("engine event page after %d has no committed answer for session fact %s", refs.engineWatermark, requestID)
+	})
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
@@ -2274,23 +2321,6 @@ func holdsReply(replies []dispatch.Comment, session, text string) error {
 // of the person's mention of that role there, each recorded for that session, in that comment's
 // thread, and on the thread of the ask the plugin opens. The result is a table: the write, the
 // route, the status. A row of it that is not 2xx fails the test, and is a defect to report.
-//
-// Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
-// session other-project-worker. A token that names one project writes another project's objects
-// (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
-// only a Legion daemon's session writes: the daemon's script's step record, its rating, its
-// experiment, its commits, its plan and its attestation are refused 403 STEP_WRITER, and its
-// role holders 403 ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session;
-// its clear of P's controller is refused 403 ROLE_HOLDER_FORBIDDEN, because only P's daemon or a
-// person clears it;
-// its join and end of P's outage are refused 403 PROJECT_SCOPE, because P's /api/v2 outage route
-// takes a token of P alone; its step handoff, which names a step's session, is refused 403
-// HANDOFF_FORBIDDEN, because only the daemon of the issue's own project writes one; and its four
-// replies, each made as P's daemon's session as the script's are, are refused 403
-// ACTOR_SESSION_MISMATCH, because its token proves other-project-worker. The table names each
-// request that names no issue, which this control cannot tell apart: the conversation file's
-// upload to the caller's own session among them. Its upload to the role of P's session, another
-// session's conversation, is refused 403 SESSION_SCOPE, which the control shows too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -2400,10 +2430,17 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
 	report.write("k4")
+	engineReads := map[string]string{
+		"Snapshot":          "/api/v2/engine/snapshot?project=" + rigP,
+		"EngineEventsAfter": fmt.Sprintf("/api/v2/engine/events?after=%d&limit=500&project=%s", daemon.engineWatermark, rigP),
+	}
 
-	rankReads := map[string]string{
+	daemonReads := map[string]string{
 		"ProjectEvent":              fmt.Sprintf("/api/v1/events/log?after=%d&limit=1", projectEvent-1),
 		"IssueEvent on " + r.qIssue: fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", r.qIssue, foreignEvents[0].ID),
+	}
+	for method, route := range engineReads {
+		daemonReads[method] = route
 	}
 	for _, write := range withP {
 		bad := !write.ok
@@ -2413,7 +2450,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		if bad {
 			t.Errorf("with the token of %s, %s's %s = %s; the proxy recorded %+v: every row of the P table must be 2xx, and this one is a defect to report", rigP, write.client, write.write, write.outcome, write.records)
 		}
-		if route, rank := rankReads[write.write]; rank && write.client == "the daemon's client" {
+		if route, read := daemonReads[write.write]; read && write.client == "the daemon's client" {
 			if len(write.records) == 0 {
 				t.Errorf("the daemon's %s sent no authenticated read", write.write)
 			}
@@ -2457,9 +2494,24 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		// by its scope before the route reads whether the caller is the project's proven daemon.
 		"OutageJoin": {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
 		"OutageEnd":  {"PROJECT_SCOPE", fmt.Sprintf("%s's outage route takes a token of %s alone, and %s's names %s", rigP, rigP, other.session, rigQ)},
+
+		"PostQueuedEngineRequest": {"", fmt.Sprintf("only %s's daemon may record its session facts", rigP)},
 	}
 	for _, write := range withQ {
 		if write.read {
+			if route, engine := engineReads[write.write]; engine && write.client == "the daemon's client" {
+				if len(write.records) != 1 {
+					t.Errorf("the control's %s sent %d requests, want one authenticated read", write.write, len(write.records))
+				} else {
+					record := write.records[0]
+					token := r.tokens[record.Token]
+					if record.Method != http.MethodGet || record.Route != route || record.Status != http.StatusForbidden ||
+						record.Code != "SERVICE_CALLER_REQUIRED" || record.Scheme != "DPoP" || !token.Active || token.Session != other.session {
+						t.Errorf("the control's %s recorded %+v with session %q, active %t; want GET %s, 403 SERVICE_CALLER_REQUIRED, DPoP as %s",
+							write.write, record, token.Session, token.Active, route, other.session)
+					}
+				}
+			}
 			continue
 		}
 		var addressed []proxyRecord
@@ -2479,6 +2531,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		// A refused row is held to its refusal on every write it sent, whether or not its route
 		// names an issue: a reply to a delivery names the message or the comment by its id alone.
 		if want, refused := refusedRows[write.write]; refused && write.client == "the daemon's client" {
+			if write.write == "PostQueuedEngineRequest" && !write.ok {
+				t.Errorf("the control's %s = %s; want a refusal with reason writer_not_permitted", write.write, write.outcome)
+			}
 			mutations := write.mutations()
 			if len(mutations) == 0 {
 				t.Errorf("the control's %s through %s sent no write (%s; the proxy recorded %+v), want it refused 403 %s, since %s", write.write, write.client, write.outcome, write.records, want.code, want.rule)

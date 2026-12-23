@@ -860,7 +860,7 @@ type Issue struct {
 	Key                string `json:"key"`
 	Generation         uint64 `json:"generation"`
 	RunEpoch           *int64 `json:"runEpoch,omitempty"`
-	hideLegacyRunFacts bool
+	showLegacyRunFacts bool
 	Phase              phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
 	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
@@ -1537,7 +1537,7 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 	if i.startWaitsHidden {
 		out.StartWaitsForPod = nil
 	}
-	if i.hideLegacyRunFacts {
+	if !i.showLegacyRunFacts {
 		out.Ancestry, out.PullRequests, out.ProductionChecks = nil, nil, nil
 		out.PullRequest, out.Check, out.MergeWait = nil, nil, nil
 		if out.CloseWait != nil {

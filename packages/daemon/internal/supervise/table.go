@@ -857,7 +857,7 @@ type RequestSpawnRetire struct{ Claim claim.Token }
 // it is the workflow's own decision and is not put to
 // TreeClosable.
 type RequestIssueClose struct {
-	Claim claim.Token
+	Claim      claim.Token
 	Generation uint64
 	Session    string
 }

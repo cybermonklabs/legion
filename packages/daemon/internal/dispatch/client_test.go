@@ -1238,7 +1238,7 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 // A document upload sends the name, the markdown and the daemon's actor, and no other field,
 // since Dispatch's JSON upload decoder refuses an unknown one. The slug comes from the artifact
 // Dispatch answers with. An answer that names no slug is an error, and so is Dispatch's refusal.
-func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *testing.T) {
+func TestFirstArtifactUploadSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *testing.T) {
 	const content = "# The full list\n\n```\nabc first commit\n```\n"
 	answers := []func(w http.ResponseWriter){
 		func(w http.ResponseWriter) {
@@ -1296,14 +1296,14 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 	defer server.Close()
 
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
-	slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	slug, err := client.UploadArtifactOver(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, "")
 	if err != nil || slug != "rescue-pod-9d3f0c7a" {
 		t.Fatalf("upload = %q, %v; want the slug Dispatch filed the document under", slug, err)
 	}
-	if slug, err := client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content); err == nil {
+	if slug, err := client.UploadArtifactOver(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, ""); err == nil {
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
-	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
+	_, err = client.UploadArtifactOver(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content, "")
 	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
 	}
@@ -2100,9 +2100,9 @@ func clientWrites() []clientWrite {
 			body: `{"body":"Pull request checks are blocked.","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "UploadArtifact", route: "POST /api/v1/issues/OTHER-7/artifacts",
+			method: "UploadArtifactOver first write", route: "POST /api/v1/issues/OTHER-7/artifacts",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.UploadArtifact(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n")
+				_, err := client.UploadArtifactOver(ctx, "OTHER-7", "rescue-pod-9d3f0c7a", "# The full list\n", "")
 				return err
 			},
 			body:   `{"name":"rescue-pod-9d3f0c7a","content":"# The full list\n","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,

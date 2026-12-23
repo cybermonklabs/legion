@@ -19,7 +19,7 @@ func QueueArchitectAuthority(ctx context.Context, tx pgx.Tx, queue engineRequest
 	var seen int64
 	if err := tx.QueryRow(ctx, `select architect_authority_epoch from engine_issues
 		where issue_key = $1 and run_epoch = $2 and mode_epoch = $3 and mode = 'a2'
-		and status not in ('backlog','triage','icebox','done') for update`, attempt.Issue, attempt.RunEpoch, attempt.ModeEpoch).Scan(&seen); err != nil {
+		and status <> all($4::text[]) for update`, attempt.Issue, attempt.RunEpoch, attempt.ModeEpoch, OutOfWorkflowStatuses).Scan(&seen); err != nil {
 		return 0, err
 	}
 	var epoch int64

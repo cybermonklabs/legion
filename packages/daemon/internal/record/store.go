@@ -1457,9 +1457,15 @@ func pauseFreeClause(holds []pauseHold) string {
 // sqlText is s as an SQL string literal.
 func sqlText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
+const outboxEpochFree = `case when not daemon_outbox_epoch_scoped(outbox.kind, outbox.payload) then true
+		else coalesce((select daemon_outbox_epoch_current(outbox.kind, outbox.payload, outbox.run_epoch,
+			i.run_epoch, i.mode, i.status, i.a1_close_epoch)
+			from engine_issues i where i.issue_key = outbox.issue and i.project = outbox.project),
+			outbox.run_epoch is null and outbox.kind <> 'engine_request') end`
+
 // outboxClaimable is a row a lane may run now: due, under no live lease, in order, with no other
 // lifecycle row of its issue running, and not held by its project's pause.
-var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree
+var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree + ` and ` + outboxEpochFree
 
 // lifecycleKindNames is the lifecycle lane's kinds as the outbox stores them, the $5 every
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
@@ -1468,7 +1474,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 // lifecycleIndexKinds is the lifecycle lane's kinds, which outbox_project_kind_due's predicate
 // names (20261211232919) with the core-point lane's (projectKindDueKinds).
 // TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
-var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
+var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindEngineRunStop, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
@@ -1529,13 +1535,11 @@ var dueRowsOfIssueSQL = `select ` + outboxColumns + ` from
 var stateHeadSQL builtSQL = `select ` + outboxColumns + ` from (select * from outbox head
 		where head.issue = $3::text and head.kind = any($5::text[]) and head.state_seq is not null
 		order by head.state_seq limit 1) outbox
-		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue
+		where outbox.project = $2 and outbox.kind = any($4::text[]) and ` + outboxUnleasedDue + ` and ` + outboxEpochFree
 
 // claimRowSQL is ClaimRow's update, built once from the outbox's rules (outboxClaimable).
 var claimRowSQL builtSQL = `update outbox set lease_token = $9, lease_until = $10
 		where outbox.id = $8 and ` + outboxClaimable + `
-		and (outbox.run_epoch is null or outbox.run_epoch = (
-			select run_epoch from engine_issues where issue_key = outbox.issue))
 		returning ` + outboxColumns
 
 // heldRowsSQL is HeldRows' statement, built once from the outbox's rules (outboxClaimable,
@@ -1548,7 +1552,7 @@ var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id
 			where running.project = outbox.project and running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
 		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
 		and outbox.kind in ` + lifecycleKindInList + `
-		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
+		and ` + outboxUnleasedDue + ` and ` + outboxEpochFree + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`
 
 // pauseHeld is the rows of the project $2 that its open pause holds at $1 and that are due and

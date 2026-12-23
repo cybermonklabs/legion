@@ -551,7 +551,8 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 	// the daemon's own.
 	// The mark is written before anything is taken out, so the band that leaves it off is the
 	// pair of the key (withoutContractMark) rather than a key written only where it is allowed.
-	state.Contract = &ContractView{Daemon: DaemonAPIVersion(), Caller: strip}
+	version := DaemonAPIVersion()
+	state.Contract = &ContractView{Daemon: version, Caller: strip}
 	for _, row := range standIns() {
 		if row.state != nil && restore < row.contract {
 			state = row.state(state)
@@ -580,7 +581,7 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 			state = applyValueStrip(took, place, row.state, state, restore)
 		}
 	}
-	if len(state.Issues) != 0 {
+	if len(state.Issues) != 0 && (restore < version || strip < version) {
 		issues := make(map[string]Issue, len(state.Issues))
 		for key, issue := range state.Issues {
 			issues[key] = shapeIssue(issue, restore, strip, took)
@@ -603,7 +604,6 @@ func stateFor(state State, restore, strip int, took *tookOff) State {
 // The issue is a value of its own, and each pointer and map it carries is copied before it is
 // written, so the state the source answered is left as it was.
 func shapeIssue(issue Issue, restore, strip int, took *tookOff) Issue {
-	issue.hideLegacyRunFacts = true
 	for _, row := range standIns() {
 		if row.issue != nil && restore < row.contract {
 			issue = row.issue(issue)

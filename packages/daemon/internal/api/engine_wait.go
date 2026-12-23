@@ -26,6 +26,10 @@ func (s *server) waitForEngineEvents(w http.ResponseWriter, r *http.Request, hel
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration; nothing was recorded")
 		return
 	}
+	if s.engineProjectionReady != nil && !s.engineProjectionReady() {
+		s.refuseWait(w, r, held.Token, http.StatusServiceUnavailable, "ENGINE_SNAPSHOT_UNAVAILABLE", "the Dispatch engine snapshot is not ready; nothing was recorded")
+		return
+	}
 	id := req.WaitID
 	if id == "" {
 		id = uuid.NewString()

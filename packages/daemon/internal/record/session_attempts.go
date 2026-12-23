@@ -66,6 +66,16 @@ func LiveSessionAttemptForClaim(ctx context.Context, tx pgx.Tx, claim string) (S
 		where claim_token = $1 and `+liveSessionAttempt, claim))
 }
 
+func EngineAttemptIdentifiesClaim(ctx context.Context, tx pgx.Tx, claim, session string, generation uint64) (bool, error) {
+	var found bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from session_attempts
+		where claim_token = $1 and `+liveSessionAttempt+`)
+		or exists (select 1 from session_attempts
+			where claim_token = $1 and session_id <> '' and session_id = $2 and launch_generation = $3)`,
+		claim, session, generation).Scan(&found)
+	return found, err
+}
+
 func ReadSessionAttempt(ctx context.Context, tx pgx.Tx, id string) (SessionAttempt, bool, error) {
 	return readSessionAttempt(tx.QueryRow(ctx, `select `+sessionAttemptColumns+` from session_attempts where attempt_id = $1`, id))
 }
@@ -102,8 +112,8 @@ func ReadyEngineFirstTurns(ctx context.Context, tx pgx.Tx, project string) ([]En
 		  and i.run_epoch = a.run_epoch and i.mode_epoch = a.mode_epoch
 		where a.state = 'running' and a.request_id is not null and a.first_turn_sent_at is null
 		  and a.receipt_at is not null and a.session_id <> ''
-		  and i.status not in ('backlog', 'icebox', 'done')
-		order by a.receipt_at, a.attempt_id`, project)
+		  and i.status <> all($2::text[])
+		order by a.intent_at, a.attempt_id`, project, OutOfWorkflowStatuses)
 	if err != nil {
 		return nil, err
 	}

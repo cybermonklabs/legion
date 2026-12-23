@@ -47,6 +47,9 @@ func (w *workflowRuntime) runEngineWaits(ctx context.Context) {
 }
 
 func (w *workflowRuntime) engineWaitPass(ctx context.Context) (*time.Time, error) {
+	if !w.engineProjectionReady() {
+		return nil, nil
+	}
 	firstTurns := w.deliverEngineFirstTurns(ctx)
 	deadline, err := w.settleEngineWaits(ctx)
 	return deadline, errors.Join(firstTurns, err)

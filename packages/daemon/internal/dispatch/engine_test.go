@@ -1,40 +1,28 @@
 package dispatch
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/sjawhar/envoy/engineevent"
 )
 
-func TestPostEngineRequests(t *testing.T) {
+func TestPostQueuedEngineRequests(t *testing.T) {
 	t.Parallel()
 	const requestID = "00000000-0000-4000-8000-000000000001"
 	const issue = "RIG-12"
+	request := fmt.Sprintf(`{"request_id":%q,"run_epoch":3,"mode_epoch":1,"expected_revision":18}`, requestID)
 	for _, row := range []struct {
 		path, kind string
-		post       func(context.Context, *HTTPClient) (engineevent.EngineHTTPAnswer, error)
 	}{
-		{"architect-authority", "architect_authority", func(ctx context.Context, client *HTTPClient) (engineevent.EngineHTTPAnswer, error) {
-			return client.PostEngineArchitectAuthority(ctx, issue, engineevent.EngineArchitectAuthorityRequest{RequestID: requestID})
-		}},
-		{"admission-grants", "admission_grant", func(ctx context.Context, client *HTTPClient) (engineevent.EngineHTTPAnswer, error) {
-			return client.PostEngineAdmissionGrant(ctx, issue, engineevent.EngineAdmissionGrantRequest{RequestID: requestID})
-		}},
-		{"obligations", "obligation", func(ctx context.Context, client *HTTPClient) (engineevent.EngineHTTPAnswer, error) {
-			return client.PostEngineObligation(ctx, issue, engineevent.EngineObligationRequest{RequestID: requestID})
-		}},
-		{"session-facts", "session_fact", func(ctx context.Context, client *HTTPClient) (engineevent.EngineHTTPAnswer, error) {
-			return client.PostEngineSessionFact(ctx, issue, engineevent.EngineSessionFactRequest{RequestID: requestID})
-		}},
-		{"close-requests", "close_request", func(ctx context.Context, client *HTTPClient) (engineevent.EngineHTTPAnswer, error) {
-			return client.PostEngineCloseRequest(ctx, issue, engineevent.EngineCloseRequest{RequestID: requestID})
-		}},
+		{"architect-authority", "architect_authority"},
+		{"admission-grants", "admission_grant"},
+		{"obligations", "obligation"},
+		{"session-facts", "session_fact"},
+		{"close-requests", "close_request"},
 	} {
 		t.Run(row.path, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -46,11 +34,9 @@ func TestPostEngineRequests(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						var body struct {
-							RequestID string `json:"request_id"`
-						}
+						body, err := io.ReadAll(r.Body)
 						if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+issue+"/"+row.path ||
-							json.NewDecoder(r.Body).Decode(&body) != nil || body.RequestID != requestID {
+							err != nil || string(body) != request {
 							http.Error(w, "wrong engine request", http.StatusBadRequest)
 							return
 						}
@@ -59,8 +45,8 @@ func TestPostEngineRequests(t *testing.T) {
 						fmt.Fprintf(w, `{"request_id":%q,"request_kind":%q,"answer":%q,"reason":%s,"current_revision":19,"result":null}`, requestID, row.kind, tc.answer, tc.reason)
 					}))
 					defer server.Close()
-					got, err := row.post(t.Context(), New(server.URL, 1, nil))
-					if err != nil || got.RequestID != requestID || got.Answer != tc.answer || got.CurrentRevision != 19 {
+					got, err := New(server.URL, 1, nil).PostQueuedEngineRequest(t.Context(), issue, row.kind, requestID, json.RawMessage(request))
+					if err != nil || got.RequestID != requestID || got.RequestKind != row.kind || got.Answer != tc.answer || got.CurrentRevision != 19 {
 						t.Fatalf("posted request: got %+v and %v", got, err)
 					}
 					if tc.name == "refused" && (got.Reason == nil || *got.Reason != "run_epoch_stale") {
@@ -72,10 +58,11 @@ func TestPostEngineRequests(t *testing.T) {
 	}
 }
 
-func TestPostEngineRequestRejectsUnrelatedAndUncommittedAnswers(t *testing.T) {
+func TestPostQueuedEngineRequestRejectsUnrelatedAndUncommittedAnswers(t *testing.T) {
 	t.Parallel()
 	const id = "00000000-0000-4000-8000-000000000001"
 	const otherID = "00000000-0000-4000-8000-000000000002"
+	request := json.RawMessage(fmt.Sprintf(`{"request_id":%q}`, id))
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -92,7 +79,7 @@ func TestPostEngineRequestRejectsUnrelatedAndUncommittedAnswers(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
-			answer, err := New(server.URL, 1, nil).PostEngineSessionFact(t.Context(), "RIG-12", engineevent.EngineSessionFactRequest{RequestID: id})
+			answer, err := New(server.URL, 1, nil).PostQueuedEngineRequest(t.Context(), "RIG-12", "session_fact", id, request)
 			if err == nil || answer.RequestID != "" {
 				t.Fatalf("unusable response produced %+v, %v", answer, err)
 			}

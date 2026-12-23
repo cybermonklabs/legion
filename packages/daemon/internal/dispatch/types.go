@@ -100,12 +100,6 @@ type Client interface {
 	HandOver(ctx context.Context, issue Issue, status string) error
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
-	// UploadArtifact writes a markdown document on the issue under name, and answers the slug
-	// legion-envoy-v32.36.1 Dispatch stores an upload naming no token over a name the issue already
-	// holds, as it did before it began to ask for one, and counts it
-	// (envoy_dispatch_document_replacements_unguarded_total); a token behind the live document is
-	// still refused 409 PRECONDITION_FAILED.
-	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
 	// ArtifactToken reads the whole-document token and the version of the issue's document at
 	// slug, which an upload names to replace exactly what it read (UploadArtifactOver). A
 	// document the issue does not hold is ErrDocumentNotFound.

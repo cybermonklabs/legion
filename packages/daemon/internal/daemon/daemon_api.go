@@ -101,9 +101,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
 	var engineWaitChanged func()
+	var engineProjectionReady func() bool
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		engineWaitChanged = workflow.signalEngineWait
+		engineProjectionReady = workflow.engineProjectionReady
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
@@ -174,6 +176,8 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, s.backends, c)
 		},
+		EngineProjectionReady: engineProjectionReady,
+
 		Backend:              s.backends,
 		Stopping:             s.stopping,
 		Drained:              s.draining,

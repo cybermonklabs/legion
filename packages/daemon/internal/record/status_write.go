@@ -81,6 +81,7 @@ type StatusWrite struct {
 	Kind           StatusRowKind `json:"kind"`
 	Status         string        `json:"status"`
 	ObservedStatus string        `json:"observedStatus"`
+	ClosedOnChecks bool          `json:"closedOnChecks,omitempty"`
 	// Reason is posted as a message on the issue before the runner writes the status, so it is on
 	// the issue before the status lands: a done write's reason, and the reason of a workflow move
 	// nothing else on Dispatch explains (workflow's moveReason: a worker's backward move). Empty

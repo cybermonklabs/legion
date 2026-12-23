@@ -24,20 +24,20 @@ Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with the [si
 
 The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential:
 
-- `v-engine-replay` checks boot recovery, publication after Dispatch restarts, and a dropped status event followed by a different issue's event. Add `--control skip-snapshot-after-gap` to make the last check fail on the stale issue.
-- `feed-burst` requires the server to acknowledge all 35,256 check changes on each subject and measures how fast an unrelated eligibility change reaches the daemon.
-- `v-engine-request-answer` queues a request with the tagged `legion engine request` command, then drops its reply after Dispatch commits. A retry must return the one saved answer, and a stale request must queue one architect notice. `--control skip-request-ledger` removes the saved answer from scratch Dispatch after the first commit, so the same request records a second answer and the case fails.
-- `v-engine-run-epoch` keeps an old process alive across a disconnected stop and return. It checks that the daemon refuses its late receipt and stops that process. `--control skip-receipt-epoch` lets the late receipt return without a refusal.
-- `backlog-return` starts an A1 issue's two open tasks again at their previous steps. `--control park-old-cursor` leaves their cursors on the old run.
+- `v-engine-replay` checks boot recovery, forced Dispatch exit after authority commit, and a dropped stop and return followed by another issue's event. A later applied event is the barrier for reading the pre-watermark snapshot. `--control skip-snapshot-after-gap` leaves the daemon on the old run; `--control omit-retained-publication` leaves the committed authority fact readable but removes the publisher's obligation.
+- `feed-burst` requires the server to acknowledge all 35,256 check changes on each subject and checks that an unrelated eligibility change applies within 10 seconds. The ordinary issue subject must not reach the engine consumer. The misplaced checks keep their `check.state_changed` type on an engine subject with a different suffix, so the event decoder must ignore them. All must be acknowledged without Dispatch HTTP requests or database statements. The historical comparison needs a separate runner on main: `intake.OpenConsumers` and `(*intake.Consumers).Run` with the ordinary Dispatch grant and a legacy issue update as the unrelated fact. That reader has neither the engine grant nor the `issue.eligibility_changed` decoder.
+- `v-engine-request-answer` loses keyed status and stop replies after commit and retries the original sequence and key. It also checks the tagged `legion engine request` authority grant and the architect's decision through its resulting action. `--control omit-status-answer` removes the recovery answer for the status request; `--control skip-request-ledger` removes the saved authority answer and records a second answer for the same request.
+- `v-engine-run-epoch` holds an old A1 worker connection and process before its first ready request, across a disconnected stop and return. `--control skip-receipt-epoch` lets that connection take its queued work. The current A1 connection takes work through the same receipt route. The A2 case reads a pull request finalized during the stop, reads it again as the next architect, refuses a separate request from the old epoch, and checks that the current worker reads its runtime instructions and records its ready receipt.
+- `backlog-return` drives the queued start for each of an A1 issue's open tasks and reads the first work sent to each new worker. `--control park-old-cursor` leaves the task cursors on the old run.
+
+An omission counts as `FAIL` (exit 1) only when the selected case reports the omission's own failure. Missing observations and other failures of an omission run report `UNKNOWN` (exit 3).
 
 ## Daemon fault controls
 
 Build the daemon for the scratch rig with `go build -tags enginefault ./cmd/legion` from `packages/daemon`. A build without `enginefault` ignores these settings.
 Set `LEGION_ENGINEFAULT_POINT` in the daemon's environment to select one point in a case that calls it:
 
-- `after-intent`, `after-grant-commit`, `after-receipt`, `after-request-commit`: the daemon prints the point and exits with status 86 without running its deferred cleanup. Restart without the setting to test recovery.
-- `skip-release-drain`: the case suppresses the release drain.
-- `refuse-lost-role-at-apply`: the case exercises the negative control that rejects a missing role when the plan is applied, rather than when that role is due.
+- `after-intent`, `after-receipt`, `after-request-commit`: the daemon prints the point and exits with status 86 without running its deferred cleanup. Restart without the setting to test recovery.
 - `skip-snapshot-after-gap`: the daemon applies the next event without reconciling its missing predecessors.
 
 To simulate a lost event, set `LEGION_ENGINEFAULT_DROP_EVENTS` to a type and count, such as `issue.status_changed:1`. That daemon acknowledges the specified number of matching deliveries without applying them. Pair this with `skip-snapshot-after-gap` to test that the replay check detects stale state.

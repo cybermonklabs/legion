@@ -6,10 +6,6 @@ import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contr
 import { staleGitLockNote } from "./git-lock";
 
 /**
- * What a `handoff_complete` sends beside its summary, worked out in the pane before anything is
- * posted: the handoff report the agent gave (`report`, the text of one JSON object), which the
- * daemon writes as the phase's Dispatch handoff record under the claim's session, and the commit
- *
  * The phase a completion is of is the one the daemon's record of the issue names for the
  * session's claim (`completionPhase`: the phase of the stored run that claim runs or last ran,
  * else for an architect's claim the phase its task stands in), which the daemon's completion route
@@ -35,30 +31,6 @@ import { staleGitLockNote } from "./git-lock";
  * a merge forward of the issue's pull request has landed, since a completion naming no commit says
  * nothing about a head. The implementer's report that names no readable head is refused naming
  * what to write, before the workspace is read.
- *
- * While the step stands in implementing, the phase the implementer works, its round is the
- * commit its working copy stands on, `@-`, so its report and its branch are held to that commit:
- * `@-` must be on its step's branch at origin in the pane's jj (`stepCopy`: `legion/<issue>@origin`
- * for the task that holds the issue's own branch), at the branch's tip or behind it, and
- * the head the report names must be `@-` itself, which puts that head on the branch too. A
- * workspace whose `@-` the branch does not carry is refused naming the push, and saying that the
- * report's head must name that pushed commit, since a round that forgot its push wrote its report
- * against the branch's tip at origin, a head the branch carries while the round's own work is under
- * `@-` alone. A pushed `@-` the report does not name is refused naming the head to set: a head
- * other than the commit the round's work stands on is not the head that work was done against,
- * whether the branch carries it or not. A branch GitHub deleted is the one exception: where the
- * on it whose report names it sends it; a workspace standing on another commit is refused naming
- * the merged head, and one standing on it whose report names another head is told to set the
- * report's head to that head, with no push, since a
- * push would make the branch again. The daemon applies an implementing completion with no open
- * pull request when its record holds that pull request merged, except one merged into another
- * issue's branch (`record.LetsImplementationMove`, `MergedIntoIssueBase`), which the record serves
- * as `merged` too: the pane lets that one through, and the daemon refuses it
- * `HANDOFF_NO_PULL_REQUEST` (`packages/daemon/internal/api/handoff.go`,
- * `implementationPullRequest`). This deleted-branch exception completes the already merged work.
- * It does not resolve a next change that opened no own pull request and corrected only an external
- * record. That change takes the route the refusal's own message names, without a completion claim.
- * These checks hold in the phase the implementer works alone.
  *
  * A completion of a phase its task has left never checks the workspace. Later roles share that
  * task's working copy, so their commits are not the completing worker's evidence. A left phase
@@ -448,7 +420,6 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
     workspace
   );
   if (tip === "") {
-    // The module doc's deleted-branch exception.
     const pullRequest = (input.step ?? input).pullRequest;
     const legacyHead =
       pullRequest?.state === "merged" &&

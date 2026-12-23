@@ -70,6 +70,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
   The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
 
+- The engine feed restores the Dispatch snapshot before enabling A2 work. An unavailable snapshot stalls that feed, not the existing Dispatch intake. Once live, the feed reads another snapshot only when a gap needs one.
+- Outbox listing and leasing use the same run-epoch check. A stop retires the old run's work, not its teardown, board writes or published records. A marked A1 close on passing checks keeps only its outstanding retro and linger; an unmarked close does not keep either.
+
 ## Decisions
 
 ### The workflow

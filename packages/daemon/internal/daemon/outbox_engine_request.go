@@ -20,6 +20,9 @@ type engineRequestWriter interface {
 }
 
 func (r *outbox) engineRequest(ctx context.Context, row record.OutboxRow, post record.EngineRequestPost) error {
+	if r.engineProjectionReady != nil && !r.engineProjectionReady() {
+		return errEngineProjectionUnavailable
+	}
 	request, found, err := record.ReadEngineRequest(ctx, r.pool, post.RequestID)
 	if err != nil {
 		return err

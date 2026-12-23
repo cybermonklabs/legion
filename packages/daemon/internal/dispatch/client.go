@@ -761,33 +761,6 @@ func (c *HTTPClient) Artifacts(ctx context.Context, key string) ([]Artifact, err
 	return artifacts, nil
 }
 
-// UploadArtifact writes a markdown document on the issue through POST
-// /api/v1/issues/{key}/artifacts, as the daemon's own session, and returns the slug Dispatch filed
-// it under, which a link to it names (dispatch://<key>/artifact/<slug>). The body holds only
-// fields Dispatch's JSON upload reads (its jsonArtifactUpload), since its decoder refuses any
-// other. It names no token, so it is meant as a first upload. Dispatch stores an upload naming
-// no token over a name the issue already holds, as it did before it began to ask
-// for one, and counts it (envoy_dispatch_document_replacements_unguarded_total); a token behind
-// the live document is still refused 409 PRECONDITION_FAILED.
-func (c *HTTPClient) UploadArtifact(ctx context.Context, key, name, content string) (string, error) {
-	var response struct {
-		Artifact struct {
-			Slug string `json:"slug"`
-		} `json:"artifact"`
-	}
-	if err := c.request(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", artifactUpload{
-		Name:    name,
-		Content: content,
-		Actor:   c.actor(key),
-	}, &response); err != nil {
-		return "", err
-	}
-	if response.Artifact.Slug == "" {
-		return "", fmt.Errorf("upload Dispatch document %s of %s: the answer names no slug", name, key)
-	}
-	return response.Artifact.Slug, nil
-}
-
 // ArtifactToken reads GET /api/v1/issues/{key}/artifacts/{slug}/text and answers the document's
 // whole-document token and the number of its newest version. The route also answers the
 // document's markdown, which is not kept. A 404 ARTIFACT_NOT_FOUND, an issue that holds no

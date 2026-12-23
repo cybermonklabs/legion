@@ -14,7 +14,7 @@ func init() {
 }
 
 func withLegacyIssueRunFacts(issue Issue) Issue {
-	issue.hideLegacyRunFacts = false
+	issue.showLegacyRunFacts = true
 	return issue
 }
 

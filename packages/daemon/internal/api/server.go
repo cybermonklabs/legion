@@ -272,7 +272,8 @@ type Options struct {
 	Pool     *store.Pool
 	Handlers []intake.Handler
 
-	EngineWaitChanged func()
+	EngineWaitChanged     func()
+	EngineProjectionReady func() bool
 
 	// PrepareRepository readies what the workflow reads in memory of a Dispatch issue's repository
 	// before release_children applies its view of a child (the daemon's prepareObserved, handed the
@@ -525,6 +526,9 @@ type server struct {
 	pool              *store.Pool
 	handlers          []intake.Handler
 	engineWaitChanged func()
+
+	engineProjectionReady func() bool
+
 	prepare           func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	unread            func(resolved string) bool
 	await             func(repo, tree, child, parent string) bool
@@ -656,6 +660,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		pool:                     opts.Pool,
 		handlers:                 opts.Handlers,
 		engineWaitChanged:        opts.EngineWaitChanged,
+		engineProjectionReady:    opts.EngineProjectionReady,
 		prepare:                  opts.PrepareRepository,
 		unread:                   opts.RepositoryUnread,
 		await:                    opts.AwaitRecovery,

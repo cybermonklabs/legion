@@ -36,6 +36,15 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
 }
 
+func (e *Engine) statusClosedOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) error {
+	if status != record.DoneStatus || issue.Status == status {
+		return e.status(ctx, tx, issue, status, "")
+	}
+	write := record.CloseStatusWrite(status, issue.Status, "", issue.Generation)
+	write.ClosedOnChecks = true
+	return e.enqueue(ctx, tx, issue.Key, write)
+}
+
 // moveReason is what a move's status write posts on the issue, for the one move nothing else on
 // Dispatch explains: a worker's backward move (TriggerBackward, request_backward_move). The request
 // reaches the daemon's API and no Dispatch record, so an architect's send-back from accepting

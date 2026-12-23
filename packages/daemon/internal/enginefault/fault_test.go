@@ -15,14 +15,12 @@ func TestFaultProcess(t *testing.T) {
 		return
 	case "after-intent":
 		Crash(AfterIntent)
-	case "after-grant-commit":
-		Crash(AfterGrantCommit)
 	case "after-receipt":
 		Crash(AfterReceipt)
 	case "after-request-commit":
 		Crash(AfterRequestCommit)
 	case "controls":
-		fmt.Printf("release=%t role=%t\n", SkipReleaseDrain(), RefuseLostRoleAtApply())
+		fmt.Printf("snapshot=%t receipt=%t\n", SkipSnapshotAfterGap(), SkipReceiptEpoch())
 	case "answer":
 		fmt.Printf("other=%t first=%t retry=%t\n", HoldAnswer("session_fact"), HoldAnswer("architect_authority"), HoldAnswer("architect_authority"))
 	default:

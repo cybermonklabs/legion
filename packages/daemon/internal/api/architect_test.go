@@ -766,15 +766,6 @@ func (r *statusRecorder) OutageEnd(context.Context, string, int64, int64) error 
 	return errNoOutageRoute
 }
 
-// UploadArtifact answers an upload with the slug Dispatch files the name under, and keeps no
-// document. No route of this package writes a document of an issue's.
-func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) (string, error) {
-	r.taken = append(r.taken, "UploadArtifact "+key)
-	return name, nil
-}
-
-// ArtifactToken finds no document, and UploadArtifactOver answers an upload as UploadArtifact
-// does. No route of this package reads or writes a document of an issue's.
 func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
 	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
 }

@@ -2331,24 +2331,14 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
-	var returningEpoch bool
-	if stored.DispatchStatus == "backlog" && claim.IsTreeRoot(stored.Key, stored.Tree) {
-		err := tx.QueryRow(ctx, `select e.run_epoch > coalesce(i.run_epoch, 0)
-		    and e.status not in ('backlog', 'icebox', 'triage', 'done')
-			from issues i join engine_issues e on e.issue_key = i.key
-			where i.key = $1 and e.mode = 'a1'`, stored.Key).Scan(&returningEpoch)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read the stopped A1 run of %s: %w", stored.Key, err)
-		}
-		if err == nil && !returningEpoch {
-			return fmt.Errorf("the Dispatch run epoch of %s has not returned from backlog", stored.Key)
-		}
+	returningEpoch, err := record.CarryReturningA1Backlog(ctx, tx, a.store, stored, enginefault.ParkOldCursor())
+	if err != nil {
+		return err
 	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
-	var err error
 	// A member leaving another tree is suspended there and records the tree it left.
 	if orphan {
 		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
@@ -2433,15 +2423,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// issue anew there, whose hold begins there, and tells the architect of the tree it is in now
 	// (workflow's putStanding, which begins the plan-sinks hold).
 	written := stored
-	carryBacklog := returningEpoch && !enginefault.ParkOldCursor()
-	if orphan || carryBacklog {
+	if orphan {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
 			return fmt.Errorf("carry the open plan of re-admitted %s: %w", stored.Key, err)
-		}
-	}
-	if carryBacklog {
-		if err := record.RestoreA1BacklogCursor(ctx, tx, stored.Key, oldGeneration, stored.Generation); err != nil {
-			return fmt.Errorf("restore the parked A1 steps of %s: %w", stored.Key, err)
 		}
 	}
 	if orphan {
