@@ -222,7 +222,7 @@ func startBackendRelay(t *testing.T, databaseURL string) *backendRelay {
 // then copies both ways until either side closes, and drops the id. restoreStartup answers an
 // SSLRequest with 'N', so the messages it reads are never encrypted.
 func (r *backendRelay) serve(client net.Conn, upstream string) {
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	startup, _, err := restoreStartup(client)
 	if err != nil {
 		return
@@ -231,7 +231,7 @@ func (r *backendRelay) serve(client net.Conn, upstream string) {
 	if err != nil {
 		return
 	}
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 	if _, err := server.Write(startup); err != nil {
 		return
 	}

@@ -508,8 +508,9 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		})
 	}
 	// A step-off server serves before it builds the optional indexes (store.MigrateDeferredIndexes),
-	// so its /readyz names an optional index's migration until that build records it. After its
-	// first 200 it reads no prerequisite again, so a migration unrecorded later leaves it ready.
+	// so its /readyz names an optional index's migration until that build records it, at each read
+	// until one finds it built. After its first 200 it reads no prerequisite again, so a migration
+	// unrecorded later leaves it ready.
 	t.Run("optional index pending", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := storetest.Open(t)
@@ -542,6 +543,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		testwait.Eventually(t, "/readyz to name the pending optional index", func() bool {
 			return readReadyz(t, p.url(""), 2*time.Second).matches(pending)
 		})
+		requireReadyz(t, p.url(""), 2*time.Second, pending...)
 		if err := snapshot.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -550,7 +552,8 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		requireReadyz(t, p.url(""), time.Second)
 	})
 	// Until a read finds its prerequisites done, a step-off server's /readyz reads them, and a read
-	// that fails names the database, though the database answers a ping.
+	// that fails names the database, though the database answers a ping; the next read reads them
+	// again.
 	t.Run("read error before ready", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := storetest.Open(t)
@@ -568,10 +571,13 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireReadyz(t, p.url(""), 2*time.Second, "database")
+		missing := removeMiddleMigration(t, db)
 		if err := lock.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
-		waitReadyz(t, p)
+		testwait.Eventually(t, "/readyz to name the migration unrecorded after its failed read", func() bool {
+			return readReadyz(t, p.url(""), 2*time.Second).matches([]string{missing})
+		})
 	})
 }
 

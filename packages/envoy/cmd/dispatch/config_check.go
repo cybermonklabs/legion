@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -145,6 +146,9 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_USER" {
 			continue // clickHouseConfig reads the read user whatever else is set.
+		}
+		if row.Name == natscred.NkeySeedEnvVar && !boot.NATSDisabled {
+			continue // collectNATSSettings reads the seed file once, and names its refusal.
 		}
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
 			continue // clickHouseConfig already read the read password beside a URL and a read user.
@@ -315,8 +319,16 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 	// A credential whose own value is refused is named alone: unsetting it may leave one
 	// credential. The conflict names the credentials whose own values are taken, when two or more
 	// remain. Credentials reads the credential files but builds nothing, and no description holding
-	// a path is printed.
-	credentials := natscred.Credentials(env.lookup)
+	// a path is printed. The seed file is read here alone (collectConfig leaves it to this read),
+	// and a file that cannot be read or is empty is classed as fileSetting classes a file row's.
+	var seedRead []byte
+	var seedReadErr error
+	seedFileRead := false
+	credentials := natscred.Credentials(env.lookup, func(path string) ([]byte, error) {
+		seedFileRead = true
+		seedRead, seedReadErr = os.ReadFile(path)
+		return seedRead, seedReadErr
+	})
 	var taken []string
 	takenCredentials := 0
 	for _, credential := range credentials {
@@ -325,9 +337,20 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, problems *s
 			takenCredentials++
 			continue
 		}
-		if name := credential.Variables[0]; !problems.has(name) {
-			problems.invalid(name, errors.New("unusable NATS credential"))
+		name := credential.Variables[0]
+		if problems.has(name) {
+			continue
 		}
+		class := "invalid"
+		if name == natscred.NkeySeedFileEnvVar && seedFileRead {
+			switch {
+			case seedReadErr != nil:
+				class = fileerr.Class(seedReadErr)
+			case strings.TrimSpace(string(seedRead)) == "":
+				class = "empty"
+			}
+		}
+		problems.add(name, class, errors.New("unusable NATS credential"))
 	}
 	if takenCredentials > 1 {
 		problems.group("conflict", errors.New("NATS credentials are mutually exclusive"), taken...)

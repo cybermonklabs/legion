@@ -323,7 +323,7 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 		return cfg
 	}
 	spec := rewriteDefineModelSpec
-	cfg.RewriteDefineModel = resolveModelGroup(env, spec.prefix, spec.whose, "", standIn, problems)
+	cfg.RewriteDefineModel = resolveModelGroup(env, spec.prefix, spec.whose, "", false, standIn, problems)
 	if problems.stop() {
 		return cfg
 	}
@@ -349,7 +349,7 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 		kindRefused = true
 		asGroup[spec.prefix+"KIND"] = settingValue{}
 	}
-	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, modelKindAnthropic, standIn, problems)
+	cfg.CommandBarModel = resolveModelGroup(asGroup, spec.prefix, spec.whose, modelKindAnthropic, false, standIn, problems)
 	if kindRefused {
 		// A group whose kind is refused keeps what resolveModelGroup's refusedGroup keeps: its
 		// ceiling, its endpoint and its deployment, and no kind and no credential.
@@ -565,8 +565,10 @@ var modelKinds = map[string]struct {
 // settings is set is unset, which is no model. A set group is refused, naming the settings, when
 // its kind is neither azure nor anthropic; when it is missing a setting it needs (its kind, its
 // endpoint, its deployment, its tokens-per-minute ceiling, and an anthropic group's key file)
-// beside a set one whose own value it takes; when it sets one its kind does not read (an azure
-// group's key file, an anthropic group's api-version or scope); when its endpoint or its ceiling
+// beside a set one whose own value it takes, or whatever its set ones hold where listed: a list
+// that names the group (DISPATCH_TEST_MODELS) needs it, so no fix of a refused setting leaves it
+// unset; when it sets one its kind does not read (an azure group's key file, an anthropic group's
+// api-version or scope); when its endpoint or its ceiling
 // is malformed, or its endpoint is http on a host outside the cluster (embed.ClusterLocalHost);
 // and when an azure group finds the shared Azure sign-in unset or set in part. Beside a stand-in
 // model (standIn.URL), the stand-in takes the place of the group's endpoint and credential: the
@@ -581,7 +583,7 @@ var modelKinds = map[string]struct {
 // take every endpoint azure's take. Only a kind it knows reads a key file, a scope or the sign-in.
 // A group that takes one kind alone (soleKind, empty for a group that takes either) and sets no
 // kind needs what that kind needs beside its kind, since every fix of the missing kind is that kind.
-func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standIn standInModel, problems *settingProblems) modelGroup {
+func resolveModelGroup(env settingValues, prefix, whose, soleKind string, listed bool, standIn standInModel, problems *settingProblems) modelGroup {
 	set := settingsSet(env, prefix)
 	if len(set) == 0 {
 		return modelGroup{}
@@ -670,7 +672,7 @@ func resolveModelGroup(env settingValues, prefix, whose, soleKind string, standI
 			missing = append(missing, prefix+field)
 		}
 	}
-	if len(missing) > 0 && slices.ContainsFunc(set, takes) {
+	if len(missing) > 0 && (listed || slices.ContainsFunc(set, takes)) {
 		problems.group("required", fmt.Errorf("%s set, but %s missing: %s model group is set whole or not at all", strings.Join(set, ", "), strings.Join(missing, ", "), whose), missing...)
 		if problems.stop() {
 			return refusedGroup()
@@ -922,7 +924,7 @@ func resolveTestModelKind(env settingValues, prefix, kind string, standIn standI
 	}
 	asGroup[prefix+"KIND"] = settingValue{value: kind, set: true}
 	asGroup[prefix+"DEPLOYMENT"] = settingValue{value: testModelsSetting, set: true}
-	return resolveModelGroup(asGroup, prefix, whose, kind, standIn, problems)
+	return resolveModelGroup(asGroup, prefix, whose, kind, true, standIn, problems)
 }
 
 // deploymentQuotasSetting gives each deployment's tokens-per-minute quota, by the deployment's

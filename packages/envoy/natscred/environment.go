@@ -30,7 +30,7 @@ const (
 // credential beside any other credential it takes is an error naming both. Neither set is no
 // credential.
 func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, error) {
-	credentials := Credentials(lookup)
+	credentials := Credentials(lookup, os.ReadFile)
 	for _, credential := range credentials {
 		if credential.Err != nil {
 			return nil, nil, credential.Err
@@ -50,7 +50,7 @@ func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, e
 // FromEnvironment reads it.
 type Credential struct {
 	// Variables are the variables that set it: one, or for the nkey seed both seed variables
-	// where both are set, NkeySeedFileEnvVar first, since the file wins.
+	// where both are set and the file is taken, NkeySeedFileEnvVar first, since the file wins.
 	Variables []string
 	// Err is why its own value is refused, naming its variable; nil where it is taken.
 	Err   error
@@ -59,11 +59,12 @@ type Credential struct {
 
 // Credentials is each NATS credential the environment sets, judged on its own value, in the
 // order FromEnvironment names them: the service token file, the Google audience, then the nkey
-// seed, which NkeySeedFileEnvVar names or else NkeySeedEnvVar holds (nkeyCredential). Two or more
-// whose own values are taken are a conflict, since a service credential is one identity of its own
-// and the two seed variables are one credential. It reads the token and seed files, and builds
-// nothing.
-func Credentials(lookup func(string) (string, bool)) []Credential {
+// seed, which NkeySeedFileEnvVar names or else NkeySeedEnvVar holds (nkeyCredential). Beside a
+// refused seed file, whose fix to unset leaves NkeySeedEnvVar's own value, that value is judged as
+// a credential of its own. Two or more whose own values are taken are a conflict, since a service
+// credential is one identity of its own and the seed variables name one user. It reads the token
+// file, and the seed file through readFile, each once, and builds nothing.
+func Credentials(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) []Credential {
 	var credentials []Credential
 	if file, ok := lookup(ServiceTokenFileEnvVar); ok {
 		credential := Credential{Variables: []string{ServiceTokenFileEnvVar}}
@@ -94,7 +95,18 @@ func Credentials(lookup func(string) (string, bool)) []Credential {
 		}
 	}
 	if len(seeds) > 0 {
-		option, err := nkeyCredential(lookup)
+		option, err := nkeyCredential(lookup, readFile)
+		if err != nil && len(seeds) == 2 {
+			credentials = append(credentials, Credential{Variables: seeds[:1], Err: err})
+			withoutFile := func(name string) (string, bool) {
+				if name == NkeySeedFileEnvVar {
+					return "", false
+				}
+				return lookup(name)
+			}
+			option, err = nkeyCredential(withoutFile, readFile)
+			seeds = seeds[1:]
+		}
 		credentials = append(credentials, Credential{Variables: seeds, Err: err, build: func() (nats.Option, Keeper) { return option, nil }})
 	}
 	return credentials
@@ -113,13 +125,13 @@ func Credentials(lookup func(string) (string, bool)) []Credential {
 // Deploy order: a process gets a seed only after its server has nkey users (the SRE's stage 1, with
 // the no_auth_user fallback); a server with no users sends no nonce, and nats.go then refuses the
 // nkey ("nats: nkeys not supported by the server") rather than connecting without it.
-func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
+func nkeyCredential(lookup func(string) (string, bool), readFile func(string) ([]byte, error)) (nats.Option, error) {
 	var seed, source string
 	if file, set := lookup(NkeySeedFileEnvVar); set {
 		if file == "" {
 			return nil, fmt.Errorf("%s is set but empty", NkeySeedFileEnvVar)
 		}
-		contents, err := os.ReadFile(file)
+		contents, err := readFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("%s names a file that could not be read: %w", NkeySeedFileEnvVar, redact.File(err))
 		}

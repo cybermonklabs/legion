@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -918,7 +919,8 @@ func TestConfigCheckNamesAWrongBrokerSettingBesideTheUnsetOnes(t *testing.T) {
 
 // A NATS credential whose own value is refused is named alone, since unsetting it may leave one
 // credential; two credentials whose own values are taken, one of them a service's, are each named
-// as a conflict. The commands refuse each before they connect to anything.
+// as a conflict. Beside a refused seed file, whose fix to unset leaves NATS_NKEY_SEED, the seed's
+// own value is a credential of its own. The commands refuse each before they connect to anything.
 func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
@@ -929,6 +931,7 @@ func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *t
 		t.Fatal(err)
 	}
 	missing := filepath.Join(dir, "missing")
+	seed, _ := testnats.User(t)
 	for _, row := range []struct {
 		name string
 		set  map[string]string
@@ -940,6 +943,9 @@ func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *t
 		{"a seed file that is not there beside an audience",
 			map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
 			[]string{"NATS_NKEY_SEED_FILE: it does not exist"}},
+		{"a seed file that is not there beside a seed and an audience",
+			map[string]string{"NATS_NKEY_SEED_FILE": missing, "NATS_NKEY_SEED": seed, "NATS_SERVICE_GOOGLE_AUDIENCE": "audience"},
+			[]string{"NATS_NKEY_SEED: conflict", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_SERVICE_GOOGLE_AUDIENCE: conflict"}},
 		{"a blank audience beside a token file",
 			map[string]string{"NATS_SERVICE_TOKEN_FILE": token, "NATS_SERVICE_GOOGLE_AUDIENCE": " "},
 			[]string{"NATS_SERVICE_GOOGLE_AUDIENCE: invalid"}},
@@ -958,34 +964,37 @@ func TestConfigCheckNamesANATSCredentialConflictOnlyBetweenTakenCredentials(t *t
 	}
 }
 
-// Each judgment of DISPATCH_AZURE_EMBED_KEY in one run of config check answers from one read of
-// its file, beside a refused place and under the azure place alike, so a file that changes
-// between reads cannot give one run two answers. The file is a FIFO the test writes once: a second
-// open finds no writer and blocks, so config check would not finish.
-func TestConfigCheckReadsTheAzureEmbeddingKeyFileOnce(t *testing.T) {
+// Each judgment of a credential file in one run of config check answers from one read of it: the
+// Azure embedding key's beside a refused place and under the azure place alike, and the NATS seed
+// file's beside a service credential. So a file that changes between reads cannot give one run two
+// answers. The file is a FIFO the test writes once: a second open finds no writer and blocks, so
+// config check would not finish.
+func TestConfigCheckReadsEachCredentialFileOnce(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
 	for _, row := range []struct {
-		name, key string
-		set       map[string]string
+		name, variable, contents string
+		set                      map[string]string
 	}{
-		{"beside a place of no form and a row of the keyless sign-in", "embed-key\n",
+		{"an Azure key file beside a place of no form and a row of the keyless sign-in", "DISPATCH_AZURE_EMBED_KEY_FILE", "embed-key\n",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_TENANT_ID": "tenant-id"}},
-		{"under the azure place, a key file that is empty", "", map[string]string{
+		{"an Azure key file that is empty under the azure place", "DISPATCH_AZURE_EMBED_KEY_FILE", "", map[string]string{
 			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models",
 			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_TENANT_ID": "tenant-id",
 		}},
+		{"a NATS seed file beside an audience", "NATS_NKEY_SEED_FILE", "not a seed\n",
+			map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			fifo := filepath.Join(t.TempDir(), "embed-key")
+			fifo := filepath.Join(t.TempDir(), "credential")
 			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			writeOnce(t, fifo, row.key)
+			writeOnce(t, fifo, row.contents)
 			env := map[string]string{
-				"DATABASE_URL":                  "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-				"DISPATCH_AZURE_EMBED_KEY_FILE": fifo,
+				"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				row.variable:   fifo,
 			}
 			maps.Copy(env, row.set)
 			cmd := releaseCommand(t, env, "config", "check")
@@ -994,8 +1003,7 @@ func TestConfigCheckReadsTheAzureEmbeddingKeyFileOnce(t *testing.T) {
 			err, finished := testwait.Within(exited, time.Minute)
 			if !finished {
 				_ = cmd.Process.Kill()
-				<-exited
-				t.Fatal("config check did not finish within a minute: it opened DISPATCH_AZURE_EMBED_KEY_FILE again, and no writer serves a second open")
+				t.Fatalf("config check did not finish within a minute: it opened %s again, and no writer serves a second open (killed: %v)", row.variable, <-exited)
 			}
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
@@ -1019,13 +1027,13 @@ func writeOnce(t *testing.T, path, contents string) {
 		if err != nil {
 			return
 		}
-		defer writer.Close()
+		defer func() { _ = writer.Close() }()
 		_, _ = writer.WriteString(contents)
 	}()
 	t.Cleanup(func() {
 		// A writer that no reader opened yet waits in its open: a reader of the test's own ends it.
 		if reader, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-			defer reader.Close()
+			defer func() { _ = reader.Close() }()
 		}
 		<-served
 	})
@@ -1053,9 +1061,10 @@ func writeOnce(t *testing.T, path, contents string) {
 // and a refused descriptor, whose fix may name a socket on a loopback address whatever host is
 // set, or a refused port on a loopback host. A cancel App, a Google sign-in or a model group set in
 // part names each setting left unset beside a set one whose own value is taken, and none beside set
-// ones that are all refused, whose fix to unset leaves the group unset; in the same run it names
-// each set one that is wrong, as does a whole cancel App. Each command names those settings alone
-// and connects to nothing.
+// ones that are all refused, whose fix to unset leaves the group unset, but for a test model kind
+// DISPATCH_TEST_MODELS lists, which the list needs whatever its settings hold; in the same run it
+// names each set one that is wrong, as does a whole cancel App. Each command names those settings
+// alone and connects to nothing.
 func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	t.Parallel()
 	keyFile := filepath.Join(t.TempDir(), "embed-key")
@@ -1098,6 +1107,21 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 				rewriteDefineModel + "DEPLOYMENT: required", rewriteDefineModel + "ENDPOINT: invalid", rewriteDefineModel + "KEY_FILE: required",
 				rewriteDefineModel + "TOKENS_PER_MINUTE: required",
 			}},
+		// The list needs the kind it names whatever the kind's settings hold, so beside a refused
+		// one each setting the kind needs and leaves unset is still named.
+		{"a listed test model kind's endpoint outside the cluster with no ceiling",
+			withOverrides(azureFederated, map[string]string{
+				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "gm-1=azure",
+				"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "http://outside.example/openai/v1",
+			}), []string{"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: invalid", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: required"}},
+		{"a listed test model kind's ceiling of no form with no endpoint",
+			withOverrides(azureFederated, map[string]string{
+				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "gm-1=azure", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "abc",
+			}), []string{"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: required", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: invalid"}},
+		{"a listed test model kind's endpoint beside the stand-in model with no ceiling", map[string]string{
+			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040", "DISPATCH_TEST_MODELS": "gm-1=azure",
+			"DISPATCH_TEST_MODELS_AZURE_ENDPOINT": "https://models.example/openai/v1",
+		}, []string{"DISPATCH_TEST_MODELS_AZURE_ENDPOINT: conflict", "DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE: required"}},
 		{"a dev embedder flag and a place of no form beside the Azure embedder's settings", map[string]string{
 			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_ENDPOINT": "http://embed.example/models",
 			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "many", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0",
