@@ -211,7 +211,9 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 			st.askTestingBound(testingWaitOf(t, row, entry, head))
 		}
 		st.testingWaits(t, row, entry, cause, move)
-		return false
+		if cause != CauseWaitBound || move.WaitsFor != WaitsForFence {
+			return false
+		}
 	}
 	if len(move.Failing) > 0 {
 		if failed, main := st.failedOnMain(t, row); main {
