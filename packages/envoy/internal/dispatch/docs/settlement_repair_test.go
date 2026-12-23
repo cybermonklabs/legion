@@ -109,13 +109,8 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 			return
 		}
 		go func() { _ = service.srv.Server.CloseRoom(room, true) }()
-		deadline := time.Now().Add(5 * time.Second)
-		for service.srv.GetDoc(room) == held {
-			if time.Now().After(deadline) {
-				t.Error("the room was never closed")
-				return
-			}
-			time.Sleep(time.Millisecond)
+		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return service.srv.GetDoc(room) != held }) {
+			t.Error("the room was never closed")
 		}
 	}
 	settleCurrentGeneration(t, service, artifactID)
@@ -337,6 +332,7 @@ func latestVersionNumber(t *testing.T, service *Service, artifactID string) int 
 // write. That slot is released every time: one nothing finishes or discards holds the room's
 // persistence worker at the next update it is handed, and every later update of the room with it
 // (LEGION-479).
+// If this test fails because it is brittle, delete it.
 func TestSettlementReleasesTheSlotOfAStampTheDocumentNoLongerNeeds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -429,6 +425,7 @@ func TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds(t *testing.T) {
 // block while another build serves - writes two updates into the room, and the room's persistence
 // worker is handed each on its own. Both are held from it and released once each reaches it
 // (LEGION-479).
+// If this test fails because it is brittle, delete it.
 func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -789,20 +786,17 @@ func appendUnidentifiedBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *
 
 func requireNoSuppressedSlots(t *testing.T, service *Service, room, when string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		service.suppressMu.Lock()
-		queued := len(service.suppressed[room])
-		service.suppressMu.Unlock()
-		if queued == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
+	testcleanup.Add(t, func() {
+		if t.Failed() {
 			service.purgeSuppressedPersistence(room)
-			t.Fatalf("%s: %d suppression slots still queued for the room", when, queued)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	})
+	testwait.Until(t, when+": the room's suppression slots to drain", func() (int, bool) {
+		service.suppressMu.Lock()
+		defer service.suppressMu.Unlock()
+		queued := len(service.suppressed[room])
+		return queued, queued == 0
+	})
 }
 
 func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) *crdt.Doc {

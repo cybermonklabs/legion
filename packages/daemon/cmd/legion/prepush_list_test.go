@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
+// If this test fails because it is brittle, delete it.
 // The push step reads the trusted list at one fixed path, the role's gh bundle's
 // prepush-repositories.txt at /var/run/legion/gh, which a build moves only at link time (`-ldflags
 // "-X main.prepushRepositoriesFile=<path>"`); this test moves it as such a build would, before

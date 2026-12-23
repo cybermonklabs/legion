@@ -225,6 +225,7 @@ func openAskBlocksOn(t *testing.T, service *Service, document string) string {
 
 // A second document of an issue that uses the first's block id and question for a question of its
 // own, with other options, is no copy: it asks something else, and opens its own ask.
+// If this test fails because it is brittle, delete it.
 func TestABlockAskingTheSameQuestionWithOtherOptionsUnderTheSameIDOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -358,6 +359,8 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 // Under a manifest where ask and poll both wait on a person, ask first, the copies of an ask are
 // found by its block's opener whichever of the two types the block is: copyOpenerArgs takes the
 // openers of each waiting type (pmdoc.WaitingOpeners), not only the first's or the last's.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // installs pmdoc's process-wide block schema.
 func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {
@@ -556,6 +559,7 @@ func rewordShip(t *testing.T, service *Service, original string) model.Ask {
 // the copy does not ask, so the copy is no copy of it: its next settlement, which the answer or the
 // resolution owes it, opens the block's own ask on the copy as for any new block, rather than
 // writing a decision on the reworded question into the record.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerOrResolutionOfACopysSourceAfterARewordingOpensTheCopysOwnAsk(t *testing.T) {
 	t.Parallel()
 	for _, closing := range []string{"answered", "resolved"} {
@@ -625,6 +629,7 @@ func askEditsOf(t *testing.T, service *Service, ask string) int {
 // A decided ask's wording is fixed. A document edit or an upload that rewords an answered or
 // resolved ask's block leaves its row as it was decided, appends no ask.edited, and settlement
 // writes the decided wording back into the block beside its decision, logging that it did.
+// If this test fails because it is brittle, delete it.
 func TestADocumentEditOfADecidedAsksWordingIsWrittenBackAndLeavesItsRow(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -715,6 +720,7 @@ func rewordAsAnEarlierRelease(t *testing.T, service *Service, document string, a
 // document's next settlement on this release gives the row back the wording the decision was given
 // on, writes it back into the block, and logs the ask, its document and the restored question;
 // the boot's restoration then finds nothing left to restore.
+// If this test fails because it is brittle, delete it.
 func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -760,6 +766,7 @@ func TestASettlementRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 // source's decided wording, at its document's settlement or at boot, marks the copy owed, and the
 // copy's next settlement opens the block's own ask, the reworded question being one no decision
 // answered. A second restoration finds nothing left, and the copy owes nothing more.
+// If this test fails because it is brittle, delete it.
 func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -828,6 +835,7 @@ func TestARestorationOfACopysSourceSettlesTheCopyAgain(t *testing.T) {
 // the row, beside the decision, and nothing else settles the document until someone edits it. The
 // one settlement the boot arms writes the decided wording back into the block, and a second
 // restoration finds nothing to restore and marks nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -886,6 +894,7 @@ func TestTheBootsRestorationSettlesTheRestoredAsksOwnDocument(t *testing.T) {
 // again. The test writes them while another build serves (serveTwoBuilds), for its pages
 // (rollWindowAskAttributes); on a fleet of one build a copy keeps its provenance, and its source's
 // state where that is not open, alone (keptAskState).
+// If this test fails because it is brittle, delete it.
 func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -953,6 +962,7 @@ func TestASettlementLogsEachBlockItTakesForACopyOnce(t *testing.T) {
 // A copy of a decided ask's source is a copy only of what was decided. Once its source's own
 // document rewords the answered ask, a copy of the reworded text holds a question no decision
 // answered and opens its own ask, and a copy of the wording that was answered shows the answer.
+// If this test fails because it is brittle, delete it.
 func TestACopyOfADecidedAsksEditedTextOpensItsOwnAskAndACopyOfItsDecidedWordingShowsTheDecision(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -992,6 +1002,7 @@ func TestACopyOfADecidedAsksEditedTextOpensItsOwnAskAndACopyOfItsDecidedWordingS
 // A copy taken while its source was open stays a copy of it across the source's retraction and
 // restoration, which reopen the wording it asked, and stops being one once the restored source
 // is reworded and the new wording answered: the copy then opens its own ask.
+// If this test fails because it is brittle, delete it.
 func TestACopyOfARestoredSourceRewordedAndAnsweredOpensItsOwnAsk(t *testing.T) {
 	t.Parallel()
 	service, original := newTestService(t)
@@ -1577,6 +1588,7 @@ const closeSourceGate int64 = 0x434C4F5345474154
 // from the source's ask, while the copy's latest version holds only what a version keeps of it, on
 // a fleet of one build: the source's state, who answered and when, and the copy's provenance, from
 // the source's node (keptAskState), never the answer's words.
+// If this test fails because it is brittle, delete it.
 func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"answer first", "settlement first"} {

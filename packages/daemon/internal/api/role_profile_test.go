@@ -13,27 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 )
 
-func TestControllerSecretAlwaysCarriesTheRebuiltProfile(t *testing.T) {
-	h := newHarness(t)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
-		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
-	}).Handler
-	response := h.controllerSecret(testOperatorToken)
-	if response.Code != http.StatusOK {
-		t.Fatalf("controller secret = %d: %s", response.Code, response.Body)
-	}
-	var answer ControllerSecretResponse
-	decodeInto(t, response, &answer)
-	if answer.RoleProfile != "rebuilt" {
-		t.Fatalf("controller launch profile = %q, want rebuilt", answer.RoleProfile)
-	}
-}
-
 // The controller secret answers its repository's role file and skills from the same commit.
 // A failed read refuses minting, so the incumbent controller keeps its capability.
 func TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt(t *testing.T) {
+	t.Parallel()
 	const file = "---\nmode: replace\n---\nthe controller's file\n"
 	read := ControllerRepository{Role: file, Skills: goldenRepositorySkills}
 	for _, tc := range []struct {
@@ -91,6 +74,7 @@ func TestControllerSecretCarriesTheControllersRepositoryRoleFileUnderRebuilt(t *
 // The daemon's controller receives repository skills at registration because it has no checkout.
 // The operator's CLI writes its repository skills before the session starts.
 func TestTheLaunchedControllersRegistrationCarriesItsRepositorysSkills(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		launched bool

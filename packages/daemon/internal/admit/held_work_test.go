@@ -173,6 +173,15 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	})
 }
 
+// sameHoldSince is whether two holds began at one instant (record.Hold.Since), or neither names
+// when it began: each read of an issue makes its own pointer, so the pointers are never equal.
+func sameHoldSince(got, want *time.Time) bool {
+	if got == nil || want == nil {
+		return got == want
+	}
+	return got.Equal(*want)
+}
+
 // A promotion of a root held at no act with an unknown hold origin tells its architect what the
 // record knows: held, with no phase worker, actor or reason invented. The root and its task keep
 // that hold, so the held slot policy still applies, not the admitted policy of a task at no act.
@@ -246,13 +255,4 @@ func TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep(t *testi
 			})
 		})
 	}
-}
-
-// sameHoldSince is whether two holds began at one instant (record.Hold.Since), or neither names
-// when it began: each read of an issue makes its own pointer, so the pointers are never equal.
-func sameHoldSince(got, want *time.Time) bool {
-	if got == nil || want == nil {
-		return got == want
-	}
-	return got.Equal(*want)
 }

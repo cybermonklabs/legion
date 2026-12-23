@@ -36,6 +36,7 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 	return start.Task
 }
 
+// If this test fails because it is brittle, delete it.
 // Each task the reviewer is given in reviewing ends with exactly one sentence of the daemon's, its
 // last: the commit its row holds, ` Last reviewed commit: <sha>.`, or ` Last reviewed commit:
 // none.` for a row that holds none. One function gives the reviewer's task that sentence

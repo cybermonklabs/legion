@@ -191,7 +191,6 @@ func TestResultGrantRunsTheCommandWithThePlaceholderAndTheProxy(t *testing.T) {
 		forms[0].Get("subject_token") != "the-runs-oidc-token" || forms[0].Get("subject_token_type") != oauthwire.SubjectTokenTypeGitHub {
 		t.Fatalf("the broker's token endpoint got %v; want one trade of the run's token for the placeholder type", forms)
 	}
-	// The key is made in the command's memory and never leaves it, so the test cannot name it.
 	if why, _ := dpopprooftest.TradeRefusal(proofs[0], broker.URL+cipherclient.TokenPath); why != "" {
 		t.Fatalf("the trade's DPoP proof %q is not one the token endpoint takes: %s", proofs[0], why)
 	}
@@ -406,6 +405,7 @@ func TestResultGrantRejectsWorkflowCommandInProxyPassword(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm: the client refuses a placeholder that
 // is not of the form the broker mints a result grant's in (cipherclient.ErrPlaceholderForm, whose
 // own test breaks each clause of the form), and result-grant prints that refusal in a GitHub job
@@ -423,7 +423,6 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	for _, c := range []struct{ row, name, held string }{
 		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
 		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
-		// cmd/cipher does not import internal/cipher/oauth, which names the approve kind's word.
 		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
 	} {
 		for _, job := range []struct {

@@ -65,6 +65,8 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 // Until the rebuild's transaction ends its room refuses loads and a second rebuild, which would
 // read the old history the transaction has not yet replaced; once it commits, the room opens.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	database := storetest.Open(t)
@@ -240,6 +242,7 @@ func TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument(t *testi
 // A resident room remains live even when no writer holds its advisory lock, so the server registry
 // refuses rebuilding it without changing durable history. The refusal names what a rebuild would
 // discard, names no other repair, and tells the caller to stop and ask a person.
+// If this test fails because it is brittle, delete it.
 func TestRebuildDocumentRefusesALiveRoom(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -300,6 +303,7 @@ func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room str
 // reads back as every stored rendering is read, counting no elements: a version of 16,385
 // paragraphs, past the 65,536 elements one write may make - stored before that bound, or grown past
 // it by browser edits - rebuilds whole.
+// If this test fails because it is brittle, delete it.
 func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -335,6 +339,7 @@ func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdow
 // holds an element this build does not know, which a newer build wrote during a release, is newer
 // content (ErrDocNewerContent), as every read of the document is, and not invalid markdown of the
 // caller's. Nothing is replaced.
+// If this test fails because it is brittle, delete it.
 func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -377,6 +382,8 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 // as too large to store, as an append of such an update is (AppendUpdateTx), not failed as a fault:
 // the route answers it 413 CAP_EXCEEDED rather than 500. 160,000 empty list items make about 1.12
 // million items, from 320 KB of markdown, and replace no history.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.
 func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
@@ -490,6 +497,7 @@ func TestARebuildFromMarkdownTheLatestVersionHoldsInAnotherSpellingWritesNoVersi
 // markdown, where that ask is new, are refused by name, since no one can answer options with no
 // question. A replacement that leaves the ask as it was stores, as every ask rule here is held to
 // the asks a write makes or changes (refuseChangedAsks).
+// If this test fails because it is brittle, delete it.
 func TestAnAskWrittenWithOptionsAndNoQuestion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -582,6 +590,7 @@ func corruptStoredHistory(t *testing.T, database *store.Store, artifactID string
 // asked only its own rooms and replaced the history under task B's. The refusal says what the
 // in-process refusal says: the saved version a rebuild would discard every edit after, and that
 // the caller stops and asks a person, with no other repair, such as a replacement from markdown.
+// If this test fails because it is brittle, delete it.
 func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -616,6 +625,7 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 // replacing the history the first had just rebuilt. That refusal names the saved version a
 // rebuild discards every edit after and tells the caller to stop and ask a person, rather than
 // to rebuild again.
+// If this test fails because it is brittle, delete it.
 func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

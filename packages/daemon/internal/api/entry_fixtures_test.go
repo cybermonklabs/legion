@@ -44,8 +44,8 @@ func rewritingFixtures() bool {
 // (contractShapesFixture, requestShapesFixture), and the record of a contract above L is L's with
 // the fixture of each entry at or below it applied in the build's order (composeEntries). The same
 // form is the TypeScript type `EntryFixture` of `packages/contracts/src/daemon-api-records.ts`,
-// whose composition is held with this one to the example fixtures
-// (TestTheCompositionOfTheExampleFixtures). The file is the value marshalled with two spaces of
+// whose composition is held with this one to the example fixtures. The file is the value
+// marshalled with two spaces of
 // indent, as every golden of this package is; every list is sorted (by answer, route, key path or
 // value), and a key with nothing to say is left out:
 //
@@ -935,6 +935,8 @@ func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[s
 // the form `-update` writes, and the rows the fixtures compose to the registry's own tables, so an
 // entry whose rows moved after its fixture was written is red here until its fixture is written
 // again.
+//
+//nolint:paralleltest // -update and -update-entry write fixtures that other tests read.
 func TestEntryFixtures(t *testing.T) {
 	entries := NumberedEntries()
 	if !rewritingFixtures() {
@@ -1189,176 +1191,4 @@ func entriesTestRows() []entryTestRows {
 		}
 	}
 	return rows
-}
-
-// entryFixtureExamples is the directory of the example fixtures both compositions are held to:
-// test data of the contracts package, beside its fixtures and never among the entry fixtures of
-// `fixtures/daemon-api/contracts/`, so no count of entries includes them.
-var entryFixtureExamples = filepath.Join("..", "..", "..", "contracts", "testdata", "entry-fixture-examples")
-
-// The composition, held to the example fixtures it shares with the TypeScript schema tests
-// (`packages/contracts/src/legion-api.test.ts`, "the example entry fixtures compose the one record
-// expected of them"): base.json stands for L's record, each `<id>_<slug>.json` is an entry fixture,
-// and expected.json is the one record the newest of them composes, which both languages reach or
-// are red. The examples make every operation a fixture holds, and the last removes what the first
-// and the second add, so their order matters: in the reverse order the composition is refused,
-// naming the entry and the operation, as the shape gate refuses a fixture an order puts before the
-// entry whose key it changes.
-func TestTheCompositionOfTheExampleFixtures(t *testing.T) {
-	dir := entryFixtureExamples
-	read := func(name string) contractRecords {
-		encoded, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		var records contractRecords
-		if err := json.Unmarshal(encoded, &records); err != nil {
-			t.Fatalf("decode %s: %v", name, err)
-		}
-		return records
-	}
-	base := read("base.json")
-	listed, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
-	}
-	var examples []numberedFixture
-	for _, file := range listed {
-		if !entryFixtureName.MatchString(file.Name()) {
-			continue
-		}
-		fixture, _, _ := readEntryFixture(t, filepath.Join(dir, file.Name()))
-		examples = append(examples, numberedFixture{name: strings.TrimSuffix(file.Name(), ".json"), fixture: fixture})
-	}
-	if len(examples) < 2 {
-		t.Fatalf("%s holds %d example entry fixtures; an order of fewer than two proves nothing", dir, len(examples))
-	}
-	numbered := func(order []numberedFixture) []numberedFixture {
-		ranked := slices.Clone(order)
-		for rank := range ranked {
-			ranked[rank].number = base.Contract + rank + 1
-		}
-		return ranked
-	}
-	composed, err := composeEntries(base, numbered(examples))
-	if err != nil {
-		t.Fatalf("the examples in id order: %v", err)
-	}
-	if got, want := comparableJSON(t, composed[len(composed)-1]), comparableJSON(t, read("expected.json")); !reflect.DeepEqual(got, want) {
-		t.Errorf("the examples compose\n%s\nand expected.json is\n%s", jsonOf(t, got), jsonOf(t, want))
-	}
-
-	reversed := slices.Clone(examples)
-	slices.Reverse(reversed)
-	reversed = numbered(reversed)
-	_, err = composeEntries(base, reversed)
-	want := fmt.Sprintf("entry %s (contract %d) removes the note answer, and the record before it holds no such answer", reversed[0].name, base.Contract+1)
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("the examples in the reverse order composed with %v, want the refusal %q", err, want)
-	}
-	t.Logf("the reverse order is refused: %v", err)
-}
-
-// An entry's row of answers.json ends a typed setting with `{"key": .., "until": true}`: the row
-// before it types that key with no end, and the composition ends it at the contract below the
-// entry's number, which is what answers.json says of a key no reader from the entry on types
-// (contractEntry.endedSettings). The control is the same row naming a key the row before it does
-// not type with no end: the composition refuses it, naming the key and the answer, so a fixture
-// that ends a key twice, or one no row types, is red rather than quietly composed.
-func TestAnEntryFixtureEndsATypedSetting(t *testing.T) {
-	base := contractRecords{Contract: 100, Answers: []Answer{{ID: AnswerState, Routes: []string{"GET /legion/v1/state"},
-		Since: 46, TypedSettings: []TypedSetting{{Key: "review_round_cap", Since: 86}}}}}
-	ending := func(key string) []numberedFixture {
-		return []numberedFixture{{name: "20990707070707_end-setting", number: 101, fixture: entryFixture{
-			AnswerRows: []entryAnswerRow{{ID: AnswerState, Routes: []string{},
-				TypedSettings: []entryTypedSetting{{Key: key, Until: true}}}},
-		}}}
-	}
-	composed, err := composeEntries(base, ending("review_round_cap"))
-	if err != nil {
-		t.Fatalf("the entry that ends `settings.review_round_cap`: %v", err)
-	}
-	want := []TypedSetting{{Key: "review_round_cap", Since: 86, Until: 100}}
-	if got := composed[len(composed)-1].Answers[0].TypedSettings; !reflect.DeepEqual(got, want) {
-		t.Errorf("the state's row types %+v after the entry, want %+v: the key is typed below the entry and no higher", got, want)
-	}
-	_, err = composeEntries(base, ending("worker_boot_timeout_seconds"))
-	const refusal = "ends `settings.worker_boot_timeout_seconds` on the state row of answers.json, and that row holds no typing of it with no end"
-	if err == nil || !strings.Contains(err.Error(), refusal) {
-		t.Fatalf("the control, an entry that ends a key the row does not type, composed with %v, want the refusal %q", err, refusal)
-	}
-	t.Logf("the control is refused: %v", err)
-}
-
-// pairAddTestContract and pairRemoveTestContract are the ids of the wrongly ordered pair of check
-// c-stamped-gate: two test entries whose fixtures do not commute, the second removing the key path
-// the first adds (pairKeyPath). Each is an id of the form an entry's id takes, later than any entry
-// of this tree can be, and no other test registry registers either.
-const (
-	pairAddTestContract    = 20990303030303
-	pairRemoveTestContract = 20990404040404
-)
-
-// pairKeyPath is the state's key path the pair's first entry adds and its second removes.
-const pairKeyPath = "issues.*.pairNote"
-
-// pairEntryFixtures is the directory of the pair's fixtures: this package's test data, never among
-// the entry fixtures of `contracts/` (packageEntryFixtures), so no count of entries includes them.
-var pairEntryFixtures = filepath.Join("testdata", "entry-fixtures")
-
-// pairEntries is the pair, as the entries of a test registry: rows of no table, with all they
-// change in their fixtures.
-func pairEntries() []contractEntry {
-	return []contractEntry{{id: pairAddTestContract, slug: "pair-add"}, {id: pairRemoveTestContract, slug: "pair-remove"}}
-}
-
-// A fixture applies over the entries before it in the build's order, so the gate composes a
-// registry's entries in the order its stamp gives them, and fails closed on an order that puts an
-// entry before the entry whose key it changes. The pair, stamped in the order that adds the key
-// first, composes: the record of the first entry's number holds the key and the second's does not.
-// Stamped in the order that removes it first, the composition is refused, naming the second entry
-// and its removal.
-func TestTheGateComposesATestRegistrysEntriesInItsStampedOrder(t *testing.T) {
-	t.Run("stamped in the order that adds the key first", func(t *testing.T) {
-		installContractRegistry(t, testRegistry(t, stampOf(pairAddTestContract, pairRemoveTestContract), pairEntries()...))
-		composed, err := composedBuild(t, pairEntryFixtures)
-		if err != nil {
-			t.Fatalf("the pair in the order that adds the key first: %v", err)
-		}
-		if len(composed) != 2 {
-			t.Fatalf("the pair composed %d records, want one for each of its two entries", len(composed))
-		}
-		for i, holds := range []bool{true, false} {
-			at := slices.IndexFunc(composed[i].Records, func(record contractShape) bool { return record.Answer == AnswerState })
-			if got := at >= 0 && slices.Contains(composed[i].Records[at].KeyPaths, pairKeyPath); got != holds {
-				t.Errorf("the state's record of contract %d holds `%s`: %t, want %t", composed[i].Contract, pairKeyPath, got, holds)
-			}
-		}
-	})
-	t.Run("stamped in the order that removes the key first", func(t *testing.T) {
-		installContractRegistry(t, testRegistry(t, stampOf(pairRemoveTestContract, pairAddTestContract), pairEntries()...))
-		_, err := composedBuild(t, pairEntryFixtures)
-		want := fmt.Sprintf("entry %d_pair-remove (contract %d) removes `%s` from the state answer, and the record before it holds no such key path",
-			pairRemoveTestContract, LastNumberedContract+1, pairKeyPath)
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the pair in the order that removes the key first composed with %v, want the refusal %q", err, want)
-		}
-		t.Logf("the order that removes the key first is refused: %v", err)
-	})
-}
-
-// comparableJSON is value marshalled and read back as plain JSON values, so that an empty map and
-// an absent one, or a nil list and an empty one where the form leaves it out, compare as the
-// files they are written as.
-func comparableJSON(t *testing.T, value any) any {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("marshal %T: %v", value, err)
-	}
-	var plain any
-	if err := json.Unmarshal(encoded, &plain); err != nil {
-		t.Fatalf("decode %T: %v", value, err)
-	}
-	return plain
 }

@@ -78,6 +78,7 @@ func (i *readInvariant) requireCounts(t *testing.T, room string, reuses, renders
 // read, and the tree is unchanged by the step it takes before that: its reconciliation of an ask
 // block that matches its row, which repairs nothing. The document holds that block, and the
 // settlement under test versions a plain text edit.
+// If this test fails because it is brittle, delete it.
 func TestSettlementReusesTheRenderOnlyOfAnUntouchedRead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

@@ -23,10 +23,6 @@ const (
 	CIFilter             = topology.CIEventsSubjects
 )
 
-// pendingLanes are lanes the event store reads that this build's bus does not declare: the build
-// that declares one makes the notification stream carry it and ClickHouse's durable filter it.
-// ProvisionNotifications adds each lane the bus lacks to the test's stream and durable, as that
-// build holds them; a lane the bus declares is taken from the bus and added nowhere.
 var pendingLanes = []string{bus.NotificationTopicPrefix + "envoy.github_rate.>"}
 
 // NotificationsFilters are the subjects NotificationsDurable is declared with, which the event
@@ -151,7 +147,6 @@ func ProvisionCI(urls []string, s Settings) error {
 	return nil
 }
 
-// ciRow is the topology table's row of the CI stream, with its declared consumers.
 func ciRow() (topology.Store, error) {
 	for _, store := range topology.Declared() {
 		if store.Name() == topology.CIEventsStream {
@@ -161,8 +156,6 @@ func ciRow() (topology.Store, error) {
 	return topology.Store{}, fmt.Errorf("the topology table declares no %s", topology.CIEventsStream)
 }
 
-// jetStream connects to the first server of urls as name, and answers its JetStream context and
-// the close of the connection.
 func jetStream(urls []string, name string) (natsgo.JetStreamContext, func(), error) {
 	conn, err := natsgo.Connect(urls[0], natsgo.Name(name))
 	if err != nil {

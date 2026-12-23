@@ -26,8 +26,6 @@ go_test(
     ],
 )
 
-# The tests of startgate_test's //go:build natslive file, in its build with that tag. They start
-# containers of testnats.HubImage through testcontainers (startgate_live_test.go).
 # keep
 go_tagged_test(
     name = "startgate_natslive_test",

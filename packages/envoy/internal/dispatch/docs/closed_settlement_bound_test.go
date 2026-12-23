@@ -38,6 +38,7 @@ var errEverySettlementFails = errors.New("the test fails every settlement of thi
 //
 // So the 120 others have all settled after ⌈120/50⌉ + 1 = 4 passes, and no pass arms more than 50.
 // The failing documents still owe a settlement at the end.
+// If this test fails because it is brittle, delete it.
 func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 	t.Parallel()
 	if settlementResumeBatch != 50 {
@@ -94,6 +95,7 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 // tried and the 40 others, since what pass 1 tried is in the rows, not in task A's memory. So the
 // 40 have all settled after ⌈40/50⌉ + 1 = 2 passes. Read from B's record of its passes, pass 2 ran
 // there, and A's record shows it armed nothing more.
+// If this test fails because it is brittle, delete it.
 func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T) {
 	t.Parallel()
 	if settlementResumeBatch != 50 {

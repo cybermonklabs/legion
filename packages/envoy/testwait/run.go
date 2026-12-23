@@ -10,29 +10,10 @@ import (
 	"time"
 )
 
-// deadlineEndVariable is the variable bazel/sh/deadline.sh exports: the end of the work's budget,
-// 5 s (deadline.sh's lead) before it sends the target TERM, in whole epoch seconds. In the lead go
-// test's alarm prints every goroutine's stack and the binary ends through rules_go's wrapper. The
-// TERM gives no stacks: rules_itest's service runner kills the test binary on it (its command's
-// context ends), and deadline.sh sends KILL 30 s later. So the bounds come in this order: a wait of
-// an internal testwait package gives up its margin, 30 s, before go test's alarm, the alarm rings
-// by the budget's end, and the TERM comes 5 s after it.
 const deadlineEndVariable = "LEGION_DEADLINE_END"
 
-// watchdogDelay is how long after the end of deadline.sh's budget a test binary prints every
-// goroutine's stack itself (printStacksPastTheBudget): after go test's alarm, which Run sets to that
-// end and which ends the binary when it rings inside m.Run, and before deadline.sh's TERM, 5 s
-// after that end.
 const watchdogDelay = 2 * time.Second
 
-// init arms, in a test binary that bazel/sh/deadline.sh runs, the printing of every goroutine's
-// stack watchdogDelay past the end of its budget. Go's alarm covers m.Run alone: it starts there and
-// stops when m.Run returns, so a TestMain's setup before Run, or its teardown after, that has not
-// ended by then would otherwise reach the TERM with no stacks. It prints and lets the binary run
-// on to the TERM, so it disturbs no process whose output another copies: rules_go runs a test
-// binary as a wrapper and an inner of the same binary, and the wrapper, which prints its own
-// stacks too, keeps copying the inner's. A program that links this package and is no test binary
-// (testing.Testing), such as internal/testnats's natsd, arms nothing.
 func init() {
 	if !testing.Testing() {
 		return
@@ -42,8 +23,6 @@ func init() {
 	}
 }
 
-// printStacksPastTheBudget writes every goroutine's stack to stderr in one write, after a line
-// that says why.
 func printStacksPastTheBudget() {
 	stacks := make([]byte, 1<<20)
 	for {
@@ -86,8 +65,8 @@ func ByOuterDeadline(deadline time.Time, bounded bool) (time.Time, bool) {
 
 // Run runs m's tests, m.Run, with go test's alarm due by OuterDeadline, and returns m.Run's code.
 // Every TestMain runs its tests through Run, its own module's Run (Envoy's and the daemon's
-// internal/testwait call this one), or a helper that calls Run, and the check of
-// run_callers_test.go refuses any other use of m.Run in the repository's Go modules.
+// internal/testwait call this one), or a helper that calls Run. The per-package testmainrun
+// analyzer reports other uses of m.Run.
 //
 // Go starts its alarm inside m.Run, at the -test.timeout span from then, and rules_go sets that
 // span from TEST_TIMEOUT, which deadline.sh sets to the whole budget. So a TestMain that spends part
@@ -117,9 +96,6 @@ func Run(m *testing.M) int {
 	return m.Run()
 }
 
-// alarm is when go test's alarm rings, which Run records just before m.Run arms it, and the zero
-// time where no TestMain ran Run or -test.timeout is 0. Run writes it before m.Run starts any test,
-// so a test reads it without a lock.
 var alarm time.Time
 
 // AlarmDeadline is when go test's alarm rings in a binary whose TestMain ran its tests through
@@ -131,9 +107,6 @@ func AlarmDeadline() (time.Time, bool) {
 	return alarm, !alarm.IsZero()
 }
 
-// alarmSpan is the -test.timeout that has go test's alarm ring by a deadline left from now, given
-// the flag's current span, and whether it differs from current: left, truncated to the millisecond
-// and at least a millisecond, where current is 0 (no alarm) or longer than left.
 func alarmSpan(current, left time.Duration) (time.Duration, bool) {
 	span := max(left.Truncate(time.Millisecond), time.Millisecond)
 	if current > 0 && current <= span {

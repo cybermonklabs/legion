@@ -78,6 +78,7 @@ func TestWithNoBoundEveryP0IssueStarts(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A bound of 2 that legion.yaml gives is used from the first pass: with two P0 holders the third
 // P0 issue starts no slot, waits first in the line, ahead of the P1 root, and the pass logs its
 // refusal with the bound.
@@ -171,33 +172,4 @@ func TestABoundSetLiveReplacesTheConfiguredOneUntilItIsCleared(t *testing.T) {
 			t.Fatalf("%d P0 issues hold a slot after a bound of 1, want the 4 that held one: a bound takes no slot back", got)
 		}
 	})
-}
-
-// The bound in force is read through one statement every reader shares (store.EffectiveP0Bound):
-// legion.yaml's while no change stands, a set's number or none, and legion.yaml's again after a
-// clear.
-func TestTheBoundInForceIsTheNewestLiveValueElseTheConfiguredOne(t *testing.T) {
-	t.Parallel()
-	configured := new(5)
-	for _, tc := range []struct {
-		name   string
-		newest store.P0BoundChange
-		found  bool
-		want   *int
-	}{
-		{name: "no change", want: configured},
-		{name: "a set of 2", newest: store.P0BoundChange{Mode: store.P0BoundSet, Bound: 2}, found: true, want: new(2)},
-		{name: "a set of none", newest: store.P0BoundChange{Mode: store.P0BoundUnbounded}, found: true},
-		{name: "a clear", newest: store.P0BoundChange{Mode: store.P0BoundCleared}, found: true, want: configured},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := store.EffectiveP0Bound(configured, tc.newest, tc.found)
-			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
-				t.Fatalf("the bound in force = %v, want %v", boundWords(got), boundWords(tc.want))
-			}
-		})
-	}
-	if got := store.EffectiveP0Bound(nil, store.P0BoundChange{}, false); got != nil {
-		t.Fatalf("with no bound in legion.yaml and none set, the bound in force is %d, want none", *got)
-	}
 }

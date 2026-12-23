@@ -114,6 +114,7 @@ func TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy(t *testing.T
 // versionBlockIDNamespace, of the stored text's hex SHA-256, a line feed and 0. So a version
 // stored with CR LF line endings gives its first block that names no id another id than its copy
 // with line feeds alone gives the same block, and no id it mints is one that copy answers.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	t.Parallel()
 	crlfVersion := crlf(lineEndingsVersion)

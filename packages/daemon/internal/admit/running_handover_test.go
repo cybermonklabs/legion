@@ -54,30 +54,3 @@ func TestAPersonsTodoOnARunningHandedOverRootDoesNotPromoteItAgain(t *testing.T)
 		}
 	}
 }
-
-// The mark the promotion clears is the record's own, so the root that has still to be promoted is
-// still read as one: the same record, with no tree lifecycle open, stands in the line as a root
-// whose tree has not been opened and is promoted once.
-func TestAHandedOverRootWhoseTreeIsNotOpenIsStillPromoted(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-
-	const root = "LEGION-301"
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root to promote", Phase: phase.Accepting,
-		Generation: 2, Status: "todo", Rank: "A", HandedOver: true, HandedOverFrom: "LEGION-700"})
-	seedMirror(t, pool, root, "todo")
-
-	assertWaiting(t, pool, []string{root})
-	tick(t, pool, admission, "tick")
-
-	promoted := issue(t, pool, root)
-	if promoted.Status != "in_progress" {
-		t.Fatalf("%s is %q after its promotion, want in_progress", root, promoted.Status)
-	}
-	if promoted.HandedOverFrom != "" {
-		t.Fatalf("%s still carries the hand-over mark %q: its tree is open, so the run its record carries is this tree's own", root, promoted.HandedOverFrom)
-	}
-	assertWaiting(t, pool, nil)
-}

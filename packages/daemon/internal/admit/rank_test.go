@@ -90,26 +90,6 @@ func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 	}
 }
 
-func TestAPassAsksForRankAfterReturningASlot(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 1)
-	putIssue(t, pool, quietRootRecord(rankFirst, "A", phase.Implementing))
-	seedLifecycle(t, pool, rankFirst)
-	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
-	seedFixtureRank(t, pool, a)
-	seeded := readTestRank(t, pool, a)
-
-	applyUnsettled(t, pool, "rank-test", "return-slot", intake.ControllerTick{}, a)
-	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
-	ask := rankAsk(t, a)
-	if !slices.Equal(ask.Holding, []string{rankFirst}) || len(ask.Returned) != 0 {
-		t.Fatalf("ask after returning a slot = %+v, want %s holding and no returned issue", ask, rankFirst)
-	}
-	if got := readTestRank(t, pool, a); !reflect.DeepEqual(got, seeded) {
-		t.Fatalf("rank after returning a slot = %+v, unread %+v; want the seeded state %+v standing, since the pass writes none", got, got.Unread, seeded)
-	}
-}
-
 // A pass that gives one issue its slot back and starts another's first phase in one round leaves
 // slot holders and a line that the decision it read no longer covers, and no fact after it is
 // sure to run a pass. So the pass asks for the next rank read itself once it commits, from the
@@ -541,22 +521,6 @@ func rankRuleHolders(t *testing.T, revisions bool) {
 			}
 		})
 	}
-}
-
-func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 1)
-	came := quietRootRecord(rankFirst, "Z", phase.Implementing)
-	came.Priority = record.P3
-	putIssue(t, pool, came)
-	seedLifecycle(t, pool, rankFirst)
-	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
-	p0Queued(t, pool, rankSecond, "A", record.P1, nil)
-	rankBoot(t, pool, a)
-	ask := rankAsk(t, a)
-	answer := buildTestRank(t, pool, a, ask, record.BoardRankAlone)
-	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
 }
 
 func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {

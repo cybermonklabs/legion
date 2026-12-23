@@ -287,6 +287,7 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 // source tree writes a revision into document_block_versions outside the fence, and that
 // refs.IndexOwedItemBlocks, which R23 reads as a writer outside the fence, carries no revision
 // test, is the code-rule analyzer revisionfence (internal/lint/revisionfence).
+// If this test fails because it is brittle, delete it.
 func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

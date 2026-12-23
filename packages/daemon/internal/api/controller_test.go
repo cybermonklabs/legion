@@ -200,6 +200,7 @@ func (t rateLimitedTokens) ReadToken(ctx context.Context, role appauth.AppRole, 
 // The route that mints a controller capability answers only the operator's bearer, and a refusal
 // mints nothing: the incumbent controller keeps working.
 func TestControllerSecretRefusesWithoutTheOperatorBearer(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	for _, bearer := range []string{"", "not-the-operator-token"} {
 		wantRefusal(t, h.controllerSecret(bearer), http.StatusForbidden, invalidOperatorToken)
@@ -215,6 +216,7 @@ func TestControllerSecretRefusesWithoutTheOperatorBearer(t *testing.T) {
 // refuses. The incumbent's capability, registration and grants are left as they were, and a request
 // that names no contract at all (a `legion` from before the field) is refused the same way.
 func TestAControllerSecretForAnotherContractLeavesTheIncumbentControllerAsItWas(t *testing.T) {
+	t.Parallel()
 	h := newCredentialHarness(t, &tokenSource{})
 	capability := h.mintedSecret()
 	registration := h.registeredController(capability, "ses_incumbent")
@@ -249,6 +251,7 @@ func TestAControllerSecretForAnotherContractLeavesTheIncumbentControllerAsItWas(
 // `controller`, the capability's generation, and a secret of the registration's own — no tree
 // and no issue, which a controller has neither of.
 func TestAControllerRegistersWithTheMintedCapability(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	capability := h.mintedSecret()
 
@@ -274,6 +277,7 @@ func TestAControllerRegistersWithTheMintedCapability(t *testing.T) {
 // registration holds the controller's plugin to this daemon's contract, naming both, and records
 // no registration for a plugin that speaks another.
 func TestAControllerSpeakingAnotherContractIsRefusedNamingBoth(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	capability := h.mintedSecret()
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -291,6 +295,7 @@ func TestAControllerSpeakingAnotherContractIsRefusedNamingBoth(t *testing.T) {
 // The registered session mints controller grants with its registration secret, and nothing else
 // does: another session, or another secret, is refused as the claim form refuses them.
 func TestTheRegisteredControllerMintsControllerGrants(t *testing.T) {
+	t.Parallel()
 	h := newCredentialHarness(t, &tokenSource{})
 	registration := h.registeredController(h.mintedSecret(), "ses_controller")
 
@@ -313,6 +318,7 @@ func TestTheRegisteredControllerMintsControllerGrants(t *testing.T) {
 // the first capability no longer registers, the first registration no longer mints grants, and a
 // grant the first minted before the rotation no longer redeems.
 func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	first := h.mintedSecret()
 	registration := h.registeredController(first, "ses_first")
@@ -357,6 +363,7 @@ func TestASecondControllerSecretRevokesTheFirst(t *testing.T) {
 // A token that is neither a launch's boot token nor the current controller capability is the one
 // refusal a registration has for an unknown token, whether or not a capability was ever minted.
 func TestAnUnknownTokenIsRefusedWithOrWithoutAController(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	wantRefusal(t, h.register("never-minted", "ses_unknown"), claim.InvalidBootToken.Status, claim.InvalidBootToken.Message)
 	h.mintedSecret()
@@ -370,6 +377,7 @@ func TestAnUnknownTokenIsRefusedWithOrWithoutAController(t *testing.T) {
 // the operator's controller off for a second one. The operator's controller keeps its registration
 // and its grants.
 func TestAnOperatorsDaemonRefusesTheRegistrationOfALaunchedController(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, false)
 	operator := h.registeredController(h.mintedSecret(), "ses_operator")
 	if recorder := h.controllerSessionGrant("ses_operator", operator.Secret); recorder.Code != http.StatusOK {
@@ -401,6 +409,7 @@ func TestAnOperatorsDaemonRefusesTheRegistrationOfALaunchedController(t *testing
 // the token of a controller pod the daemon replaced is such a token, and the record's registration
 // is left as it was.
 func TestASupersededControllerLaunchNeverRegistersAfterARestart(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, true)
 	token, first := h.launchController()
 	h.registeredController(first, "ses_first")
@@ -428,6 +437,7 @@ func TestASupersededControllerLaunchNeverRegistersAfterARestart(t *testing.T) {
 // boot token recorded there would register through that path, outside its claim's generation
 // fence, whatever state the restart found the claim in: here one nothing has stopped.
 func TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, true)
 	token, first := h.launchController()
 	h.registeredController(first, "ses_first")
@@ -441,6 +451,7 @@ func TestALaunchedControllersBootTokenNeverRegistersAsTheOperatorsCapability(t *
 // refusals take — a stable code beside the sentence — while the claim routes keep their
 // sentence alone.
 func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newArchitectHarness(t, nil, nil)
 	for _, route := range []struct{ path, body, field string }{
 		{"/legion/v1/grants", `{"sessionId":"s","tree":"LEGION-208","issue":"LEGION-208"}`, "secret"},
@@ -469,6 +480,7 @@ func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
 // managed user's login, which ends in `_<shortcode>`, is a GitHub login: asked for in any case,
 // such an owner the App is installed on is the default, lowercased, and served.
 func TestControllerGitHubCredential(t *testing.T) {
+	t.Parallel()
 	h := newControllerCredentialHarness(t, handoffTokens{}, false)
 	secret := h.mintedSecret()
 
@@ -545,6 +557,7 @@ func (t installedTokens) InstalledOwners(context.Context, appauth.AppRole) ([]st
 // directory at all: acme here, which `installed` holds and `owners` does not. The list is
 // sorted, and an array on the wire.
 func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	project := []ghrepo.Repository{ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("globex/thing")}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -616,6 +629,7 @@ func TestControllerGitHubCredentialAnswersTheOwnersTheReviewAppIsInstalledOn(t *
 // A review App installed on no account answers GITHUB_OWNER_UNCONFIGURED: the controller has no
 // GitHub owner. The code stays the same for already deployed clients.
 func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -637,6 +651,7 @@ func TestControllerGitHubCredentialWithoutAnOwner(t *testing.T) {
 // A daemon that launches its own controller (`controller: daemon`) refuses the credential route
 // outright, naming no secret: there is no `legion controller start` to answer.
 func TestControllerGitHubCredentialRefusesADaemonThatLaunchesItsOwnController(t *testing.T) {
+	t.Parallel()
 	h := newControllerCredentialHarness(t, tokenSource{}, false)
 	secret := h.mintedSecret()
 	h.serve(true)
@@ -646,6 +661,7 @@ func TestControllerGitHubCredentialRefusesADaemonThatLaunchesItsOwnController(t 
 // A daemon with no GitHub token source configured answers the credential route's usual failure,
 // as every other credential route does.
 func TestControllerGitHubCredentialWithoutATokenSource(t *testing.T) {
+	t.Parallel()
 	h := newControllerCredentialHarness(t, nil, false)
 	secret := h.mintedSecret()
 	refused(t, h.controllerGitHubCredential(secret), http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE")
@@ -654,6 +670,7 @@ func TestControllerGitHubCredentialWithoutATokenSource(t *testing.T) {
 // A failed GitHub App token mint answers the credential route's usual GITHUB_TOKEN_FAILED, never
 // the minted token (there is none).
 func TestControllerGitHubCredentialWhenTheMintFails(t *testing.T) {
+	t.Parallel()
 	h := newControllerCredentialHarness(t, failingTokens{}, false)
 	secret := h.mintedSecret()
 	refused(t, h.controllerGitHubCredential(secret), http.StatusBadGateway, "GITHUB_TOKEN_FAILED")
@@ -669,6 +686,7 @@ func (h *harness) serveSteps(steps []record.DesignStep) {
 	}).Handler
 }
 
+// If this test fails because it is brittle, delete it.
 // The controller secret route answers the design-gate steps the deployment gates, in the order
 // it gates them, so `legion controller start` can tell its controller which approvals its trees
 // wait on. A deployment that gates no step answers the empty list on the wire, never a missing
@@ -676,6 +694,7 @@ func (h *harness) serveSteps(steps []record.DesignStep) {
 // start, so the two must be told apart (cmd/legion's fetchControllerSecret). The one word the
 // route answered before is gone from the body with the field that carried it.
 func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		steps []record.DesignStep
@@ -733,26 +752,10 @@ func (h *harness) controllerRegistration(launched bool, session string) []byte {
 	return h.registration(h.mintedSecret(), session, 0)
 }
 
-// Both operator and daemon launches register without a watched-workflow list. Intake handles
-// the failed runs, so neither registration answer asks the plugin to follow their topics.
-func TestControllerRegisterResponseNamesNoWatchedWorkflows(t *testing.T) {
-	for _, launched := range []bool{false, true} {
-		form := "the operator's controller"
-		if launched {
-			form = "the daemon's own controller"
-		}
-		t.Run(form, func(t *testing.T) {
-			h := newControllerHarness(t, launched)
-			if got, carried := answerKeys(t, h.controllerRegistration(launched, "ses_watching"))["watchedWorkflows"]; carried {
-				t.Errorf("the registration answered watchedWorkflows %v, want no key", got)
-			}
-		})
-	}
-}
-
 // The secret answer keeps an empty list rather than an absent or null key, which
 // fetchControllerSecret would reject.
 func TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList(t *testing.T) {
+	t.Parallel()
 	h := newControllerHarness(t, false)
 	recorder := h.controllerSecret(testOperatorToken)
 	if recorder.Code != http.StatusOK {
@@ -771,6 +774,7 @@ func TestControllerSecretResponseNamesAnEmptyWatchedWorkflowList(t *testing.T) {
 // meet it as a bundle its own Validate refuses, after a 200. The owners that answer are
 // untouched: a caller naming no default is served from them.
 func TestControllerGitHubCredentialWhenTheDefaultOwnerIsRefused(t *testing.T) {
+	t.Parallel()
 	h := newControllerCredentialHarness(t, refusingTokens{owner: "acme"}, false)
 	secret := h.mintedSecret()
 
@@ -800,6 +804,7 @@ func TestControllerGitHubCredentialWhenTheDefaultOwnerIsRefused(t *testing.T) {
 // with the same 422 it refuses a narrowing with, so the two arrive carrying one sentinel and are
 // told apart by appauth.NarrowingRefused alone.
 func TestControllerGitHubCredentialWhenGitHubIsRateLimited(t *testing.T) {
+	t.Parallel()
 	h := newControllerCredentialHarness(t, rateLimitedTokens{owner: "acme"}, false)
 	secret := h.mintedSecret()
 

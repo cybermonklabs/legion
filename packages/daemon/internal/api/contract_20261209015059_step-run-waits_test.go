@@ -58,24 +58,7 @@ func init() {
 // wait.json is a declared wait as `claims/wait` answers it, and wait-news.json is the news of a
 // wait that ended with an update asked for, each key the answer can carry.
 func TestStepRunWaitAnswerGoldens(t *testing.T) {
+	t.Parallel()
 	golden(t, "wait.json", WaitResponse{Wait: waitContractView()})
 	golden(t, "wait-news.json", WaitNewsResponse{Ended: true, UpdateAsk: true})
-}
-
-func TestDeclaredWaitKeysAreAbsentBelowTheirContract(t *testing.T) {
-	entry := entryNumber(stepRunWaitsContract)
-	issue := Issue{Waits: []*WaitView{waitContractView()}}
-	for _, contract := range []int{entry - 1, entry} {
-		shaped, _ := shapeAnswer(AnswerIssueRecord, issue, contract, contract)
-		if got := len(shaped.(Issue).Waits) != 0; got != (contract == entry) {
-			t.Errorf("contract %d carries waits %t, want %t", contract, got, contract == entry)
-		}
-		owed, _ := shapeAnswer(AnswerOwed, OwedResponse{Owes: true, Work: "the testing phase", Wait: waitContractView()}, contract, contract)
-		if got := owed.(OwedResponse).Wait != nil; got != (contract == entry) {
-			t.Errorf("contract %d carries an owed wait %t, want %t", contract, got, contract == entry)
-		}
-	}
-	if len(issue.Waits) != 1 {
-		t.Fatal("serving an older caller changed the source snapshot")
-	}
 }

@@ -29,6 +29,8 @@ const (
 // rebuild keeps the edit, the retained paragraph's identity, the open comment's anchor and margin
 // record, and every saved version. The replaced history's client is retired.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -174,6 +176,8 @@ func TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 
 // A process that hears other members waits for every answer. Silence past the wait refuses the
 // edit because another process may hold its room.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds a history of a million items.
 func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {

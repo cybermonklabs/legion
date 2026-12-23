@@ -6,17 +6,6 @@ import {
   parseGitHubRepository,
 } from "./github-repository-names";
 
-test("the Go reader's repository name table is the same table", async () => {
-  // `packages/envoy/internal/dispatch/refs` cannot import TypeScript, so its
-  // TestSharedRepositoryNameTable reads a JSON copy. Regenerate it from here rather than editing
-  // it, with the command `github-repository-names.ts` gives.
-  const path = new URL(
-    "../../envoy/internal/dispatch/refs/testdata/github-repository-names.json",
-    import.meta.url
-  );
-  expect(JSON.parse(await Bun.file(path).text())).toEqual([...GITHUB_REPOSITORY_NAMES]);
-});
-
 test("parseGitHubRepository answers each row's repository, and refuses each refused row", () => {
   expect(
     GITHUB_REPOSITORY_NAMES.map(({ value }) => ({

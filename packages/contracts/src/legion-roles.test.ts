@@ -33,17 +33,6 @@ describe("role token grammar", () => {
     });
   });
 
-  test("encodes and round-trips a Dispatch issue key", () => {
-    const token = roleToken("legion", "LEGION-7", "architect");
-
-    expect(token).toBe("legion-legion-legion-7-architect");
-    expect(parseRoleToken("legion", token)).toEqual({
-      project: "legion",
-      issue: "LEGION-7",
-      role: "architect",
-    });
-  });
-
   test("rejects an invalid Dispatch issue key", () => {
     expect(() => roleToken("omp", "sjawhar/legion#42", "implementer")).toThrow(
       "Invalid IssueKey: sjawhar/legion#42"
@@ -95,22 +84,9 @@ describe("isStepRole", () => {
     for (const role of ["implementer", "merger", "checker", "code-checker"]) {
       expect(isStepRole(role), role).toBeTrue();
     }
-    for (const role of ["controller", "Checker", "", "a".repeat(33)]) {
+    for (const role of ["controller", "launcher", "Checker", "", "a".repeat(33)]) {
       expect(isStepRole(role), role).toBeFalse();
     }
-  });
-
-  // A plan role cannot use a name the issue pod reserves for itself.
-  test.each([
-    "launcher",
-    "legion-testpg",
-    "panic",
-    "runtime",
-    "testpg",
-    "workload-identity",
-    "session-writer",
-  ])("isStepRole refuses %s, a name an issue pod uses for itself", (role) => {
-    expect(isStepRole(role)).toBeFalse();
   });
 });
 

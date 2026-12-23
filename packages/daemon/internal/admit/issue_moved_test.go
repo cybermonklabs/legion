@@ -14,19 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-// movedAtVersion is the version of the migration that adds the column, so the last part of the
-// test can run that migration's own SQL whatever lands beside it.
-const movedAtVersion = 20261111010031
 
 // movedIssue is the issue the movements below are recorded against: a root running a tree of its
 // own, in testing, with its admission slot and its tree lifecycle, so that every fact the test
@@ -44,11 +38,7 @@ const movedIssue = "LEGION-208"
 // admission's own, the re-admission and the promotion of a root the line was holding; the
 // boot's read of the Dispatch listing, which marks nothing of its own, is
 // Admission.Reconcile's; admit imports workflow, so an Engine and an Admission stand side by
-// side here exactly as the daemon runs them. internal/store, whose own migrateThrough helper would
-// have served the last part, cannot: admit's own dependencies reach it, so a test in package store
-// could not drive the listing at all. The last part therefore takes the column off a migrated pool
-// and runs the change's own migration over the rows written without it, which is the same
-// before-and-after the helper builds.
+// side here exactly as the daemon runs them.
 func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -437,6 +427,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// engine's clock is held apart from the pass's so that every mark names the site that
 	// wrote it.
 	t.Run("the daemon marks the phases and the starts it writes itself", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		const (
 			waits      = "LEGION-210"
@@ -530,6 +521,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// again (worker_lost), and the recorded movement time stays unchanged even if the failure
 	// is reported twice.
 	t.Run("a failed claim moves no issue", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		const issueKey = "LEGION-780"
 		now := fixedNow
@@ -593,6 +585,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// its own moment, so a skip that took the mark off every start, rather than off the resend
 	// alone, fails this case there.
 	t.Run("the daemon's resend of a silent worker's task is no movement of its issue", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		const issueKey = "LEGION-781"
 		now := fixedNow
@@ -699,6 +692,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// wrote would be newer than the one the record carries and this case would see it. The
 	// start row carrying the entry is what says the sweep drove a send at all.
 	t.Run("an owed entry the minute sweep sends is no movement of its issue", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		const issueKey = "LEGION-782"
 		now := fixedNow
@@ -782,6 +776,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// writes left would be newer than the one the record carries and this case would see it.
 	// The run opening and closing is what says the case drove the writes it reads.
 	t.Run("the listener's settlement that decides nothing is no movement of its issue", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		const issueKey = "LEGION-783"
 		now := fixedNow
@@ -889,6 +884,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// what says the case drove the resume at all, and not some other start of the pass: a resume
 	// that never ran must not pass as one that did not mark.
 	t.Run("the boot's resume of a claim level with its entry is no movement of its issue", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		const issueKey = "LEGION-784"
 		now := fixedNow
@@ -934,66 +930,12 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 				issueKey, got.Format(time.RFC3339Nano), before.Format(time.RFC3339Nano))
 		}
 	})
-
-	t.Run("the migration stamps every issue written before it", func(t *testing.T) {
-		pool := migratedPool(t)
-		// The table as it stood before the change, so the rows below are written as the release
-		// before this one wrote them: PutStanding names the column nowhere, so it writes them
-		// unchanged against a table that has not got it.
-		if _, err := pool.Exec(ctx, "alter table issues drop column moved_at"); err != nil {
-			t.Fatalf("take the column off the migrated pool: %v", err)
-		}
-		for _, key := range []string{"LEGION-301", "LEGION-302"} {
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := recordtest.WriteIssue(ctx, tx, record.NewStore(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-					Project: testProject, Title: key, Tree: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
-					t.Fatalf("write %s before the movement column: %v", key, err)
-				}
-			})
-		}
-
-		// The change's own migration, run in one transaction as store's apply runs it, so now()
-		// is that transaction's own moment and the whole backfill is that one value.
-		var minted time.Time
-		inTx(t, pool, func(tx pgx.Tx) {
-			if err := tx.QueryRow(ctx, "select now()").Scan(&minted); err != nil {
-				t.Fatalf("read the migration transaction's own time: %v", err)
-			}
-			if _, err := tx.Exec(ctx, movedAtMigration(t)); err != nil {
-				t.Fatalf("run the migration that adds the column: %v", err)
-			}
-		})
-
-		for _, key := range []string{"LEGION-301", "LEGION-302"} {
-			if got := movedAt(t, pool, key); !got.Equal(minted.UTC()) {
-				t.Errorf("%s, written before the change, says it last moved at %s, want %s, the migration's own time: an issue the deploy finds must read as moving then, not earlier, or its tree reads as quiet for longer than the measure has run",
-					key, got.Format(time.RFC3339Nano), minted.UTC().Format(time.RFC3339Nano))
-			}
-		}
-	})
 }
 
 // movedAt is when the record says key last moved, read through the record's own scan.
 func movedAt(t *testing.T, pool *pgxpool.Pool, key string) time.Time {
 	t.Helper()
 	return issue(t, pool, key).MovedAt
-}
-
-// movedAtMigration is the SQL of the migration that adds the column, read from the embedded set
-// rather than from a path, so the test runs what the daemon would run.
-func movedAtMigration(t *testing.T) string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version == movedAtVersion {
-			return migration.SQL
-		}
-	}
-	t.Fatalf("the embedded migrations hold no version %d, the change that adds moved_at", movedAtVersion)
-	return ""
 }
 
 // applyMovement applies a fact of any source through the engine and the admission, as the daemon

@@ -57,6 +57,10 @@ Bun reads the guard from the command line alone.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
 For the whole local suite, run `bun run test`.
 
+In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
+API over HTTP and the command's subprocess cases. `:bun_test_dispatch` runs the
+remaining Dispatch command tests.
+
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
 moves; a hold of the timer (`@legion/test-fixtures/held-deadlines`,
@@ -438,6 +442,9 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 `:bun_test_newer_subject_delivery` without setting that variable. Each target sets it
 and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
 NATS binary for the session authentication and reply grant tests.
+
+Run `bazel test //packages/envoy-client:bun_test_delivery` for the delivery and
+card-rendering tests, including the deeply nested payload cases.
 
 `LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
 start, each built from this checkout as a regular file named as `go build` names it, but

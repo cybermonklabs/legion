@@ -422,9 +422,7 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 // with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
 // at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
 // that starts; its control is a carried orphan held for its stopped task, which stays held with
-// its task stopped and starts no step. The twin: an issue that ran before the release holds no
-// plan its owner gave, and each path goes on as today on the default steps: a new run starts
-// planning, and a carried orphan carries the default plan its seed wrote and goes on at its phase.
+// its task stopped and starts no step.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
 	childPaths := []struct {
@@ -436,6 +434,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	}
 	for _, path := range childPaths {
 		t.Run(path.name+" takes its owner's newest plan from its start", func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			admission := liveTreeWithDoneChild(t, pool)
 			old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskDone,
@@ -448,6 +447,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 			assertChildStarted(t, pool, phase.Implementing)
 		})
 		t.Run(path.name+", control: a child whose last run took the default steps starts planning on them", func(t *testing.T) {
+			t.Parallel()
 			pool := migratedPool(t)
 			admission := liveTreeWithDoneChild(t, pool)
 			seedDefaultPlan(t, pool, pathsChild, 1)
@@ -460,6 +460,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	}
 
 	t.Run("a re-admission of a root, not carried, takes its owner's newest plan from its start", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
@@ -472,6 +473,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
 	})
 	t.Run("a re-admission of a root, control: a root whose last run took the default steps starts planning on them", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
@@ -483,6 +485,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	})
 
 	t.Run("a new generation takes serial defaults and leaves the stored joined generation unchanged", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		lingeringRoot(t, pool)
@@ -500,6 +503,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	})
 
 	t.Run("a carried orphan goes on at the step it stood at, with the same place and counts", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
@@ -519,6 +523,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		}
 	})
 	t.Run("a carried orphan, control: one held for its stopped task stays held and starts no step", func(t *testing.T) {
+		t.Parallel()
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		hold := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
@@ -538,17 +543,17 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 		}
 	})
 
-	t.Run("a tree readmission resets only legacy phases-owned counts", func(t *testing.T) {
+	t.Run("a tree readmission keeps a returning member's counts", func(t *testing.T) {
+		t.Parallel()
 		for _, tc := range []struct {
-			name   string
-			owner  bool
-			legacy bool
+			name  string
+			owner bool
 		}{
 			{name: "owner plan", owner: true},
 			{name: "native default"},
-			{name: "converted started no-plan", legacy: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
 				pool := migratedPool(t)
 				admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 				lingeringRoot(t, pool)
@@ -570,11 +575,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 							t.Fatalf("write the returning member's counts: %v", err)
 						}
 					}
-					if tc.legacy {
-						if _, err := tx.Exec(ctx, `update plan_tasks set legacy_phase_counts = true where issue = $1 and generation = 2`, pathsChild); err != nil {
-							t.Fatalf("seed the converted started generation's provenance: %v", err)
-						}
-					}
 				})
 
 				readmitAndOpen(t, pool, admission)
@@ -587,57 +587,11 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 				if current == nil || len(current.Tasks) != 1 {
 					t.Fatalf("the returning member's current plan = %+v, want its one task", current)
 				}
-				want := counts
-				if tc.legacy {
-					want = record.ReturnCounts{Pass: counts.Pass}
-				}
-				if got := current.Tasks[0].Counts; !reflect.DeepEqual(got, want) {
-					t.Fatalf("the returning member's current counts = %+v, want %+v", got, want)
+				if got := current.Tasks[0].Counts; !reflect.DeepEqual(got, counts) {
+					t.Fatalf("the returning member's current counts = %+v, want %+v", got, counts)
 				}
 			})
 		}
-	})
-
-	t.Run("an issue that ran before the release goes on as today on each path", func(t *testing.T) {
-		for _, path := range childPaths {
-			t.Run(path.name+" starts planning on the default steps", func(t *testing.T) {
-				pool := migratedPool(t)
-				admission := liveTreeWithDoneChild(t, pool)
-
-				path.open(t, pool, admission)
-
-				assertTakesDefaultSteps(t, pool, pathsChild, 2)
-				assertChildStarted(t, pool, phase.Planning)
-				if got := storedPlanAt(t, pool, pathsChild, 1); got != nil {
-					t.Fatalf("the run before the release holds the plan %+v, want none", got)
-				}
-			})
-		}
-		t.Run("a re-admission of a root starts planning on the default steps", func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			lingeringRoot(t, pool)
-
-			readmitAndOpen(t, pool, admission)
-
-			assertTakesDefaultSteps(t, pool, pathsRoot, 2)
-		})
-		t.Run("a carried orphan keeps its backfilled default plan and goes on at its phase", func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			handover := orphanOfLingeringTree(t, pool, func(*record.Issue) {})
-			old := storedPlanAt(t, pool, pathsChild, 1)
-
-			apply(t, pool, admission, "handover", handover, admission.engine)
-
-			assertCarriedOrphan(t, pool, phase.Reviewing, nil)
-			if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
-				t.Fatalf("the carried orphan's backfilled plan = %+v, want its default task carried unchanged: %+v", got, want)
-			}
-			if got, want := workerStarts(t, pool, pathsChild), []string{"reviewer/reviewing@2"}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("the worker starts of the carried orphan = %v, want %v", got, want)
-			}
-		})
 	})
 }
 

@@ -65,38 +65,14 @@ const (
 
 // Record is one logical name's selection record.
 type Record struct {
-	// Key is the store key the record belongs to: in the selection bucket the logical name, or a
-	// durable's key (DurableKey); in Postgres the family's key of the logical name (PGKey,
-	// <family>/<logical>). A store's Write sets it and its Read refuses a record whose key is not
-	// the key it read (DecodeRecord), so a record of one key, or of another family, copied whole
-	// under another is no record there.
-	Key string `json:"key"`
-	// Current is the selected physical name, or "".
-	Current string `json:"current,omitempty"`
-	// Op is the operation in flight, or nil.
-	Op *Op `json:"op,omitempty"`
-	// Start is the saved start: written before any destructive step, and, after a publish, the
-	// start Current was created at. 0 when none is saved.
-	Start uint64 `json:"start,omitempty"`
-	// LastFloor is the last ack floor read of Current, with the name it was read from and the
-	// stream's identity. A publish clears it, so Start governs until the new consumer's own floor
-	// is written.
-	LastFloor *Floor `json:"last_floor,omitempty"`
-	// Retired are names never selected again; cleanup deletes only these (Names.Cleanup).
-	Retired []string `json:"retired,omitempty"`
-	// Abandoned are the retired candidates whose create may still have been in flight when they
-	// were retired (Step 0's or a retry's), each with the time until which its client still waits
-	// for it: the retirement and the create's own bound (Op.CreateWithin, no longer than the
-	// retirer's own Config.CreateBound), on the retirer's clock.
-	// Cleanup drops one the server does not hold only once it reads it absent at or after that time
-	// and its own settle age (Config.SettleAge, the clock skew it allows), so a create that lands
-	// within its bound, after the candidate was retired, leaves a consumer the record still names,
-	// which the next cleanup deletes. One the server applies past that bound, which is only the
-	// client's deadline, leaves a consumer no record names: a stated limit (README, "Lifetime").
-	// Each is also in Retired.
+	Key       string      `json:"key"`
+	Current   string      `json:"current,omitempty"`
+	Op        *Op         `json:"op,omitempty"`
+	Start     uint64      `json:"start,omitempty"`
+	LastFloor *Floor      `json:"last_floor,omitempty"`
+	Retired   []string    `json:"retired,omitempty"`
 	Abandoned []Abandoned `json:"abandoned,omitempty"`
-	// Restore is a rollback in progress, which the rollback command writes; Names never writes it.
-	Restore *Restore `json:"restore,omitempty"`
+	Restore   *Restore    `json:"restore,omitempty"`
 }
 
 // Abandoned is a retired candidate whose create its client may still wait for until Until.
@@ -107,32 +83,15 @@ type Abandoned struct {
 
 // Op is an operation in flight.
 type Op struct {
-	Kind OpKind `json:"kind"`
-	// Owner names the process that reserved it.
-	Owner string `json:"owner,omitempty"`
-	// Candidate is the physical name a create or a replace creates.
-	Candidate string `json:"candidate,omitempty"`
-	// Old is the name a replace or a delete takes away.
-	Old string `json:"old,omitempty"`
-	// FloorRecorded is set once a delete wrote Old's floor into Record.Start.
-	FloorRecorded bool `json:"floor_recorded,omitempty"`
-	// StartPending marks a replace reserved with no start (Names.Replace at start 0): its start is
-	// read from Old's floor after the reservation (saveReplaceStart), and until then Record.Start is
-	// still the start the record held before, which a call that closes the replace without creating
-	// keeps.
-	StartPending bool `json:"start_pending,omitempty"`
-	// CreateWithin is how long the reserving process's create of Candidate can run (its
-	// Config.CreateBound): a process that retires the candidate without seeing its create end
-	// keeps it named for that long after, no longer than its own Config.CreateBound
-	// (Record.Abandoned, Names.abandonCandidate).
-	CreateWithin time.Duration `json:"create_within,omitempty"`
-	// Native is the native policy the candidate's create keeps, for a native first create or a
-	// missing current of Config.NativeMissingCurrent, whose Record.Start is then the numeric
-	// boundary recovery creates at instead, or 0 where the first create read no stream
-	// (Config.NativeFirstCreate): a retry then keeps the native policy too.
-	Native Native `json:"native,omitempty"`
-	// ReservedAt is when the operation was reserved, on the reserving process's clock.
-	ReservedAt time.Time `json:"reserved_at"`
+	Kind          OpKind        `json:"kind"`
+	Owner         string        `json:"owner,omitempty"`
+	Candidate     string        `json:"candidate,omitempty"`
+	Old           string        `json:"old,omitempty"`
+	FloorRecorded bool          `json:"floor_recorded,omitempty"`
+	StartPending  bool          `json:"start_pending,omitempty"`
+	CreateWithin  time.Duration `json:"create_within,omitempty"`
+	Native        Native        `json:"native,omitempty"`
+	ReservedAt    time.Time     `json:"reserved_at"`
 }
 
 // Floor is an ack floor and where it was read.
@@ -149,7 +108,6 @@ type Restore struct {
 	Phase  string `json:"phase"`
 }
 
-// clone is a copy of r that shares nothing with it.
 func (r Record) clone() Record {
 	c := r
 	if r.Op != nil {
@@ -169,7 +127,6 @@ func (r Record) clone() Record {
 	return c
 }
 
-// retire is r with name added to Retired, once.
 func (r Record) retire(names ...string) Record {
 	for _, name := range names {
 		if name != "" && !slices.Contains(r.Retired, name) {
@@ -179,8 +136,6 @@ func (r Record) retire(names ...string) Record {
 	return r
 }
 
-// abandon is r with candidate retired (retire) and kept until until, the time its create can no
-// longer land (Record.Abandoned).
 func (r Record) abandon(candidate string, until time.Time) Record {
 	if candidate == "" {
 		return r
@@ -205,8 +160,6 @@ func (r Record) DropRetired(name string, deleted bool, now time.Time) (Record, b
 	return r.dropRetired(name, deleted, now, defaultSettleAge)
 }
 
-// dropRetired is DropRetired with skew, the dropper's Config.SettleAge, as the clock skew it
-// allows beside an abandoned name's until.
 func (r Record) dropRetired(name string, deleted bool, now time.Time, skew time.Duration) (Record, bool) {
 	if !slices.Contains(r.Retired, name) {
 		return r, false
@@ -225,8 +178,6 @@ func (r Record) dropRetired(name string, deleted bool, now time.Time, skew time.
 	return r, true
 }
 
-// abandonedUntil is the time until which the client of r's retired name's create may still wait
-// for it, and false for a name no create of which was in flight when it was retired.
 func (r Record) abandonedUntil(name string) (time.Time, bool) {
 	for _, a := range r.Abandoned {
 		if a.Name == name {
@@ -239,9 +190,8 @@ func (r Record) abandonedUntil(name string) (time.Time, bool) {
 // The families a store's sentinel names (StoreState.Family): the session family's bucket,
 // Dispatch's store, and a Legion daemon's store for one project (DaemonFamily).
 const (
-	SessionFamily  = "session"
-	DispatchFamily = "dispatch"
-	// daemonFamilyPrefix begins a daemon's family, which DaemonFamily completes with its project.
+	SessionFamily      = "session"
+	DispatchFamily     = "dispatch"
 	daemonFamilyPrefix = "daemon/"
 )
 
@@ -270,42 +220,17 @@ func CheckStoreFamily(family string) error {
 
 // StoreState is what a store's sentinel holds.
 type StoreState struct {
-	// Key is the sentinel's own key (SentinelKey in the selection bucket, PGSentinelKey(family) in
-	// Postgres), which the store's WriteSentinel sets and its State requires, as a record's
-	// (Record.Key).
-	Key string `json:"key"`
-	// Family is the store's family, required: SessionFamily for the bucket's sentinel,
-	// DispatchFamily for Dispatch's store, DaemonFamily(project) for a daemon's. Key alone cannot
-	// tell two stores apart, so each store reads only a sentinel that names its own family: the
-	// session family's for KVStore, the one pgstore.New was given for the Postgres store. Each
-	// store's WriteSentinel writes its own family itself, and refuses a state that names another
-	// (EncodeSentinel).
-	Family string `json:"family"`
-	// Cutover is the family's cutover marker: CutoverDone, CutoverRolledBack, or "" before any.
-	Cutover string `json:"cutover,omitempty"`
-	// Boundary is the cutover boundary B: a session key with no record starts no later than it.
-	// 0 where the family has none.
-	Boundary uint64 `json:"boundary,omitempty"`
-	// StreamID is the identity of ENVOY_NOTIFICATIONS as the operator recorded it when it wrote
-	// the sentinel (the stream's StreamIdentityMetadataKey): the cutover's convert and enroll and a
-	// hub restore's finish write it. A family that does not read the stream's info tags each last
-	// floor with it instead. "" where none was recorded.
-	StreamID string `json:"stream_id,omitempty"`
-	// ReplayFrom, while set, is where a key with no record starts, never at its first-create rule
-	// (a recovery after a lost store).
-	ReplayFrom uint64 `json:"replay_from,omitempty"`
-	// Orphans are the consumers no record selects that the recovery listed; replay mode ends once
-	// none of them exists.
-	Orphans []string `json:"orphans,omitempty"`
-	// BackupSHA256 and Hold are the recovery's inputs.
-	BackupSHA256 string `json:"backup_sha256,omitempty"`
-	Hold         string `json:"hold,omitempty"`
+	Key          string   `json:"key"`
+	Family       string   `json:"family"`
+	Cutover      string   `json:"cutover,omitempty"`
+	Boundary     uint64   `json:"boundary,omitempty"`
+	StreamID     string   `json:"stream_id,omitempty"`
+	ReplayFrom   uint64   `json:"replay_from,omitempty"`
+	Orphans      []string `json:"orphans,omitempty"`
+	BackupSHA256 string   `json:"backup_sha256,omitempty"`
+	Hold         string   `json:"hold,omitempty"`
 }
 
-// ownSentinel is state as the store of family writes it under key: naming family, which it sets
-// when state names none, and carrying key. A state that names another family is refused as
-// ErrSentinelFamily naming both, so no caller writes another family's sentinel, or one its store
-// cannot read, by mistake.
 func ownSentinel(state StoreState, key, family string) (StoreState, error) {
 	switch state.Family {
 	case "":
@@ -332,33 +257,20 @@ func EncodeSentinel(state StoreState, key, family string) ([]byte, error) {
 
 // Store keeps the selection records of one family.
 type Store interface {
-	// State reads the store's sentinel. A store that is missing is ErrNoStore, a sentinel that is
-	// absent ErrNoSentinel, and a sentinel key holding anything but the store's own exact sentinel
-	// ErrMalformedSentinel.
 	State(ctx context.Context) (StoreState, error)
-	// Read reads logical's record and its revision. A key never written is ErrNoRecord; a key
-	// whose last write is a delete is ErrRecordDeleted; a missing store is ErrNoStore.
 	Read(ctx context.Context, logical string) (Record, uint64, error)
-	// Write writes logical's record if its revision is still revision (0: never written), and
-	// returns the new revision. A refused condition is ErrConflict.
 	Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error)
 }
 
 // Server is the family's consumers on the server.
 type Server interface {
-	// Info reads consumer name; one the server does not hold is ErrNotFound.
 	Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
-	// Delete deletes consumer name; one the server does not hold is no error.
 	Delete(ctx context.Context, name string) error
 }
 
 // Start is where a consumer is created.
 type Start struct {
-	// Seq is the stream sequence the consumer starts at, by start sequence. For a native create
-	// it is the numeric boundary a recovery creates at instead, or 0 where the first-create rule
-	// read no stream (Config.NativeFirstCreate), and the publish saves the start the consumer reports.
-	Seq uint64
-	// Native, when set, is the native policy the create keeps.
+	Seq    uint64
 	Native Native
 }
 
@@ -507,8 +419,6 @@ func DecodeKVValue(key string, data []byte) (record Record, state StoreState, is
 	return record, StoreState{}, false, nil
 }
 
-// decodeStrict decodes data into v, which is a struct: data must be one JSON object, with no field
-// v does not have, and nothing but space after it.
 func decodeStrict(data []byte, v any) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -525,22 +435,14 @@ func decodeStrict(data []byte, v any) error {
 	return nil
 }
 
-// consumerName reports whether name can name a consumer: nats-server refuses an empty name, one
-// longer than 255 bytes, and one holding '.', '*', '>', a path separator or whitespace.
 func consumerName(name string) bool {
 	return name != "" && len(name) <= 255 && !refusedNameChars(name)
 }
 
-// refusedNameChars reports whether s holds a character no consumer name or key token holds: '.',
-// '*', '>', a path separator, white space or a control character. consumerName and CheckKey keep
-// their own length limits beside it.
 func refusedNameChars(s string) bool {
 	return strings.ContainsAny(s, `.*>/\`) || strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
 }
 
-// check refuses a record that is not key's or sets a field that is not well formed: a name no
-// consumer can carry, an operation of no kind this package writes, one reserved at no time, or one
-// missing the name its kind acts on.
 func (r Record) check(key string) error {
 	if r.Key != key {
 		return fmt.Errorf("its key is %q, not %q", r.Key, key)
@@ -600,9 +502,6 @@ func (op Op) check() error {
 	return nil
 }
 
-// check refuses a sentinel that is not key's, names no family or one of no form this package names,
-// names another family than family, the store's (ErrSentinelFamily), or sets a field that is not
-// well formed: a cutover marker this package does not know, or an orphan no consumer can be named.
 func (s StoreState) check(key, family string) error {
 	if s.Key != key {
 		return fmt.Errorf("its key is %q, not %q", s.Key, key)
@@ -624,8 +523,6 @@ func (s StoreState) check(key, family string) error {
 	return nil
 }
 
-// storeFamily reports whether family is one a store keeps and a sentinel may name: SessionFamily,
-// DispatchFamily, or DaemonFamily of a project name with no space, control character or '/'.
 func storeFamily(family string) bool {
 	if family == SessionFamily || family == DispatchFamily {
 		return true
@@ -644,12 +541,8 @@ func Admit(state StoreState) error {
 	return nil
 }
 
-// maxFixedNameKey is the longest logical name whose fixed name, s-<key>, fits NATS's 255-byte
-// consumer name limit (nats-server JSMaxNameLen).
 const maxFixedNameKey = 253
 
-// durableKeyPrefix begins every key DurableKey makes. A '.' is in no session key (CheckKey), so a
-// durable's record never meets a session's, whatever the session's id.
 const durableKeyPrefix = "durable."
 
 // DurableKey is the selection key, in a bucket the session records share, of the durable consumer
@@ -703,7 +596,6 @@ func FreshName(prefix string) string {
 	return prefix + "~" + freshSuffix()
 }
 
-// freshAlphabet is the characters of a fresh name's suffix, the ones freshOf takes: [0-9A-Za-z].
 const freshAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 // FreshSuffixLength is how many characters a fresh name's suffix holds: 22 of freshAlphabet, about
@@ -712,15 +604,10 @@ const freshAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 // limit for a consumer name counts (bus.CheckFreshListenerMachineID).
 const FreshSuffixLength = 22
 
-// freshSuffix is FreshSuffixLength characters of freshAlphabet, each drawn uniformly from
-// crypto/rand: a byte of 248 or more (4 × 62) is drawn again, so every character is equally likely.
-// No suffix says anything of another, so a principal that sees one process's names or reply
-// inboxes cannot predict its next candidate and create that name first.
 func freshSuffix() string {
 	var suffix [FreshSuffixLength]byte
 	var random [32]byte
 	for n := 0; n < len(suffix); {
-		// crypto/rand's Read never returns an error, and always fills the buffer.
 		_, _ = rand.Read(random[:])
 		for _, b := range random {
 			if b >= 4*byte(len(freshAlphabet)) {

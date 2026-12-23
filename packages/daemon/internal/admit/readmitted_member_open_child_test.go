@@ -7,13 +7,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // rmOpenChild is a Dispatch child of a mid-phase member that Legion does not run: it stands in
@@ -380,5 +384,35 @@ func TestAMemberOfARootAnEarlierReleasePromotedStopsOnItsOpenChildOnTheFirstPass
 				t.Fatalf("phase-ended messages to the member %s = %+v, want one to its implementer, into awaiting_children", rmImplementing, ended)
 			}
 		})
+	}
+}
+
+// earlierReleasePromotes is a daemon of the release before promoting the waiting root, in a fact
+// of its own: it grants the root a slot, moves it in progress and brings its members back
+// (startMidPhaseMembers, reenterStrandedChildren) without naming the mark, which that release's
+// records do not hold.
+func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	takeSlot(t, pool, rmRoot)
+	root := issue(t, pool, rmRoot)
+	root.Status, root.DispatchStatus = "in_progress", "in_progress"
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = admission.OpenFact(ctx)
+		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, rmRoot); err != nil {
+			return err
+		}
+		issues, _, _, err := admission.reread(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := admission.startMidPhaseMembers(ctx, tx, root, issues, nil, false, fixedNow); err != nil {
+			return err
+		}
+		if err := admission.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
+			return err
+		}
+		return admission.SettleFact(ctx, tx)
+	}); err != nil {
+		t.Fatalf("run the earlier release's promotion of %s: %v", rmRoot, err)
 	}
 }

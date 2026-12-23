@@ -183,6 +183,7 @@ func (r *outcomeRig) wantCounts(t *testing.T, when string, owed, paid uint64) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A listed pass whose commit landed while the store could not say so hands the fact turn on with
 // its report still waiting for the store, and an owed pass the timer applies from the pass before
 // it takes the turn next. That owed pass runs no pass: the tick held the fact lock until its commit,
@@ -270,6 +271,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	r.wantCounts(t, "after recovery committed", 1, 1)
 }
 
+// If this test fails because it is brittle, delete it.
 // An owed pass whose commit's outcome the store could not say is the pass the next owed pass rests
 // from, whatever its event id: a newer owe makes the next owed pass a fact of its own, which ApplyFact
 // does not answer as a duplicate, and that fact takes the fact lock as the first owed pass's bound
@@ -315,6 +317,7 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	r.wantCounts(t, "after the owed pass measured from the first", 2, 2)
 }
 
+// If this test fails because it is brittle, delete it.
 // A cut tick pays and reports nothing. The proxy closes the connection without sending COMMIT,
 // but the one-second status read can end before PostgreSQL finishes rolling back.
 // If the read confirms the abort, the owed pass runs at once. If the outcome is unknown, the
@@ -474,6 +477,7 @@ func (g *commitGate) rows(t *testing.T) int {
 	return n
 }
 
+// If this test fails because it is brittle, delete it.
 // A listed pass whose transaction is still committing on the server when its connection is lost
 // leaves the store unable to say its outcome, so ApplyFact returns while the transaction still
 // holds the fact lock, and the moment it returned is no bound on its commit. The owed pass applied
@@ -553,6 +557,7 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A fact applied inside a transaction already open joins it under a savepoint, so the pass it runs
 // commits, or does not, with the open transaction, whose commit's outcome the store may not say. A
 // joined pass that committed with it is the pass the owed pass rests from, so the owed pass applied

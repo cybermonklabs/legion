@@ -237,8 +237,6 @@ func TestTheMachineCacheKeyIsNamedByTheCacheNeverItsPath(t *testing.T) {
 		meter := testwait.StartStallMeter(t)
 		started := time.Now()
 		stdout, stderr, code := runIn(signArgs...)
-		// A cached session signs with no network call, so the sign waits for nothing: it is timed
-		// against no deadline, allowing for the time this process was held up (requireOnTime).
 		requireOnTime(t, meter, "the sign of a cached session, which makes no network call", started, 0)
 		if code != 0 || strings.Count(strings.TrimSpace(stdout), ".") != 2 {
 			t.Fatalf("exit %d, stdout %q, stderr %q; want 0 and a compact JWS", code, stdout, stderr)
