@@ -169,10 +169,12 @@ Its child assertion requires done, unchanged generation, and testing observed at
 The done write and its echo follow, with the same parent checks afterwards.
 
 The retry case answers the boot's first child-history read at `after=1` with HTTP 503.
-The boot leaves C out and records its retry obligation; the actual refresher then reads the listing and history successfully while C is still verifying and the unrelated delivery remains held.
+The boot leaves C out and records its retry obligation.
+The fixture advances the refresher clock to just before the 30-second retry and verifies that only the boot has read the history.
+At the deadline the refresher reads the listing and history while C is still verifying and the unrelated delivery remains held.
 The admission-held log, the retry's successful post-commit log and at least two child-history HTTP requests establish that this is the retry's prepared snapshot.
 The close and release ordering is otherwise identical to the boot case.
-The request-count assertion follows the child outcome and `parentKeeps`, so a source gate that skips the read can still reach its close/release failure rather than stop on instrumentation.
+After checking the child's outcome and the parent's work, the fixture checks the request count again.
 
 The `held-listing-person` counterpart retains the daemon's testing at 2, then a genuine user's in_progress at 3 and testing at 4, all absent from NATS.
 It prepares the same status-equal verifying record, holds the listing at observation sequence 4, commits the real checks close and releases the original snapshot through the same boundary.
@@ -185,10 +187,11 @@ The `retry-after-close-person` and `retry-after-close-echo` runs restart while C
 The daemon's testing at 2 is in HTTP history alone, and the person run also retains a genuine user's `in_progress` at 3 and `testing` at 4 there; the listing shows C at the last of them.
 No unrelated delivery is held: the stopped consumer stands caught up (`dispatchCaughtUp`), so the retry's listing applies rather than waiting for the consumer.
 The test's HTTP server answers C's history read at `after=1` with HTTP 503 `DATABASE_UNAVAILABLE` until the test restores it.
-The boot logs its server-error line for C, leaves C out of admission and owes C the retry after the boot, whose first pass runs 30 seconds after the refresher starts.
+The boot logs its server-error line for C, leaves C out of admission and owes C the 30-second retry.
 Only after that line does the test release C's close read.
 The done-write barrier then proves the real checks close committed before that first pass: C is done on checks at generation 1, still showing `retro` at 1, Dispatch has not received done, and the daemon has logged no retry pass's post-commit line.
-The test then restores the history read and waits for the first retry pass's post-commit line, not for C's sequence, a second history read or the parent's hold.
+The fixture verifies no retry read has run just before the deadline, restores the HTTP read, and advances the refresher clock to the deadline.
+It waits for the first retry pass's post-commit line, not for C's sequence, a second history read or the parent's hold.
 The done write stays held through the outcome assertions, because the stand-in would list C as done at the listing's sequence once it lands.
 The close moved no applied sequence, so the retry still owes C its read, and C's preparation reads its history as a committed done/done record's does.
 In the person run, the outcome assertion starting `the retry after the checks close did not apply the person's testing round trip` requires `testing` at 4 at unchanged generation 1, and a real admission pass must then hold R on C.

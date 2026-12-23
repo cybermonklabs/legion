@@ -48,6 +48,9 @@ of the `mergeWait` object it decodes to for what the wait says, and of the body'
 | `the-negative-control` | the second issue's reviewer requesting changes, which ends its round | out of one state body: the driven issue carries `mergeWait`, the issue whose round ended carries no such key, and neither does the issue whose pull request the record holds closed, though its reviewer's approval stands at that head — the object is for an open pull request alone |
 | `the-wait-ends` | one more push onto the base, GitHub now answering the head `clean` | the issue in `accepting` with no `mergeWait` key and its pull request reading `mergeState` `clean`: the approval that stood ends the round |
 
+After the new head's missing-answer assertions and after the final base push, the fixture checks for the actual merge-state retry timer.
+If a read has not answered yet, the fixture advances the ladder clock to that deadline and lets the real GitHub read run.
+
 A settlement does not end this wait, which is why the last step is a read and not a settlement:
 on a head GitHub answers `blocked` for, the settlement that concludes the head's checks moves the round from waiting for a first answer to stuck, and both of those are waiting.
 The round stops waiting only when GitHub answers `clean`, `unstable` or `has_hooks` (`record.MergeState.Mergeable`).

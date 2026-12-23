@@ -320,6 +320,10 @@ func (b *built) connected(token claim.Token) bool {
 	return ok
 }
 
+// The production-check proof overlays one driver onto earlier trees.
+// Its driver can detect this fixture hook without requiring it on the base.
+func (o *overrides) setOutboxClock(clock supervise.Clock) { o.outboxClock = clock }
+
 func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,

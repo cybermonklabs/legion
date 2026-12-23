@@ -12,7 +12,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -101,6 +103,10 @@ func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutL
 func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*parentWaitsCloseLive, parentWaitsWork, int64, int64) {
 	t.Helper()
 	r, before, mark := verifyingChildWithConfirmedParent(t)
+	var retryClock *clocktest.Fake
+	if retry {
+		retryClock = r.useListedWriteRetryClock()
+	}
 	blocker := r.cfg.Project + "-3"
 	deliveryBlocked, deliveryRelease := make(chan struct{}, 1), make(chan struct{})
 	releaseDelivery := sync.OnceFunc(func() { close(deliveryRelease) })
@@ -150,6 +156,11 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	})
 	t.Cleanup(r.releaseClose)
 	testwait.Receive(t, "the unrelated event's preparation to hold delivery outside the fact transaction", deliveryBlocked)
+	if retry {
+		r.waitForBootListedWriteRefusal()
+		due := listedWriteRetryDeadline(t, retryClock, &historyReads)
+		retryClock.Set(due)
+	}
 	held := []string{"issue=" + r.child, "status=testing", fmt.Sprintf("dispatch=%d", r.seq)}
 	testwait.Eventually(t, "admission to retain the original prepared listing behind the consumer", func() bool {
 		logged := daemonLogged(t)
@@ -232,21 +243,24 @@ func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatch
 func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r, before, mark := verifyingChildWithConfirmedParent(t)
+	retryClock := r.useListedWriteRetryClock()
+	var historyReads atomic.Int64
 	var refusing atomic.Bool
 	refusing.Store(true)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if refusing.Load() && req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+r.child+"/events" && req.URL.Query().Get("after") == "1" {
-			answerRefusal(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "the child's history read is unavailable")
-			return
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+r.child+"/events" && req.URL.Query().Get("after") == "1" {
+			historyReads.Add(1)
+			if refusing.Load() {
+				answerRefusal(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "the child's history read is unavailable")
+				return
+			}
 		}
 		r.board.ServeHTTP(w, req)
 	}))
 	t.Cleanup(server.Close)
 	r.restart(func() { r.listVerifyingChild(personRoundTrip, server.URL) })
 	t.Cleanup(r.releaseClose)
-	testwait.Eventually(t, "the boot to leave the child out of admission on its history read's HTTP 503", func() bool {
-		return logLineWithFields(daemonLogged(t), serverErrorLine, "issue="+r.child) != ""
-	})
+	r.waitForBootListedWriteRefusal()
 	r.holdReads.Store(false)
 	testwait.Receive(t, "the real checks close to commit before the first retry pass", r.closeBlocked)
 	if line := matchingLogLine(daemonLogged(t), retryCommittedLine); line != "" {
@@ -260,11 +274,43 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 	}
 	r.note("the boot left %s out on HTTP 503, and its real checks close committed before the first retry pass: done, generation %d, retro at 1",
 		r.child, child.Generation)
+	due := listedWriteRetryDeadline(t, retryClock, &historyReads)
 	refusing.Store(false)
+	retryClock.Set(due)
 	testwait.Eventually(t, "the first retry pass after the checks close to commit", func() bool {
 		return matchingLogLine(daemonLogged(t), retryCommittedLine) != ""
 	})
 	return r, before, mark
+}
+
+func (r *parentWaitsCloseLive) waitForBootListedWriteRefusal() {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the boot to leave the child out of admission on its history read's HTTP 503", func() bool {
+		return logLineWithFields(daemonLogged(r.t), serverErrorLine, "issue="+r.child) != ""
+	})
+}
+
+func (r *parentWaitsCloseLive) useListedWriteRetryClock() *clocktest.Fake {
+	clock := clocktest.New(time.Now())
+	tune := r.tune
+	r.tune = func(o *overrides) {
+		tune(o)
+		o.refreshClock = clock
+	}
+	return clock
+}
+
+func listedWriteRetryDeadline(t *testing.T, clock *clocktest.Fake, historyReads *atomic.Int64) time.Time {
+	t.Helper()
+	due := clock.Now().Add(30 * time.Second)
+	if armed := clock.AwaitArmed(t, "the refresher to arm the retry of the boot's listing", 1); len(armed) != 1 || !armed[0].Equal(due) {
+		t.Fatalf("the refresher armed %v, want the first listed-write retry at %s", armed, due)
+	}
+	clock.Set(due.Add(-time.Nanosecond))
+	if got := historyReads.Load(); got != 1 {
+		t.Fatalf("before the first listed-write retry is due, the child's history reads = %d, want only the boot's HTTP 503 read", got)
+	}
+	return due
 }
 
 func daemonLogged(t *testing.T) string {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -33,9 +34,11 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -55,6 +58,10 @@ const lookIDWait = 2 * time.Minute
 
 const lookIDOutboxSweep = time.Second
 
+// A duration that cannot be an outbox row's timer: both the stored due
+// date and this fixture's outbox clock have PostgreSQL's microsecond precision.
+const lookIDControlledSweep = lookIDOutboxSweep - time.Nanosecond
+
 const lookIDQuietSends = 3
 
 var (
@@ -63,6 +70,60 @@ var (
 	lookIDNumber     = regexp.MustCompile(`Look (\d+), woken by`)
 )
 
+type lookIDOutboxClock struct {
+	supervise.RealClock
+	mu       sync.Mutex
+	floor    time.Time
+	sweep    *time.Timer
+	due      time.Time
+	runSweep func()
+}
+
+func (c *lookIDOutboxClock) nowLocked() time.Time {
+	now := time.Now()
+	if now.Before(c.floor) {
+		now = c.floor
+	}
+	return now.Truncate(time.Microsecond)
+}
+
+func (c *lookIDOutboxClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nowLocked()
+}
+
+func (c *lookIDOutboxClock) AfterFunc(d time.Duration, run func()) supervise.Cancel {
+	if d != lookIDControlledSweep {
+		return c.RealClock.AfterFunc(d, run)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.due = c.nowLocked().Add(d).Round(time.Microsecond)
+	c.runSweep = run
+	c.sweep = time.AfterFunc(d, func() {
+		c.mu.Lock()
+		c.sweep, c.runSweep = nil, nil
+		c.mu.Unlock()
+		run()
+	})
+	return c.sweep
+}
+
+func (c *lookIDOutboxClock) advanceToSweep() bool {
+	c.mu.Lock()
+	if c.sweep == nil || !c.sweep.Stop() {
+		c.mu.Unlock()
+		return false
+	}
+	c.floor = c.due
+	run := c.runSweep
+	c.sweep, c.runSweep = nil, nil
+	c.mu.Unlock()
+	run()
+	return true
+}
+
 type lookIDLive struct {
 	t         *testing.T
 	base      bool
@@ -70,46 +131,118 @@ type lookIDLive struct {
 	failed    []string
 	seen      *lookIDSeen
 	daemonLog string
+	natsURL   string
+	output    *strings.Builder
 }
 
-//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
+//nolint:paralleltest // the old-tree control owns the script's broker and parses the serial transcript.
 func TestProductionCheckLookIDLive(t *testing.T) {
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, lookIDScript)
 	}
 	r := &lookIDLive{t: t, base: os.Getenv(lookIDBaseEnv) == "1", seen: &lookIDSeen{}, daemonLog: os.Getenv(liveDaemonLogEnv)}
+	steps := []lookIDStep{
+		{"late turn", (*lookIDLive).lateTurn},
+		{"testing turn behind the close", (*lookIDLive).testingTurnBehindTheClose},
+		{"ended look", (*lookIDLive).endedLook},
+		{"task ends with its look", (*lookIDLive).taskEndsWithItsLook},
+		{"upgrade", (*lookIDLive).upgrade},
+	}
 	if r.base {
 		fmt.Printf("   %s=1: the driver sends no lookId, reads no look id and runs the parts each negative control names\n", lookIDBaseEnv)
+		for _, step := range steps {
+			r.run(step.name, func() { step.body(r) })
+		}
+	} else {
+		r.runParallel(steps)
 	}
-	r.run("late turn", r.lateTurn)
-	r.run("testing turn behind the close", r.testingTurnBehindTheClose)
-	r.run("ended look", r.endedLook)
-	r.run("task ends with its look", r.taskEndsWithItsLook)
-	r.run("upgrade", r.upgrade)
 	r.run("id hidden", r.idHidden)
+}
+
+type lookIDStep struct {
+	name string
+	body func(*lookIDLive)
+}
+
+func (r *lookIDLive) runParallel(steps []lookIDStep) {
+	r.t.Helper()
+	var fullLog *os.File
+	if r.daemonLog != "" {
+		fullLog = evidenceFile(r.t, r.daemonLog)
+	}
+	r.t.Run("scenarios", func(t *testing.T) {
+		dir := t.TempDir()
+		runs := make([]*lookIDLive, len(steps))
+		for i, step := range steps {
+			t.Run(step.name, func(t *testing.T) {
+				t.Parallel()
+				run := &lookIDLive{t: t, seen: &lookIDSeen{}, output: &strings.Builder{}}
+				runs[i] = run
+				if fullLog != nil {
+					run.daemonLog = filepath.Join(dir, strconv.Itoa(i))
+				}
+				run.step(step.name, func() {
+					_, run.natsURL = testnats.StartInProcess(t)
+					step.body(run)
+				})
+			})
+		}
+		// Each subtest is done, including daemon and shim cleanup, before
+		// we assemble the original ordered transcript and leak evidence.
+		t.Cleanup(func() {
+			for _, run := range runs {
+				if run == nil {
+					continue
+				}
+				fmt.Print(run.output.String())
+				r.seen.ids = append(r.seen.ids, run.seen.ids...)
+				r.seen.texts = append(r.seen.texts, run.seen.texts...)
+				r.seen.reads = append(r.seen.reads, run.seen.reads...)
+				if fullLog != nil {
+					if err := appendLookIDLog(fullLog, run.daemonLog); err != nil {
+						t.Errorf("append the scenario's daemon log %s: %v", run.daemonLog, err)
+					}
+				}
+			}
+		})
+	})
+}
+
+func appendLookIDLog(dst io.Writer, path string) error {
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	return errors.Join(err, src.Close())
 }
 
 func (r *lookIDLive) run(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
-		r.t, r.at, r.failed = t, "", nil
-		started := time.Now()
-		defer func() {
-			r.t = parent
-			if t.Failed() {
-				at := strings.Join(r.failed, ", ")
-				if at == "" {
-					at = r.atOrWait()
-				}
-				fmt.Printf("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
-			}
-		}()
-		fmt.Printf("== %s\n", name)
-		body()
-		if !t.Failed() {
-			fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
-		}
+		r.t = t
+		defer func() { r.t = parent }()
+		r.step(name, body)
 	})
+}
+
+func (r *lookIDLive) step(name string, body func()) {
+	r.at, r.failed = "", nil
+	started := time.Now()
+	defer func() {
+		if r.t.Failed() {
+			at := strings.Join(r.failed, ", ")
+			if at == "" {
+				at = r.atOrWait()
+			}
+			r.print("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
+		}
+	}()
+	r.print("== %s\n", name)
+	body()
+	if !r.t.Failed() {
+		r.print("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
+	}
 }
 
 func (r *lookIDLive) part(n int, what string, body func()) {
@@ -126,13 +259,13 @@ func (r *lookIDLive) partNamed(label, what string, body func()) {
 			if t.Failed() {
 				at := r.atOrWait()
 				r.failed = append(r.failed, label+" "+at)
-				fmt.Printf("FAIL %s at %s (%ds)\n", label, at, int(time.Since(started).Seconds()))
+				r.print("FAIL %s at %s (%ds)\n", label, at, int(time.Since(started).Seconds()))
 			}
 		}()
-		fmt.Printf("-- %s: %s\n", label, what)
+		r.print("-- %s: %s\n", label, what)
 		body()
 		if !t.Failed() {
-			fmt.Printf("ok %s (%ds)\n", label, int(time.Since(started).Seconds()))
+			r.print("ok %s (%ds)\n", label, int(time.Since(started).Seconds()))
 		}
 	})
 }
@@ -151,7 +284,15 @@ func (r *lookIDLive) fails(assertion, format string, args ...any) {
 }
 
 func (r *lookIDLive) note(format string, args ...any) {
-	fmt.Printf("   "+format+"\n", args...)
+	r.print("   "+format+"\n", args...)
+}
+
+func (r *lookIDLive) print(format string, args ...any) {
+	var out io.Writer = os.Stdout
+	if r.output != nil {
+		out = r.output
+	}
+	fmt.Fprintf(out, format, args...)
 }
 
 type lookIDSeen struct {
@@ -204,6 +345,7 @@ type lookIDFixture struct {
 	rootGate    record.DesignGate
 	issues      map[string]*lookIDIssue
 	logged      *recordingLog
+	outboxClock *lookIDOutboxClock
 	tune        func(*overrides)
 	live        []*lookIDAgent
 	implementer *liveClaimant
@@ -227,7 +369,21 @@ func (r *lookIDLive) rootFixture(where string) *lookIDFixture {
 
 func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overrides)) *lookIDFixture {
 	r.t.Helper()
-	p := newLiveIssueProof(r.t, lookIDScript, lookIDBranch, "the child whose production check a report names by its look id")
+	const title = "the child whose production check a report names by its look id"
+	var p liveIssueProof
+	if r.base {
+		p = newLiveIssueProof(r.t, lookIDScript, lookIDBranch, title)
+	} else {
+		proof := newLiveProofOn(r.t, r.natsURL)
+		number, err := strconv.ParseInt(randomSuffix(r.t)[:6], 16, 64)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		p = liveIssueProof{
+			liveProof: proof, rt: fake.NewRuntime(), built: &built{},
+			key: proof.cfg.Project + "-1", number: int(number) + 1, base: lookIDBranch, title: title,
+		}
+	}
 	f := &lookIDFixture{liveIssueProof: p, r: r, where: where, root: p.cfg.Project + "-1", tune: tune}
 	if rootChecked {
 		f.issues = map[string]*lookIDIssue{f.root: {title: f.title, rank: "U", handed: true, seq: 1}}
@@ -460,10 +616,23 @@ func (f *lookIDFixture) boot() {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = f.github.url
 	o.outboxSweep = lookIDOutboxSweep
+	if !f.r.base {
+		setter, ok := any(&o).(interface{ setOutboxClock(supervise.Clock) })
+		if !ok {
+			f.t.Fatal("the daemon test fixture cannot set the live outbox clock")
+		}
+		f.outboxClock = &lookIDOutboxClock{}
+		setter.setOutboxClock(f.outboxClock)
+		o.outboxSweep = lookIDControlledSweep
+	}
 	if f.tune != nil {
 		f.tune(&o)
 	}
-	f.logged = newRecordingLog(f.log())
+	log := quietLogger()
+	if f.r.daemonLog != "" {
+		log = slog.New(slog.NewTextHandler(evidenceFile(f.t, f.r.daemonLog), &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	f.logged = newRecordingLog(log)
 	f.d = startDaemonLogging(f.t, f.cfg, o, slog.New(f.logged))
 }
 
@@ -489,10 +658,22 @@ func (f *lookIDFixture) restartWith(between func()) {
 	}
 }
 
-func (f *lookIDFixture) exec(what, statement string, args ...any) {
+func (f *lookIDFixture) exec(what, statement string, args ...any) int64 {
 	f.t.Helper()
-	if _, err := f.st.Pool().Exec(context.Background(), statement, args...); err != nil {
+	result, err := f.st.Pool().Exec(context.Background(), statement, args...)
+	if err != nil {
 		f.t.Fatalf("%s: %v", what, err)
+	}
+	return result.RowsAffected()
+}
+
+func (f *lookIDFixture) bringDue(what, statement string, args ...any) {
+	f.t.Helper()
+	rows := f.exec(what, statement, args...)
+	if c := f.outboxClock; c != nil && rows > 0 {
+		// The SQL commits before advancing an armed sweep. That sweep has
+		// already finished its previous scan; the next scan sees this write.
+		testwait.WithinPolling(f.t, lookIDWait, 10*time.Millisecond, "the live outbox sweep to arm after "+what, c.advanceToSweep)
 	}
 }
 
@@ -642,7 +823,6 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	time.Sleep(time.Second)
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
@@ -1569,13 +1749,13 @@ func (f *lookIDFixture) startRowError(n int) string {
 
 func (f *lookIDFixture) boundComesDue() record.ProductionCheck {
 	f.t.Helper()
-	f.exec("bring look 1's bound forward", "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckLook))
+	f.bringDue("bring look 1's bound forward", "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckLook))
 	return f.awaitCheck("look 1's bound to end it", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
 }
 
 func (f *lookIDFixture) wakeComesDue(n int) {
 	f.t.Helper()
-	f.exec(fmt.Sprintf("bring the wake of look %d forward", n), "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
+	f.bringDue(fmt.Sprintf("bring the wake of look %d forward", n), "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
 	f.awaitCheck(fmt.Sprintf("the wake to start look %d", n), func(c record.ProductionCheck) bool { return c.Looks == n && c.LookOpen })
 	f.surfaces(fmt.Sprintf("after look %d starts", n))
 }
@@ -1685,7 +1865,7 @@ func (r *lookIDLive) holdInATurn(f *lookIDFixture, tester *lookIDAgent, task shi
 func (r *lookIDLive) secondLookMeetsTheHold(f *lookIDFixture) {
 	r.t.Helper()
 	f.boundComesDue()
-	f.exec("bring the wake of look 2 forward", "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
+	f.bringDue("bring the wake of look 2 forward", "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
 	held := f.awaitCheck("look 2's start to meet the operator's hold, which ends it", func(c record.ProductionCheck) bool { return c.Looks == 2 && !c.LookOpen })
 	r.note("look 1's bound ended it, and look 2's start met the operator's hold, which ended look 2; its next wake is at %v", held.WakeAt)
 	f.awaitSuspensionsRan("the suspensions the ends of looks 1 and 2 queued to run")
@@ -2576,7 +2756,7 @@ func (r *lookIDLive) upgradeHeldLook() {
 	f.operate(claim.RoleTester, "resume")
 	a := r.cameUpOnThisContract(f, launched, "the operator's resume to launch the tester again")
 	if !r.base {
-		f.exec("bring the boot's start row of look 1 due now", `update outbox set next_at = now() where issue = $1 and kind = $2
+		f.bringDue("bring the boot's start row of look 1 due now", `update outbox set next_at = now() where issue = $1 and kind = $2
 			and payload->>'op' = 'start' and payload->>'lookReissue' = 'true'`, f.key, string(record.OutboxKindSupervise))
 	}
 	prompt, read := r.upgradedLook(f, a, 1, check.OpenedAt, "", "", older)
@@ -2751,19 +2931,12 @@ func (r *lookIDLive) upgradeOlderStart(who string, due time.Duration) {
 	var row int64
 	stopped, launched := r.bootOver(f, tester, lookIDSeed{task: older, look: 1}, func() {
 		row = f.olderStart(check, older, due)
-		if due <= 0 {
-			return
-		}
-		f.exec("make the delete of the older start row take a second", `create or replace function look_id_slow_delete() returns trigger
-			language plpgsql as $$ begin perform pg_sleep(1); return old; end $$`)
-		f.exec("make the delete of the older start row take a second", fmt.Sprintf(
-			"create trigger look_id_slow_delete_%d before delete on outbox for each row when (old.id = %d) execute function look_id_slow_delete()", row, row))
 	})
 	r.lookGivenAnID(f, 1, check.OpenedAt, "")
 	a := r.cameUpOnThisContract(f, launched, "the stale-plugin lane to relaunch the tester the release before registered")
 	prompt, read := r.upgradedLook(f, a, 1, check.OpenedAt, who, "", older)
 	if due > 0 {
-		f.exec("bring the older start row due now, the boot's row having run", "update outbox set next_at = now() where id = $1", row)
+		f.bringDue("bring the older start row due now, the boot's row having run", "update outbox set next_at = now() where id = $1", row)
 	}
 	r.olderStartRanInOrder(f, who, row, prompt.DeliveryID, due < 0)
 	if task, lookID := f.pendingTask(claim.RoleTester); !isLook(task, 1, check.OpenedAt) || lookID != read.id {
