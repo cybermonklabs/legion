@@ -22,7 +22,6 @@ go_test(
         "rows_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # Bazel's captured outputs (testdata/bazel), which the tests read through shapeDir.
         "//tools:bazelci_testdata",
     ],  # keep
     deps = [
