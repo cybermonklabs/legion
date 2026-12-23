@@ -273,6 +273,14 @@ func composedReaders(t *testing.T) {
 			previousTask = block
 		}
 	}
+	for i := range read.Blocks {
+		block := &read.Blocks[i]
+		if want := parent.Key + "/binding-md#" + block.ID + "@1"; block.BlockID != want {
+			t.Fatalf("current client read block ID %q, want %q", block.BlockID, want)
+		}
+		// The pinned reader cannot decode this field. Compare every field it knows.
+		block.BlockID = ""
+	}
 	if previousRead.ArtifactID != artifact || previousRead.IssueKey != parent.Key || previousRead.Version != 1 ||
 		previousTask.Type != "plan_task" || previousTask.Text != "Build the parser." ||
 		previousTask.Attributes["issue"] != reference || previousTask.Attributes["steps"] != "implementer" ||

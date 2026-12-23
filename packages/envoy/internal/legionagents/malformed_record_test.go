@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 )
 
-// A record the bucket holds that does not decode, bytes that are not JSON or JSON that is not an
-// entry or an answering record, is ErrMalformedRecord on each read that meets it: a session's key,
-// a key a listing reads (the role token's listing a session read makes included), and a project's
-// answering record. So is each write of that session, which reads its stored entry before it
-// writes, a batch's as a *PartialWriteError that wrote none. The bucket answered each of them, so
-// none is a read that failed, and each error names the session, the key or the project. The
-// records are left as they were.
 func TestEachRecordThatDoesNotDecodeIsAMalformedRecord(t *testing.T) {
 	for _, record := range []struct{ name, value string }{
 		{"bytes that are not JSON", "not a registry record"},

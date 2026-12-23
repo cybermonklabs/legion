@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// openingText is the Yjs text that opens the first top-level paragraph of doc whose text starts
-// with prefix, or nil when none does.
 func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
 	for _, child := range doc.GetXmlFragment(fragmentName).Children() {
 		element, ok := child.(*crdt.YXmlElement)
@@ -41,13 +39,13 @@ func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
 // the transaction recorded rather than taking a rendering, nor a version, nor a further write and
 // its version. Every version the transaction writes is the document it commits, and the room holds
 // that document. Warm and cold.
+// If this test fails because it is brittle, delete it.
 func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)
 	checks := checkRenderings(service)
 	for _, mode := range forkReadsModes {
 		t.Run(mode.name, func(t *testing.T) {
-			// Sections 61 to 63 for the warm transaction, 71 to 73 for the cold one.
 			section := 61
 			if mode.cold {
 				section = 71
@@ -58,7 +56,6 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 			suggestion := "s-panicked-" + mode.name
 			mode.prepare(t, service, artifactID)
 			checks.take()
-			// versions are the numbers of the versions the transaction writes.
 			var versions []int
 			snapshot := func(ctx context.Context) error {
 				result, err := service.SnapshotVersion(ctx, artifactID, reuseAgent)
@@ -68,7 +65,6 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 				return err
 			}
 			if err := joinedWrite(service, func(ctx context.Context) error {
-				// An edit, then a suggestion, which leaves the write a rendering of its fork.
 				if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: first, With: first + " firmly"}}, reuseAgent, nil); err != nil {
 					return fmt.Errorf("ApplyOps: %w", err)
 				}
@@ -85,8 +81,6 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					if text == nil {
 						return fmt.Errorf("no paragraph opens with %q", target)
 					}
-					// The observer goes as the panic leaves mutate, before anything else runs on
-					// the fork.
 					stop := text.Observe(func(crdt.YTextEvent) { panic("a text observer panics in phase 2") })
 					defer stop()
 					transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, marker+" ", nil) })
@@ -99,8 +93,6 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					t.Errorf("after the panic the write holds a fork = %t and a rendering = %t, want neither", write.fork != nil, write.tree != nil)
 				}
 
-				// The reads joined to the transaction read the rebuilt fork, and none takes a
-				// rendering until a write records one.
 				base := readForkReads(service)
 				tree, err := service.docTree(ctx, artifactID)
 				if err != nil {
@@ -128,8 +120,6 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 				}
 				requireForkReads(t, "SnapshotVersion after the panic", readForkReads(service).minus(base), forkReads{read: 1})
 
-				// A further write, which renders nothing new, and its version, which takes the
-				// rendering that write recorded.
 				if _, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: "c-panicked-" + mode.name, By: reuseAgent}, fmt.Sprintf("Step %d one is taken first", section+2), nil); err != nil {
 					return fmt.Errorf("the further MarkQuote: %w", err)
 				}

@@ -1,20 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testbuild",
     srcs = ["testbuild.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/testbuild",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/envoy/testcheckout"],
-)
-
-go_test(
-    name = "testbuild_test",
-    size = "small",  # keep
-    srcs = [
-        "bazel_test.go",
-        "prebuilt_test.go",
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
-    embed = [":testbuild"],
-    tools = ["go"],  # keep
 )

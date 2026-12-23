@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// nativeBuildFailure is the captured failing test's events rewritten, synthetically, to the shape
-// Bazel 8.9.0 writes for a target whose build failed (bep's TestCompletedCarriesTheFailureDetailAndStderr
-// holds the two events it wrote for one): the test's results and summary are gone, its
-// TargetCompleted fails with a failure detail of category spawn and the code given and announces
-// the failed action as its root cause, whose ActionExecuted, posted just before it, names its
-// stderr at stderrURI, and the build ends with exit 1, BUILD_FAILURE. A NON_ZERO_EXIT detail
-// carries the spawn's exit 1, as Bazel's does for an action that exited 1.
 func nativeBuildFailure(t *testing.T, code, stderrURI string) []byte {
 	t.Helper()
 	exit := 0
@@ -30,9 +23,6 @@ func nativeBuildFailure(t *testing.T, code, stderrURI string) []byte {
 	return nativeBuildFailureExit(t, code, exit, stderrURI)
 }
 
-// nativeBuildFailureExit is nativeBuildFailure whose failure detail carries the spawn exit given,
-// none where it is 0: 137 is the shape Bazel 8.9.0 wrote for a spawn a SIGKILL ended (bep's
-// capturedKilledTarget).
 func nativeBuildFailureExit(t *testing.T, code string, exit int, stderrURI string) []byte {
 	t.Helper()
 	const label = "//:fail_test"
@@ -98,7 +88,6 @@ func TestVerdictIsIncompleteForAnExitOtherThanZeroOneOrThree(t *testing.T) {
 		{name: "a failed test that exits 3 is complete", data: failedTest, labels: labels, want: fail},
 		{name: "a failed build that exits 1 is complete", data: failedBuild, labels: labels, want: fail},
 	}
-	// infrastructureExit is the infrastructure_exit each case's verdict names, by its name.
 	infrastructureExit := map[string]int32{}
 	for _, e := range []struct {
 		code int32

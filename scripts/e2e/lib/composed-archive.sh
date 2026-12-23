@@ -1,8 +1,4 @@
 # shellcheck shell=bash disable=SC2154,SC2034
-# Sourced by composed-workflows.sh for manual builds and writer captures.
-# Archive production bytes by hash. If a shallow checkout lacks them, fetch into a scratch Git
-# repository, never into the caller's checkout or its branches. The archive is kept in evidence
-# by checksum, not copied into a public fixture or an artifact with installed dependencies.
 source_repo=$root
 if ! git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
   git init --bare "$scratch/source.git"
@@ -14,12 +10,6 @@ git -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
 sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
 tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 (cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
-# The reader case starts the previous release's Dispatch, before and after the current one, and
-# runs that release's daemon client (PlanDocument) against the current server. The client's test
-# binary is compiled from the same archive with one _test.go file added after the Dispatch build;
-# no production source or generated file is rewritten, and the archive hash above is of the
-# unchanged producer. The overlay's own hash is recorded apart. A writer capture builds neither:
-# its driver builds the producer's Dispatch from the archive itself (LEGION_E2E_REPO_ROOT).
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 reader_overlay_sha=
 if [[ -z "$writer" ]]; then

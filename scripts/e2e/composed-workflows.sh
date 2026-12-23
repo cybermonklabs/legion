@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Real-process reader proof and pinned-writer capture. Run in CI or a build Job, never an issue
-# pod. Reuses lib/live-daemon-proof.sh: loopback LEGION_TEST_PG_DSN (pgvector and CREATEDB),
-# Go, Bun after bun install, git, jj, jq, tar, awk, python3 and libpq are required. No model key,
-# live session database, Docker or OMP process is used. The library starts the real NATS server.
-# The only available case in the reader release is readers; unavailable requests fail outright.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -64,7 +59,6 @@ for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$to
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
-# These are never read, copied or handed to a child, even if the caller is a live agent pane.
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
@@ -81,8 +75,6 @@ evidence=$(cd "$evidence" && pwd -P)
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
-# Controls change one cause in a disposable copy of the exact committed head. They run the same
-# case and require its specific behavioral failure; compilation or setup failure is not evidence.
 if [[ -n "$control" ]]; then
   case "$control" in
     remove-issue) assertion='want since 17 and creatable_since' ;;
@@ -101,7 +93,6 @@ if [[ -n "$control" ]]; then
   status=0
   bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
-  # Fixed text, never a source-file assertion. This is the test's actual value/creatability failure.
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
   sha256sum "$patch" >"$evidence/control-source.sha256"
@@ -128,10 +119,6 @@ else
 fi
 proof_evidence=$evidence
 
-# The shared run (lib/live-daemon-proof.sh) is made in a subshell, whose last command it is, since
-# the script then reads each named case's or form's own line and completion record. That cases
-# check is this script's, and the script's last statement calls run_end (lib/run-verdict.sh), so
-# finish prints PASS only for a run that reached it.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 evidence=$proof_evidence
@@ -153,7 +140,6 @@ set +e
   set -e
   if [[ -n "$writer" ]]; then
     cp "$root/$harness_file" "$scratch/previous/$harness_file"
-    # Only a _test.go overlay is added. No production source or generated file is rewritten.
     root=$scratch/previous
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
     live_daemon_proof "$composed_label" composed-workflows-capture TestComposedWorkflowsCaptureWriter "$evidence"
@@ -161,8 +147,6 @@ set +e
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
-    # Bazel already runs the manifest check in pmdoc_test. Keep it in the
-    # manual driver, including its remove-issue mutation.
     if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
       go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
       missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
@@ -173,7 +157,6 @@ set +e
 )
 run_status=$?
 set -e
-# The lib's refusal of an input of the caller's is this script's, with its status.
 [[ "$run_status" -ne 2 ]] || exit 2
 [[ "$run_status" -eq 0 ]] || fail "the run failed (status $run_status); its FAIL line is above"
 

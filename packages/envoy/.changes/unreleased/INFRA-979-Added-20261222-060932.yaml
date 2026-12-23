@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The event store now gives each issue's review rounds. Migration `20261222150032_review_rounds`,
+  which Dispatch applies at boot with the store's other migrations, adds
+  `events.pull_request_reviews`, filled from each GitHub `pull_request_review` delivery
+  (submissions and dismissals, one row per review and action), and the view
+  `events.review_rounds`: each review GitHub took on a pull request Dispatch credits to an issue,
+  numbered in order of submission, with its reviewer, state, the commit GitHub took it at, its
+  dismissal, and the session, phase, head and entry its Legion footer names where the stored body
+  holds the footer (`footer_state` says `cut` where the GitHub lane's cap on a review's body cut it off).
+  `legion_reader` reads `events.review_rounds_public`. An agent runs the fill statement in
+  REFERENCE.md once on a store that already holds GitHub's deliveries.
+time: 2026-12-22T06:09:32Z
+custom:
+    Issue: INFRA-979

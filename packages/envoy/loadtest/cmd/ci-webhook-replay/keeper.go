@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// keeper checks the keeper consumer the rig's stream holds: `keeper -consumer <file>` reads the
-// consumer's info as `nats consumer info --json` writes it, and writes its verdict to out once it
-// has judged the input, so a captured run holds the count it judged and not an empty file. It passes where the keeper has a filter
-// and none of its filters reaches a CI copy (keeperLeavesOutCI), fails where one does, and answers
-// errKeeperUnknown where it cannot judge: the info cannot be read, or names no filter.
 func keeper(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("keeper", flag.ContinueOnError)
 	file := flags.String("consumer", "", "the keeper consumer's info, as nats consumer info --json writes it")
@@ -43,11 +38,8 @@ func keeper(args []string, out io.Writer) error {
 	return nil
 }
 
-// errKeeperUnknown is keeper's answer where it cannot judge the keeper: its info cannot be read, or
-// names no filter. The command then exits 2, as the rig's UNKNOWN does (exitCode).
 var errKeeperUnknown = errors.New("keeper: cannot judge the keeper")
 
-// exitCode is the command's exit code for err: 0 for none, 2 for errKeeperUnknown, 1 for any other.
 func exitCode(err error) int {
 	switch {
 	case err == nil:
@@ -58,8 +50,6 @@ func exitCode(err error) int {
 	return 1
 }
 
-// keeperFilters is the filter subjects of a consumer's info, its filter_subjects and its
-// filter_subject, the empty ones left out.
 func keeperFilters(info []byte) ([]string, error) {
 	var consumer struct {
 		Config struct {
@@ -79,8 +69,6 @@ func keeperFilters(info []byte) ([]string, error) {
 	return filters, nil
 }
 
-// keeperLeavesOutCI reports whether filters holds at least one filter and none that some CI copy's
-// subject matches, and the filters that one does.
 func keeperLeavesOutCI(filters []string) ([]string, bool) {
 	var reaching []string
 	for _, filter := range filters {

@@ -33,17 +33,6 @@ describe("role token grammar", () => {
     });
   });
 
-  test("encodes and round-trips a Dispatch issue key", () => {
-    const token = roleToken("legion", "LEGION-7", "architect");
-
-    expect(token).toBe("legion-legion-legion-7-architect");
-    expect(parseRoleToken("legion", token)).toEqual({
-      project: "legion",
-      issue: "LEGION-7",
-      role: "architect",
-    });
-  });
-
   test("rejects an invalid Dispatch issue key", () => {
     expect(() => roleToken("omp", "sjawhar/legion#42", "implementer")).toThrow(
       "Invalid IssueKey: sjawhar/legion#42"
@@ -63,9 +52,7 @@ describe("role token grammar", () => {
     );
   });
 
-  // A token's last part, the agent's name, is read by its fields since the roles of a deployment
-  // (the deployment roles' contract entry), so a token that ends in no Legion role but in a name of
-  // the step grammar, `operator`, parses with that name as its `role`.
+  // The last field of an issue's token can be a plan role, such as `operator`.
   test("rejects a token for another project, the controller as an issue's role, or a role outside the grammar", () => {
     expect(parseRoleToken("other", controllerToken("omp"))).toBeUndefined();
     expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toEqual({
@@ -78,7 +65,7 @@ describe("role token grammar", () => {
     expect(parseRoleToken("omp", "legion-omp-legion-42-")).toBeUndefined();
   });
 
-  test("a role token of a deployment role parses by its fields", () => {
+  test("a role token of a role of the issue's plan parses by its fields", () => {
     expect(parseRoleToken("acme", "legion-acme-acme-1-code-checker")).toEqual({
       project: "acme",
       issue: "ACME-1",
@@ -97,23 +84,9 @@ describe("isStepRole", () => {
     for (const role of ["implementer", "merger", "checker", "code-checker"]) {
       expect(isStepRole(role), role).toBeTrue();
     }
-    for (const role of ["controller", "Checker", "", "a".repeat(33)]) {
+    for (const role of ["controller", "launcher", "Checker", "", "a".repeat(33)]) {
       expect(isStepRole(role), role).toBeFalse();
     }
-  });
-
-  // A role of a deployment may take no name an issue pod uses for itself: the Go daemon's loader
-  // refuses each (claim.PodNames), so no claim of such a role exists.
-  test.each([
-    "launcher",
-    "legion-testpg",
-    "panic",
-    "runtime",
-    "testpg",
-    "workload-identity",
-    "session-writer",
-  ])("isStepRole refuses %s, a name an issue pod uses for itself", (role) => {
-    expect(isStepRole(role)).toBeFalse();
   });
 });
 

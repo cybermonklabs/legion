@@ -171,14 +171,10 @@ func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bo
 		writeError(w, http.StatusBadRequest, "APPROVER_ACCOUNT_INPUT", "approver_issuer and approver_subject name one account, so both are given or neither is")
 		return
 	}
-	// The generation is logged by value, none for a decision that carried none, so a refusal by it
-	// (machine.ErrApprovalCheckedBeforeReplacement) shows which generation the approve carried.
 	var generation any
 	if body.ApproverSessionGeneration != nil {
 		generation = *body.ApproverSessionGeneration
 	}
-	// The approver and its account are the caller's word, of any length, so the line cuts them
-	// (answer.ClipFields).
 	slog.Info("decision relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "approver_subject", body.ApproverSubject,
 		"approver_session_generation", generation, "record", recordID, "approve", approve})...)
 	s.decideMachineLogin(w, r, recordID, approve, body)
@@ -208,17 +204,11 @@ func (s *server) refuseSecretRequestDecision(w http.ResponseWriter, r *http.Requ
 		writeInternal(w, "read credential request", err)
 		return
 	}
-	// Only the hold is read, not the record: a record signed for another BROKER_PUBLIC_URL
-	// verifies for no broker but its own, and is refused DECIDE_ON_BROKER_PAGE as before. A read
-	// of the hold that failed is refused the same way, since no secret request is decided here
-	// either way.
 	if held, err := s.deps.Machine.JudgeHolds(r.Context(), recordID); err == nil && held {
 		writeError(w, http.StatusForbidden, "JUDGE_DECIDES",
 			"the model judge is deciding this secret request; no person approves or denies it unless the judge cannot decide it")
 		return
 	}
-	// A broker with BROKER_SIGNIN=off serves no page, so approveURL names none, since every
-	// /approve path is a 404 there, and the refusal says why nobody can decide it.
 	page := s.approveURL(recordID)
 	if page == "" {
 		writePageRefusal(w, http.StatusForbidden, "DECIDE_ON_BROKER_PAGE",
@@ -282,14 +272,9 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		writeError(w, http.StatusConflict, "KEY_BINDS_READ_TOKEN", err.Error())
 		return
 	case errors.As(err, &refusal) && refusal.Code == "DISPATCH_SIGNIN_OFF":
-		// A sign-in approved on a broker that serves none (oauth.DispatchSignInOff), in the words
-		// and with the code the device route gives it. Each refusal is written with its status and
-		// code as literals, which cmd/cipher-refgen reads into the broker's reference; any other
-		// refusal ApplyDecision could return is a defect, and reaches writeInternal below.
 		writeError(w, http.StatusBadRequest, "DISPATCH_SIGNIN_OFF", refusal.Message)
 		return
 	case errors.As(err, &refusal) && refusal.Code == "SCOPE_NOT_CONSENTABLE":
-		// An approval naming a scope no sign-in may hold (machine.scopeNotConsentable).
 		writeError(w, http.StatusBadRequest, "SCOPE_NOT_CONSENTABLE", refusal.Message)
 		return
 	case errors.Is(err, machine.ErrScopesRequired):
@@ -305,9 +290,6 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		writeError(w, http.StatusBadRequest, "SERVICE_LOGS_IN_WITH_TOKEN", err.Error())
 		return
 	case writeMemberKindUncheckable(w, "the machine login's denial", err):
-		// A deny of a service's login, which no person Dispatch calls a restricted member makes,
-		// and the broker could not learn what kind of member the denying person is: nothing was
-		// decided, and the same deny runs once Dispatch answers.
 		return
 	case err != nil:
 		writeInternal(w, "decide machine login", err)
@@ -400,19 +382,13 @@ func (s *server) dismissRecord(w http.ResponseWriter, r *http.Request, callerNam
 	if !requireApprover(w, body.Approver) {
 		return
 	}
-	// The approver is the caller's word, of any length requireApprover takes, so the line cuts it
-	// (answer.ClipFields).
 	slog.Info("dismissal relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "record", recordID})...)
 	dismissal, err := s.deps.Machine.Dismiss(r.Context(), recordID, body.Approver)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		// No record has the id, or it is a secret request of a private project the person may
-		// not see, which every read answers the same way.
 		writeNoSuchRecord(w)
 		return
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		// Dispatch could not say whether the person may see the record's project, so nothing was
-		// dismissed; the same dismissal succeeds once Dispatch answers.
 		writeProjectAccessUnavailable(w, "dismiss credential request", err)
 		return
 	case errors.Is(err, requests.ErrRestrictedDismissal):
@@ -428,9 +404,6 @@ func (s *server) dismissRecord(w http.ResponseWriter, r *http.Request, callerNam
 		writeError(w, http.StatusConflict, "RECORD_TERMINAL", "the credential request was decided, or cancelled before its deadline, so it did not expire and there is nothing to dismiss")
 		return
 	case writeMemberKindUncheckable(w, "the dismissal", err):
-		// The record's list holds the person only as one of its approvers, and the broker could
-		// not learn whether Dispatch calls them a restricted member: nothing was dismissed, and the
-		// same dismissal runs once Dispatch answers.
 		return
 	case err != nil:
 		writeInternal(w, "dismiss credential request", err)

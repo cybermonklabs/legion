@@ -5,9 +5,8 @@
  *  that sends nothing for that long fails the read, naming its route.
  *
  *  It is a module of its own because the probe ends its process once its run is over, so a test
- *  cannot import the probe. It calls the runtime's own `setTimeout` and `clearTimeout`, so
- *  `e2e/__tests__/silence-read.test.ts` installs Bun's fake timers, moves the deadline with
- *  `jest.advanceTimersByTime`, and reads each restart without waiting on a real clock. */
+ *  cannot import the probe. It calls the runtime's own `setTimeout` and `clearTimeout`, so a
+ *  caller's fake timers move its deadline. */
 
 /** What one read answered: its response, whose body is read, and that body as text. */
 export interface SilenceRead {
