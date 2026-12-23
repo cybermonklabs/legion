@@ -170,8 +170,23 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			handler, _, _, served := newRegisteredTestServer(t, options)
 			served.meaningArmsInline = true
 			parameters := searchParameters{text: "meridian", limit: searchMaxLimit, viewer: everyProjectViewer, clock: clocktest.Held()}
-			ctx, cancel := context.WithCancel(t.Context())
+			ctx, cancel := context.WithCancel(withHeldViewer(t.Context(), parameters.viewer))
 			defer cancel()
+			type result struct {
+				answer displaymodel.SearchResponse
+				err    error
+			}
+			answered := make(chan result, 1)
+			started := func() {
+				testwait.UntilBeforeAnswer(t, "the embedding to start", "the search", answered, func() (struct{}, bool) {
+					select {
+					case <-entered:
+						return struct{}{}, true
+					default:
+						return struct{}{}, false
+					}
+				})
+			}
 			var drive, finish func()
 			switch row.name {
 			case "slots busy":
@@ -179,12 +194,12 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				served.slotWait = time.Millisecond
 			case "embedding timeout":
 				drive = func() {
-					testwait.Receive(t, "the embedding to start", entered)
+					started()
 					fake.Advance(searchEmbedTimeout)
 				}
 			case "embedding canceled":
 				drive = func() {
-					testwait.Receive(t, "the embedding to start", entered)
+					started()
 					cancel()
 				}
 			case "meaning timeout":
@@ -215,14 +230,9 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 				served.meaningArmsInline = false
 			}
 			if row.name == "held comment graph" || row.name == "cold document and held comment" {
-				drive, finish = holdDegradedGraphSwap(t, served, database)
+				drive, finish = holdDegradedGraphSwap(t, served, database, answered)
 			}
 			before := searchDegradedCounts(t, registry)
-			type result struct {
-				answer displaymodel.SearchResponse
-				err    error
-			}
-			answered := make(chan result, 1)
 			go func() {
 				answer, err := served.runSearch(ctx, directSearchOrigin(), parameters)
 				answered <- result{answer, err}
@@ -268,7 +278,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 	}
 }
 
-func holdDegradedGraphSwap(t *testing.T, served *server, database *store.Store) (drive, finish func()) {
+func holdDegradedGraphSwap[A any](t *testing.T, served *server, database *store.Store, answered <-chan A) (drive, finish func()) {
 	t.Helper()
 	ctx := t.Context()
 	graph := "public." + store.MeaningGraphName("meaning_vectors_p_home", "comment")
@@ -302,7 +312,14 @@ func holdDegradedGraphSwap(t *testing.T, served *server, database *store.Store) 
 		return nil
 	}
 	return func() {
-			testwait.Receive(t, "the search's first item", taken)
+			testwait.UntilBeforeAnswer(t, "the search's first item", "the search", answered, func() (struct{}, bool) {
+				select {
+				case <-taken:
+					return struct{}{}, true
+				default:
+					return struct{}{}, false
+				}
+			})
 			if err := older.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
