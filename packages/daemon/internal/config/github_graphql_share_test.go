@@ -4,9 +4,6 @@ import (
 	"testing"
 )
 
-// github_graphql_share takes a share of a whole, a decimal or 1, and a file that names none is
-// half (DefaultGitHubGraphQLShare): the deployment sets it near 1 divided by the daemons that
-// share the installation, and the daemon pauses (1 - share) / share of a query's time after it.
 func TestGitHubGraphQLShareTakesAShareOfAWhole(t *testing.T) {
 	for _, tc := range []struct {
 		value string
@@ -37,10 +34,6 @@ func TestGitHubGraphQLShareTakesAShareOfAWhole(t *testing.T) {
 	}
 }
 
-// A share below the floor (MinGitHubGraphQLShare, one daemon in a hundred) - 0, which would pause
-// forever after the first query, and a share as small as 1e-12, whose pause a time.Duration cannot
-// hold - a share above 1, which would ask for a pause below nothing, NaN and the infinities, and
-// anything that is not a number are refused.
 func TestGitHubGraphQLShareRefuses(t *testing.T) {
 	const outside = "github_graphql_share must be at least 0.01 and at most 1"
 	for _, tc := range []struct {

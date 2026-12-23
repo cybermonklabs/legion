@@ -37,6 +37,7 @@ afterEach(async () => {
 const dispatchDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip || !dispatchStackEnabled)(
   "a daemon-launched controller receives Dispatch requests, peer messages and side turns",
   async () => {
@@ -88,7 +89,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
     const controller = await session.until("the controller role's claim", () => sid);
     listener.hold(controller);
-    // Send through Dispatch while the daemon still holds the startup sequence.
     const earlyWords = `REQUEST-DONE-${randomUUID().slice(0, 8)}: please look at the board.`;
     await live.asPerson("POST", `/api/v1/agents/${controller}/messages`, {
       body: earlyWords,
@@ -130,11 +130,6 @@ test.skipIf(skip || !dispatchStackEnabled)(
     expect(delivering.answers).toEqual(["nak", "done"]);
     listener.resume(controller);
 
-    // Messages that are no person's request, each a card whose wake starts a turn: an agent's
-    // Envoy message on a topic that is not addressed to the controller, an agent's own Envoy
-    // message to the controller's session, and a message an agent sends through Dispatch for its
-    // person, whose actor's `act` names the agent. Dispatch does not accept that one as a person's
-    // turn, so it stays a card, and the controller refuses it to no one.
     const strayCard = `STRAY-CARD-${randomUUID().slice(0, 8)}`;
     expect(
       await listener.relay(controller, {

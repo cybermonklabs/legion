@@ -38,33 +38,16 @@ const { setup } = ompNatsGuard();
 
 /** The controller project's key in Dispatch. */
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
-/** The session of the agent that sends the controller a message for its person. */
 const PEER_SESSION = "ses-peer-agent";
 
-/**
- * The Dispatch server a test file's stacks run, as `DispatchFixture.server` takes it: the one
- * LEGION_TEST_DISPATCH_SERVER names (`prebuiltProgram`; //packages/pi-legion:bun_test names
- * //packages/envoy/cmd/dispatch:dispatch_test_plain, the server with testhooks, which Bazel builds
- * from this checkout's sources and caches), so no row links a server of its own; elsewhere the one
- * ./cmd/dispatch the file builds once with the host go, also with testhooks
- * (`useDispatchServerBuild`). Called once per file, at its own module scope, as
- * `useDispatchServerBuild` is.
- */
 function useControllerDispatchServer(): () => Promise<string> {
   const server = prebuiltProgram("LEGION_TEST_DISPATCH_SERVER");
   if (server === undefined) return useDispatchServerBuild();
   return async () => server;
 }
 
-/**
- * What the records cases run on beside the controller harness: the harness's own cleanup list
- * (`ControllerFixture`), on which every step here registers its cleanups, the test file's Dispatch
- * server (`useControllerDispatchServer`), and the person whose requests the cases send.
- */
 interface DispatchFixture extends ControllerFixture {
-  /** The person the controller's requests come from (`dispatchCliLive`'s `person`). */
   readonly person: string;
-  /** The test file's one Dispatch server (`useControllerDispatchServer`): answers the binary. */
   readonly server: () => Promise<string>;
 }
 
@@ -78,39 +61,17 @@ function createDispatchFixture(fixture: DispatchFixture) {
   };
 }
 
-/** The listener routes a real Dispatch delivers a message to a session through. */
 interface DispatchListener {
-  /** The stand-in's `listener` hook. */
   readonly route: NonNullable<StandinHooks["listener"]>;
-  /**
-   * Relays `envelope`, as the stream stored it on the session's agent subject, to the session's
-   * own consumer after every frame relayed before it, and resolves with the word the session took
-   * it with.
-   */
   relay(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<unknown>;
-  /** Every send Dispatch made, in order: its target and the envelope relayed or kept for it. */
   readonly sends: readonly {
     readonly target: string;
     readonly envelope: Record<string, unknown>;
   }[];
-  /** The first frame the session did not take, for the stand-in's `fault` hook. */
   fault(): Error | undefined;
-  /**
-   * From now on keeps each message Dispatch sends to `sid` and relays none of them, as the stream
-   * keeps a message for a session whose process died before its consumer relayed it.
-   */
   hold(sid: string): void;
-  /** Lets later sends go straight to the relay without replaying the frames already kept. */
   resume(sid: string): void;
-  /** The frames kept for `sid`, in the order Dispatch sent them, less those a hand-over copied. */
   held(sid: string): readonly StoredFrame[];
-  /**
-   * Delivers `frame` to `sid`'s own consumer as the listener's relay does, and again, as the next
-   * delivery of the same stream sequence, each time the session answers `nak`, for at most
-   * `deliveries` deliveries: the listener's redelivery (`relayNakDelayFor` in
-   * packages/envoy/cmd/listener/session_relay.go) without its waits. `before` runs ahead of each
-   * delivery, given its number from 1.
-   */
   deliverUntilSettled(
     sid: string,
     frame: StoredFrame,
@@ -119,49 +80,29 @@ interface DispatchListener {
       readonly before?: (delivery: number) => void | Promise<void>;
     }
   ): SettlingFrame;
-  /** Each copy a role claim's hand-over made, in the order the claims arrived. */
   readonly handovers: readonly Handover[];
-  /**
-   * Holds each delivery of a hand-over copy after its first until `ready` resolves, in place of
-   * the listener's own wait before it delivers a frame the session sent back
-   * (`relayNakDelayFor`: 1 s, then twice the wait before it). A case gives the moment the
-   * session can take the copy, which ends that wait for the listener as surely as its clock does.
-   */
   redeliverHandoversWhen(ready: () => Promise<unknown>): void;
 }
 
-/** A message the stream stored: its envelope, its sequence and when it stored it. */
 interface StoredFrame {
   readonly envelope: Record<string, unknown>;
   readonly seq: number;
   readonly storedAt: string;
 }
 
-/** A frame `DispatchListener.deliverUntilSettled` delivers, as its deliveries go. */
 interface SettlingFrame {
-  /** The session's last word to each delivery so far, in order: `nak` or `done`. */
   readonly answers: readonly string[];
-  /** Whether the session answered `done`, or the deliveries the case allowed ran out. */
   readonly settled: boolean;
 }
 
-/** The copy of one frame a role claim's hand-over made (`DispatchListener.handovers`). */
 interface Handover {
-  /** The session the claim names as the one it replaces. */
   readonly from: string;
-  /** The claiming session, whose consumer the copy is delivered to. */
   readonly to: string;
   readonly copy: SettlingFrame;
 }
 
-/**
- * How many failed deliveries of one frame a session's relay takes before it shows the frame's
- * failure notice in place of the frame and settles it: `RELAY_ATTEMPTS_BEFORE_FAILED` in
- * packages/envoy-client/src/consumer-delivery.ts, which that module does not export.
- */
 const RELAY_FAILURES_BEFORE_NOTICE = 3;
 
-/** Envoy's one-line summary of a message (contracts.OneLineSummary in packages/envoy). */
 function oneLineSummary(text: string): string {
   const line =
     text
@@ -172,22 +113,6 @@ function oneLineSummary(text: string): string {
   return runes.length <= 160 ? line : `${runes.slice(0, 159).join("")}…`;
 }
 
-/**
- * The routes a real Dispatch calls to deliver a person's message to one session, served as the
- * Envoy listener serves them (packages/envoy/cmd/listener): `GET /v1/registry/<session>` answers
- * the session's last registration (`POST /v1/interests/subscribe`, whose capabilities say which
- * delivery modes it takes), and `POST /v1/messages/send` builds the envelope the listener stores
- * (contracts.AgentSendEnvelope: the sender's source, the session's agent subject, the key
- * `agent.<session>.<idempotency key>`, Dispatch's frame as its payload whole), answers it, and
- * relays it to the session's own consumer over the real NATS server after the answer, as the
- * listener's relay hands a stored message on, or keeps it for a session a case holds (`hold`).
- *
- * A role claim that names the session it replaces (`previous_session_id` on `POST /v1/roles/set`)
- * has each frame kept for that session copied to the claimant and delivered there, as the
- * listener's hand-over copies a replaced session's unread direct messages (`handedOver`), and
- * `GET /v1/sessions/<session>/successors` names the claimant from then on, as the listener
- * answers Dispatch (listenerwire.SessionSuccessors). Every other route is the stand-in's.
- */
 async function dispatchListener(
   fixture: ControllerFixture,
   nats: string
@@ -236,7 +161,6 @@ async function dispatchListener(
     });
     return sent;
   };
-  // The listener's connection probe, which a session answers without reading it as a frame.
   const probe = natsHeaders();
   probe.set(RelayHeader.probe, "1");
   const deliverUntilSettled: DispatchListener["deliverUntilSettled"] = (
@@ -246,8 +170,6 @@ async function dispatchListener(
   ) => {
     const settling: { answers: string[]; settled: boolean } = { answers: [], settled: false };
     const deliverOnce = async (delivered: number): Promise<string> => {
-      // A frame published on a deliver subject nobody subscribes is lost without a word, so the
-      // relay first asks whether the session holds it, as the listener's probe does.
       await until(`${sid} to hold its deliver subject`, async () => {
         try {
           await connection.request(deliverSubject(sid), new Uint8Array(), {
@@ -306,11 +228,6 @@ async function dispatchListener(
     return settling;
   };
   const text = (value: unknown): string => (typeof value === "string" ? value : "");
-  // The copy the listener's hand-over stores on the successor's agent subject
-  // (handOverDirectFrame in packages/envoy/cmd/listener/role_handover.go): the envelope with the
-  // successor's subject as its topic and a dedupe key of its own (takenFrameDedupeKey in
-  // role_takeover.go), and its event id, sender and payload, Dispatch's delivery among them, as
-  // they were.
   const handedOver = (frame: StoredFrame, successor: string): StoredFrame => {
     sequence += 1;
     const copied = createHash("sha256")
@@ -342,7 +259,6 @@ async function dispatchListener(
         );
         const unread = kept.get(replaced) ?? [];
         kept.set(replaced, []);
-        // Copied once the claim is answered, as the listener hands over once the claim lands.
         setTimeout(() => {
           for (const frame of unread) {
             handovers.push({
@@ -363,9 +279,6 @@ async function dispatchListener(
     const replacedBy = /^\/v1\/sessions\/([^/]+)\/successors$/.exec(url.pathname);
     if (replacedBy !== null) {
       const sid = decodeURIComponent(replacedBy[1] ?? "");
-      // The listener names the principal to Dispatch's own identity alone. The stack's agent
-      // token proves no session, so Dispatch asks nothing of the principal for a reply made on it
-      // (actsForSuccessorPrincipal in packages/envoy/internal/dispatch/api/role_route_reply.go).
       return Response.json({
         session_id: sid,
         principal: "",
@@ -421,9 +334,6 @@ async function dispatchListener(
       sequence += 1;
       kept.set(target, [...(kept.get(target) ?? []), { envelope, seq: sequence, storedAt }]);
     } else {
-      // Relayed once this answer is out, on the event loop's next turn and not on a clock: the
-      // listener answers a send once the stream stored it, and its relay hands the stored copy on
-      // after, so the session's accept of the message never reaches Dispatch ahead of this answer.
       setTimeout(() => void relay(target, envelope, storedAt).catch(() => undefined), 0);
     }
     return Response.json({
@@ -459,22 +369,10 @@ interface DispatchController {
   readonly session: DaemonController;
   readonly live: DispatchCliLive;
   readonly listener: DispatchListener;
-  /** The session that claimed the controller role first. */
   readonly controller: string;
-  /** The model requests answered so far: the next one is `session.turns[taken]`, and the start
-   *  turn's is `session.turns[taken - 1]`. */
   readonly taken: number;
 }
 
-/**
- * Forwards `request`, which a case's proxy in front of the Dispatch stack took, to the stack at
- * `upstream`, and answers what the stack answered, as the stack sent it. Dispatch gzips an answer
- * of 1 KiB or more for a caller that takes gzip (`compressAnswers`,
- * packages/envoy/internal/dispatch/api/response_compression.go). Bun's fetch decodes such an answer
- * and keeps its `Content-Encoding: gzip`, so the controller's own fetch would decode it a second
- * time and fail with `ZlibError`; `decompress: false` passes the compressed body on with its
- * header, as the rig's Dispatch proxy does (scripts/skill-scenarios/dispatch-proxy.ts, `forward`).
- */
 function forwardToStack(upstream: string, request: globalThis.Request): Promise<Response> {
   const url = new URL(request.url);
   return fetch(new Request(new URL(url.pathname + url.search, upstream).href, request), {
@@ -482,15 +380,6 @@ function forwardToStack(upstream: string, request: globalThis.Request): Promise<
   });
 }
 
-/**
- * Starts a case's real Dispatch in `directories`, its Envoy listener the stand-in at `base`, on
- * the server the fixture names (`DispatchFixture.server`). Dispatch makes every send to a session on
- * its own identity at the listener, and with none it refuses each send before it calls the
- * listener (`ErrNoListenerIdentity`, packages/envoy/internal/dispatch/envoy/client.go, `Send`), so
- * a person's message would never reach the stand-in. The stack is given an account token file, as
- * a deployment gives Dispatch its projected token and as cmd/dispatch's own tests give theirs
- * (`startDispatchProcessWith`): any token, since the stand-in checks no bearer.
- */
 async function startCaseDispatch(
   fixture: DispatchFixture,
   directories: DispatchCliDirectories,

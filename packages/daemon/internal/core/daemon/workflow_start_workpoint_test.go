@@ -13,10 +13,6 @@ import (
 
 const wfSharedAgent = "shared-tester"
 
-// wfStartPointRun reaches a start obligation through the core: task b runs its testing step with
-// the agent wfSharedAgent, and task a's implementer report moves a into a testing step of the same
-// agent, which waits for it and opens the start. With free, b's tester passes before the start's
-// work point. The last event is the start's work point.
 func wfStartPointRun(free bool) (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) {
 	l := daemon.DefaultLimits()
 	tester := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: wfClaim(workflow.Tester),
@@ -46,17 +42,10 @@ func wfStartPointRun(free bool) (daemon.Limits, daemon.WorkflowState, []daemon.W
 	return l, start, events
 }
 
-// wfStartRef is the start obligation task a's wait opens: the await_agent effect is the issue's
-// fourth, after the close of the implementer's wait.
 func wfStartRef() daemon.ID {
 	return daemon.ID{Kind: "start", Subject: fmt.Sprintf("%s/a/2/%s/agent-wait", wfIssue, workflow.Tester), Episode: 4}
 }
 
-// wfCheckStartRun runs events through step and checks what the composed step does with the start:
-// the report opens it with the start bound and keeps the waiter; at its work point the core acts
-// before the owner check. A busy agent leaves the start open and its architect told; a free one
-// closes it as started, owes the step from the wait and opens the step's obligation, and tells
-// nobody.
 func wfCheckStartRun(step wfStepFunc, l daemon.Limits, start daemon.WorkflowState, events []daemon.WorkflowEvent, free bool) error {
 	ref := wfStartRef()
 	s, before := start, start
@@ -95,8 +84,6 @@ func wfCheckStartRun(step wfStepFunc, l daemon.Limits, start daemon.WorkflowStat
 		}
 		return nil
 	}
-	// The core's own answer at the point: the route gives its close and its open to the table and
-	// passes the owe.
 	_, answers := workflow.Step(before.Issues[0], workflow.NewWorkPoint(5_000+l.WorkStart, ref.Kind, ref.Subject, ref.Episode))
 	if len(answers) != 3 || answers[0].Kind != workflow.EffectClose || answers[0].Close.Kind != ref.Kind ||
 		answers[0].Close.Subject != ref.Subject || answers[0].Close.Episode != ref.Episode || answers[0].Close.Outcome != core.Started ||
