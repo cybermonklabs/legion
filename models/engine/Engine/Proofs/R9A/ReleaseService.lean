@@ -1,5 +1,6 @@
 import Engine.Proofs.R9.QuietSample
 import Engine.Proofs.R9A.ReleasePhase
+import Engine.Proofs.Ownership.Release
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -8,14 +9,14 @@ open Engine.V6 TimedFleet
 private def Online (s : RuleRunner.State) : Prop :=
   ∀ cursor, s.gap = some cursor → cursor.connected = true
 
-private theorem reconnectEnabled (s : RuleRunner.State) (cursor : GapControls.Cursor)
-    (observes : s.gap = some cursor) (offline : cursor.connected = false)
+theorem reconnectOrCatchupEnabled (s : RuleRunner.State) (cursor : GapControls.Cursor)
+    (observes : s.gap = some cursor) (needsRead : cursor.connected = false ∨ cursor.acknowledged + 1 < cursor.published)
     (keeps : s.keepsMode s.fleet) (quiet : s.native.pendingInput = none) :
     ∃ mark t, RuleRunner.Step Original s .daemon (.gap (.reconnect mark)) t ∧
       RuleRunner.NativeUrgency.permits Original s (.gap (.reconnect mark)) := by
   let gap := cursor.withFleet s.fleet
   have reconnect : GapControls.Step .original gap .daemon (.reconnect gap.published) gap.reconcile :=
-    .reconnect gap (Or.inl offline)
+    .reconnect gap needsRead
   have native : Original.permitsNativeGap s (.reconnect gap.published) gap.reconcile.fleet := by
     cases limits : s.native.limits <;> simp [RuleRunner.Rules.permitsNativeGap, limits]
   have drain : Original.permitsDrainGap s (.reconnect gap.published) gap.reconcile.fleet := by
@@ -73,7 +74,7 @@ private theorem quietOnline (r : Runner Original) (limits : Limits) (envoy : Env
           exact up
         exact ⟨cursor, rfl, by cases h : cursor.connected <;> simp_all⟩
     obtain ⟨cursor, found, down⟩ := offline
-    obtain ⟨mark, t, step, urgency⟩ := reconnectEnabled (r.state m) cursor found down (keeps m after) quiet
+    obtain ⟨mark, t, step, urgency⟩ := reconnectOrCatchupEnabled (r.state m) cursor found (Or.inl down) (keeps m after) quiet
     have policy : r.policy m = Original := by simp [Runner.policy]
     exact ⟨m, later, _, t, ⟨mark, rfl⟩, policy.symm ▸ step, policy.symm ▸ urgency⟩
   obtain ⟨m, later, _, mark, seen⟩ := envoy.2.2.1 k offers
@@ -126,6 +127,30 @@ theorem activeReleaseEventuallyFinishes (r : Runner Original) (boot : Boots r) (
     exact ⟨m, later, e, t, label, policy.symm ▸ step, policy.symm ▸ permitted⟩
   obtain ⟨m, later, _, seen⟩ := timers.1.1 (.finishRelease episode) trivial k offers
   exact never ⟨m, Nat.le_trans after later, seen⟩
+
+/-- Under operator and daemon service, a launch cannot be kept paused
+forever by an active release episode. The witness is the actual ready state
+after completion of that exact episode. -/
+theorem releaseOffersOpenSample (r : Runner Original) (boot : Boots r) (service : Temporal r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits) (n : Nat) :
+    ∃ m ≥ n, (fleet (r.state m)).startsOpen := by
+  cases active : (fleet (r.state n)).release with
+  | ready episode => exact ⟨n, Nat.le_refl _, episode, active⟩
+  | active episode =>
+    obtain ⟨m, after, seen⟩ := activeReleaseEventuallyFinishes r boot service limits configured n episode active
+    have opened := ((Ownership.releaseSafe r).1 m episode seen).2.2
+    exact ⟨m + 1, Nat.le_trans after (Nat.le_succ _), episode, opened⟩
+
+theorem serviceExcludesPermanentPause (r : Runner Original) (boot : Boots r) (service : Temporal r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits) (n : Nat)
+    (debt : RuleRunner.State → Prop) : ¬ PausedFrom r n debt := by
+  rintro ⟨episode, paused⟩
+  obtain ⟨m, after, ready, opened⟩ := releaseOffersOpenSample r boot service configured n
+  cases (paused m after).1.symm.trans opened
+
+#print axioms reconnectOrCatchupEnabled
+#print axioms releaseOffersOpenSample
+#print axioms serviceExcludesPermanentPause
 
 /-- Reconnect service supplies a sample that is both connected and free
 of an earlier urgent input, without assuming the next handler's execution. -/

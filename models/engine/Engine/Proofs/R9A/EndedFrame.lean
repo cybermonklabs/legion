@@ -23,7 +23,7 @@ private theorem overwriteFresh {before : Table SessionId Attempt} {target : Sess
 private theorem overwriteExisting {before : Table SessionId Attempt} {target : SessionId} {old replacement : Attempt}
     (found : before target = some old) (live : old.phase ≠ .ended) :
     KeepsEnded before (put before target (some replacement)) :=
-  overwriteLiveOnly (fun a known => Option.some.inj (found.symm.trans known) ▸ live)
+  overwriteLiveOnly (fun _ known => Option.some.inj (found.symm.trans known) ▸ live)
 
 private theorem moveEnded {s t : World} {p e} (move : Move s p e t) :
     KeepsEnded s.daemon.attempts t.daemon.attempts := by
@@ -81,6 +81,7 @@ private theorem finalizationEnded {flag s t f next p event}
 private theorem stoppedEnded (s : TimedFleet.State) (stop : StopReceipt) :
     KeepsEnded (NativeDrain.world s).daemon.attempts (NativeDrain.world (NativeTiming.applyStop s stop)).daemon.attempts := by
   intro id a old ended
+  change (NativeTiming.applyStop s stop).fleet.engine.world.daemon.attempts id = _
   rw [NativeTiming.applyStopExactly s stop id a old]
   have same : { a with phase := .ended } = a := by cases a; simp_all
   simp [same]
@@ -89,7 +90,8 @@ private theorem readyEnded {s : TimedFleet.State} {w : World} {id : SessionId} {
     (received : Move (NativeDrain.world s) .daemon (.receiveRunning id) w) :
     KeepsEnded (NativeDrain.world s).daemon.attempts (NativeDrain.world (NativeTiming.acceptReady s id ticket w)).daemon.attempts := by
   have stable := moveEnded received
-  by_cases worker : ticket.role = .worker <;> simpa [NativeTiming.acceptReady, worker] using stable
+  unfold NativeTiming.acceptReady
+  split <;> exact stable
 
 private theorem nativeEnded {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     KeepsEnded (world s).daemon.attempts (world t).daemon.attempts := by
@@ -114,17 +116,17 @@ private theorem nativeEnded {s t : RuleRunner.State} {p e} (step : RuleRunner.St
   case applyStop => exact stoppedEnded _ _
   case expireQueue =>
     expose_names
-    exact overwriteExisting pending.2.2 (by decide)
+    exact overwriteExisting pending.2.2 (fun ended => by cases ended)
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;>
       try exact fun _ _ old _ => old
     case exhaust =>
       expose_names
-      exact overwriteExisting running (by decide)
+      exact overwriteExisting running (fun ended => by cases ended)
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact fun _ _ old _ => old
   case replaceSilent =>
     expose_names
-    exact overwriteExisting architect.2 (by decide)
+    exact overwriteExisting architect.2 (fun ended => by cases ended)
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact fun _ _ old _ => old
@@ -133,7 +135,7 @@ private theorem nativeEnded {s t : RuleRunner.State} {p e} (step : RuleRunner.St
     | skip
     case cancelStart =>
       expose_names
-      exact overwriteExisting pending.2.2 (by decide)
+      exact overwriteExisting pending.2.2 (fun ended => by cases ended)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact fun _ _ old _ => old
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›

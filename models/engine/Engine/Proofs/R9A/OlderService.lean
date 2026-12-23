@@ -27,7 +27,9 @@ private theorem urgentKeepsAttempt {s t : RuleRunner.State} {p e buffer id} {a :
     expose_names
     obtain ⟨b, found, key⟩ := receiveKeepsKey receives known
     refine ⟨rfl, b, ?_, key⟩
-    by_cases worker : ticket.role = .worker <;> simpa [world, NativeTiming.acceptReady, worker] using found
+    change (NativeTiming.acceptReady _ _ _ _).fleet.engine.world.daemon.attempts id = _
+    unfold NativeTiming.acceptReady
+    split <;> exact found
   | stopFeed receipt =>
     change e = .applyStop receipt at handles
     subst e
@@ -128,7 +130,8 @@ theorem stableCurrentEventuallyPassesEpochGate (r : Runner Original) (boot : Boo
     have scope : b.key.issue = key.issue := (congrArg EscalationKey.issue same).trans issue
     refine ⟨m, total, b, row, found, ?_, ?_, noEnd m low b found, ?_⟩
     · simpa only [scope] using stored
-    · rw [same, ← congrArg EscalationKey.epoch exactKey]
+    · have rowEpoch : key.epoch = row.row.basis.epoch := congrArg EscalationKey.epoch exactKey
+      rw [same, ← rowEpoch]
       exact epoch
     · have original : r.policy m = Original := by simp [Runner.policy]
       rw [original]
