@@ -28,14 +28,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// During a rolling deploy the replacement listener cannot bind its durable consumer until the task
-// it replaces lets go of it, which takes the old task's deregistration and shutdown; the load
-// balancer and the private DNS name already send the replacement traffic by then. Neither a webhook
-// nor /v1 reads the durable, so the replacement serves both, and runs its role lane, while it waits:
-// GitHub does not redeliver a refused delivery on its own, and a refused /v1 call is a failed
-// Dispatch delivery or a lost publish. /healthz stays 200 "starting" until the durable binds: a
-// healthy answer there would let ECS take the replacement for ready before it fans anything out,
-// and a 503 would keep ECS from ever stopping the task that holds the durable.
 func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -54,9 +46,6 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 	t.Cleanup(client.Close)
 	old, _ := durableHeldElsewhere(t, uri, "listener-"+machineID)
 
-	// The prompt build tries a refused bind again every 100 ms (durableBindIntervalBuild), so the
-	// replacement binds within that of the old task's exit below rather than on the next 2 s poll;
-	// the row waits for the bind it reads, never for a span.
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), machineID,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1")
 	t.Cleanup(func() {
@@ -94,9 +83,6 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		t.Fatalf("the stream's last push is delivery %q, want %q", envelope.SourceEventID, delivery)
 	}
 
-	// A list /v1 answers while the durable is held has its gauge sample: the gauges read the stores
-	// /v1 opened onto, not the dependencies /healthz waits for. Over an empty session bucket that
-	// sample is 0, and it counts the session registered next.
 	assertSessionsMatchTheirSample(t, listener, 0)
 	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(target, "epoch-1"))
 	assertSessionsMatchTheirSample(t, listener, 1)
@@ -120,9 +106,6 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		t.Fatalf("the stream's last message for %s is event %q, want the sent %q", target, stored.EventID, sent.EventID)
 	}
 
-	// The role lane is open too: a role message published straight onto it, as an operator's or an
-	// earlier listener's would be, reaches its holder through this listener's queue subscription
-	// before the durable binds.
 	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(holderID, "epoch-1"))
 	postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+holderID+`","role":"`+role+`"}`)
 	frames := receiveAsSession(t, client, holderID)
@@ -136,22 +119,16 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		t.Fatalf("the holder received topic %q dedupe key %q, want the role forward of %s", forwarded.Topic, forwarded.DedupeKey, contracts.RoleTopicPrefix+role)
 	}
 
-	// Negative control: the replacement is neither healthy nor unhealthy while it waits. Healthy
-	// would let ECS stop the old task before this one fans anything out; a 503 would never let ECS
-	// stop it at all, and the container health check (curl -sf) would kill this one.
 	status, answer = do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/healthz"))
 	if status != http.StatusOK || !strings.Contains(answer, `"status":"starting"`) {
 		t.Fatalf("/healthz while another task holds the durable: status %d %q, want 200 starting", status, answer)
 	}
 
-	// The old task exits, which releases its binding.
 	old.Close()
 	listener.waitHealthy(t)
 	listener.WaitForOutput(t, "durable bound")
 }
 
-// assertSessionsMatchTheirSample fails the test unless the listener's GET /v1/sessions answers a
-// 200 list of want rows and its /metrics has the envoy_active_sessions sample want.
 func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, want int) {
 	t.Helper()
 	status, answer := callListener(t, listener.port, http.MethodGet, "/v1/sessions", "")
@@ -165,14 +142,6 @@ func assertSessionsMatchTheirSample(t *testing.T, listener *listenerProcess, wan
 	}
 }
 
-// Both tasks of one machine id run during a rolling deploy, and the replacement's role lane opens
-// before its durable binds, so both subscribe notifications.role.> at once. They are members of one
-// core-NATS queue group (envoy-roles, which every listener shares), and NATS hands each message to
-// one member of a group, so a role message published on the lane reaches its holder once whichever
-// task takes it: no publish is forwarded by both. A re-publish under the same dedupe key can land
-// on the other task, whose dedupe cache has not seen it, and is forwarded again; the holder's pump
-// drops that copy by its dedupe key. The messages go straight onto the lane, as an operator's or
-// an earlier listener's do: the publish route forwards a role message itself.
 func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T) {
 	t.Parallel()
 	const (
@@ -186,9 +155,6 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The prompt build tries a refused bind again every 100 ms (durableBindIntervalBuild), so the
-	// replacement binds within that of the old task's exit at the end rather than on the next 2 s
-	// poll; the row waits for the bind it reads, never for a span.
 	binary := promptListenerBinary(t)
 	uri := client.Conn.ConnectedUrl()
 	old := startListenerProcess(t, binary, uri, machineID)
@@ -204,10 +170,6 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	postListener(t, replacement.port, "/v1/interests/subscribe", consumerRegistration(holderID, "epoch-1"))
 	postListener(t, replacement.port, "/v1/roles/set", `{"session_id":"`+holderID+`","role":"`+role+`"}`)
 	frames := receiveAsSession(t, client, holderID)
-	// The old task reads the claim from the role bucket and the holder from its session cache, which
-	// can trail the bucket and not yet hold the session the replacement just registered; it then reads
-	// the holder from the session bucket itself (liveSessionEntry), so its first lookup answers the
-	// claim rather than releasing it as lapsed.
 	if status, answer := callListener(t, old.port, http.MethodGet, "/v1/roles/"+role, ""); status != http.StatusOK {
 		t.Fatalf("the old task's lookup of %s right after the replacement accepted %s's claim: status %d %s, want 200", role, holderID, status, answer)
 	}
@@ -222,16 +184,12 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		return item
 	}
 	tasks := []*listenerProcess{old, replacement}
-	// ofEvents accepts a record of one of ids' events.
 	ofEvents := func(ids map[string]bool) func(map[string]any) bool {
 		return func(record map[string]any) bool {
 			id, _ := record["event_id"].(string)
 			return ids[id]
 		}
 	}
-	// forwardsOf counts p's records of a delivered forward of one of events, and fails the test at
-	// once on a record of a forward of one of them that failed: its frame may have reached the
-	// holder with no delivered record of it.
 	forwardsOf := func(p *listenerProcess, events map[string]bool) int {
 		t.Helper()
 		match := ofEvents(events)
@@ -240,21 +198,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		}
 		return countRecords(p, "listener role forwarded", match)
 	}
-	// settled proves from the tasks' own state, rather than a quiet window, that neither task will
-	// forward anything more of what was published before it, and that this test reads each task's
-	// record of every forward it made. A task's lane takes the messages in the order they were
-	// published, one at a time, and logs a message of the holder's own as an echo as it takes it
-	// (echoEach), so by its echo it has taken every message before it and handed each forward it
-	// makes of them to its forwarder (roleForwarder.enqueue). Then each task's
-	// envoy_role_forwards_outstanding reads 0: a forward leaves that count only once its outcome is
-	// logged (roleForwarder.finish). An echo each task logs after that read follows every one of
-	// those records in its output, so once the test has read it, it has read them. Every frame the
-	// holder receives is a forward one of the tasks published, and every published forward logs its
-	// outcome, so after settled the records count every frame that will ever reach the holder of
-	// what came before it.
 	echoes := 0
-	// echoEach publishes the holder's own messages onto the lane, one at a time, each once a task
-	// has logged the one before as an echo, until each task has logged one of them.
 	echoEach := func() {
 		t.Helper()
 		sent := map[string]bool{}
@@ -271,8 +215,6 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 			testwait.Until(t, "a task to skip "+echo.DedupeKey+" as the holder's own echo", func() (int, bool) {
 				took := false
 				for _, p := range tasks {
-					// One scan of p's echo records reads both: whether one is this echo's, and
-					// whether one is of any echo sent, this one among them.
 					if countRecords(p, "listener skip role echo", func(record map[string]any) bool {
 						took = took || record["event_id"] == echo.EventID
 						return ofSent(record)
@@ -284,7 +226,6 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 			})
 		}
 	}
-	// ctx is the /metrics scrapes': a scrape the listener never answers ends where the waits give up.
 	ctx := testwait.Context(t)
 	settled := func() {
 		t.Helper()
@@ -319,19 +260,14 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	if len(keys) != messages {
 		t.Fatalf("the holder received %d distinct dedupe keys over %d frames, want %d: a publish was forwarded twice", len(keys), messages, messages)
 	}
-	// The holder has received a frame for each of the 64, and each further frame would be a
-	// further forward, which settled has counted.
 	byOld, byReplacement := forwardsOf(old, published), forwardsOf(replacement, published)
 	if byOld+byReplacement != messages {
 		t.Fatalf("the two tasks logged %d + %d role forwards, want %d in all: each forward past them is a frame past the %d published that the holder receives", byOld, byReplacement, messages, messages)
 	}
-	// NATS spreads a group's messages over its members; all 64 on one has probability 2^-63.
 	if byOld == 0 || byReplacement == 0 {
 		t.Fatalf("the old task forwarded %d and the replacement %d of %d: the replacement's role lane is not a member of the machine's queue group before its durable binds", byOld, byReplacement, messages)
 	}
 
-	// A re-publish under one dedupe key: either the task that forwarded the first copy skips it,
-	// or the other task forwards it again, for the holder's pump to drop.
 	const repeatKey = "two-tasks-repeat"
 	events := map[string]bool{}
 	for range 2 {
@@ -344,7 +280,6 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	if repeats+skipped != 2 {
 		t.Fatalf("the two tasks handled the repeated key %d times (%d forwards, %d dedupe skips), want each of its 2 copies handled once", repeats+skipped, repeats, skipped)
 	}
-	// Each forward of the repeated key is the one frame of it the holder receives.
 	for range repeats {
 		frame := testwait.Receive(t, "the holder to receive each forward of the repeated key", frames)
 		if frame.DedupeKey != roleForwardDedupePrefix+repeatKey {
@@ -361,8 +296,6 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 	replacement.WaitForOutput(t, "durable bound")
 }
 
-// receiveAsSession stands in for session sessionID's agent pump on its agent subject: it hands
-// each frame's envelope to the channel and answers nothing, as the pump answers nothing.
 func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan contracts.Envelope {
 	t.Helper()
 	frames := make(chan contracts.Envelope, 256)
@@ -381,8 +314,6 @@ func receiveAsSession(t *testing.T, client *bus.Client, sessionID string) <-chan
 	return frames
 }
 
-// callListener calls a listener /v1 route as the test's shared-token caller and returns its status
-// and body (callListenerWithinTest), on a context of the call's own (callContext).
 func callListener(t *testing.T, port int, method, path, body string) (int, string) {
 	t.Helper()
 	ctx, cancel := callContext(t)
@@ -390,7 +321,6 @@ func callListener(t *testing.T, port int, method, path, body string) (int, strin
 	return callListenerWithinTest(t, ctx, port, method, path, body)
 }
 
-// listenerRequest builds a request to the listener on ctx as the test's shared-token caller.
 func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, body string) *http.Request {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
@@ -404,10 +334,6 @@ func listenerRequest(t *testing.T, ctx context.Context, port int, method, path, 
 	return request
 }
 
-// callContext is the context one request of a test is sent on: it ends where every wait gives up
-// (testwait.GiveUpAt), and its caller cancels it as the request returns, so a request the listener
-// never answers ends there, it has no bound of its own, and a request in a polling wait leaves no
-// timer armed and registers no cleanup that outlives it, as testwait.Context's would.
 func callContext(t testing.TB) (context.Context, context.CancelFunc) {
 	t.Helper()
 	if end, bounded := testwait.GiveUpAt(t); bounded {
@@ -416,13 +342,10 @@ func callContext(t testing.TB) (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
 
-// countRecords counts the JSON records in the listener's output whose msg is name and that match
-// accepts (logRecords).
 func countRecords(p *listenerProcess, name string, match func(map[string]any) bool) int {
 	return logRecords(p.Output.String(), name, match)
 }
 
-// logRecords counts the JSON records of logs whose msg is name and that match accepts.
 func logRecords(logs, name string, match func(map[string]any) bool) int {
 	count := 0
 	for line := range strings.SplitSeq(logs, "\n") {
@@ -437,11 +360,6 @@ func logRecords(logs, name string, match func(map[string]any) bool) int {
 	return count
 }
 
-// A listener built before the KV key check stored role claims, interests, sessions and CI records
-// under keys this one refuses to write (testnats.LegacyKeys), and every listener on that NATS reads
-// the first three buckets as it starts, and the CI bucket when it mounts the GitHub webhook route.
-// It must start healthy over them and serve the ordinary keys beside them: one stored role must not
-// keep every listener from starting.
 func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -475,9 +393,6 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	sessions, records := bucket(bus.SessionBucket, 5*time.Minute), bucket(bus.CIStateBucket, 0)
 	put(roles, "reviewer", store.RoleClaim{HolderSessionID: "ses_live", ClaimedAt: now})
 	put(interests, "ses_live", store.Interest{SessionID: "ses_live", MachineID: "startup-legacy", Topics: []string{contracts.LegacyAgentSubject("ses_live")}, UpdatedAt: now})
-	// Written straight to the bucket as an earlier build's listener wrote it, serving port and
-	// all: no registration carries a port since dispatch://INFRA-889, and this test is about
-	// what a listener makes of the records it finds on its start.
 	put(sessions, "ses_live", session.SessionEntry{Port: 1, MachineID: "startup-legacy", UpdatedAt: now})
 	for _, kv := range []natsgo.KeyValue{roles, interests, sessions, records} {
 		readable, unreadable := testnats.LegacyKeys(kv.Bucket(), "k")
@@ -507,15 +422,8 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	}
 }
 
-// githubWebhookEnv mounts the listener's GitHub webhook route, the one route that uses the CI store.
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
-// seedDueCIRecord creates the CI bucket as `envoy-infra buckets` creates a deployment's
-// (bus.CopiedBucketConfig at one copy), on a server the listener has not started on, so the
-// harness's provisioning finds it there and leaves it as it is, and stores one commit of
-// owner/repo#number at sha whose checks finished a minute ago and have not settled, so any
-// summary loop reading the bucket settles it at its first pass after the record reaches its
-// cache, on the next tick of the loop's grid. It returns the bucket and the record's key.
 func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha string) (natsgo.KeyValue, string) {
 	t.Helper()
 	kv, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
@@ -533,10 +441,8 @@ func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha 
 	return kv, key
 }
 
-// ciChecksSubject is the settlement topic of seedDueCIRecord's commit.
 var ciChecksSubject = contracts.GithubSubject("acme", "widgets", "pr.7.checks")
 
-// ciSettlement is the stream's settlement of seedDueCIRecord's commit, and whether it holds one.
 func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool) {
 	t.Helper()
 	message, err := client.JS().GetLastMsg(bus.Stream, ciChecksSubject)
@@ -549,12 +455,6 @@ func ciSettlement(t *testing.T, client *bus.Client) (*natsgo.RawStreamMsg, bool)
 	return message, true
 }
 
-// A listener that mounts no GitHub webhook route receives no check webhook, so it has nothing to
-// record in the CI bucket and leaves it alone: no watch (whose initial scan of every record, 62 MB
-// in production, is what a listener reaching NATS over a relayed link cannot take), no summary loop
-// (the listeners that receive GitHub webhooks settle every record), and a /healthz that calls the CI
-// cache not applicable instead of waiting on it. Seeded with a record any summary loop would settle,
-// it creates no consumer on the CI bucket's stream, publishes no settlement, and reports healthy.
 func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -562,14 +462,6 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 
 	listener := startListenerProcess(t, promptListenerBinary(t), client.Conn.ConnectedUrl(), "no-github-route")
 	listener.waitHealthy(t)
-	// The positive control, TestAListenerWithAGitHubRouteSettlesTheCIBucket, settles this seed on
-	// its summary loop's first pass, in a listener of the same build. What proves the absence here
-	// is the state the start left, read once the start is past the point where a listener with the
-	// route starts that loop (Phase 6b2): it writes its legacy-subjects line just after
-	// (startLegacySubjectsLog). A summary loop runs only over the CI store, and the start opened
-	// none: it says so, no watch reads the bucket (its stream has no consumer), /healthz calls the
-	// CI cache not applicable (the store it reads is the one the loop would run over), and nothing
-	// settled or wrote the seed.
 	listener.WaitForOutput(t, `"msg":"`+legacySubjectsLogLine+`"`)
 	if output := listener.Output.String(); !strings.Contains(output, "CI store not opened") {
 		t.Fatalf("a listener with no GitHub route did not say it opened no CI store, so it may run the CI summary loop:\n%s", output)
@@ -601,9 +493,7 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	}
 }
 
-// A listener that mounts the GitHub webhook route opens the CI store and runs the summary loop, so
-// the record seedDueCIRecord leaves settles: the settlement reaches the stream and the record is
-// marked settled. It is the positive control for the test above.
+// If this test fails because it is brittle, delete it.
 func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -614,8 +504,6 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	settlement := testwait.Until(t, "a listener with the GitHub route to publish a settlement on "+ciChecksSubject, func() (*natsgo.RawStreamMsg, bool) {
 		return ciSettlement(t, client)
 	})
-	// It settles within 15 s of turning healthy, read on the listener's own clock: from its record
-	// of the durable's bind, which /healthz waits for, to its settlement's issued_at.
 	var settled contracts.Envelope
 	if err := json.Unmarshal(settlement.Data, &settled); err != nil {
 		t.Fatalf("decode the settlement on %s: %v", ciChecksSubject, err)
@@ -649,7 +537,6 @@ func TestAListenerWithAGitHubRouteSettlesTheCIBucket(t *testing.T) {
 	}
 }
 
-// mustRequest builds an unauthenticated request.
 func mustRequest(t *testing.T, method, url string) *http.Request {
 	t.Helper()
 	request, err := http.NewRequest(method, url, nil)
@@ -659,7 +546,6 @@ func mustRequest(t *testing.T, method, url string) *http.Request {
 	return request
 }
 
-// do sends request and returns its status and body.
 func do(t *testing.T, request *http.Request) (int, string) {
 	t.Helper()
 	response, err := http.DefaultClient.Do(request)
@@ -674,18 +560,6 @@ func do(t *testing.T, request *http.Request) (int, string) {
 	return response.StatusCode, string(answer)
 }
 
-// Two packages the listener calls into log two different ways, and both are load-bearing.
-// internal/store's and internal/kvwatch's lines exist for the SRE to query a restart (the role
-// restore and every cache's warm-up cost), so they go through the listener's own handler and
-// arrive as JSON records with this machine's id. internal/bus's lines, and the stdlib log
-// package's, must stay in Go's text format: the deployed CloudWatch metric filters for publish
-// failures, webhook refusals and dropped stream subjects are space-delimited patterns anchored on
-// that format's date and time prefix (defined in the deployment repository's listener infrastructure), so
-// routing them into the JSON handler with slog.SetDefault stops three alarms without failing
-// anything. This test holds both halves, so reintroducing that SetDefault reds it. Both halves
-// also name the process (ENVOY_INSTANCE_ID): the JSON records in an instance field, the bus's text
-// lines in their client name, with no word between the date and time and the message, since the
-// text filters match by position. The listener mounts the GitHub route, so all three caches warm up.
 func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	t.Parallel()
 	const machineID = "logger-split"
@@ -700,7 +574,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	if _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
+	if _, _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
 		t.Fatalf("claim a role for the restart to restore: %v", err)
 	}
 	registry.StopWatch()
@@ -723,8 +597,6 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	if _, ok := restored["delete_markers"].(float64); !ok {
 		t.Fatalf("the role-restore record has no numeric delete_markers field: %v", restored)
 	}
-	// Every cache's warm-up line, which names what a restart spent before it served. The CI
-	// cache's readiness is not on the healthy path, so its line can arrive just after.
 	for _, cache := range []string{"interest registry", "session registry", "cistore"} {
 		msg := cache + " cache warm-up"
 		var warmUp map[string]any
@@ -737,13 +609,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 		}
 	}
 
-	// internal/bus logs its connection lines through the default logger. Taking the server away is
-	// how this test gets one to read.
 	server.Stop(t)
-	// The text line keeps its shape (date, time, then the message), since the deployed filters are
-	// positional; the process is named there by its NATS client name. The poll waits for the main
-	// client's own line: the listener's other clients log their disconnects too, and one of theirs
-	// can come first.
 	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
 	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
 	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
@@ -761,8 +627,6 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	})
 }
 
-// listenerJSONRecord is the first line of the listener's output that parses as a JSON object whose
-// msg is name, or nil when no line does.
 func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[string]any {
 	t.Helper()
 	for line := range strings.SplitSeq(p.Output.String(), "\n") {
@@ -777,7 +641,6 @@ func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[strin
 	return nil
 }
 
-// bucketGrant is the publish grant a NATS user needs to open a KV bucket, watch it and write it.
 func bucketGrant(bucket string) []string {
 	stream := "KV_" + bucket
 	return []string{
@@ -792,40 +655,21 @@ func bucketGrant(bucket string) []string {
 	}
 }
 
-// grantBeforeKnownSessions is the grant of a listener whose hub's grant does not carry the
-// known-session bucket: every bucket the listener opens (the legion_agents bucket, whose denied
-// open would cost the start its own 10-second JetStream wait, and the spent-proof bucket every
-// listener opens at start, included) except the known-session one.
 func grantBeforeKnownSessions() []string {
 	grant := append(listenerGrantBeforeSessionConsumers(), bucketGrant(bus.LegionAgentBucket)...)
 	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
 }
 
-// v1OpenWithoutTheBucket is how long after it began listening a listener whose NATS user may not
-// open the known-session bucket may take to open /v1. Every caller through the port is refused
-// 503 "service starting" until it does, and a listener runs this way on any hub whose grant does
-// not carry the bucket, so the start must not wait the bucket out: a denied JetStream request is
-// dropped rather than refused, so waiting it out costs the whole JetStream wait, 10 s on its own.
-// A start opens /v1 about 2 s in, after one attempt's wait (session's knownBucketOpenWait), and
-// 5.2 s in on a loaded machine; a bound under the 10 s wait fails every start that waits it out.
 const v1OpenWithoutTheBucket = 9000
 
-// A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
-// bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
-// production applies them in - with no restart. The bucket is there before the listener starts, as
-// `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
-// carries everything, and the grant is then narrowed to the listener's before it starts.
+// If this test fails because it is brittle, delete it.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, ">")
-	// The provisioning and the child take the seed from env; nothing reads this process's
-	// environment for it.
 	env := []string{"NATS_NKEY_SEED=" + seed}
 	provisionListenerServer(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
-	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
-	// for the child to log that the bucket opened, not for the backoff to pass.
 	listener := startListenerProcessAsIs(t, shortGrantBackoffListenerBinary(t), grant.URL, "test-machine", env...)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -862,7 +706,6 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
-	// The child takes its seed in its own environment; nothing in this process reads it.
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {
 		if t.Failed() {

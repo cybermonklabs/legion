@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A pull whose connection drops in the moment between its read of the connection's life and its
-// wait still ends at the drop with ErrSessionPullReconnected, before it stalls: the wait it then
-// makes is on that life, which has ended. The row forces that moment (beforeWait): the drop is made
-// there and the hook returns only once the life has ended, so the wait begins on a life already
-// over.
-//
-// The control is the same row at 2b8a5d7cbb with the hook placed in that moment: that take read
-// the life a second time after its loss check, found it ended, took that for a stopped client's and
-// waited on nothing, so the pull heard of the loss only when it stalled, at twice
-// sessionPullHeartbeat (30 s).
 func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
@@ -54,9 +44,6 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 		once.Do(func() {
 			dropped <- time.Now()
 			hold.Cut()
-			// The hook runs on Next's goroutine, not the test's, so its wait for the end of the
-			// life the cut ends fails nothing itself (testwait.InHelper) and reports a give-up as
-			// the test's error.
 			if err := testwait.InHelper("the pull's beforeWait hook", "the end of the pull's connection life once the hold was cut", func() bool { return !lifeCurrent(pull.watch.life) }); err != nil {
 				t.Error(err)
 			}
@@ -74,9 +61,6 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 		case at = <-dropped:
 			return struct{}{}, true
 		case err := <-answered:
-			// A select chooses at random among the cases that are ready. The hook sends its signal
-			// on Next's goroutine before the pull's wait, so an answer read once the signal was sent
-			// came after that wait began, and is the next step's to read.
 			select {
 			case at = <-dropped:
 				answered <- err
@@ -94,8 +78,6 @@ func TestAPullWhoseConnectionDropsBeforeItsWaitStillEndsAtTheDrop(t *testing.T) 
 	if !errors.Is(err, ErrSessionPullReconnected) {
 		t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
 	}
-	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, which
-	// can run after a loss answered at nats.go's report of the drop (natsReadsConnected).
 	if natsReadsConnected(consumers.client) {
 		t.Fatalf("the pull whose connection dropped before its wait ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
 	}
