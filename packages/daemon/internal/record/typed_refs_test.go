@@ -88,7 +88,7 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 
 // A run's reference names that run, whatever runs after it. Task a's place, step 1, has no run when
 // the boot opens one (OpenUncountedStep): attempt 0, a non-zero reference that the run, pull
-// request, task-delivery and end operations take. The next start of the place opens attempt 1,
+// request and end operations take. The next start of the place opens attempt 1,
 // whose owner-step notice is told and ended. A late end of attempt 0 and a late tell, end and forget
 // of its owner-step leave attempt 1 open with its notice marks as they were, and Run of attempt 0
 // still reads attempt 0, ended. Task b works on a branch of its own, whose pull request is not a's:

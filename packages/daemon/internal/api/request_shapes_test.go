@@ -504,7 +504,7 @@ func TestTheRequestGateCatchesAReadFieldItsRecordDoesNotHold(t *testing.T) {
 }
 
 // What the request gate catches of a removed route, shown by scratch copies of RemovedRoutes. The
-// park route is the route that table names: records of this build hold its body, and no row of
+// park route is one route that table names: records of this build hold its body, and no row of
 // pluginRequests reads one there. Without its entry, each such record is a plugin answered "no
 // route"; an entry whose contract is at or below a recorded contract is wrong for that record;
 // and an entry whose contract is above this daemon's own would let this daemon's own record carry

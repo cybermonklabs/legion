@@ -1,6 +1,6 @@
 // A restart of the daemon in the middle of an owner's plan: a step that had started goes on in the
-// run its start began, and a boot resumes neither a stopped task's step nor a parent held for its
-// children. Each test boots the whole daemon over the real Dispatch of this package's tests, walks
+// run its start began, and a boot resumes no stopped task's step.
+// Each test boots the whole daemon over the real Dispatch of this package's tests, walks
 // an issue from its owner's plan (ownerStepsRig, owner_steps_rig_test.go), stops the daemon and
 // boots a second one on the same store, the same Dispatch and the same ports, each pane outliving
 // the daemon as a tmux pane does (stepRecordsRig's restartWith).
