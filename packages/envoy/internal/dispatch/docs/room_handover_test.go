@@ -37,11 +37,7 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	const connection = 7
 	for _, closer := range []struct {
-		name string
-		// loads is whether a room can load in the window as well, and so whether the browser can
-		// type in it there. A failed room refuses every load until its eviction has run
-		// (onLoadDocument), so only the connect attaches on that path, and the browser types once
-		// the document has a room again.
+		name  string
 		loads bool
 		force func(t *testing.T, service *Service, artifactID string, live *crdt.Doc)
 	}{
@@ -69,8 +65,6 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 		}},
 		{"a failed room's eviction", false, func(t *testing.T, service *Service, artifactID string, _ *crdt.Doc) {
 			service.failRoom(artifactID, errors.New("the room failed"))
-			// The eviction runs on its own goroutine; the record it hands over carries the
-			// failure, so the service holding none is the hand-over.
 			testwait.Until(t, "the failed room's eviction to settle its record", func() (error, bool) {
 				failure := service.roomFailure(artifactID)
 				return failure, failure == nil
@@ -92,7 +86,6 @@ func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 
 			var joined atomic.Bool
 			waits := testwait.Context(t)
-			// The catch-up and failed-room eviction can run this hook off the test goroutine.
 			service.afterRoomClosed = func(room string) {
 				if room != artifactID || !joined.CompareAndSwap(false, true) {
 					return
@@ -156,8 +149,6 @@ func awaitCatchUpClose(t *testing.T, service *Service, artifactID string, live *
 	return closed, err
 }
 
-// editHandoverRoomAsPeer makes editAsPeer's edit but returns its error so a hook can report it
-// off the test goroutine.
 func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) error {
 	room := service.srv.GetDoc(artifactID)
 	if room == nil {
@@ -184,16 +175,11 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	t.Parallel()
 	const ask = ":::ask{#transport urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport?\n:::\n"
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	// closeWithABrowserJoining closes the document's room and connects a browser in the window
-	// between that close and the service's settling of the room's record, so the room the browser
-	// opens loads onto the record the close is still to settle. It answers the record the service
-	// holds once the close has returned.
 	closeWithABrowserJoining := func(t *testing.T, service *Service, artifactID string) *roomState {
 		t.Helper()
 		server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 		testcleanup.Add(t, server.Close)
 		var joined atomic.Bool
-		// The Evict call below runs this hook inline on the test goroutine.
 		service.afterRoomClosed = func(room string) {
 			if room != artifactID || !joined.CompareAndSwap(false, true) {
 				return
@@ -223,8 +209,6 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 			t.Fatalf("load the document's room: %v", err)
 		}
 		waitForLandedAppends(t, service, artifactID)
-		// The issue's row alone: the issue's notification would close this room itself
-		// (issueOpenChanged), and the close under test is the one the browser joins.
 		if _, err := service.store.Pool.Exec(context.Background(),
 			`update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
 			t.Fatalf("close the issue: %v", err)
@@ -245,9 +229,6 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 
 	t.Run("the ask blocks, edit source and settlement its load read", func(t *testing.T) {
 		service, artifactID := newTestService(t)
-		// Nothing settles during the test, so the settlement the replacement room's load arms is
-		// the one the record carries at the end: armed on the live record, it runs at the time it
-		// was armed for rather than a settle delay after a timer finds its record gone.
 		service.settle = time.Hour
 		seedServiceText(t, service, artifactID, ask)
 		if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -299,7 +280,6 @@ func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	}
 	waitForLandedAppends(t, service, artifactID)
 	service.recordActor(t, artifactID, alice)
-	// The other process's edit, which several browsers there could have made, names no source.
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		insert into doc_settlements_pending (artifact_id, last_actor) values ($1, null)
 		on conflict (artifact_id) do update set last_actor = null
@@ -389,7 +369,6 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 			held.hold(state)
 			service.rooms.Store(artifactID, state)
 			current := service.markEditSource(artifactID).rowIsCurrent(state)
-			// The planted hold is no real work, so the record leaves before the service shuts down.
 			service.rooms.Delete(artifactID)
 			if current != held.current {
 				t.Fatalf("rowIsCurrent = %t with %s held at the mark, want %t", current, held.name, held.current)
@@ -435,7 +414,6 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 				if room != artifactID {
 					return
 				}
-				// The replacement room's first settlement failed while the close ran.
 				state.mu.Lock()
 				state.settleFailures++
 				state.mu.Unlock()
@@ -509,15 +487,9 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 	state := service.room(artifactID)
 
-	// The update the failure drops, handed on while the room is failed, and the one the room's
-	// persistence never took, which ygo hands on after the eviction clears that failure. Each
-	// carries a browser's credit, as the room's update observer gives it, and the second is a
-	// browser's own update, since the adapter appends it for real.
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	service.addConnection(artifactID, 11, bob)
 	hold := &roomHold{}
-	// A browser's update names the peer ygo applied it for; a nil origin is ygo's own cleanup,
-	// which credits no one (creditContentChange).
 	browser := &struct{ name string }{"bob's browser"}
 	dropped := []byte("the update the failure dropped")
 	droppedCredit := service.creditContentChange(artifactID, browser, hold, nil)
@@ -546,8 +518,6 @@ func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 		t.Fatalf("the failed room's record holds %d in-flight credits after an update it dropped, want 1: the dropped update's own credit must land with it", inflight)
 	}
 
-	// The update the room's persistence never took moves to the record registered in its place,
-	// with the one append it counts, where ygo's stranded persistence finds it.
 	successor := service.room(artifactID)
 	if successor == state {
 		t.Fatal("the failed room's record was kept, so nothing here is tested")

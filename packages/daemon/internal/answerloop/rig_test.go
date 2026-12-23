@@ -313,15 +313,16 @@ type rig struct {
 	// unreadable the paths whose GET answers 503 instead; held makes a role publish 404 unclaimed,
 	// refused is each dedupe key the listener answered so, which it answers so again whatever held
 	// says, as the role service it hands the daemon's sends to answers a publication id it refused,
-	// busDown answers every other role publish 503, the listener's bus not answering, and
-	// unknown are the sessions a direct send to which the listener refuses 404, as it does a
-	// session it knows nothing of.
+	// busDown answers every other role publish 503, the listener's bus not answering, holder is the
+	// session a role publish's 200 names, and unknown are the sessions a direct send to which the
+	// listener refuses 404, as it does a session it knows nothing of.
 	ask        map[string]any
 	thread     map[string]any
 	unreadable map[string]bool
 	held       bool
 	refused    map[string]bool
 	busDown    bool
+	holder     string
 	unknown    map[string]bool
 	// tick moves the clock a millisecond each time it is read, so questions are received in order.
 	tick atomic.Int64
@@ -393,6 +394,7 @@ func newRig(t *testing.T) *rig {
 			r.refused[key] = true
 		}
 		down := req.Path == "/v1/messages/publish" && r.busDown
+		holder := r.holder
 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
 		r.mu.Unlock()
 		switch {
@@ -410,6 +412,10 @@ func newRig(t *testing.T) *rig {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
+		if req.Path == "/v1/messages/publish" && holder != "" {
+			_, _ = w.Write([]byte(`{"holder":"` + holder + `"}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{}`))
 	})
 	r.cfg = Config{

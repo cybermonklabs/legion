@@ -413,7 +413,10 @@ function answerFor(
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
+    if (rest === "legion/daemon")
+      return response({ project: segments[3], state_url: "https://daemon.internal.example" });
     if (rest === "architecture-sources") return response([architectureSource()]);
+    if (rest === "spec-sources") return response([specSourceBody(segments[3], "acme/app", "main")]);
     if (rest === "architecture-sources/sync" && method === "POST")
       return response([architectureSource()]);
     if (rest.startsWith("architecture-sources/") && method === "DELETE")
@@ -508,10 +511,8 @@ const writeCommands = [
   "dispatch_issue_blocker_remove",
   "dispatch_claim",
   "dispatch_project",
-  "dispatch_project_update",
   "dispatch_architecture_sync",
-  "dispatch_architecture_source",
-  "dispatch_spec_source",
+  "dispatch_config",
   "dispatch_ask",
   "dispatch_edit_ask",
   "dispatch_resolve_ask",
@@ -554,13 +555,20 @@ const writeCommands = [
 
 const writeVariants = [
   { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
-  { tool: "dispatch_project_update", args: { project: "CORE", proven_sessions: "off" } },
   { tool: "dispatch_architecture_sync", args: { project: "CORE" } },
   {
-    tool: "dispatch_architecture_source",
-    args: { project: "CORE", action: "remove", repo: "acme/infra" },
+    tool: "dispatch_config",
+    args: {
+      action: "set",
+      setting: "architecture-sources/acme/infra",
+      value: "main",
+      project: "CORE",
+    },
   },
-  { tool: "dispatch_spec_source", args: { project: "CORE", action: "remove", repo: "acme/app" } },
+  {
+    tool: "dispatch_config",
+    args: { action: "unset", setting: "architecture-sources/acme/infra", project: "CORE" },
+  },
   { tool: "dispatch_follow", args: { comment: UUID } },
   { tool: "dispatch_unfollow", args: { ask: UUID } },
   { tool: "dispatch_message", args: { in_reply_to: UUID, body: "A direct reply." } },
@@ -665,6 +673,7 @@ test("every write reports recipients", async () => {
         expect(result.details, call.tool).toHaveProperty("write_recipients.known", known);
         if (
           call.tool === "dispatch_api" ||
+          call.tool === "dispatch_config" ||
           (call.tool === "dispatch_result" && "project" in call.args)
         ) {
           expect(JSON.parse(result.text), call.tool).toHaveProperty(

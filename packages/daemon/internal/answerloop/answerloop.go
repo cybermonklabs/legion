@@ -75,6 +75,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // Store is the loop's record (*store.Store): the conversations the daemon's history holds, the
@@ -86,6 +87,7 @@ type Store interface {
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
 	NoteForwardRefusal(ctx context.Context, id string) error
+	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, from ...store.QuestionState) error
 	AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error)
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
 	AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error)
@@ -105,7 +107,8 @@ type Dispatch interface {
 // Envoy sends the loop's messages through the listener (*notify.HTTPPublisher): an answer to an
 // agent's message in the answering agent's name, and a question forwarded to the running agent on
 // its role topic, which a publisher marks never to be handed off. Publish answers the session the
-// listener stored the message for (notify.Publisher.Publish), which the loop does not read.
+// listener stored the message for (notify.Publisher.Publish), which the forward's notice on the
+// worker lane names.
 type Envoy interface {
 	Send(ctx context.Context, m notify.Message) error
 	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error)

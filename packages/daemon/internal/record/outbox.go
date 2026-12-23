@@ -104,6 +104,7 @@ const (
 	OutboxKindStateChange    OutboxKind = stateevent.KindChange
 	OutboxKindStateAdmission OutboxKind = stateevent.KindAdmission
 	OutboxKindStateBoot      OutboxKind = stateevent.KindBoot
+	OutboxKindWorkerEvent    OutboxKind = "worker_event"
 	// OutboxKindStepRecord writes one start or one end of a step of the issue onto Dispatch's
 	// record of that step, or the rating a retro gave the plan onto the retro's record
 	// (StepRecord).
@@ -157,8 +158,8 @@ const (
 	OutboxKindGatewayClass OutboxKind = "gateway_class"
 )
 
-// OutboxLane is which executor runs a kind. The outbox runs nine lanes side by side, eight per
-// issue and one per project (LaneState). The lifecycle lane runs the rows that start, stop and
+// OutboxLane is which executor runs a kind. The outbox runs ten lanes side by side. State and
+// worker each run per project. The lifecycle lane runs the rows that start, stop and
 // tidy the issue's roles and their resources, one at a time in the order they were queued: each
 // assumes the state its predecessor leaves (a start after the branch it waits for, a workspace
 // removal after the suspend that stopped the roles). It also carries the production check's rows
@@ -234,6 +235,15 @@ const (
 // often it is sent: internal/daemon's settle finishes that row, logged (permanentRefusal,
 // finishRefused), and the rows after it run.
 //
+// The worker lane (LaneWorker) runs the worker events (worker_event): each launch, prompt, prompt
+// result and end of a worker session, and each release of its pod. It publishes them to a topic of
+// their own (notify.WorkerTopic), separate from the state lane, so the state lane's readers read
+// its messages unchanged; no consumer of the daemon subscribes to the worker lane. Like the state
+// lane it is a project's lane, not an issue's: every worker row carries the bare Dispatch project
+// key in its issue column (internal/daemon's queueWorkerEvent), and a worker row waits while an
+// older worker row of its project is in the outbox (store.go's outboxInOrder), so a project's
+// worker lane publishes its rows one at a time, in id order among committed rows.
+//
 // The gateway-class lane (LaneGatewayClass) runs the writes of the gateway-class mark and its
 // fencing counter onto a Sandbox pod template (gateway_class). It is a lane of its own so a mark
 // update waits behind no launch, suspend or seed of the lifecycle lane and no Dispatch write of the
@@ -250,6 +260,7 @@ const (
 	LaneDocuments    OutboxLane = "documents"
 	LaneRecord       OutboxLane = "record"
 	LaneState        OutboxLane = "state"
+	LaneWorker       OutboxLane = "worker"
 	LaneCorePoint    OutboxLane = "core_point"
 	LaneGatewayClass OutboxLane = "gateway_class"
 )
@@ -266,6 +277,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
 	LaneGatewayClass: {OutboxKindGatewayClass},
 }
@@ -935,6 +947,23 @@ type OutboxRow struct {
 	StateSeq int64
 	StateAt  time.Time
 	StateTx  int64
+	// FirstPublish is the message the row's first publish attempt under its current key (SendKey)
+	// kept to send to Envoy, and nil for a row no publish has been attempted for under that key
+	// (Store.KeepFirstPublish, Store.NoteOutboxRefusal).
+	FirstPublish *FirstPublish
+}
+
+// FirstPublish is the message an outbox row's first publish attempt under a key keeps to send to
+// Envoy: its payload_summary, its payload as the listener's envelope carries it, a JSON document in
+// a string, and that dedupe key. The listener names a daemon's stored message by the key and a
+// digest of the summary and the payload, so every later attempt of the row under that key sends
+// these again, whatever the row would compose from the record now, and a retry of a publish the
+// listener may have stored is the same message rather than a second one. An attempt after a counted
+// refusal goes out under another key, so it composes and keeps its own.
+type FirstPublish struct {
+	Message   string `json:"message"`
+	Payload   string `json:"payload"`
+	DedupeKey string `json:"dedupe_key"`
 }
 
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
@@ -1096,6 +1125,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindStateBoot:
 		value := StateBoot{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindWorkerEvent:
+		value := WorkerEvent{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

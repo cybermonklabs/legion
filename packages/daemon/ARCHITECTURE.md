@@ -190,6 +190,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
+  Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
@@ -221,6 +222,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The role service the listener hands the daemon's sends to answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
   A held role message for a launch's session goes out only while the listener's holder read names no other session, so a take needs a holder change between that read and the publish.
   The outbox's one publish path makes every attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no executor makes a key of its own.
+  Every attempt under one key sends the bytes the first attempt under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.

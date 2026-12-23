@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // process takes q one step on from where it stands: a question whose reply is not recorded is
@@ -978,7 +979,7 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	}
 	payload.Text = text.String()
 	summary := fmt.Sprintf("A question for the %s of %s from %s", q.Role, q.Issue, origin.Asker)
-	_, err = l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(answerDedupePrefix+q.ID, q.ForwardRefusals))
+	holder, err := l.cfg.Envoy.Publish(ctx, notify.RoleTopicPrefix+string(q.Token), summary, payload, record.AfterRefusals(answerDedupePrefix+q.ID, q.ForwardRefusals))
 	if errors.Is(err, notify.ErrPublishRefused) {
 		if noted := l.cfg.Store.NoteForwardRefusal(ctx, q.ID); noted != nil {
 			return fmt.Errorf("forward the question to %s: %w; the refusal is not counted, so its next forward sends the same key: %w", q.Token, err, noted)
@@ -991,8 +992,18 @@ func (l *Loop) deliverForward(ctx context.Context, q store.AnswerQuestion, origi
 	if err != nil {
 		return fmt.Errorf("forward the question to %s: %w", q.Token, err)
 	}
-	q.ForwardDelivered = true
-	return l.move(ctx, &q, store.QuestionForwarded, store.QuestionForwarded)
+	next := q
+	next.ForwardDelivered, next.UpdatedAt = true, l.cfg.Now().UTC()
+	// The notice's digest is of the text the agent is given, the question with the tool calls
+	// already run for it (payload.Text), not of the summary, which names only the role, the issue
+	// and the asker.
+	notice := workerevent.Event{Kind: workerevent.Notice, Issue: q.Issue, Role: string(q.Role), Session: holder,
+		Notice: payload.Kind, Reason: "question forwarded", TextSHA256: workerevent.TextDigest(payload.Text)}
+	if err := l.cfg.Store.DeliverForward(ctx, next, notice, store.QuestionForwarded); err != nil {
+		return err
+	}
+	l.logState(next, Reason(next.PassReason))
+	return nil
 }
 
 // changeNote is what has changed on the agent's issue since it stopped, as the model is told it.

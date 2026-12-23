@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // QuestionState is where a question the answer loop holds stands (answer_questions.state).
@@ -182,18 +183,47 @@ func (s *Store) OpenQuestions(ctx context.Context, project string) ([]AnswerQues
 // when the question is in one of the states from; otherwise it changes nothing and is
 // ErrQuestionMoved.
 func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, nil, from...)
+}
+
+// DeliverForward is UpdateQuestion for the write that marks a forwarded question delivered to its
+// agent's role topic: where that write is the one that turns ForwardDelivered on, it queues notice
+// on the worker lane in the same transaction, so a delivery the listener took is recorded once, and
+// one that was never marked delivered is not recorded.
+func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, &notice, from...)
+}
+
+func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *workerevent.Event, from ...QuestionState) error {
 	states := make([]string, len(from))
 	for i, state := range from {
 		states[i] = string(state)
 	}
+	var queue func(context.Context, pgx.Tx, workerevent.Event) error
+	if loaded := s.workerEvents.Load(); notice != nil && loaded != nil && claim.IsIssueKey(notice.Issue) {
+		queue = *loaded
+	}
 	var updated bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		delivered := false
+		if queue != nil {
+			if err := tx.QueryRow(ctx, `select forward_delivered from answer_questions where id = $1 for update`, q.ID).
+				Scan(&delivered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		tag, err := tx.Exec(ctx, `update answer_questions set state = $2, reply_kind = $3, reply_text = $4, pass_reason = $5,
 				forward_delivered = $6, wake = $7, updated_at = $8
 			where id = $1 and state = any($9)`,
 			q.ID, string(q.State), q.ReplyKind, q.ReplyText, q.PassReason, q.ForwardDelivered, q.Wake, q.UpdatedAt, states)
+		if err != nil {
+			return err
+		}
 		updated = tag.RowsAffected() != 0
-		return err
+		if !updated || queue == nil || delivered || !q.ForwardDelivered {
+			return nil
+		}
+		return queue(ctx, tx, *notice)
 	})
 	if err != nil {
 		return fmt.Errorf("move the question %s to %s: %w", q.ID, q.State, err)
