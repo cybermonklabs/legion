@@ -54,7 +54,7 @@ manifest=$(printf '%s' "$source" | jq -Rs --arg ns "$namespace" --arg image "$im
   ($parts | to_entries | map({name:("ENGINE_SOURCE_" + (.key | tostring)), value:.value})) as $sourceEnv |
   {apiVersion:"batch/v1", kind:"Job",
    metadata:{generateName:"engine-model-",namespace:$ns,
-     labels:{"theorem.dev/omp-session":$session},
+     labels:{"theorem.dev/omp-session":$session,"kueue.x-k8s.io/queue-name":"build-dispatch"},
      annotations:{"theorem.dev/omp-session-title":"Lean engine model","theorem.dev/source-revision":$ref}},
    spec:{activeDeadlineSeconds:1200,ttlSecondsAfterFinished:86400,backoffLimit:1,
      podFailurePolicy:{rules:[{action:"Count",onPodConditions:[{type:"DisruptionTarget"}]},
@@ -73,5 +73,8 @@ manifest=$(printf '%s' "$source" | jq -Rs --arg ns "$namespace" --arg image "$im
            resources:{requests:{cpu:"1",memory:"4Gi","ephemeral-storage":"10Gi"},
              limits:{cpu:"1",memory:"4Gi","ephemeral-storage":"10Gi"}}}]}}}}')
 managed=$(printf '%s' "$manifest" | kubectl create --dry-run=server -f - -o jsonpath='{.spec.managedBy}')
-[[ $managed == kueue.x-k8s.io/multikueue ]]
+[[ $managed == kueue.x-k8s.io/multikueue ]] || {
+  printf 'Model Job was not admitted to MultiKueue (spec.managedBy=%s)\n' "${managed:-unset}" >&2
+  exit 1
+}
 printf '%s' "$manifest" | kubectl create -f - -o name
