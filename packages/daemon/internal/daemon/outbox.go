@@ -656,6 +656,11 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // finish's own write then fails.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err != nil {
+		var leftAdmitted designGateReminderLeftAdmitted
+		if errors.As(err, &leftAdmitted) {
+			r.dropDesignGateReminder(ctx, row, leftAdmitted.generation)
+			return
+		}
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
 		// A failure no retry repairs is not logged as the row failing: once its finish commits,

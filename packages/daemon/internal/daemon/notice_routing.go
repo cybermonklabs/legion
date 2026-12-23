@@ -78,6 +78,29 @@ var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 // errDesignGateReminderObsolete means the root no longer owes this reminder.
 var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
 
+// designGateReminderLeftAdmitted identifies a reminder whose root is still in its run,
+// but has left admitted. Unlike other obsolete reminders, it can be owed again in this run.
+type designGateReminderLeftAdmitted struct{ generation uint64 }
+
+func (designGateReminderLeftAdmitted) Error() string {
+	return "the design-gate reminder's root left admitted"
+}
+
+func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRow, generation uint64) {
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.DropDesignGateReminder(ctx, tx, row, generation)
+	})
+	if errors.Is(err, record.ErrOutboxLeaseLost) {
+		return
+	}
+	if err != nil {
+		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		return
+	}
+	r.log.Info("outbox design-gate reminder finished without publishing: its root left admitted",
+		"row", row.ID, "issue", row.Issue, "generation", generation)
+}
+
 // changesSuperseded is a changes request the person's approval followed: the gates stillOwed read
 // record an approval of the document reviewed, at the version the request reviewed or a later
 // one, given after the review (workflow.NoticeSuperseded). approved is the version approved,
@@ -197,7 +220,8 @@ type recomposedCatchUp struct {
 // still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A
 // row deleted under its lease is errNoticeRowGone, a changes request the person's approval
 // followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
-// An obsolete design-gate reminder is errDesignGateReminderObsolete.
+// An obsolete design-gate reminder is errDesignGateReminderObsolete, or
+// designGateReminderLeftAdmitted if it can be owed in the same run after a resume.
 // For a close-wait notice (closeWaitHolds) it keeps whether the notice holds of row's issue as
 // this read holds it, with that issue's phase and status and the runner's clock just after that
 // read (treeSnapshot.phaseRead), which the delivery judges the notice on.
@@ -236,8 +260,11 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 			return err
 		}
 		if payload.Kind == record.DesignGateOverdueNotice {
-			if issue.Key != tree.root.Key || issue.Phase != phase.Admitted || issue.TreeRun() != payload.TreeGeneration {
+			if issue.Key != tree.root.Key || issue.TreeRun() != payload.TreeGeneration {
 				return errDesignGateReminderObsolete
+			}
+			if issue.Phase != phase.Admitted {
+				return designGateReminderLeftAdmitted{generation: payload.TreeGeneration}
 			}
 			gates, err := r.records.GatesOf(ctx, tx, issue.Key)
 			if err != nil {

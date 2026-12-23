@@ -189,9 +189,9 @@ const (
 )
 
 // ArchitectRelaunchOf says whether a start queued for root's architect is the daemon's next move
-// for its claim, which is what the second arm of admit's architect-stalled reading asks before it
-// wakes the controller for a failed or a retired claim, or for a root with no claim. A start of
-// the run is one startActs counts for the architect, whose start names no phase: one above the
+// for its claim. The claim-unreachable stall uses this to distinguish a failed, retired or
+// missing claim with a start on the way from one with none. A start of the run is one startActs
+// counts for the architect, whose start names no phase: one above the
 // newest stop that still acts (actingStop).
 //
 // A start a lane holds under a live lease (record.QueuedSupervise.Running) is the next move,

@@ -1594,9 +1594,8 @@ type entryBehind struct {
 // entriesBehind is every worker of the state the plain line names, by issue key and then in task
 // id order: a tree's own root the state names an arm of the architect-stalled reading for
 // (api.Issue.ArchitectStalls), as its architect, and on an issue that is not its tree's root each
-// phase worker that has not been given the work its phase entry names. The daemon reads the arms
-// by the predicates its own wake uses and serves them whether or not the controller was told, so
-// this reads no arm of its own.
+// phase worker that has not been given the work its phase entry names. The daemon serves the
+// stall conditions, so this reads no condition of its own.
 //
 // A root is named for the arms alone, whatever role works the phase it stands in
 // (dispatch://INFRA-2614, R6): every root reads as behind for the moments between a transition

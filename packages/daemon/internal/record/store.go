@@ -988,6 +988,26 @@ func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls 
 	return untold, nil
 }
 
+func (s *Postgres) DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error {
+	const mark = `where issue = $1 and tree = $1 and generation = $2 and arm = $3`
+	// The original and a re-held copy can overlap. Lock the mark before deleting a row so
+	// two drops cannot both see the other copy and leave a mark with no reminder queued.
+	if _, err := tx.Exec(ctx, `select 1 from architect_stalled_notices `+mark+` for update`,
+		row.Issue, int64(generation), string(ArchitectSlowBeforeGate)); err != nil {
+		return fmt.Errorf("lock the design-gate reminder mark for %s: %w", row.Issue, err)
+	}
+	if err := s.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `delete from architect_stalled_notices `+mark+`
+		and not exists (select 1 from outbox where issue = $1 and kind = 'notice'
+			and payload->>'kind' = $4 and payload->'treeGeneration' = to_jsonb($2::bigint))`,
+		row.Issue, int64(generation), string(ArchitectSlowBeforeGate), string(DesignGateOverdueNotice)); err != nil {
+		return fmt.Errorf("clear the design-gate reminder mark for %s: %w", row.Issue, err)
+	}
+	return nil
+}
+
 // architectStallKeys is the key of each of stalls' marks as four parallel arrays, for unnest.
 func architectStallKeys(stalls []ArchitectStall) (issues, trees []string, generations []int64, arms []string) {
 	issues = make([]string, len(stalls))

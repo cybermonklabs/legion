@@ -1091,14 +1091,11 @@ type Issue struct {
 	// entry, which is the root whose architect took nothing.
 	EntryQueuedAt    *time.Time `json:"entryQueuedAt,omitempty"`
 	EntryConfirmedAt *time.Time `json:"entryConfirmedAt,omitempty"`
-	// ArchitectStalls is, for a tree's own root, every arm of the daemon's architect-stalled
-	// reading that holds for that root's architect at this read, in the order the controller is
-	// told them: `took-nothing`, `claim-unreachable` and `slow-before-gate`
-	// (record.ArchitectStallArm). It is the reading the admission pass wakes the controller from
-	// (admit.Admission.ArchitectStallArms, the same reads and the same three predicates), made in
-	// this state's own snapshot, and it carries an arm whether or not the controller was told of
-	// it: the daemon tells each arm once per run and only while a controller is registered. It is
-	// absent for a root no arm holds for and for every issue that is not a tree's root.
+	// ArchitectStalls lists the conditions that hold for a root's architect in this snapshot,
+	// in this order: `took-nothing`, `claim-unreachable`, and `slow-before-gate`
+	// (record.ArchitectStallArm). Admission queues a reminder only for `slow-before-gate`,
+	// and sends it to the root's own architect. State lists a stall whether or not the daemon
+	// sent a reminder. It is absent for roots with no stall and for issues that are not roots.
 	// `legion state`'s plain line prints it and reads no arm of its own. It arrived with the two
 	// times above (contract 146), and a caller below that contract is served the issues without
 	// all three (shapeIssue, withoutEntryTimes).
