@@ -1010,8 +1010,7 @@ function earlierReadProblems(line: LogFields): string[] {
   const problems: string[] = [];
   const at = Date.parse(textOf(line[earlierAt]));
   const written = Date.parse(textOf(line.time));
-  // Go's zero time, written for a read that kept no moment, parses before the epoch.
-  if (Number.isNaN(at) || at <= 0) {
+  if (Number.isNaN(at)) {
     problems.push(`${named} carries no ${earlierAt}: ${JSON.stringify(line[earlierAt] ?? null)}`);
   } else if (!Number.isNaN(written) && at > written) {
     problems.push(

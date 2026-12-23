@@ -303,7 +303,7 @@ func onAHistoryDeadline(t *testing.T, ctx context.Context) context.Context {
 	t.Helper()
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	t.Cleanup(cancel)
-	return WithHistoryDeadline(ctx, stop, nil)
+	return WithHistoryDeadline(ctx, stop, time.Now(), nil)
 }
 
 // TestAHistoryPastGitHubsCapIsReadWholeThroughItsGap: a pull request 10,844 commits past its base,
@@ -342,30 +342,31 @@ func TestAHistoryPastGitHubsCapIsReadWholeThroughItsGap(t *testing.T) {
 	}
 }
 
-// TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused: a history past the cap stays refused
-// wherever its read cannot show by count that it read every commit GitHub counts: a comparison at
-// the cap that names no ahead_by (refused for good); a count past maxHistoryCommits (refused for
-// good); a comparison that lists a commit twice, which would otherwise read whole with one message
-// twice; a gap comparison that leaves a commit out,
-// so the count falls short; and a criss-cross history, whose base holds commits its merge base
-// does not, so a gap comparison lists them and the count is reached with commits still unread
-// (the row a read that stops once it reaches the count would prove); and a criss-cross history of
-// exactly the cap, whose comparison lists commits the base holds in place of its oldest, so that
-// total_commits and ahead_by agree on a cut list (the row a read that takes such a comparison
-// whole would prove).
+// TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused: a history past the cap stays refused,
+// for good, wherever its read cannot show by count that it read every commit GitHub counts: on its
+// comparison's page 1, a comparison at the cap that names no ahead_by and a count past
+// maxHistoryCommits; and in its read of the gap, whose counts the same head's comparisons give
+// again, so they are also of the failures the process holds (heldAtGitHubsCap): a comparison that
+// lists a commit twice, which would otherwise read whole with one message twice; a gap comparison
+// that leaves a commit out, so the count falls short; a criss-cross history, whose base holds
+// commits its merge base does not, so a gap comparison lists them and the count is reached with
+// commits still unread (the row a read that stops once it reaches the count would prove); and a
+// criss-cross history of exactly the cap, whose comparison lists commits the base holds in place
+// of its oldest, so that total_commits and ahead_by agree on a cut list (the row a read that takes
+// such a comparison whole would prove).
 func TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		n       int
-		shape   func(g *graphHistory)
-		forGood bool
+		name  string
+		n     int
+		shape func(g *graphHistory)
+		gap   bool
 	}{
-		{name: "a comparison at the cap that names no ahead_by", n: 10_844, shape: func(g *graphHistory) { g.noAhead = true }, forGood: true},
-		{name: "a count past maxHistoryCommits", n: maxHistoryCommits + 1, forGood: true},
-		{name: "a comparison that lists a commit twice", n: 10_844, shape: func(g *graphHistory) { g.duplicate = true }},
-		{name: "a gap comparison that leaves a commit out", n: 10_844, shape: func(g *graphHistory) { g.drop = g.past(g.head, g.heldByBase)[3].sha }},
-		{name: "a criss-cross history", n: 10_844, shape: func(g *graphHistory) {
+		{name: "a comparison at the cap that names no ahead_by", n: 10_844, shape: func(g *graphHistory) { g.noAhead = true }},
+		{name: "a count past maxHistoryCommits", n: maxHistoryCommits + 1},
+		{name: "a comparison that lists a commit twice", n: 10_844, shape: func(g *graphHistory) { g.duplicate = true }, gap: true},
+		{name: "a gap comparison that leaves a commit out", n: 10_844, shape: func(g *graphHistory) { g.drop = g.past(g.head, g.heldByBase)[3].sha }, gap: true},
+		{gap: true, name: "a criss-cross history", n: 10_844, shape: func(g *graphHistory) {
 			// A side branch of 844 commits, as many as the comparison leaves out, is merged by the
 			// branch's 9,001st commit and by the base, past main's tip, which stays the merge base.
 			// The base holds the side branch and the merge base does not, so the comparison of its
@@ -385,7 +386,7 @@ func TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused(t *testing.T) {
 			g.base = base.sha
 			g.heldByBase = g.ancestors(g.base)
 		}},
-		{name: "a criss-cross history of exactly the cap", n: githubCommitCap, shape: func(g *graphHistory) {
+		{gap: true, name: "a criss-cross history of exactly the cap", n: githubCommitCap, shape: func(g *graphHistory) {
 			// The head's comparison lists from the merge base, and so also lists an 844-commit side
 			// branch the base holds, dated inside the window: its newest 10,000 leave the branch's
 			// oldest commits out while total_commits and ahead_by both say 10,000.
@@ -416,10 +417,11 @@ func TestAHistoryPastGitHubsCapThatCannotBeShownWholeIsRefused(t *testing.T) {
 			if err == nil || messages != nil {
 				t.Fatalf("the read answered %d messages and %v, want the history refused", len(messages), err)
 			}
-			if historyRefusedForGood(err) != row.forGood {
-				t.Fatalf("the read answered %v, refused for good %t; want %t", err, historyRefusedForGood(err), row.forGood)
+			if !historyRefusedForGood(err) || heldAtGitHubsCap(err) != row.gap {
+				t.Fatalf("the read answered %v, refused for good %t and held at the cap %t; want refused for good, and held = %t",
+					err, historyRefusedForGood(err), heldAtGitHubsCap(err), row.gap)
 			}
-			if !row.forGood && !errors.Is(err, errCommitListIncomplete) {
+			if row.gap && !errors.Is(err, errCommitListIncomplete) {
 				t.Fatalf("the read answered %v, want an incomplete history", err)
 			}
 		})
@@ -451,7 +453,7 @@ func TestTheProcessReadsOneHistoryPastGitHubsCapAtATime(t *testing.T) {
 			ctx  context.Context
 		}{
 			{"a take on a cut context", onAHistoryDeadline(t, cut)},
-			{"a take with a second of its deadline left", WithHistoryDeadline(t.Context(), soon, nil)},
+			{"a take with a second of its deadline left", WithHistoryDeadline(t.Context(), soon, time.Now(), nil)},
 		} {
 			_, err = memo.takePastCap(take.ctx)
 			var busy *pastCapBusyError
@@ -615,33 +617,47 @@ func TestAReconcilePassAsksNothingOfAHistoryPastGitHubsCapThatItCannotRead(t *te
 	}
 }
 
-// TestAWriteThatLeavesAHistoryAtGitHubsCapToAResultsReadIsNoRefusal: a write whose history read
-// left a history at the cap to a later results read stamps the row with the read and its cause but
-// no moment, so the results path never reads it as a refusal (headRefused), which it skips the head
-// on for CommitPullSettledFor: a results read with under 16 s of its deadline left, on its own
-// repository's row, which it leaves unread, and on a parent's row (read_via), which it writes read;
-// a results read of a parent's row that waits for the process's read of such a history until its
-// deadline stops it; and the reconcile's pass over stale heads, with no history deadline, which
-// writes the row read. Its control is a stamp at the write's read time. A lasting answer past page
-// 1, a gap comparison that does not decode, still stamps a parent's row at its read time, which
-// reads as a refusal: its control marks every failure past page 1 as left to a results read.
-func TestAWriteThatLeavesAHistoryAtGitHubsCapToAResultsReadIsNoRefusal(t *testing.T) {
+// TestAFailedReadAtGitHubsCapIsHeldForTheSettleHourUnlessItWaitedForItsTurn: a read whose history
+// read failed at GitHub's cap holds that history in the process for CommitPullSettledFor only where
+// the failure says something of it. A wait for the process's turn says nothing, nor does a caller
+// that left (TestAReadAtGitHubsCapWhoseCallerLeavesHoldsNothing), nor a stop of a read that took
+// the turn short of the time a history takes: its write stamps the row with the read and its cause
+// but no moment, so the results path never reads it as a refusal (headRefused), and the next
+// results read reads the history whole. These are a results read with under 16 s of its deadline
+// left, on its own repository's row and on a parent's (read_via); a results read of a parent's row
+// that waits for the process's read, held by another, until its deadline stops it; the reconcile's
+// pass over stale heads, which has no history deadline; and a results read its deadline stops
+// while it reads the gap after it took the turn with 20 s left. Any other failure is held: a
+// results read its deadline stops while it reads the gap after it took the turn with an hour left,
+// on its own repository's row and on a parent's, gap comparisons that leave a commit out, and a gap
+// comparison that does not decode. A results read of the same history within the hour then asks
+// GitHub nothing for it and answers the held failure, whose write stamps a refusal where the write
+// is read, a lasting failure's or any on a parent's row; and one past the hour reads it again. Its
+// controls are a moment on a wait's stamp, a wait taken as held, a late turn's stop taken as held,
+// no hold, and a held lasting failure written as unanswered.
+func TestAFailedReadAtGitHubsCapIsHeldForTheSettleHourUnlessItWaitedForItsTurn(t *testing.T) {
 	t.Parallel()
 	short := (&pastCapBusyError{reason: fmt.Sprintf("less than %s of the read's GitHub deadline is left", pastCapLeastLeft)}).Error()
+	const stopped = "stopped at its deadline"
 	for _, row := range []struct {
 		name    string
 		number  int
 		parent  bool
 		write   string
-		read    bool
-		refused bool
+		held    bool
+		lasting bool
 		cause   string
 	}{
 		{name: "a short results read of its own repository's row", number: 6163, write: "short", cause: short},
-		{name: "a short results read of a parent's row", number: 6164, parent: true, write: "short", read: true, cause: short},
-		{name: "a results read of a parent's row stopped while it waits for its turn", number: 6166, parent: true, write: "stopped", read: true, cause: "stopped at its deadline"},
-		{name: "a reconcile pass after a short results read", number: 6165, write: "reconcile", read: true, cause: errPastCapNeedsResultsRead.Error()},
-		{name: "a results read of a parent's row whose gap comparison does not decode", number: 6167, parent: true, write: "undecodable", read: true, refused: true,
+		{name: "a short results read of a parent's row", number: 6164, parent: true, write: "short", cause: short},
+		{name: "a results read of a parent's row stopped while it waits for its turn", number: 6166, parent: true, write: "stopped waiting", cause: stopped},
+		{name: "a reconcile pass after a short results read", number: 6165, write: "reconcile", cause: errPastCapNeedsResultsRead.Error()},
+		{name: "a results read with 20 s left at its turn, stopped while it reads the gap", number: 6171, write: "stopped reading late", cause: stopped},
+		{name: "a results read stopped while it reads the gap", number: 6168, write: "stopped reading", held: true, cause: stopped},
+		{name: "a results read of a parent's row stopped while it reads the gap", number: 6172, parent: true, write: "stopped reading", held: true, cause: stopped},
+		{name: "a results read whose gap comparisons leave a commit out", number: 6169, write: "short gap", held: true, lasting: true,
+			cause: "the comparisons past GitHub's commit cap read"},
+		{name: "a results read of a parent's row whose gap comparison does not decode", number: 6167, parent: true, write: "undecodable", held: true, lasting: true,
 			cause: githubapp.ErrCommitPageUndecodable.Error()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -650,7 +666,9 @@ func TestAWriteThatLeavesAHistoryAtGitHubsCapToAResultsReadIsNoRefusal(t *testin
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			g := cappedGraph("acme/gadgets", row.number, 10_844, 10, issues.own)
 			asked := make(chan struct{}, 1)
+			var pages atomic.Int32
 			g.headPage = func(page int) {
+				pages.Add(1)
 				if page == 1 {
 					select {
 					case asked <- struct{}{}:
@@ -663,9 +681,17 @@ func TestAWriteThatLeavesAHistoryAtGitHubsCapToAResultsReadIsNoRefusal(t *testin
 			client, broker := fake.newTestClient(), events.NewBroker()
 			memo := newCommitHistories(1<<30, 1<<30)
 			attributor := NewAttributor().WithCommitHistories(memo)
+			at := time.Now()
 			refresh := func(ctx context.Context) error {
 				return attributor.RefreshPullRequestHead(ctx, pool, client, broker, &CommitMessageReads{Writer: true}, g.repo, row.number, time.Now())
 			}
+			// onTheDeadline is ctx on a history deadline stop, read at after the first read's
+			// moment.
+			onTheDeadline := func(ctx, stop context.Context, after time.Duration) context.Context {
+				return WithHistoryDeadline(ctx, stop, at.Add(after), nil)
+			}
+			anHour, endAnHour := context.WithTimeout(context.WithoutCancel(ctx), time.Hour)
+			defer endAnHour()
 			if row.parent {
 				if err := refresh(ctx); err != nil {
 					t.Fatalf("the first read of #%d: %v", row.number, err)
@@ -675,55 +701,215 @@ func TestAWriteThatLeavesAHistoryAtGitHubsCapToAResultsReadIsNoRefusal(t *testin
 				}
 				<-asked
 			}
+			shortRead := func() {
+				t.Helper()
+				soon, end := context.WithTimeout(context.WithoutCancel(ctx), pastCapLeastLeft-time.Second)
+				defer end()
+				if err := refresh(onTheDeadline(ctx, soon, 0)); err != nil {
+					t.Fatalf("the short read of #%d: %v", row.number, err)
+				}
+			}
+			// stoppedRead runs a results read on a deadline of span and stops it through the
+			// deadline's stop once reached has told and, where waits, once the read has not ended for
+			// a while after it.
+			stoppedRead := func(what string, reached <-chan struct{}, waits bool, span time.Duration) {
+				t.Helper()
+				stop, end := context.WithTimeout(context.WithoutCancel(ctx), span)
+				defer end()
+				read := make(chan error, 1)
+				go func() { read <- refresh(onTheDeadline(ctx, stop, 0)) }()
+				testwait.Receive(t, what, reached)
+				if waits {
+					testwait.Quiet(t, "the read while another holds the process's read", read, 300*time.Millisecond,
+						"no state shows a read waiting for the process's read, and one that does not wait ends at once")
+				}
+				end()
+				if err := testwait.Receive(t, "the read to end at its deadline's stop", read); err != nil {
+					t.Fatalf("the stopped read of #%d: %v", row.number, err)
+				}
+			}
 			switch row.write {
+			case "short":
+				shortRead()
+			case "reconcile":
+				shortRead()
+				if err := NewReconcile(pool, client, broker, NewAttributor()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+					t.Fatalf("the reconcile pass: %v", err)
+				}
+			case "stopped waiting":
+				release, err := memo.takePastCap(onTheDeadline(ctx, anHour, 0))
+				if err != nil {
+					t.Fatalf("hold the process's read: %v", err)
+				}
+				stoppedRead("the read to ask its comparison's page 1", asked, true, time.Hour)
+				release()
+			case "stopped reading":
+				stoppedRead("the read to ask for its gap", holdTheGap(g), false, time.Hour)
+				g.hold = nil
+			case "stopped reading late":
+				stoppedRead("the read to ask for its gap", holdTheGap(g), false, 20*time.Second)
+				g.hold = nil
+			case "short gap":
+				g.drop = g.past(g.head, g.heldByBase)[3].sha
+				if err := refresh(onTheDeadline(ctx, anHour, 0)); err != nil {
+					t.Fatalf("the read of #%d: %v", row.number, err)
+				}
 			case "undecodable":
 				g.hold = func(w http.ResponseWriter, _ *http.Request) bool {
 					_, _ = w.Write([]byte("not a comparison"))
 					return true
 				}
-				if err := refresh(onAHistoryDeadline(t, ctx)); err != nil {
+				if err := refresh(onTheDeadline(ctx, anHour, 0)); err != nil {
 					t.Fatalf("the read of #%d: %v", row.number, err)
 				}
-			case "stopped":
-				release, err := memo.takePastCap(onAHistoryDeadline(t, ctx))
-				if err != nil {
-					t.Fatalf("hold the process's read: %v", err)
-				}
-				defer release()
-				stop, end := context.WithTimeout(context.WithoutCancel(ctx), time.Hour)
-				defer end()
-				read := make(chan error, 1)
-				go func() { read <- refresh(WithHistoryDeadline(ctx, stop, nil)) }()
-				testwait.Receive(t, "the read to ask its comparison's page 1", asked)
-				testwait.Quiet(t, "the read while another holds the process's read", read, 300*time.Millisecond,
-					"no state shows a read waiting for the process's read, and one that does not wait ends at once")
-				end()
-				if err := testwait.Receive(t, "the read to end at its deadline's stop", read); err != nil {
-					t.Fatalf("the stopped read of #%d: %v", row.number, err)
-				}
 			default:
-				soon, end := context.WithTimeout(context.WithoutCancel(ctx), pastCapLeastLeft-time.Second)
-				defer end()
-				if err := refresh(WithHistoryDeadline(ctx, soon, nil)); err != nil {
-					t.Fatalf("the short read of #%d: %v", row.number, err)
+				t.Fatalf("no write is named %q", row.write)
+			}
+			state := func() (refused, complete bool, at *time.Time, cause string) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `select `+headRefused("h")+`, h.attribution_complete, h.attribution_incomplete_at, coalesce(h.attribution_incomplete_cause, '')
+					from pull_request_heads h where h.repo = $1 and h.number = $2`, g.repo, row.number).Scan(&refused, &complete, &at, &cause); err != nil {
+					t.Fatalf("read the head of #%d: %v", row.number, err)
 				}
+				return refused, complete, at, cause
 			}
-			if row.write == "reconcile" {
-				if err := NewReconcile(pool, client, broker, NewAttributor()).reconcilePullRequestHeads(ctx, time.Now()); err != nil {
-					t.Fatalf("the reconcile pass: %v", err)
+			wantRefused := row.held && (row.lasting || row.parent)
+			if refused, complete, stamped, cause := state(); complete || refused != wantRefused || (stamped != nil) != row.held || !strings.Contains(cause, row.cause) {
+				t.Fatalf("after the write the head of #%d is refused = %t, complete = %t, stamped at %v for %q; want refused = %t, incomplete, stamped at a moment = %t, for %q",
+					row.number, refused, complete, stamped, cause, wantRefused, row.held, row.cause)
+			}
+			// within reads the history again after the first read's moment, on a deadline of an
+			// hour, and answers how many pages of the head's comparison it asked.
+			within := func(after time.Duration) int32 {
+				t.Helper()
+				before := pages.Load()
+				if err := refresh(onTheDeadline(ctx, anHour, after)); err != nil {
+					t.Fatalf("the read of #%d %s later: %v", row.number, after, err)
 				}
+				return pages.Load() - before
 			}
-			var checked, at *time.Time
-			var cause string
-			var refused, complete bool
-			if err := pool.QueryRow(ctx, `select h.checked_at, `+headRefused("h")+`, h.attribution_complete, coalesce(h.attribution_incomplete_cause, ''), h.attribution_incomplete_at
-				from pull_request_heads h where h.repo = $1 and h.number = $2`, g.repo, row.number).Scan(&checked, &refused, &complete, &cause, &at); err != nil {
-				t.Fatalf("read the head of #%d: %v", row.number, err)
+			const holding = "the process holds an earlier read's failure"
+			if asked1 := within(time.Minute); row.held != (asked1 == 0) {
+				t.Fatalf("a read a minute later asked %d pages of the head's comparison; want it held = %t", asked1, row.held)
 			}
-			if (checked != nil) != row.read || refused != row.refused || complete || (at != nil) != row.refused || !strings.Contains(cause, row.cause) {
-				t.Fatalf("the head of #%d is read at %v, refused = %t, complete = %t, stamped at %v for %q; want it read = %t, refused = %t, incomplete, stamped at a moment only where refused, for %q",
-					row.number, checked, refused, complete, at, cause, row.read, row.refused, row.cause)
+			if !row.held {
+				return
+			}
+			if refused, _, _, cause := state(); refused != wantRefused || !strings.Contains(cause, holding) {
+				t.Fatalf("after the held read the head of #%d is refused = %t for %q; want refused = %t, for the held failure", row.number, refused, cause, wantRefused)
+			}
+			if asked2 := within(CommitPullSettledFor + time.Minute); asked2 == 0 {
+				t.Fatalf("a read past the settle hour asked no page of the head's comparison, want it to read the history again")
 			}
 		})
+	}
+}
+
+// holdTheGap makes g hold each comparison of an edge until its request ends, and answers a channel
+// closed once the first is asked.
+func holdTheGap(g *graphHistory) <-chan struct{} {
+	var once sync.Once
+	gapAsked := make(chan struct{})
+	g.hold = func(_ http.ResponseWriter, r *http.Request) bool {
+		once.Do(func() { close(gapAsked) })
+		<-r.Context().Done()
+		return true
+	}
+	return gapAsked
+}
+
+// TestAReadAtGitHubsCapWhoseCallerLeavesHoldsNothing: a results read of a history past GitHub's cap
+// whose caller leaves while it reads the gap fails, and its failure says nothing of the history,
+// so the process holds none (CommitHistories.holdPastCap): the next results read reads the history
+// whole. Its control is a caller's leaving taken as a failure the process holds.
+func TestAReadAtGitHubsCapWhoseCallerLeavesHoldsNothing(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	g := cappedGraph("acme/widgets", 45, 10_844, 10, "ACME-1")
+	gapAsked := holdTheGap(g)
+	serveGraphHistory(t, fake, g)
+	memo := newCommitHistories(1<<30, 1<<30)
+	calling, leave := context.WithCancel(t.Context())
+	defer leave()
+	first := make(chan error, 1)
+	go func() {
+		_, _, err := readGraph(calling, t, fake, g, memo)
+		first <- err
+	}()
+	testwait.Receive(t, "the read to ask for its gap", gapAsked)
+	leave()
+	if err := testwait.Receive(t, "the read whose caller left to end", first); !leftForResultsRead(err) {
+		t.Fatalf("the read whose caller left answered %v, want a failure that says nothing of the history", err)
+	}
+	g.hold = nil
+	messages, _, err := readGraph(t.Context(), t, fake, g, memo)
+	if err != nil || len(messages) != 10_844 {
+		t.Fatalf("the next read answered %d messages and %v, want the history whole", len(messages), err)
+	}
+}
+
+// TestAReadThatWaitsForTheTurnMeetsTheHoldOfTheReadBeforeIt: read A holds the process's read of a
+// history past GitHub's cap while read B, of the same history, waits for it. A's deadline stops it
+// while it reads the gap, a failure the process holds (heldAtGitHubsCap). B then takes the turn,
+// answers A's held failure and asks GitHub for no comparison of the gap. Its control is a read that
+// does not look at the hold once it takes the turn.
+func TestAReadThatWaitsForTheTurnMeetsTheHoldOfTheReadBeforeIt(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	g := cappedGraph("acme/widgets", 46, 10_844, 10, "ACME-1")
+	var once sync.Once
+	var free atomic.Bool
+	gapAsked := make(chan struct{})
+	g.hold = func(_ http.ResponseWriter, r *http.Request) bool {
+		if free.Load() {
+			return false
+		}
+		once.Do(func() { close(gapAsked) })
+		<-r.Context().Done()
+		return true
+	}
+	asked := make(chan int, 64)
+	g.headPage = func(page int) { asked <- page }
+	serveGraphHistory(t, fake, g)
+	client := fake.newTestClient()
+	token := func() (string, error) { return client.RepositoryToken(context.Background(), "acme", "widgets") }
+	memo := newCommitHistories(1<<30, 1<<30)
+	read := func(stop context.Context) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := fetchCommitMessagesWithToken(WithHistoryDeadline(t.Context(), stop, time.Now(), nil), noPageWaits{}, client, token, "acme", "widgets", g.number,
+				historyOptions{head: g.head, base: g.base, memo: memo, fills: true})
+			done <- err
+		}()
+		return done
+	}
+	stopA, endA := context.WithTimeout(context.WithoutCancel(t.Context()), time.Hour)
+	defer endA()
+	stopB, endB := context.WithTimeout(context.WithoutCancel(t.Context()), time.Hour)
+	defer endB()
+	a := read(stopA)
+	testwait.Receive(t, "read A to ask for its gap", gapAsked)
+	for drained := false; !drained; {
+		select {
+		case <-asked:
+		default:
+			drained = true
+		}
+	}
+	b := read(stopB)
+	if page := testwait.Receive(t, "read B to ask its comparison's page 1", asked); page != 1 {
+		t.Fatalf("read B first asked page %d of the head's comparison, want page 1", page)
+	}
+	testwait.Quiet(t, "read B while read A holds the process's read", b, 300*time.Millisecond,
+		"no state shows a read waiting for the process's read, and one that does not wait ends at once")
+	free.Store(true)
+	gaps := g.compares.Load()
+	endA()
+	if err := testwait.Receive(t, "read A to end at its deadline's stop", a); !heldAtGitHubsCap(err) {
+		t.Fatalf("read A answered %v, want a failure the process holds", err)
+	}
+	var held *pastCapHeldError
+	if err := testwait.Receive(t, "read B to take the turn and end", b); !errors.As(err, &held) || g.compares.Load() != gaps {
+		t.Fatalf("read B answered %v and asked %d gap comparisons after A ended, want A's held failure and none", err, g.compares.Load()-gaps)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,8 +26,10 @@ type cappedPull struct {
 	n       int
 	commits []map[string]any
 	index   map[string]int
-	// gap, where set, sees each comparison of an edge before it is answered.
-	gap func(r *http.Request)
+	// gap, where set, sees each comparison of an edge before it is answered, and drop, where set,
+	// is a commit every comparison of an edge leaves out.
+	gap  func(r *http.Request)
+	drop string
 }
 
 const cappedBase = "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7"
@@ -92,7 +95,7 @@ func (p *cappedPull) compare(t *testing.T, w http.ResponseWriter, r *http.Reques
 		}
 		compared = nil
 		if i, held := p.index[tip]; held {
-			compared = p.commits[:i+1]
+			compared = slices.DeleteFunc(slices.Clone(p.commits[:i+1]), func(commit map[string]any) bool { return commit["sha"] == p.drop })
 		}
 	}
 	window := compared[max(0, len(compared)-10_000):]
@@ -224,5 +227,62 @@ func TestAResultsReadTakesAnIssuesOwnHeadAtGitHubsCapThatAReconcileLeftToIt(t *t
 	read, asked := rig.read(t, discoveryWriter, "the next writer's read")
 	if summary := rig.summary(read); !strings.Contains(summary, "k1 compared with [pull request 62 at c4c4c4c], pass_stands yes") || asked[parityCompare+" of "+parityRepo] == 0 {
 		t.Fatalf("the read answered %s and asked GitHub %v, want it to read #62's history and k1's pass at its head to stand", summary, asked)
+	}
+}
+
+// TestAResultsReadSparesAHistoryAtGitHubsCapItCouldNotReadForTheSettleHour: pull request 62 is past
+// GitHub's cap, and the comparisons of its gap leave a commit out, so its history never adds up at
+// that head. k1's pass is at a commit of it: an older commit, where the pull request is attributed
+// by no link, branch or body trailer, as the pull requests this read exists for are; or its head,
+// where an earlier read credited the pull request to the issue at an earlier head. The server
+// holds the process's memo of histories. A writer's results read reads the history and answers
+// the pass not known. A writer's read six minutes later, past a claim's span
+// (delivery.CommitPullReadStaleAfter), asks GitHub for no page of the comparison and answers it not
+// known still, since the process holds the failure for the settle hour
+// (delivery.CommitPullSettledFor); a read past that hour reads the history again. Its control is
+// no such hold.
+func TestAResultsReadSparesAHistoryAtGitHubsCapItCouldNotReadForTheSettleHour(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		commit string
+		own    bool
+	}{
+		{name: "at an unattributed pull request's older commit", commit: unheadedCommit},
+		{name: "at the head of the issue's own pull request", commit: pastHeadCommit, own: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newDiscoveryRigWith(t, fixtureAppPEM(t), "FCH", func(options *testServerOptions) {
+				options.commitHistories = delivery.NewCommitHistories()
+			})
+			rig.upload(t, parityBeforeMergeCheck)
+			rig.record(t, "k1's pass at the capped pull request", "k1", "pass", row.commit)
+			pull := newCappedPull(10_844)
+			pull.drop = pull.commits[5]["sha"].(string)
+			pull.serve(t, rig)
+			if row.own {
+				rig.github.answer(pullsKey(parityRepo, pastHeadCommit), discoveryAnswered(fmt.Sprintf(`[{"number":62,"title":"Tidy the build","body":"","html_url":"https://github.com/%s/pull/62",
+					"state":"open","merged":false,"updated_at":"2026-11-05T07:15:08Z",
+					"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`, parityRepo, pastHeadCommit, parityRepo)))
+				storeParityHead(t, rig.stack.rig.database, 62, headCommit, rig.issue, time.Date(2026, 11, 5, 7, 0, 0, 0, time.UTC))
+			}
+			compare := parityCompare + " of " + parityRepo
+			for _, read := range []struct {
+				after time.Duration
+				what  string
+				reads bool
+			}{
+				{what: "the first writer's read", reads: true},
+				{after: 6 * time.Minute, what: "a writer's read six minutes later", reads: false},
+				{after: delivery.CommitPullSettledFor, what: "a writer's read past the settle hour", reads: true},
+			} {
+				rig.clock.advance(read.after)
+				answered, asked := rig.read(t, discoveryWriter, read.what)
+				if summary := rig.summary(answered); !strings.Contains(summary, "pass_stands unknown") || (asked[compare] > 0) != read.reads {
+					t.Fatalf("%s answered %s and asked GitHub %v; want k1's pass unknown, and the history read = %t", read.what, summary, asked, read.reads)
+				}
+			}
+		})
 	}
 }

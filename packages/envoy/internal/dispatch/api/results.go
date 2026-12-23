@@ -1449,7 +1449,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 	}
 	stop, release := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
 	defer release()
-	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, nil), stop), accesslog.LogID(ctx))
+	read := delivery.WithReadID(delivery.WithGitHubDeadline(delivery.WithHistoryDeadline(ctx, stop, s.resultsNow(), nil), stop), accesslog.LogID(ctx))
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(read, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: a recorded result's read-through of its commit's pull requests failed",
 			"repo", *repo, "commit", sha, "error", err)

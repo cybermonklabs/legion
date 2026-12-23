@@ -478,7 +478,7 @@ func TestAHistoryStoppedAtItsDeadlineStaysIncompleteForTheRequest(t *testing.T) 
 	stop, passDeadline := context.WithCancelCause(t.Context())
 	var stops []HistoryStop
 	var mu sync.Mutex
-	ctx := WithHistoryDeadline(t.Context(), stop, func(stopped HistoryStop) {
+	ctx := WithHistoryDeadline(t.Context(), stop, time.Now(), func(stopped HistoryStop) {
 		mu.Lock()
 		defer mu.Unlock()
 		stops = append(stops, stopped)

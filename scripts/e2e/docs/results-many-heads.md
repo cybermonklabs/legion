@@ -497,7 +497,7 @@ It reads a cause line's message, the request's and the earlier read's ids and th
 
 - a never-answering cell's cause lines are held apart (`hungCauseProblems`): a cause line names the route's `dependency`, its `repo` and keys, and an `error` holding the bound that ended the call;
 
-- a cause that rests on an earlier read carries that read's id as `earlier_log_id` where the read named one, its moment as `earlier_at` (Go's zero time where it kept none) and its error as `earlier_error`; the judge holds the claim cell's second read and the 9i read to an id, a moment no later than the cause line, and an error.
+- a cause that rests on an earlier read carries that read's id as `earlier_log_id` where the read named one, its moment as `earlier_at` where it kept one, and its error as `earlier_error`; the judge holds the claim cell's second read and the 9i read to an id, a moment no later than the cause line, and an error.
   It holds each of the two to a line at Info or above that names that id as its `log_id` or `read_id`.
   [`access-log.md`](../../../docs/site/src/content/docs/dispatch/server/access-log.md) states which lines carry which id on every path of a read.
 

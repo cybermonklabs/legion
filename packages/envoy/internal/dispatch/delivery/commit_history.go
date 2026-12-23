@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
@@ -32,17 +33,13 @@ const historyCaller = accesslog.HistoryCaller
 // than maxHistoryListed commits or more than maxGapDateQueries to read (readPastCap).
 var errHistoryTooLong = githubapp.PageLimitError((maxHistoryCommits + comparePageSize - 1) / comparePageSize)
 
-// errHistoryAtCap is a comparison at githubCommitCap whose ahead_by counts no history
-// (errNoCountPastCap), which the same read meets again.
-var errHistoryAtCap = errors.New("no read can show such a history whole")
-
 // githubCommitCap is where GitHub stops counting a history: a pull request's `commits` and a
 // comparison's `total_commits` answer at most 10,000, and the comparison lists the newest 10,000 by
 // committer date (`gh api repos/cybermonklabs/legion/pulls/12291` answered `commits: 10000` for a
 // branch 10,844 commits ahead of its base). The comparison's `ahead_by` keeps the true count, and a
 // history at the cap is whole only through a results read's read of the commits the comparison
 // left out (comparisonPastCap, readPastCap); one whose `ahead_by` counts no history is refused
-// (errHistoryAtCap).
+// (errNoCountPastCap).
 const githubCommitCap = 10_000
 
 // errCommitListIncomplete is what a commitListIncompleteError unwraps to.
@@ -51,10 +48,12 @@ var errCommitListIncomplete = errors.New("the pull request's commits do not add 
 // commitListIncompleteError is a history read whose answers do not add up to pull request
 // Number's whole history: Want is GitHub's count of its commits between Base and Head, -1 where
 // the read judged by no count, and Got is what the read that did not agree found (Reason says
-// which). Final is a pull request the read found not open: a merged one's base and head do not
-// move again, and a closed one's do not while it stays closed, so the same read meets the same
-// answers until a reopen. A short commit list that ends at another head than the caller's is not
-// final, since a later read of the pull request names its new head.
+// which). Final is an answer the same read meets again: a pull request the read found not open,
+// since a merged one's base and head do not move again, and a closed one's do not while it stays
+// closed, until a reopen; and the gap read's count at GitHub's cap (readPastCap), since the
+// comparisons of that merge base and head do not change, and a push makes a new head. A short
+// commit list that ends at another head than the caller's is not final, since a later read of the
+// pull request names its new head.
 type commitListIncompleteError struct {
 	Number     int
 	Want, Got  int
@@ -74,13 +73,36 @@ func (e *commitListIncompleteError) Error() string {
 func (e *commitListIncompleteError) Unwrap() error { return errCommitListIncomplete }
 
 // historyRefusedForGood reports whether err is a history read GitHub's answers refuse for good:
-// one that does not add up for a pull request that is not open, one past the limit
-// (errHistoryTooLong), one at GitHub's cap that counts no history (errHistoryAtCap), or, for a
-// reader with no results read's history deadline, one at GitHub's cap
-// (errPastCapNeedsResultsRead), which no later read of that reader takes.
+// one that does not add up that the same read meets again (a *commitListIncompleteError that is
+// Final), one past the limit (errHistoryTooLong), one at GitHub's cap that counts no history
+// (errNoCountPastCap), or, for a reader with no results read's history deadline, one at GitHub's
+// cap (errPastCapNeedsResultsRead), which no later read of that reader takes.
 func historyRefusedForGood(err error) bool {
 	var incomplete *commitListIncompleteError
-	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryAtCap) || errors.Is(err, errPastCapNeedsResultsRead)
+	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errNoCountPastCap) || errors.Is(err, errPastCapNeedsResultsRead)
+}
+
+// commitReadRefusedForGood reports whether err, a failed read of a pull request's history, is one
+// of these lasting answers, which the same read meets again: a *githubapp.StatusError
+// CheckResponse made of a page whose status is no outage (httpoutage.Is), a page past
+// commitPageLimit (*githubapp.ResponseTooLargeError), a page that does not decode
+// (githubapp.ErrCommitPageUndecodable), a repository the App cannot read (RepositoryUnreadable:
+// githubapp.ErrNoInstallation or githubapp.ErrRepositoryUnreadable), one historyRefusedForGood
+// refuses, or the process's hold of an earlier read's lasting failure at GitHub's cap
+// (pastCapHeldError).
+func commitReadRefusedForGood(err error) bool {
+	var refused *githubapp.StatusError
+	var tooLarge *githubapp.ResponseTooLargeError
+	var held *pastCapHeldError
+	switch {
+	case RepositoryUnreadable(err), errors.Is(err, githubapp.ErrCommitPageUndecodable), errors.As(err, &tooLarge), historyRefusedForGood(err):
+		return true
+	case errors.As(err, &held):
+		return held.lasting
+	case errors.As(err, &refused):
+		return !httpoutage.Is(refused.Status)
+	}
+	return false
 }
 
 // pullHistory is what one read of a pull request (`GET /repos/{o}/{r}/pulls/{n}`) says of its
@@ -167,15 +189,18 @@ const (
 // cap, which waits for the process's one such read (takePastCap) and then takes the history from
 // the memo where that read kept it. It keeps no history past its bound on one history
 // (commitHistoryReadBytes), and drops the history it kept longest ago first once it holds more
-// than its bound. A nil memo holds nothing.
+// than its bound. It also holds, for CommitPullSettledFor, each failure of a read at GitHub's cap
+// that could change only on another full read (holdPastCap), keyed as a history is. A nil memo
+// holds nothing.
 type CommitHistories struct {
-	mu        sync.Mutex
-	held      map[commitHistoryKey]*list.Element
-	order     list.List // of *commitHistory, the history kept longest ago first
-	size      int64
-	bound     int64
-	readBound int64
-	pastCap   chan struct{}
+	mu          sync.Mutex
+	held        map[commitHistoryKey]*list.Element
+	order       list.List // of *commitHistory, the history kept longest ago first
+	size        int64
+	bound       int64
+	readBound   int64
+	pastCap     chan struct{}
+	pastCapHeld map[commitHistoryKey]*pastCapHeldError
 }
 
 // commitHistoryKey is the key CommitHistories keeps a history under.
@@ -277,9 +302,11 @@ type HistoryStop struct {
 type historyDeadlineKey struct{}
 
 // historyDeadline is the deadline a context carries for its history reads: stop, which ends at it
-// with its cause, and report, told what each read it stops had made.
+// with its cause, at, the moment the read reads at, and report, told what each read it stops had
+// made.
 type historyDeadline struct {
 	stop   context.Context
+	at     time.Time
 	report func(HistoryStop)
 }
 
@@ -288,9 +315,11 @@ type historyDeadline struct {
 // history read on it stops once stop ends, with stop's cause, which its error unwraps to, and tells
 // report what it had made (HistoryStop) where report is not nil. Every other read on ctx goes on
 // as it would. A read that stops this way while its caller still waits answers a
-// historyStoppedError.
-func WithHistoryDeadline(ctx, stop context.Context, report func(HistoryStop)) context.Context {
-	return context.WithValue(ctx, historyDeadlineKey{}, &historyDeadline{stop: stop, report: report})
+// historyStoppedError. at is the moment its reads read at, the results read's clock, which the
+// process's holds of failed reads at GitHub's cap are judged and made at
+// (CommitHistories.holdPastCap).
+func WithHistoryDeadline(ctx, stop context.Context, at time.Time, report func(HistoryStop)) context.Context {
+	return context.WithValue(ctx, historyDeadlineKey{}, &historyDeadline{stop: stop, at: at, report: report})
 }
 
 // bound is ctx ending when d's stop does, with its cause, and the release of that hold.
@@ -388,17 +417,21 @@ func comparePagesWide(ctx context.Context) int {
 // comparison past maxHistoryCommits is errHistoryTooLong.
 //
 // A comparison at GitHub's cap whose ahead_by is smaller than its total, or absent, counts no
-// history, and is refused (errNoCountPastCap, errHistoryAtCap). Any other comparison at the cap
+// history, and is refused (errNoCountPastCap). Any other comparison at the cap
 // (comparisonPastCap) is read further only on a results read's history deadline: a read with none
 // fails with errPastCapNeedsResultsRead, refused for good for that reader. A results read first
 // waits, after its page 1, for the process's one read of such a history
 // (CommitHistories.takePastCap), which it holds until it returns, and then reads the commits the
 // comparison left out through readPastCap; the commits its comparisons list count against
 // maxHistoryListed with the head's. A read that does not get the process's read fails with a
-// *pastCapBusyError, or with the stop's error where its history deadline ends the wait. Every
-// failure after page 1 found the cap that is not a lasting answer (commitReadRefusedForGood), a
-// missed turn and a stop among them, is a *pastCapLeftError, which leaves the history to a later
-// results read (leftForResultsRead).
+// *pastCapBusyError, or with the stop's error where its history deadline ends the wait. The gap
+// read's own counts that do not add up are Final, which the same head's read meets again. Every
+// failure after page 1 found the cap is a *pastCapError. One while the read waited for the
+// process's read, or after its caller left, leaves the history to a later results read
+// (leftForResultsRead). The process's memo holds every other for CommitPullSettledFor
+// (CommitHistories.holdPastCap), and a read on a history deadline of that history within the hold,
+// before any page or once it takes the process's read, answers the held failure, a
+// *pastCapHeldError, and asks GitHub nothing more for it.
 //
 // The process's memo of whole histories (options.memo) is asked twice: before any page, at the
 // caller's base and head (options.base, options.head); and just before the comparison's page 1,
@@ -416,6 +449,16 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	if remembered, held := options.memo.at(repoFull, options.base, options.head); held {
 		return remembered, 0, nil
 	}
+	deadline, _ := ctx.Value(historyDeadlineKey{}).(*historyDeadline)
+	heldFailure := func(base, head string) (*pastCapHeldError, bool) {
+		if deadline == nil {
+			return nil, false
+		}
+		return options.memo.heldPastCap(repoFull, base, head, deadline.at)
+	}
+	if failed, held := heldFailure(options.base, options.head); held {
+		return nil, 0, failed
+	}
 	ctx = githubrate.WithCaller(ctx, historyCaller)
 	if options.bound != nil {
 		var cancel context.CancelFunc
@@ -426,19 +469,38 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	// the pages of it GitHub answered, which a read its deadline stops counts its pages left by.
 	firstLeft := -1
 	var compared atomic.Int64
-	// atCap is whether page 1 found the history at GitHub's cap (comparisonPastCap). This defer
-	// runs after the history deadline's below, so a read that deadline stopped is marked too.
-	atCap := false
+	// atCap is whether page 1 found the history at GitHub's cap (comparisonPastCap), at base and
+	// head, waiting whether the read is waiting for the process's read of such a history
+	// (takePastCap), turnLeft how much of its deadline it had left when it took that read, and
+	// release that read's release. This defer runs after the history deadline's below, so a read
+	// that deadline stopped is marked too, and it holds a failure before it lets the process's read
+	// go, so a read that waited for it meets the hold.
+	var (
+		atCap, waiting bool
+		base, head     string
+		turnLeft       = pastCapHeldLeast
+		release        = func() {}
+	)
+	caller := ctx
 	defer func() {
-		if err != nil && atCap && !commitReadRefusedForGood(err) {
-			err = &pastCapLeftError{err: err}
+		defer release()
+		var held *pastCapHeldError
+		if err == nil || !atCap || errors.As(err, &held) {
+			return
+		}
+		var stopped *historyStoppedError
+		short := errors.As(err, &stopped) && turnLeft < pastCapHeldLeast
+		atCapErr := &pastCapError{err: err, left: waiting || caller.Err() != nil || short}
+		err = atCapErr
+		if !atCapErr.left && deadline != nil {
+			options.memo.holdPastCap(repoFull, base, head, ReadIDOf(caller), err, deadline.at)
 		}
 	}()
-	if deadline, _ := ctx.Value(historyDeadlineKey{}).(*historyDeadline); deadline != nil {
-		caller, meter := ctx, &historyMeter{}
-		var release context.CancelFunc
-		ctx, release = deadline.bound(context.WithValue(ctx, historyMeterKey{}, meter))
-		defer release()
+	if deadline != nil {
+		meter := &historyMeter{}
+		var unbind context.CancelFunc
+		ctx, unbind = deadline.bound(context.WithValue(ctx, historyMeterKey{}, meter))
+		defer unbind()
 		defer func() {
 			if err == nil || caller.Err() != nil || deadline.stop.Err() == nil {
 				return
@@ -498,6 +560,9 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	if remembered, held := options.memo.at(repoFull, pull.base, pull.head); held {
 		return remembered, calls, nil
 	}
+	if failed, held := heldFailure(pull.base, pull.head); held {
+		return nil, calls, failed
+	}
 	retry := pageRetry(waits)
 	countedRetry := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 		body, status, header, err := retry(ctx, ask)
@@ -507,31 +572,39 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		return body, status, header, err
 	}
 	var (
-		head       githubapp.ComparisonHead
+		first      githubapp.ComparisonHead
 		pastCap    bool
 		remembered []string
-		release    = func() {}
+		heldBy     *pastCapHeldError
 	)
-	defer func() { release() }()
 	commits, pages, err := client.CompareCommitList(ctx, owner, repo, pull.base, pull.head, comparePageSize, maxHistoryCommits, comparePagesWide(ctx), commitPageLimit,
-		token, countedRetry, func(first githubapp.ComparisonHead, pagesLeft int) error {
-			head = first
+		token, countedRetry, func(page1 githubapp.ComparisonHead, pagesLeft int) error {
+			first = page1
 			var err error
 			if pastCap, err = comparisonPastCap(first); err != nil {
 				return fmt.Errorf("the history of PR #%d at %s...%s may be cut: %w", number, pull.base, pull.head, err)
 			}
-			atCap = pastCap
+			atCap, base, head = pastCap, pull.base, pull.head
 			if first.Total != want {
 				return incomplete(first.Total, "the comparison counts another number of commits")
 			}
 			firstLeft = pagesLeft
 			if pastCap {
+				waiting = true
 				if release, err = options.memo.takePastCap(ctx); err != nil {
 					release = func() {}
 					return err
 				}
+				waiting = false
+				if due, set := deadline.stop.Deadline(); set {
+					turnLeft = time.Until(due)
+				}
 				if held, ok := options.memo.at(repoFull, pull.base, pull.head); ok {
 					remembered = held
+					return errRememberedPastCap
+				}
+				if failed, ok := heldFailure(pull.base, pull.head); ok {
+					heldBy = failed
 					return errRememberedPastCap
 				}
 			}
@@ -542,6 +615,9 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		})
 	calls += pages
 	if errors.Is(err, errRememberedPastCap) {
+		if heldBy != nil {
+			return nil, calls, heldBy
+		}
 		return remembered, calls, nil
 	}
 	if err != nil {
@@ -551,8 +627,11 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		return nil, calls, incomplete(len(commits), "the comparison does not end at the head")
 	}
 	if pastCap {
+		lasting := func(got int, reason string) error {
+			return &commitListIncompleteError{Number: number, Want: want, Got: got, Base: pull.base, Head: pull.head, Final: true, Reason: reason}
+		}
 		var read int
-		commits, read, err = readPastCap(ctx, waits, client, token, retry, owner, repo, head, commits, incomplete)
+		commits, read, err = readPastCap(ctx, waits, client, token, retry, owner, repo, first, commits, lasting)
 		calls += read
 		if err != nil {
 			return nil, calls, err

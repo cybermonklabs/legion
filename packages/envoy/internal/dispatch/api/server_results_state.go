@@ -218,7 +218,7 @@ func (s *server) startResultsComputation(ctx context.Context, issueKey string, l
 			"github_wait_ms", read.GitHubWait.Milliseconds(), "results_slot_wait_ms", slotWait.Milliseconds(),
 			"error", errResultsGitHubDeadline)
 	}
-	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, stopped)
+	computation := delivery.WithHistoryDeadline(delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots()), stop, s.resultsNow(), stopped)
 	return delivery.WithGitHubDeadline(computation, stop), func() {
 		<-s.resultsReads
 		release()

@@ -35,7 +35,9 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 // a repository read under a former name, and an answer naming a pull request of another
 // repository (api/results_comparison.go, comparisonReader.holdsUntilHeadMoves). The hour avoids
 // retrying that answer every CommitPullReadStaleAfter, while a pull request opened at the
-// recorded commit, which no event tells Dispatch of there, becomes a basis on a later read.
+// recorded commit, which no event tells Dispatch of there, becomes a basis on a later read. The
+// process's memo holds a failed read of a history at GitHub's cap for the same span
+// (CommitHistories.holdPastCap).
 const CommitPullSettledFor = time.Hour
 
 // CommitPullHeldMost is the longest a held answer stands (CommitPullHeldUntil), and the window in
