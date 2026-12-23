@@ -30,8 +30,8 @@ const (
 	//     (recordSessionToken);
 	//   - the update of a personal token's last_used_at;
 	//   - the insert into text_trees that a read with Dispatch-Trees: 1 makes, and, before the first
-	//     such insert of a process at a version whose partition of text_trees the boot did not make,
-	//     that partition (store.InsertTextTrees);
+	//     such insert of a process at a version whose partition of text_trees neither envoy-dispatch
+	//     migrate nor a step-off boot made, that partition (store.InsertTextTrees);
 	//   - the upsert of a stale route_roster;
 	//   - the event horizon's observer persisting event_horizon;
 	//   - the GitHub client recording GitHub's rate limit in github_rate_limits;
