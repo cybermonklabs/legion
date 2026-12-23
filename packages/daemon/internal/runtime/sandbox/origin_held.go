@@ -11,31 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// leaveOutOriginHeld weighs work, the answer of a read of issue's workspace made with mergedHeads,
-// against what origin holds now (Options.OriginTips), and answers the read that results.
-//
-// A pod may not have fetched the tag that holds a commit, or it may hold published notes in a
-// local notes ref, with no remote-tracking ref. Without the live check a release can keep the pod
-// or a replacement can report that the commit was lost.
-//
-// Where work lists commits, the runtime reads the repository's branch and tag tips and notes
-// history at origin. Each listed commit in that set is held: it reads the workspace again with
-// those commits beside mergedHeads (read), which leaves each out with its ancestors as it leaves a
-// merged head out, and does so again for any commit the next answer lists that origin holds, while
-// the frame has room for more heads (shimwire.MaxWorkspaceWorkMergedHeads). The answer names the
-// commits it left out (runtime.WorkspaceWork.OriginHeld). Only listed commits are weighed, the
-// first shimwire.MaxWorkspaceWorkCommits of each answer. A commit held only through an origin
-// branch or tag whose tip no answer lists still counts as work.
-//
-// The first answer stands if the runtime cannot name the repository or verify any origin refs,
-// or if the second read fails or reads another pod. If only the notes fetch fails, the runtime
-// still uses the already verified ref tips. A pod whose shim or launcher ignores merged heads
-// answers the same commits again, and those are not named as left out.
-//
-// The read of origin and each read again share what is left of ctx's bound, and a read again that
-// runs out of it fails, so the first read stands. The read of origin takes at most half of what is
-// left (readOrigin), so a slow origin leaves the read again the other half, a read that snapshots
-// the same working copy the first read did.
 func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHeads []string, work runtime.WorkspaceWork, read func(heads []string) (runtime.WorkspaceWork, error)) runtime.WorkspaceWork {
 	if r.originTips == nil || len(work.Commits) == 0 {
 		return work
@@ -89,9 +64,6 @@ func (r *Runtime) leaveOutOriginHeld(ctx context.Context, issue string, mergedHe
 	return work
 }
 
-// readOrigin reads the repository's published commits (Options.OriginTips), within half of
-// what is left of ctx's bound, so the read again keeps at least as long as origin took, and within
-// ctx alone where it has none.
 func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[string]bool, error) {
 	if deadline, bounded := ctx.Deadline(); bounded {
 		var cancel context.CancelFunc
@@ -101,9 +73,6 @@ func (r *Runtime) readOrigin(ctx context.Context, repo ghrepo.Repository) (map[s
 	return r.originTips(ctx, repo)
 }
 
-// podRepository is the repository the workspace-init of issue's pod podUID names (fetchRepository),
-// read from the pod store, and false where the store holds no pod of that uid for issue or the pod
-// names none.
 func (r *Runtime) podRepository(issue, podUID string) (ghrepo.Repository, bool) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {

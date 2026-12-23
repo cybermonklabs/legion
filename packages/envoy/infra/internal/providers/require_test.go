@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// run runs program on the shared mock engine and returns its error.
 func run(program pulumi.RunFunc) error {
 	return (&pulumitest.Mocks{}).Run(program)
 }
@@ -61,7 +60,6 @@ func TestRequireRefusesAMissingProviderNamingComponentAndPackage(t *testing.T) {
 	require.ErrorContains(t, err, `envoy-infra:host:Listener needs a "docker" provider in its providers option`)
 }
 
-// The command provider is named "docker", so only its type, pulumi:providers:command, refuses it.
 func TestRequireRefusesAProviderOfAnotherPackage(t *testing.T) {
 	err := run(func(ctx *pulumi.Context) error {
 		cmd, err := command.NewProvider(ctx, "docker", &command.ProviderArgs{})

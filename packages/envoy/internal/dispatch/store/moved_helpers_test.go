@@ -20,10 +20,8 @@ func captureLogs(t *testing.T) *logtest.Buffer {
 	return &logs
 }
 
-// testSigningKey is the one-key set the package's GitHub connections seal under.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
-// signingKeys is auth.ParseSigningKeys for a setting the test knows is valid.
 func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	t.Helper()
 	keys, err := auth.ParseSigningKeys(setting)
@@ -33,9 +31,6 @@ func signingKeys(t *testing.T, setting string) auth.SigningKeys {
 	return keys
 }
 
-// refreshTokenSeal is the sign-in refresh-token seal of peoplestore (refresh_token_seal.go there),
-// copied so TestGithubTokenSealHasAPurposeOfItsOwn can hold the GitHub seal against it: that seal is
-// unexported in a package that imports this one.
 type refreshTokenSeal struct {
 	aeads []cipher.AEAD
 }

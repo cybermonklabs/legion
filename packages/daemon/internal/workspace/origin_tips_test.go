@@ -16,15 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// originTipsToken is the token the origin of these tests takes, as the implement App's lease of
-// acme/widgets would be.
 const originTipsToken = "ghs_origin_tips"
 
-// The read of origin's tips names every commit a branch or a tag of the repository names at origin
-// now, in one protocol v2 ls-refs request over https, made with the repository's token and trusting
-// the origin's bundle: a branch's head, a lightweight tag's commit that no branch holds, and an
-// annotated tag's commit as well as the tag. A ref that is neither a branch nor a tag, such as
-// GitHub's refs/pull/<n>/head, names nothing the read counts.
 func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -35,8 +28,6 @@ func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 		t.Helper()
 		return strings.TrimSpace(runSetup(t, bare, append([]string{"git", "--git-dir=" + bare}, argv...)...))
 	}
-	// Every commit holds git's empty tree, which git holds without an object, so the origin needs
-	// no work tree: main is a root commit, and each other commit a child of it.
 	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 	main := git("commit-tree", emptyTree, "-m", "main")
 	git("update-ref", "refs/heads/main", main)
@@ -79,10 +70,6 @@ func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 	}
 }
 
-// A read of origin's tips that origin does not answer in full is an error, never an empty or partial
-// set of tips: a token origin refuses, an origin whose certificate the read does not trust (the
-// system's roots in place of the origin's bundle), a status other than 200, an answer that is not
-// protocol v2, an ERR line, and an answer cut before its flush.
 func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -90,8 +77,6 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 	token := func(value string) func(context.Context, ghrepo.Repository) (string, error) {
 		return func(context.Context, ghrepo.Repository) (string, error) { return value, nil }
 	}
-	// answered is an origin that answers every request with status and body, its certificate the
-	// one every httptest TLS server presents, trusted.
 	answered := func(status int, body string) (GitOrigin, []byte) {
 		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(status)
@@ -135,11 +120,6 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 	}
 }
 
-// A server may list refs outside the request's prefixes (gitprotocol-v2's ref-prefix: "clients
-// should filter the result themselves"), and the read counts none of them: an origin that answers
-// refs/pull/1/head and refs/keep-around/<id> beside a branch and a tag names the branch's and the
-// tag's commits alone. git http-backend filters by the prefixes itself, so this origin is a stand-in
-// that ignores them.
 func TestOriginTipsIgnorePullAndKeepAroundRefs(t *testing.T) {
 	t.Parallel()
 	branch, tag, pulled, kept := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40), strings.Repeat("4", 40)
@@ -188,7 +168,6 @@ func TestOriginTipsKeepVerifiedTipsWhenNotesFetchFails(t *testing.T) {
 	}
 }
 
-// A bundle that holds no PEM certificate is refused when the read is made, before any request.
 func TestOriginTipsRefuseABundleWithNoCertificate(t *testing.T) {
 	t.Parallel()
 	_, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: "https://git.example.test"}, []byte("not a certificate"), func(context.Context, ghrepo.Repository) (string, error) {

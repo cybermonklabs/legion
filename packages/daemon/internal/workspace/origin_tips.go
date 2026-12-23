@@ -21,42 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// OriginTips reads the object ids at the tips of origin's branches and tags and the commits
-// reachable from its notes refs. It includes an annotated tag's commit beside the tag. The workspace
-// counts as work only what the pod clone's own view of origin does not hold (WorkRevset), and that
-// view is the clone's last fetch, which never brings a branch outside the clone's refspecs and
-// misses every ref pushed since: a push such as `git push origin <commit>:refs/tags/<name>` writes
-// no ref in the clone. The sandbox runtime checks listed work against this set. A failed refs
-// request returns no set; a failed notes fetch returns the verified ref tips with the error.
 type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[string]bool, error)
 
-// originTipsAnswerBytes is the most of origin's answer the read takes. One ref is a line of at most
-// a few hundred bytes, and GitHub answers a repository of about 20,000 branches and tags in 1.6 MB,
-// so a longer answer, about 20 times that, is an origin gone wrong, refused before it fills the
-// daemon's memory.
 const originTipsAnswerBytes = 32 << 20
 
-// originTipsTimeout bounds one read of origin's refs, the request and its whole
-// answer, within whatever bound the caller's context holds: GitHub answers a repository of about
-// 20,000 branches and tags in under a second.
 const originTipsTimeout = time.Minute
 
-// originTransport is the transport each OriginTips clones: http.DefaultTransport as the process
-// started, read in a package variable's initializer as bucketClient reads it, since a test binary
-// puts it under a type of its own before its tests run (envoy's testtransport.Install).
 var originTransport = http.DefaultTransport.(*http.Transport).Clone()
 
-// NewOriginTips is the OriginTips of origin: one git protocol v2 ls-refs request (POST
-// <origin.URL(repository)>/git-upload-pack, gitprotocol-v2's `command=ls-refs` with `peel` and the
-// prefixes refs/heads/, refs/tags/ and refs/notes/), over https, with the token for the repository
-// presented over Basic auth as GitHub's x-access-token, as every transfer of the daemon's presents
-// it. ca is the PEM bundle the origin's https is trusted by, in place of the system's roots, as git
-// trusts http.<Base>/.sslCAInfo for origin's base alone (GitOrigin.CAPair); nil is the system's
-// roots, git's own trust. The client talks to origin alone, so the bundle reaches no other host. A
-// redirect is not followed: it is a status other than 200, so the read fails rather than send the
-// token on. When origin advertises notes, a fetch in a daemon-owned scratch repository reads
-// their ancestry (readOriginNotes), without relying on configuration or objects from the pod.
-// The caller supplies the process starter for those commands, as it does for other workspace commands.
+// NewOriginTips verifies branch and tag tips and notes history at the configured origin.
+// It retains verified ref tips when fetching notes history fails.
 func NewOriginTips(start procgroup.Starter, origin GitOrigin, ca []byte, token func(ctx context.Context, repository ghrepo.Repository) (string, error)) (OriginTips, error) {
 	transport := originTransport.Clone()
 	if len(ca) > 0 {
@@ -144,8 +118,6 @@ var lsRefsRequest = pktLine("command=ls-refs\n") + "0001" + pktLine("peel\n") +
 	pktLine("ref-prefix refs/heads/\n") + pktLine("ref-prefix refs/tags/\n") +
 	pktLine("ref-prefix refs/notes/\n") + "0000"
 
-// lsRefs posts the ls-refs request to url with token and answers the commit of every ref origin
-// lists (lsRefsAnswer).
 func lsRefs(ctx context.Context, client *http.Client, url, token string) (originRefs, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(lsRefsRequest))
 	if err != nil {
@@ -166,13 +138,6 @@ func lsRefs(ctx context.Context, client *http.Client, url, token string) (origin
 	return lsRefsAnswer(io.LimitReader(response.Body, originTipsAnswerBytes))
 }
 
-// lsRefsAnswer reads an ls-refs answer: one pkt-line for each ref, `<id> <name>` and, for an
-// annotated tag, ` peeled:<id>`, then a flush. It answers the object id of each branch, tag or
-// notes ref and each peeled tag's commit. A server may list refs outside the requested prefixes
-// (gitprotocol-v2's ref-prefix), such as GitHub's refs/pull/<n>/head; the read ignores them.
-// An ERR line, a line that is no ref, and an answer that ends
-// before its flush are errors, so a cut connection never passes for an origin with fewer refs. Each
-// id is copied out of its line, so the set holds the ids alone.
 func lsRefsAnswer(answer io.Reader) (originRefs, error) {
 	reader := bufio.NewReader(answer)
 	refs := originRefs{tips: map[string]bool{}}
@@ -208,10 +173,6 @@ func lsRefsAnswer(answer io.Reader) (originRefs, error) {
 	}
 }
 
-// readPktLine reads one pkt-line: four hexadecimal digits of length, which counts themselves, then
-// the payload. It answers the payload, or flush for 0000; any other length under 4 (a delimiter or
-// a response end) has no place in an ls-refs answer and is an error, and so is an answer that ends
-// before a line does.
 func readPktLine(reader *bufio.Reader) (string, bool, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(reader, header[:]); err != nil {
@@ -233,14 +194,10 @@ func readPktLine(reader *bufio.Reader) (string, bool, error) {
 	return strings.TrimSuffix(string(payload), "\n"), false, nil
 }
 
-// pktLine is payload as one pkt-line: its length with the four digits that hold it, in
-// hexadecimal, then payload.
 func pktLine(payload string) string {
 	return fmt.Sprintf("%04x%s", len(payload)+4, payload)
 }
 
-// objectID is whether value is a git object id: 40 lowercase hexadecimal digits, or 64 for a
-// repository of SHA-256 objects.
 func objectID(value string) bool {
 	if len(value) != 40 && len(value) != 64 {
 		return false
