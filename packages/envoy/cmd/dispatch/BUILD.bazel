@@ -635,7 +635,6 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
