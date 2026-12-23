@@ -625,9 +625,8 @@ theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) 
     requested (by change 0 ≤ 17; decide) noReplay
   have sameScript : MatchedArrivals input input 17 true :=
     sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
-  have causes : CausalArrivals good bad input input :=
-    ⟨fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl,
-      fun _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl, fun _ _ _ _ _ => rfl⟩
+  have causes : CausalArrivals good bad input input := by
+    and_intros <;> intros <;> rfl
   refine ⟨onlyMissingRetry, original, good, bad, input, input, 17, 5, aBoot, bBoot, aFit, bFit, rfl,
     sameScript, causes, ?_, ?_, aTemporal, bTemporal, ?_, ?_, ?_, fails.1,
     original good input aBoot aFit aTemporal, fails.2⟩
