@@ -4212,11 +4212,12 @@ function turnFrame(
   return { kind: "message", message: { at, id, parts, role: "assistant", streaming }, seq, v: 1 };
 }
 
-// Oh My Pi has no recording of its frames, and Claude Code's recorded frames are read only by the
-// browser spec, so these turns are written as each host publishes them: Oh My Pi names an
-// assistant turn `a<timestamp>` (`packages/pi-shared/src/agent-stream.ts`), Claude Code names a
-// step's `a:<turn>:<step>` (`claudeStepStreamId`), and each publishes the turn again while it
-// streams, then settled.
+// No recording of an Oh My Pi session with a reasoning part is in the repository, and the web
+// lane's Bazel data (`_WEB_DATA`) holds claude-envoy's Codex frames but not its Claude Code frames
+// (`reads_dispatch_reasoning_open`), so these turns are written as each host publishes them: Oh My
+// Pi names an assistant turn `a<timestamp>` (`packages/pi-shared/src/agent-stream.ts`), Claude
+// Code names a step's `a:<turn>:<step>` (`claudeStepStreamId`), and each publishes the turn again
+// while it streams, then settled.
 const PI_AT = Date.parse("2026-12-16T10:00:00Z");
 const PI_THOUGHT = "The migration only adds a column, so readers of the old schema still work.";
 const PI_REASONING = {
