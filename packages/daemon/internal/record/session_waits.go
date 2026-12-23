@@ -76,7 +76,6 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 		return EngineWait{}, false, nil
 	}
 	if w.EndsOn == nil {
-		// An untyped client has no predicate or version to replace a current declaration.
 		existing, found, err := readEngineWait(tx.QueryRow(ctx, `select `+declaredWaitColumns+`
 			from declared_waits where attempt_id = $1 and state = 'open'`, w.AttemptID))
 		if err != nil || found {

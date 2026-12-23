@@ -134,8 +134,6 @@ func (w *workflowRuntime) startEngineRequest(ctx context.Context, project string
 }
 
 func (w *workflowRuntime) settleEngineCompletions(ctx context.Context) error {
-	// Arm the turn-end signal before reading completions so an end concurrent with
-	// this pass is not lost between the read and the supervisor's busy check.
 	w.engineReportWork.Store(true)
 	var pending []record.SessionAttempt
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -174,8 +172,6 @@ func (w *workflowRuntime) completeEngineRequest(ctx context.Context, a record.Se
 	if machine.View().State != supervise.StateRetired {
 		return nil
 	}
-	// The supervisor normally writes the fact. Boot can also find a retired claim
-	// whose previous daemon stopped it before the fact committed.
 	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
 		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "voluntary")
 }
@@ -223,8 +219,6 @@ func (w *workflowRuntime) cancelEngineSession(ctx context.Context, a record.Sess
 	} else if found {
 		release()
 	}
-	// A wanted request may never have had a process, and a retired claim may have stopped before
-	// the previous daemon finished writing the terminal fact.
 	return w.recordEngineEnd(ctx, supervise.Claim{Token: token, Issue: a.Issue, Role: claim.Role(a.Role),
 		Generation: a.LaunchGeneration, Session: a.SessionID}, record.SessionEnded, "cancelled")
 }

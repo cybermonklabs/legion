@@ -204,8 +204,6 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			bringDue(m, string(record.OutboxKindCheckBound))
 			// The bound opens the last look at the stepped time, so its start row is due on the
 			// test clock and not yet on the outbox's wall clock.
-			// Require the recorded enqueue and the absence of its pending row in one snapshot.
-			// An empty outbox read before the bound commits does not mean the start ran.
 			testwait.Eventually(t, "the start row of "+m+"'s last look to run", func() bool {
 				bringDue(m, string(record.OutboxKindSupervise))
 				var ran bool

@@ -1,6 +1,5 @@
 # shellcheck shell=bash
 
-# Run named tests against PostgreSQL; an empty or skipped set is not a verdict.
 engine_go_proof() (
   local file=$1 name=$2
   shift 2

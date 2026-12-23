@@ -17,8 +17,6 @@ func PutEngineWaitSignal(ctx context.Context, tx pgx.Tx, issue EngineIssue, even
 	return err
 }
 
-// An existing answer already satisfies an ask wait. Child status changes, unlike answers, have no
-// single terminal value, so only a change beyond the declaration's watermark ends that wait.
 const engineWaitMatches = `exists (
 	select 1 from jsonb_array_elements(w.ends_on) p where
 	(p->>'type' = 'work.obligation_opened' and exists (
