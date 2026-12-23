@@ -198,9 +198,14 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
