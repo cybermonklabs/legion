@@ -5,7 +5,7 @@ namespace Engine.V7.Proofs.R12b.ReportTrace
 
 open Engine.V6 Contracts FairContinuation
 
-private def rules (faulty : Bool) : Rules := if faulty then orphanReportRules else Original
+private abbrev rules (faulty : Bool) : Rules := if faulty then orphanReportRules else Original
 
 private theorem shutdown (merge : OpaqueMerge.State) (faulty : Bool) :
     RetryTrace.Shutdown (rules faulty) (recordedReport merge faulty) := by
