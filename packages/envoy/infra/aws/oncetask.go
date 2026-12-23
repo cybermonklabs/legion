@@ -7,29 +7,14 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The run-once script a command.local.Command executes to run one Fargate task inside the apply
-// and fail the resource on a non-zero container exit, and the start of a service someone scaled to
-// zero. Both are written byte for byte as the deployment the component was cut from writes them,
-// so a deployment that moves onto the component replaces no Command: any change to their text
-// reruns every task they start.
-
-// RunTask is retried for exactly one error, IAM's eventual consistency: a role created moments
-// before in the same apply is not yet assumable by ECS. 12 attempts 10 s apart, about two minutes.
 const (
-	iamPropagationMarker = "unable to assume the role"
-	runTaskAttempts      = 12
-	runTaskRetrySeconds  = 10
-	// `aws ecs wait tasks-stopped` gives up after about ten minutes with this on stderr; a caller
-	// whose task runs longer passes waitMinutes and the script re-enters the waiter.
+	iamPropagationMarker    = "unable to assume the role"
+	runTaskAttempts         = 12
+	runTaskRetrySeconds     = 10
 	waiterMaxAttemptsMarker = "Max attempts exceeded"
 	waiterMinutes           = 10
 )
 
-// onceTask is what runOnceScript runs: one task of taskDefinitionArn on cluster in subnets and
-// securityGroup. containerName's log stream is the one a failure names (each container's
-// awslogs-stream-prefix is its own name); exitContainer selects the container whose exit code
-// decides, the first container when empty; otherContainers' streams are named too. waitMinutes
-// re-enters the waiter past its ten minutes.
 type onceTask struct {
 	cluster, taskDefinitionArn string
 	subnets                    []string
@@ -41,9 +26,6 @@ type onceTask struct {
 	waitMinutes                int
 }
 
-// pyRepr is Python's repr of s for the strings these scripts splice in: s in single quotes. A
-// string holding a quote, a backslash or a control character would take another spelling, and none
-// of the identifiers the scripts take may hold one, so it panics.
 func pyRepr(s string) string {
 	for _, r := range s {
 		if r == '\'' || r == '\\' || r < 0x20 || r == 0x7f {
@@ -53,7 +35,6 @@ func pyRepr(s string) string {
 	return "'" + s + "'"
 }
 
-// runOnceScript returns the bash that runs t once and fails on a non-zero exit.
 func runOnceScript(t onceTask) string {
 	runTask := "aws ecs run-task --cluster " + pyRepr(t.cluster) + " --task-definition " + pyRepr(t.taskDefinitionArn) +
 		" --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[" + strings.Join(t.subnets, ",") +
@@ -112,9 +93,6 @@ func runOnceScript(t onceTask) string {
 	return strings.Join(lines, "\n")
 }
 
-// startIfStoppedScript starts service, which someone scaled to zero, with a new deployment, and
-// leaves any other count alone. It refuses, failing the apply, while a task of a family in heldBy
-// runs: a restore or the dump of a planned stop needs Dispatch stopped until it ends.
 func startIfStoppedScript(cluster, service, region string, heldBy []string) string {
 	ecs := "--cluster " + core.ShellQuote(cluster) + " --region " + core.ShellQuote(region)
 	svc := core.ShellQuote(service)
@@ -144,11 +122,6 @@ echo "Dispatch was stopped: started it with a new deployment of the applied task
 `
 }
 
-// rollOnNewLoginScript starts a new deployment of service, so each of its tasks reads the login the
-// credentials secret holds now: ECS injects a secret only as a task starts, so a task that started
-// before the bootstrap set a new password keeps the old one, which the database refuses. version is
-// the secret's version, named in the script only so that a new version changes the script and the
-// apply runs it again. A service scaled to zero stays at zero.
 func rollOnNewLoginScript(cluster, service, region, version string) string {
 	return `set -euo pipefail
 # credentials version ` + version + `

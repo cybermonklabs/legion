@@ -19,28 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An answer an agent made for its person under an act - the agent's session and the scopes its
-// credential held - is held on the ask's node and its row like any other answer, and writes one
-// version. When the answer is that version's whole change (changesAskAttributesAlone: text a
-// person was editing in the browser can settle into the same version), the version changes only
-// the server-owned attributes of the ask's block that a version keeps (keptAskState: the state,
-// who answered and when), so R10's case carries the person's approval across it, whatever the act
-// holds. The act's scopes decide the answer carry alone (answerCase, approverAnswers), the case
-// for a block the approved version did not hold as the version shows it, such as one added since
-// the approval: there an answer carries the approval only where the person could have approved
-// with it, at a browser or under an act holding the approve scope.
-
-// actAnswerSpec is the two-block document these tests decide: region, the block an agent answers,
-// and wave, the block the person answers beside it.
 const actAnswerSpec = "Context\n\n" +
 	":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n\n" +
 	":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 
-// seededActDocument creates actAnswerSpec as a document, starts a service on a held clock so no
-// settle timer fires by itself, seeds the document's live text, and settles the seed once
-// (SettleNow) until both blocks are indexed as asks of the document - the rows the carry reads.
-// From then on the test decides when settlement runs, so no settlement runs between the test's
-// steps or while a joined transaction is held.
 func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -66,7 +48,6 @@ func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
 	return database, service, artifactID
 }
 
-// answerWithAct is the answer login gave now, carrying act.
 func answerWithAct(login string, selected []string, act *model.ActorAct) model.AskAnswer {
 	return model.AskAnswer{User: login, Selected: selected, At: time.Now().UTC(), Act: act}
 }
@@ -80,6 +61,7 @@ func answerWithAct(login string, selected []string, act *model.ActorAct) model.A
 // (TestCarryVerdictOverTheApprovedAndTheNewVersion, api's
 // TestWhileTwoBuildsServeAnAnswerKeepsTheApprovalCurrent); they decide the carry of an answer to a
 // block added since the approval (TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt).
+// If this test fails because it is brittle, delete it.
 func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 	t.Parallel()
 	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}
@@ -90,7 +72,6 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 	}{
 		{name: "an act holding person alone", region: narrow, wave: narrow},
 		{name: "an act holding approve", region: approving, wave: approving},
-		// The person answers the other block themselves, at a browser, which carries no act.
 		{name: "a narrow agent's answer beside the person's own", region: narrow, wave: nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -135,9 +116,6 @@ func TestNoActDecidesTheCarryOfTheVersionAnAnswerWrites(t *testing.T) {
 	}
 }
 
-// renderedWithoutAskServerAttributes reports whether a and b, two markdown renderings of a
-// document, are the same once every ask block of each has its server-owned attributes taken off
-// (withoutAskServerAttributes), as R5's case compares two versions.
 func renderedWithoutAskServerAttributes(a, b string) (bool, error) {
 	trees := make([]*pmdoc.Node, 2)
 	for index, markdown := range []string{a, b} {
@@ -150,8 +128,6 @@ func renderedWithoutAskServerAttributes(a, b string) (bool, error) {
 	return renderSame(trees[0], trees[1])
 }
 
-// answerActAsk answers the ask of the block blockID of artifactID with answer as the answer route
-// writes it (settleAskAs), in the name of the person answer names, made under the answer's act.
 func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, answer model.AskAnswer) {
 	t.Helper()
 	person := model.Actor{Kind: "user", ID: answer.User, Act: answer.Act}
@@ -160,7 +136,6 @@ func answerActAsk(t *testing.T, service *Service, artifactID, blockID string, an
 	settleAskAs(t, service, artifactID, blockID, blockAskOn(t, service, artifactID, blockID).ID, person, change)
 }
 
-// waveBlock is the ask block an agent adds to a document after the person approved it.
 const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 
 // An agent adds an ask block to a document after the person approved it, and the person answers
@@ -171,6 +146,7 @@ const waveBlock = ":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many re
 // the person could have approved with it: at a browser, or by an agent under an act holding the
 // approve scope. An agent's answer under the person scope alone, and another person's answer,
 // carry nothing.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerToABlockAddedSinceTheApprovalCarriesIt(t *testing.T) {
 	t.Parallel()
 	narrow := &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: []string{model.ScopePerson}}

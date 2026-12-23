@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { sessionActivityPeriodMs } from "./session-activity-period";
 
-/** The log the reader warns to, with the warnings it was given. */
 function periodLog(): { readonly warn: (message: string) => void; readonly warnings: string[] } {
   const warnings: string[] = [];
   return { warn: (message) => warnings.push(message), warnings };

@@ -39,7 +39,6 @@ test("each file is written at its path under the skill directory paths names, de
       expect(readFileSync(written).toString("base64")).toBe(file.content);
       expect((statSync(written).mode & 0o100) !== 0).toBe(file.executable === true);
     }
-    // A skill's SKILL.md and the reference it names stand in one skill directory.
     expect(existsSync(path.join(omp ?? "", "filing", "SKILL.md"))).toBeTrue();
     expect(existsSync(path.join(omp ?? "", "filing", "references", "procedure.md"))).toBeTrue();
   } finally {
@@ -96,7 +95,6 @@ test("a later write names its own directories, and dispose removes every directo
   skills.write({ repositorySkills: FILES.slice(0, 1) });
   const second = skills.paths();
   expect(second).not.toEqual(first);
-  // The first write's files stay while a session offered them may still read them.
   for (const dir of [...first, ...second]) expect(existsSync(dir)).toBeTrue();
   skills.dispose();
   for (const dir of [...first, ...second]) expect(existsSync(dir)).toBeFalse();
@@ -109,7 +107,6 @@ test("a write of the last write's files writes nothing, and one after dispose wr
   try {
     skills.write({ repositorySkills: FILES });
     const first = skills.paths();
-    // The same files in new objects, each file git holds as not executable saying so outright.
     skills.write({
       repositorySkills: FILES.map((file) => ({ ...file, executable: file.executable === true })),
     });

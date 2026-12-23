@@ -1,35 +1,3 @@
-/**
- * The one fact a case of split changes, "the children become tasks of one plan" (the check
- * `v-guidance-judge`), applied
- * where the rig builds the case's world: owner-cases-run.ts hands runStagedCase the world this
- * module makes of the staged case, and the staged case itself stays the case as captured.
- *
- * The children are the two ends of each `blocked_by` link the turn made itself, which the case's
- * entry names (OwnerCase `links`). An end that stood at the turn's start, a child of the owner's
- * issue in that issue's read at the cut, leaves the world as an issue: its own reads go (the issue,
- * its comments, events and documents' list, each read of each of its documents), the owner's issue
- * no longer lists it among its children, and it becomes a task of the owner's plan as served at the
- * turn's start, its spec and its plan being the task's text. A task holds paragraphs alone (the
- * block schema of every Dispatch a case was served declares `plan_task` `paragraph+`), so its block,
- * set after the plan's last task, holds the issue's title and names the section of the plan that
- * holds the rest of its text, `Task <id>`, at the plan's end, as an owner's plan gives a task a
- * section of its own: that section quotes the spec and the plan whole, each in a fence, so no block
- * of theirs, a task among them, becomes one of the owner's plan. Such a task names no steps, as the
- * issue named none of a plan's, and needs another
- * such task only where the issue was blocked by that one's at the turn's start: a link the turn
- * made is made after the cut, so it is the owner's to make. An end the turn filed stood at no time
- * the capture reads, so the world holds nothing of it already, and the owner's plan must hold it.
- * No other record changes. The world names the fact as `world.fact`, for the judge's input, and the
- * run's case.json names each issue turned into a task with its status at the turn's start
- * (TurnedTask) and each end the turn filed, so a case whose turn filed every end, which turns no
- * issue into a task, says why.
- *
- * A staged case that cannot hold the fact is refused, naming why: one whose block schema declares
- * no `plan_task`, so no plan of the run can hold a task; one that holds no read of an end that stood
- * at the turn's start, or of its spec or its plan, whose text the task needs; one whose owner had
- * no plan at the turn's start to hold a task, or whose capture holds no text of that plan; and one
- * that names a fact of its own, since the fact is this one.
- */
 import { z } from "zod";
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { parsedJson } from "./json-text";
@@ -43,9 +11,7 @@ import type { StagedCase } from "./rebuild-case";
 import { tokenOf } from "./replay-values";
 import { fenced, listed } from "./run-files";
 
-/** The block schema, as far as this module reads it: the names of its typed blocks. */
 const BlockSchema = z.looseObject({ types: z.array(z.looseObject({ name: z.string() })) });
-/** An issue read, as far as this module reads it: Dispatch's issue (model.Issue). */
 const IssueRead = z.looseObject({
   key: z.string(),
   title: z.string(),
@@ -58,24 +24,15 @@ const IssueRead = z.looseObject({
 });
 const DocumentList = z.array(z.looseObject({ id: z.string() }));
 
-/** The world a case of split runs in, the issues its fact turned into tasks, and the ends of the
- * turn's own links that the turn filed, each by its key, in the order of its first link. */
 export interface SplitWorld {
   staged: StagedCase;
   tasks: TurnedTask[];
   filed: string[];
 }
 
-/** Whether `path` is `route` or a path under it, with any query. */
 const under = (path: string, route: string) =>
   path === route || path.startsWith(`${route}/`) || path.startsWith(`${route}?`);
 
-/**
- * The world of the case of split `kase` (its entry of the case list, which names the turn's own
- * links) built from its staged case `staged`, the issues its fact turned into tasks and the ends
- * the turn filed, each in the order of its first link (the header). Throws, naming why, where the
- * staged case cannot hold the fact.
- */
 export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
   const links = kase.links ?? [];
   if (kase.set !== "split" || links.length === 0)
@@ -171,8 +128,6 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
     });
     const spec = read.primary_artifact_id ? textOf(read.primary_artifact_id, `${key}'s spec`) : "";
     const plan = read.plan_artifact_id ? textOf(read.plan_artifact_id, `${key}'s plan`) : "";
-    // A title that opens with a mark of a block's syntax would make the task's paragraph no
-    // paragraph: a backslash makes the mark a character.
     const title = read.title.trim().replace(/^[!-/:-@[-`{-~]/, (mark) => `\\${mark}`);
     blocks.push(
       [
@@ -192,13 +147,10 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
     );
     tasks.push({ issue: key, status: read.status, task: id });
   }
-  // The tasks go after the plan's last task block, which holds paragraphs alone, so its first line
-  // of `:::` closes it; a plan of no task block takes them at its end. The sections go at its end.
   const lines = planText.replace(/\n*$/, "").split("\n");
   const opener = lines.findLastIndex((line) => /^:::plan_task\{/.test(line));
   const closer = opener < 0 ? -1 : lines.findIndex((line, at) => at > opener && line === ":::");
   const at = closer < 0 ? lines.length : closer + 1;
-  // A blank line parts the tasks from the rest of the plan, where the rest opens with none.
   const rest = lines.slice(at);
   const markdown = `${[
     ...lines.slice(0, at),
@@ -227,8 +179,6 @@ export function splitWorld(kase: OwnerCase, staged: StagedCase): SplitWorld {
       const body = DocumentText.parse(parsedJson(read.body));
       return [{ ...read, body: JSON.stringify({ ...body, markdown, token: tokenOf(markdown) }) }];
     }
-    // A read of the plan's text under a query or of its blocks holds the text as it was: the
-    // replay's parser answers those from the text above, as for a document no such read holds.
     if (under(read.path, `${planRoute}/text`) || under(read.path, `${planRoute}/blocks`)) return [];
     return [read];
   });

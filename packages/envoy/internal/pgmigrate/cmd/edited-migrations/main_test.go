@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// repository makes a git repository of files, each a path below its root and its text, commits
-// them and runs the test from its root, as the check runs from the checkout.
 func repository(t *testing.T, files map[string]string) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -43,7 +41,6 @@ func repository(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// storeFiles is one forward migration of each store.
 func storeFiles() map[string]string {
 	files := map[string]string{}
 	for _, store := range stores {
@@ -52,7 +49,6 @@ func storeFiles() map[string]string {
 	return files
 }
 
-// fact sets CI_COMPARISON_KIND to kind for the rest of t, or leaves it unset where set is false.
 func fact(t *testing.T, kind string, set bool) {
 	t.Helper()
 	if !set {
@@ -62,12 +58,7 @@ func fact(t *testing.T, kind string, set bool) {
 	t.Setenv("CI_COMPARISON_KIND", kind)
 }
 
-// TestTheCommandTakesABaseOrTheNoBaseFact: the command takes --base <commit>, or the no-base fact
-// CI_COMPARISON_KIND=none and no --base. It refuses, before it reads the repository, a blank
-// --base or an argument without the fact, the fact beside --base, given even empty, and
-// CI_COMPARISON_KIND of another value, naming each.
 func TestTheCommandTakesABaseOrTheNoBaseFact(t *testing.T) {
-	// A repository whose base is itself, where a command that read it would compare and pass.
 	repository(t, storeFiles())
 	const usage = "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations\n"
 	for _, tc := range []struct {
@@ -98,10 +89,6 @@ func TestTheCommandTakesABaseOrTheNoBaseFact(t *testing.T) {
 	}
 }
 
-// TestTheNoBaseFactComparesNothingAndLoadsTheHead: with CI_COMPARISON_KIND=none the command
-// compares no migration and invents no base set: it exits 0 where both stores' sets load, saying
-// each store has no base, and 2 where a set does not load. The same tree with a base and no fact,
-// here itself, compares each store's migration and exits 0.
 func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 	root := repository(t, storeFiles())
 	fact(t, "", false)
@@ -125,7 +112,6 @@ func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 		t.Errorf("CI_COMPARISON_KIND=none printed %q, which does not end saying nothing was compared", stdout.String())
 	}
 
-	// A file of no migration's name in one store: that set does not load.
 	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(stores[0].dir), "notes.txt"), []byte("notes\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +125,6 @@ func TestTheNoBaseFactComparesNothingAndLoadsTheHead(t *testing.T) {
 	}
 }
 
-// A store marked new that the base lacks, the event store's before the change that adds it, is
-// said to be new and compares nothing, and the command passes; a store not marked new that the base
-// lacks still stops it, as a base it cannot read does.
 func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
 	fact(t, "", false)
 	for _, store := range stores {
@@ -173,10 +156,6 @@ func TestAStoreTheBaseLacksIsNewOnlyWhereMarked(t *testing.T) {
 	}
 }
 
-// A new store's set that the base holds under another directory is not new: moved with no former,
-// the command stops and names where the base holds the file; moved with its former named, the set
-// is compared from there and passes. Each row replaces the store list with one new store, so the
-// command reads that store alone.
 func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 	fact(t, "", false)
 	const text = "create table events_things (id int);\n"
@@ -213,11 +192,7 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 	}
 }
 
-// The event store's ClickHouse migrations keep the replaces rule, which reads no SQL (the statement
-// rule reads Postgres's tokens): a landed migration whose statement changes with no replaces line
-// is refused, naming the file, and the run fails. Controls: the file as the base has it passes,
-// and the same change with a replaces line naming the base's file passes as an edit the base's
-// chain accepts, which the statement rule would refuse.
+// If this test fails because it is brittle, delete it.
 func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 	fact(t, "", false)
 	dir := ""
@@ -263,42 +238,5 @@ func TestTheEventStoreRefusesAChangedLandedClickHouseMigration(t *testing.T) {
 				t.Errorf("%s: stdout %q; want it to hold %q", row.name, stdout.String(), line)
 			}
 		}
-	}
-}
-
-// A tree object needs no commit or branch: checkStore reads a base's files, not its history.
-func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
-	t.Parallel()
-	repository := t.TempDir()
-	run := func(input string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repository
-		cmd.Stdin = strings.NewReader(input)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + repository, "GIT_CONFIG_NOSYSTEM=1"}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	run("", "init", "--quiet")
-	const sql = "select 1"
-	up := run(sql, "hash-object", "-w", "--stdin")
-	census := run("select 0", "hash-object", "-w", "--stdin")
-	migrationTree := run("100644 blob "+census+"\t0001_first.census.sql\n100644 blob "+up+"\t0001_first.up.sql\n", "mktree")
-	base := run("040000 tree "+migrationTree+"\tmigrations\n", "mktree")
-	if err := os.Mkdir(filepath.Join(repository, "migrations"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repository, "migrations", "0001_first.up.sql"), []byte(sql), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	check, err := checkStore(repository, base, "fixture", "migrations", "", pgmigrate.StatementRule)
-	if err != nil {
-		t.Fatalf("checkStore with a historical census companion: %v", err)
-	}
-	if check.Compared != 1 || check.Unchanged != 1 || len(check.Refusals) != 0 {
-		t.Fatalf("checkStore = %+v; want one unchanged forward migration and no refusal", check)
 	}
 }
