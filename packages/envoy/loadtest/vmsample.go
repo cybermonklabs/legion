@@ -22,36 +22,20 @@ import (
 	"time"
 )
 
-// vmSampleScript is vm/sample.sh, the script every sampled VM runs. The collector sends it on
-// ssh's standard input (sh -s), as cluster.sh sends SAMPLE_SCRIPT through kubectl exec
-// (cluster/cluster.sh:1046-1056), so a VM needs nothing installed and the script a run samples
-// with is the one in this tree.
-//
 //go:embed vm/sample.sh
 var vmSampleScript string
 
-// vmSampleSilence is how long a VM's ssh may print nothing before the collector takes the stream
-// for dead and starts another: six sampling intervals at the 5 s default, the same 30 s that
-// cluster.sh's parse_samples waits (cluster/cluster.sh:1111).
 const vmSampleSilence = 30 * time.Second
 
-// vmSampleStderr is how much of a failed ssh's standard error the error reading carries, as
-// cluster.sh's sample_role_once keeps its last 400 bytes.
 const vmSampleStderr = 400
 
-// vmCgroupRoot is where a role with no cgroup directory of its own is read, as vm/sample.sh
-// defaults it.
 const vmCgroupRoot = "/sys/fs/cgroup"
 
-// vmRole is one container sampled on a VM: the role its samples carry, and the cgroup v2
-// directory its counters live in.
 type vmRole struct {
 	name string
 	dir  string
 }
 
-// vmTarget is one sampled VM: the ssh target, the host that names its samples' pod, the role of
-// the machine's own series, and the containers to watch on it.
 type vmTarget struct {
 	ssh         string
 	host        string
@@ -59,13 +43,8 @@ type vmTarget struct {
 	roles       []vmRole
 }
 
-// vmMachineRolePrefix starts the role of a VM's own series (vm-<host>), so a reader of
-// cgroup.json tells the machines from the containers by name, as the NATS pods' nats- prefix
-// does.
 const vmMachineRolePrefix = "vm-"
 
-// parseVMTarget reads one -vm value, <user@host:role[=cgroup dir][,role...]>. The machine's own
-// series takes the role vm-<host>, so the VM that runs the generator is a series like any other.
 func parseVMTarget(spec string) (*vmTarget, error) {
 	target, roles, ok := strings.Cut(spec, ":")
 	if !ok {
@@ -107,15 +86,11 @@ func parseVMTarget(spec string) (*vmTarget, error) {
 	return t, nil
 }
 
-// vmSeries is one series a target writes: the role its samples carry and the container name on
-// the VM behind it, "vm" for the machine itself.
 type vmSeries struct {
 	role      string
 	container string
 }
 
-// series are every series this target writes, the machine's own last; the error reading of a
-// stream that died names each of them, so no series closes silently.
 func (t *vmTarget) series() []vmSeries {
 	out := make([]vmSeries, 0, len(t.roles)+1)
 	for _, r := range t.roles {
@@ -124,8 +99,6 @@ func (t *vmTarget) series() []vmSeries {
 	return append(out, vmSeries{role: t.machineRole, container: "vm"})
 }
 
-// knows is true for a role this target asked the script for; the script echoes the role of every
-// reading back, so a reading of another role is a stream the collector does not understand.
 func (t *vmTarget) knows(role string) bool {
 	if role == t.machineRole {
 		return true
@@ -138,7 +111,6 @@ func (t *vmTarget) knows(role string) bool {
 	return false
 }
 
-// scriptArgs are vm/sample.sh's arguments for this target at the collector's interval.
 func (t *vmTarget) scriptArgs(interval time.Duration) []string {
 	args := []string{"-i", strconv.FormatFloat(interval.Seconds(), 'f', -1, 64), "-m", t.machineRole}
 	for _, r := range t.roles {
@@ -147,7 +119,6 @@ func (t *vmTarget) scriptArgs(interval time.Duration) []string {
 	return args
 }
 
-// vmTargets is the repeatable -vm flag.
 type vmTargets []*vmTarget
 
 func (ts *vmTargets) String() string {
@@ -177,9 +148,6 @@ func (ts *vmTargets) Set(value string) error {
 	return nil
 }
 
-// vmSampler collects the readings of every sampled VM into one cgroup.jsonl. Every line is
-// stamped with this collector's clock, never a VM's, so one clock orders every series, as
-// cluster.sh's worker stamps the readings of every container it samples.
 type vmSampler struct {
 	ssh      []string
 	interval time.Duration
@@ -192,8 +160,6 @@ type vmSampler struct {
 	failed  int
 }
 
-// write appends one sample as a cgroup.jsonl line; a line that cannot be written is logged, not
-// returned, so one failed write does not end the run's sampling.
 func (s *vmSampler) write(sample cgroupSample) {
 	b, err := json.Marshal(sample)
 	if err != nil {
@@ -212,14 +178,10 @@ func (s *vmSampler) write(sample cgroupSample) {
 	}
 }
 
-// vmErrorSample is a failed read: the error, and no number, in the shape cluster.sh's emit_error
-// writes (cluster/cluster.sh:1097-1105).
 func vmErrorSample(at time.Time, role, pod, container, msg string) cgroupSample {
 	return cgroupSample{At: at, Role: role, Pod: pod, Container: container, Error: vmOneLine(msg)}
 }
 
-// vmOneLine is msg as one line of at most vmSampleStderr bytes, its last, which is where an ssh
-// says why it ended.
 func vmOneLine(msg string) string {
 	msg = strings.Join(strings.Fields(msg), " ")
 	if len(msg) > vmSampleStderr {
@@ -228,8 +190,6 @@ func vmOneLine(msg string) string {
 	return msg
 }
 
-// vmReading is one block of vm/sample.sh's output: its "key value" lines up to "end". memoryMax is
-// memory.max's text, digits or "max", and "" for a reading without it, as the machine's is.
 type vmReading struct {
 	role      string
 	container string
@@ -242,10 +202,6 @@ type vmReading struct {
 	errs      []string
 }
 
-// sample is the cgroup.jsonl line this reading writes, stamped at: the numbers when the VM read
-// every one of them and reported no unreadable file, and a failed read otherwise, never a zero.
-// memory.max goes with the numbers when the reading has it; it is not one of them, since the
-// machine's reading has none.
 func (rd *vmReading) sample(at time.Time, pod string) cgroupSample {
 	s := cgroupSample{At: at, Role: rd.role, Pod: pod, Container: rd.container}
 	if len(rd.errs) == 0 && rd.usage != nil && rd.throttled != nil && rd.memory != nil && rd.inactive != nil && vmCPUMaxOK(rd.cpuMax) {
@@ -262,7 +218,6 @@ func (rd *vmReading) sample(at time.Time, pod string) cgroupSample {
 	return s
 }
 
-// vmNumber is a read number, or "missing".
 func vmNumber(p *int64) string {
 	if p == nil {
 		return "missing"
@@ -270,10 +225,6 @@ func vmNumber(p *int64) string {
 	return strconv.FormatInt(*p, 10)
 }
 
-// vmCPUMaxOK is true for a cgroup v2 cpu.max, "<quota> <period>" or "max <period>", which the
-// cluster sampler checks the same way before it writes a good line
-// (cluster/cluster.sh:1116-1117): a container with no CPU limit reads "max", and that is a read
-// that worked, not a failed one.
 func vmCPUMaxOK(text string) bool {
 	quota, period, ok := strings.Cut(text, " ")
 	if !ok || (quota != "max" && !vmWholeNumber(quota)) {
@@ -282,7 +233,6 @@ func vmCPUMaxOK(text string) bool {
 	return vmWholeNumber(period)
 }
 
-// vmWholeNumber is true for a non-empty run of digits.
 func vmWholeNumber(s string) bool {
 	if s == "" {
 		return false
@@ -290,10 +240,6 @@ func vmWholeNumber(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
-// parseVMReadings turns vm/sample.sh's blocks on r into one sample per block, each stamped with
-// now() when its "end" arrived and emitted at once, so a long-lived stream writes as it reads.
-// It returns when the stream ends, or an error for a block the collector cannot place: one that
-// names no role, or a role this target never asked for.
 func parseVMReadings(r io.Reader, t *vmTarget, now func() time.Time, emit func(cgroupSample)) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
@@ -348,9 +294,6 @@ func parseVMReadings(r io.Reader, t *vmTarget, now func() time.Time, emit func(c
 	return sc.Err()
 }
 
-// stream holds one ssh to the target, running vm/sample.sh, and writes every reading it prints.
-// It returns why the stream ended: an ssh that dies, a VM that stops printing for
-// vmSampleSilence, or ctx, which is the collector stopping.
 func (s *vmSampler) stream(ctx context.Context, t *vmTarget) error {
 	args := append(append([]string{}, s.ssh[1:]...), t.ssh, "sh", "-s", "--")
 	cmd := exec.CommandContext(ctx, s.ssh[0], append(args, t.scriptArgs(s.interval)...)...)
@@ -364,8 +307,6 @@ func (s *vmSampler) stream(ctx context.Context, t *vmTarget) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("%s: %w", strings.Join(cmd.Args, " "), err)
 	}
-	// A VM whose script is wedged prints nothing and its ssh never ends, so the stream is killed
-	// once it has been silent for vmSampleSilence and started again, as any dead one is.
 	var silent atomic.Bool
 	idle := time.AfterFunc(vmSampleSilence, func() {
 		silent.Store(true)
@@ -390,9 +331,6 @@ func (s *vmSampler) stream(ctx context.Context, t *vmTarget) error {
 	return fmt.Errorf("the ssh ended with no error: %s", strings.TrimSpace(stderr.String()))
 }
 
-// follow keeps one ssh to the target open until ctx ends. A stream that died leaves an error
-// reading of every series on the VM, never a silently closed series, and the next ssh starts
-// after one interval, so a VM that refuses every connection is not dialled in a tight loop.
 func (s *vmSampler) follow(ctx context.Context, t *vmTarget) {
 	for ctx.Err() == nil {
 		err := s.stream(ctx, t)
@@ -408,7 +346,6 @@ func (s *vmSampler) follow(ctx context.Context, t *vmTarget) {
 	}
 }
 
-// run samples every target until ctx ends.
 func (s *vmSampler) run(ctx context.Context, targets []*vmTarget) {
 	var wg sync.WaitGroup
 	for _, t := range targets {
@@ -421,14 +358,12 @@ func (s *vmSampler) run(ctx context.Context, targets []*vmTarget) {
 	wg.Wait()
 }
 
-// runVMSample is the vm-sample command: it samples until SIGINT or SIGTERM, or -until.
 func runVMSample(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return sampleVMs(ctx, args)
 }
 
-// sampleVMs is vm-sample under ctx: it samples until ctx ends or -until passes.
 func sampleVMs(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("vm-sample", flag.ExitOnError)
 	out := fs.String("out", "", "the cgroup.jsonl to append every sample to (required)")

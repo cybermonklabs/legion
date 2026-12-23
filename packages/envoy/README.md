@@ -148,10 +148,13 @@ The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
 
-`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`, on a host its header comment describes.
-Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
-The tests fail if Quint or its evaluator is missing.
+Model replays run with the pinned Quint CLI and Rust evaluator. The daemon's replays also import
+`modelreplay`. Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin
+rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
+
+For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the
+repository root on a host the script supports. Add the printed CLI's directory to `PATH` and
+export `QUINT_HOME`. The replays fail if a required tool or pin is missing.
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
