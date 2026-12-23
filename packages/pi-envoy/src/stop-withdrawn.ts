@@ -1,4 +1,3 @@
-/** A private transcript entry for Dispatch inputs removed by a successful Stop abort call. */
 export const STOP_WITHDRAWN_ENTRY = "envoy-stop-withdrawn";
 
 export interface StopWithdrawn {
@@ -7,8 +6,6 @@ export interface StopWithdrawn {
   readonly at: number;
 }
 
-/** The message ids whose latest local event is Stop withdrawal, not a later tagged user turn.
- *  The branch is the durable source, so this set belongs to one decision, never the process. */
 export function withdrawnMessages(entries: readonly unknown[]): ReadonlySet<string> {
   const withdrawn = new Set<string>();
   for (const entry of entries) {

@@ -36,9 +36,6 @@ import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 
-// Run these rows on their own: bun run test extensions/live-stop-omp.test.ts.
-// The model and Dispatch are stand-ins. Only the pinned host and real NATS can show that Stop
-// withdraws queued Sends without recording them or passing them to a later model request.
 const { skip, setup } = ompNatsGuard();
 const STOP_LIMIT_MS = 2_000;
 const cleanup: Cleanup = [];
@@ -93,8 +90,6 @@ async function startSession() {
         request: { path: url.pathname, body },
         reply: (blocks) => response.resolve(messageStream(blocks, id)),
         stream: (text) => {
-          // Send a real SSE delta, but never finish the block or message. The host cannot
-          // settle this request normally while the test holds the rest of the stream.
           const wire = messageStream([{ type: "text", text }], id);
           const prefix = wire.slice(0, wire.indexOf("event: content_block_stop"));
           response.resolve(
@@ -110,7 +105,6 @@ async function startSession() {
       });
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    // Do not arm the stop-time open-ask nudge: every model request is from the tested run.
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers?.[1] !== undefined) {
@@ -215,8 +209,6 @@ async function startSession() {
     },
   });
   await connection.flush();
-  // Arm the publisher as Dispatch does. The separate host uses its real clock, so send
-  // real watch pings too. The tests await events rather than wait for a ping to pass.
   await connection.request(
     control,
     codec.encode(JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }))
@@ -319,8 +311,6 @@ async function startSession() {
       });
     },
     async interrupt(turnId: string) {
-      // The extension publishes its settled turn frame before answering this request. A
-      // successful answer therefore bounds both settlement and the reply from the real host.
       const data = codec.encode(
         JSON.stringify({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL })
       );
@@ -443,7 +433,6 @@ test.skipIf(skip)(
       (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
     );
     const before = await session.state();
-    // The host can keep the first turn in memory until it has an assistant message.
     let beforeEntries: unknown[] = [];
     try {
       beforeEntries = (await readFile(before.sessionFile, "utf8"))
@@ -523,7 +512,6 @@ test.skipIf(skip)(
     );
     expect(modelRequests).toHaveLength(2);
     for (const request of modelRequests) {
-      // Read the whole request too: private entries must not leak through system context.
       const serialized = JSON.stringify(request.body);
       expect(serialized).not.toContain(queued);
       expect(serialized).not.toContain(STOP_WITHDRAWN_ENTRY);
