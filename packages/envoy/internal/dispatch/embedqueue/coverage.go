@@ -663,50 +663,6 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	return steps, nil
 }
 
-// runCoverage runs the coverage pass (Cover) once at start, then repeats the identity and
-// recordIssueSources steps after each duty.Jittered(identityRecheckInterval) wait, for as long as
-//
-// The identity steps do have something new to find at any moment: a process of the configuration
-// before a rolling deploy keeps embedding until it stops, and every vector it commits is one
-// this identity must drop. Nothing else would drop it. The scan loop selects only rows whose
-// embedded_hash is distinct from content_hash, which such a row's is not, and search compares a
-// stored vector only with a query vector of its own identity, so that item would be matched by
-// nothing until some later boot's pass. A run that finds no such row is evidence about the
-// moment it looked and about no later one, which is why the loop keeps looking rather than
-// stopping at the first clean run.
-//
-// So does the record step. Every edit of an issue's title or spec, and every new text its
-// trigger writes, changes the issue's inputs from the ones recorded, and until a run records the
-// new inputs the refresh of the issue's state row (search_coverage_issue_refresh) builds and
-// hashes its text at each write of those inputs and at each recount that finds the issue stale,
-// where recording them only at boot would let that cost grow for as long as the process lives.
-//
-// What that costs, while there is nothing to do, is activeIdentity's reads - the one
-// embedder_active row and the live server processes - and two statements more: foreignRows, six
-// probes that each read one descent of an index of embeddings, whatever the covered kinds hold,
-// and recordIssueSources, which reads every issue's inputs (the latest primary version's id and
-// xmin, never its markdown) and its recorded source, and builds and hashes the text only of an
-// issue whose inputs are not the recorded ones: with nothing to do, none (about 5 ms over 335
-// issues on a test Postgres, where hashing every issue's text took 150 ms). A run that finds a
-// row of another identity pays two statements per kind on top, each repeated until it changes
-// nothing, and only while such rows remain and this process's embedder holds the active identity.
-// Six probes of two indexes of embeddings every ten minutes are the right price for what they buy:
-// without them a vector another identity commits after this process's boot pass is matched by no
-// search and reached by no scan for as long as this process lives.
-//
-// A run that skipped the steps because the embedder had not answered runs them again as soon as
-// it does (Deps.proven: the queue's first successful embed), not ten minutes later; one that
-// skipped them because this process's identity is not the active one has nothing of its own to
-// wait for, and looks again on the timer, since the identity it is configured with becomes
-// active once no live process carries the one before it. A failed run is logged and tried again
-// after identityRecheckInterval, a failed boot pass as the whole pass since it may have failed
-// before its later steps: every step is idempotent and safe beside a live write, so nothing is
-// lost by waiting. A boot pass whose report alone failed has done every step, so it does not
-// fail (coverPass). The context ending returns at once. The wait between runs is a timer on the
-// queue's clock (Deps.Clock).
-//
-// After each pass that succeeded it reports the wait it settles into to a test of this package
-// (reportParked).
 func runCoverage(ctx context.Context, deps Deps) {
 	c := deps.clock()
 	pass := coverPass

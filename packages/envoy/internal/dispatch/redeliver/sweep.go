@@ -277,21 +277,6 @@ const webhookRedeliveryLease = "webhook-redelivery"
 // a test can fix the draw.
 var jittered = duty.JitteredWithin
 
-// Run requests failed webhook redeliveries at startup and then waits duty.JitteredWithin
-// after each sweep. Each sweep logs the counts of failed attempts, deliveries and outcomes.
-//
-// Each sweep runs under webhookRedeliveryLease for one period of duty.LeasePeriod(interval), 0.9
-// of the interval, so one sweep's listings are what the installation's rate limit pays for that
-// period however many processes sweep - a process that starts in the middle of another's period,
-// which is what a rolling update makes, finds that period swept and skips. The period follows
-// interval, the loop's own tick, and not the package's Interval. Each sweep's due time, the moment
-// it hands duty.Exclusive and the one its period is judged by, is the moment Run started for the
-// first and the moment its timer fired for every later one - never the moment the lease was taken,
-// which a slow lease would carry into the next period and so cost the sweep after it that period.
-// A timer armed once the sweep before has returned waits longer than one period, so it always
-// reaches the next period, and neither a slow lease nor the jitter ever makes a process skip its
-// own next sweep. leases is required, as it is of every leased loop (cmd/dispatch exits at boot if
-// the lease pool cannot be opened).
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration, leases duty.Leases) {
 	s.run(ctx, interval, leases, duty.Exclusive)
 }

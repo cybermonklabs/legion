@@ -197,25 +197,6 @@ func (d Deps) signalEnqueued() {
 	}
 }
 
-// Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
-// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
-// embeddings_enqueue and embeddings_enqueue_window (both defined by migration 20261109120000)
-// notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
-// in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
-// scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
-// it can take a while on a large database, and the scan keeps draining what it has already added
-// meanwhile. Each loop gets a connection mark of its own (poolguard.ForConcurrentRead): the pool
-// refuses a caller a second connection while its mark says it holds one, so loops sharing one
-// mark would refuse each other whenever the other had a cursor open. It returns once ctx is
-// cancelled and both loops have stopped. Both loops share one record of whether the embedder has
-// answered yet (Deps.proven): a batch the scan loop embeds proves it for the pass. Run does
-// nothing when deps.Embedder is nil: Dispatch with no place configured, or one that could not be
-// built at boot, never starts either loop, and the next boot with an embedder covers everything
-// left behind.
-//
-// Only the active embedder identity can claim or embed (embedderActive). The scan takes no pass
-// lease: scanPending claims rows with FOR UPDATE SKIP LOCKED and sets next_attempt_at to keep
-// concurrent scans off them. Its timer and gaps run on Deps.Clock.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return

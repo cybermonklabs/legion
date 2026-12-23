@@ -499,21 +499,6 @@ func orFloat64(random func() float64) func() float64 {
 	return random
 }
 
-// RunCounts waits for deps.Serving, after the server listens and its process registry admits
-// it. Startup does not wait for the counts. It fills if no fill has finished (fillUnlessFilled)
-// or recounts at once otherwise, folds deltas after coverageFoldInterval plus up to
-// coverageFoldJitter, and schedules each recount from the preceding start (recountGap and
-// coverageRecountTimeout). A successful recount includes writes the triggers missed. Fill,
-// fold and recount take turns across processes on countsLock, not a duty lease. Waits use
-// deps' clock (CountsDeps.Clock); ctx ending stops the loop.
-//
-// A fill that fails, or that reaches its timeout, is logged at ERROR and run again after a capped
-// exponential backoff with full jitter (CountsDeps.backoff), until one ends; a stop that cuts a
-// fill off leaves the counts not filled, and the next start fills again. A failed recount is logged
-// at ERROR and run again after the same backoff, which a recount that ends resets, so a recount its
-// bound outgrows runs at most every 10 minutes; the folds go on meanwhile. A failed fold is logged
-// at ERROR and runs again at the next period. Cmd/dispatch starts it at every start, with an
-// embedder or with none, since the counts follow every write whatever embeds.
 func RunCounts(ctx context.Context, deps CountsDeps) {
 	select {
 	case <-ctx.Done():
