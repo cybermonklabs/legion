@@ -8,9 +8,10 @@ import (
 type Act string
 
 const (
-	ActRequest  Act = "request"  // an agent's approval request
-	ActApproval Act = "approval" // a person's approval
-	ActRestore  Act = "restore"  // a reopen or the repair pass, which leaves the request resolved
+	ActRequest        Act = "request"  // an agent's approval request
+	ActApproval       Act = "approval" // a person's approval
+	ActParentApproval Act = "parent_approval"
+	ActRestore        Act = "restore" // a reopen or the repair pass, which leaves the request resolved
 )
 
 const listedFindings = 20
@@ -41,6 +42,8 @@ func Message(act Act, findings []Finding, total int, more string, notes ...strin
 	switch act {
 	case ActApproval:
 		return refusal("Dispatch refused this approval", findings, total, more, notes, requestChanges)
+	case ActParentApproval:
+		return refusal("Dispatch refused this approval", findings, total, more, notes, "Ask the child architect to fix these findings before you approve the document.")
 	case ActRestore:
 		return refusal("Dispatch did not open this approval request again", findings, total, more, notes, fixAndRequest)
 	default:

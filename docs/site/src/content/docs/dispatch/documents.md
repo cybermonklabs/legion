@@ -273,16 +273,26 @@ approve scope, carries your approval again when it is the whole change since the
 approved. If text that a person was editing in the browser is settled into the same version as an
 answer, the approval does not carry, and the request goes back to its agent.
 
+When Legion's design gate is on, Legion waits for this approval before it builds what a root
+issue's spec describes.
+
 Use `dispatch parent-approve` as the parent issue's architect when a child's spec or test plan is ready for approval.
 You can approve requirements that divide work already approved for the parent.
-You can approve a test plan that keeps agreed checks unchanged.
+You can approve a test plan that keeps every agreed check at least as strong.
+The test plan can add checks or add a missing subject or program mark to an agreed check.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
 Dispatch records the parent issue, the architect, and the exact approved versions in review
 history. A newer draft does not inherit this approval. The standing approval read excludes
-a review from a former parent. Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
-Dispatch records no new approval on that refusal and reports the document, version, and reason.
+a review from a former parent.
+Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
+A person must also approve changes to term definitions in the child's spec.
+An issue whose parent belongs to another project also needs a person's approval.
+If a person requests changes, that decision stands until a person approves the document.
+Dispatch records no new approval on refusal and reports the document, version, and reason.
+For a missing, unreadable or stale document version, Dispatch prints a notice instead of recording an approval.
+A parent approval leaves a person's open approval request unchanged.
 The architect can use `dispatch request-approval` to ask the person to approve that version.
 
 ## Block links

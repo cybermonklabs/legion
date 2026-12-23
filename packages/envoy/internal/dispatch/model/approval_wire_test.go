@@ -47,6 +47,7 @@ func wireMembers(t *testing.T, v any) []string {
 // (packages/contracts/src/dispatch-api-documents.ts) and generated OpenAPI documents with them.
 // A carried review keeps the original review's kind and actor, and names its original approved
 // version in carries_version; other reviews write null, whatever their reason says.
+// A parent architect's approval writes parent_issue_key on the review and its event.
 // packages/contracts/fixtures/approval-readers holds what the routes built on these shapes answer
 // (api's TestTheApprovalReaderFixturesAreThisBuildsAnswers).
 func TestApprovalWireProjections(t *testing.T) {
@@ -103,6 +104,29 @@ func TestApprovalWireProjections(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("parent approval", func(t *testing.T) {
+		parent := "ACME-1"
+		architect := Actor{Kind: "session", ID: session.ID, Proven: true}
+		for _, projection := range []any{
+			ArtifactReview{ID: "r5", ArtifactID: "a5", Version: 1, State: "approved", Kind: "parent_owner",
+				Actor: architect, ParentIssueKey: &parent, CreatedAt: at, ContentSHA256: &digest, ContentSHA256Source: &source},
+			ArtifactReviewEventPayload{ArtifactID: "a5", Name: "spec.md", Version: 1, Kind: "parent_owner",
+				Actor: architect, ParentIssueKey: &parent, ContentSHA256: &digest, ContentSHA256Source: &source},
+		} {
+			encoded, err := json.Marshal(projection)
+			if err != nil {
+				t.Fatalf("encode %T: %v", projection, err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatalf("decode %T: %v", projection, err)
+			}
+			if kind, key := string(fields["kind"]), string(fields["parent_issue_key"]); kind != `"parent_owner"` || key != `"ACME-1"` {
+				t.Errorf("%T writes kind %q and parent_issue_key %q, want parent_owner and ACME-1: %s", projection, kind, key, encoded)
+			}
+		}
+	})
 
 	// A document's own JSON carries its approval only where it has one: a file or an image
 	// writes no approval member at all.

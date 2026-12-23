@@ -159,22 +159,283 @@ func TestTheParentCannotReplaceThePersonsReview(t *testing.T) {
 	f.requireNoAsk(t, child.Key)
 }
 
-func TestParentApprovalUsesTheStandardDocumentInputError(t *testing.T) {
+func TestTheParentCannotApprovePastAPersonsRequestForChanges(t *testing.T) {
+	for _, document := range []string{"spec", "verification"} {
+		t.Run(document, func(t *testing.T) {
+			t.Parallel()
+			f := newParentApprovalFixture(t)
+			child := f.child(t, f.parentRequirementRef())
+			slug, field, artifactID := "spec.md", "spec_version", child.PrimaryArtifactID
+			text := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", f.parentRequirementRef())
+			if document == "verification" {
+				slug, field = "verification.md", "verification_version"
+				text = f.check("new-check", parentApprovalReadCheck)
+				artifactID = f.verification(t, child.Key, text).Artifact.ID
+			}
+			rejected := reviewDocument(t, f.rig.handler, artifactID, "alice", "changes_requested", "Keep this change for a person to review.")
+			upload := func(text string, want int) {
+				t.Helper()
+				next := uploadDocument(t, f.rig.handler, "/api/v1/issues/"+child.Key, slug, text)
+				if next.Artifact.ID != artifactID || next.Version.Number != want {
+					t.Fatalf("uploaded %s v%d, want %s v%d", next.Artifact.ID, next.Version.Number, artifactID, want)
+				}
+			}
+			upload(text+"\nThe second version changes only this sentence.\n", 2)
+			input := map[string]any{field: 2}
+			if document == "spec" {
+				input["divides"] = map[string]string{"read-title": f.parentRequirementRef()}
+			}
+			response := f.approve(t, child.Key, parentApprovalOwnerToken, input)
+			requireTaken(t, "a prose-only edit cannot bypass the person's verdict", response, http.StatusConflict)
+			if code, reason := refusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" ||
+				!strings.Contains(reason, artifactID) || !strings.Contains(reason, "version 1") {
+				t.Fatalf("refusal = %s: %s, want the submitted document and person's v1 verdict", code, reason)
+			}
+			if reviews := listReviews(t, f.rig.handler, artifactID); len(reviews) != 1 || reviews[0].ID != rejected.ID {
+				t.Fatalf("parent refusal changed reviews: %+v", reviews)
+			}
+			f.requireNoAsk(t, child.Key)
+
+			person := reviewDocument(t, f.rig.handler, artifactID, "alice", "approved", "")
+			if person.Version != 2 {
+				t.Fatalf("person approved v%d, want v2", person.Version)
+			}
+			upload(text+"\nThe third version changes only this sentence.\n", 3)
+			input[field] = 3
+			requireTaken(t, "the parent can approve after a person's approval",
+				f.approve(t, child.Key, parentApprovalOwnerToken, input), http.StatusCreated)
+			if reviews := listReviews(t, f.rig.handler, artifactID); len(reviews) != 3 ||
+				reviews[0].Version != 3 || reviews[0].Kind != "parent_owner" {
+				t.Fatalf("expected the parent to approve v3 after the person's approval of v2: %+v", reviews)
+			}
+		})
+	}
+}
+
+func TestParentApprovalDoesNotApproveAnotherProjectsRoot(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	createTestProject(t, f.rig.handler, "OTHER")
+	child := asOfIssue(t, f.rig.handler, map[string]any{
+		"project": "OTHER", "title": "Read the archive title", "parent": f.parent.Key,
+		"spec": ":::requirement{#read-title}\nRead the archive title.\n:::\n",
+	})
+	response := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
+		"spec_version": 1, "divides": map[string]string{"read-title": f.parentRequirementRef()},
+	})
+	requireTaken(t, "a parent cannot approve a root of another project", response, http.StatusConflict)
+	if code, _ := refusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" {
+		t.Fatalf("cross-project root refusal = %q", code)
+	}
+	if reviews := listReviews(t, f.rig.handler, child.PrimaryArtifactID); len(reviews) != 0 {
+		t.Fatalf("the cross-project refusal wrote reviews: %+v", reviews)
+	}
+	f.requireNoAsk(t, child.Key)
+	person := reviewDocument(t, f.rig.handler, child.PrimaryArtifactID, "alice", "approved", "")
+	if person.Kind != "person" || person.Version != 1 || person.State != "approved" {
+		t.Fatalf("a person could not approve the other project's root: %+v", person)
+	}
+}
+
+func TestParentApprovalReportsAnOldVersionAndTakesTheCurrentOne(t *testing.T) {
 	t.Parallel()
 	f := newParentApprovalFixture(t)
 	child := f.child(t, f.parentRequirementRef())
-	links := map[string]string{"read-title": f.parentRequirementRef()}
-	bad := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"divides": links})
-	requireTaken(t, "a map without the child spec version", bad, http.StatusBadRequest)
-	if code, _ := refusalOf(t, bad); code != "ARTIFACT_INPUT" {
-		t.Fatalf("invalid document input returned %q, want ARTIFACT_INPUT", code)
+	first := f.verification(t, child.Key, f.check("check", parentApprovalReadCheck))
+	next := f.verification(t, child.Key, f.check("check", parentApprovalDraftCheck))
+	if next.Artifact.ID != first.Artifact.ID || next.Version.Number != 2 {
+		t.Fatalf("second upload = %+v, want v2 of %s", next, first.Artifact.ID)
 	}
+	old := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"verification_version": 1})
+	requireParentApprovalNotice(t, old, first.Artifact.ID, "version 2")
+	if reviews := listReviews(t, f.rig.handler, first.Artifact.ID); len(reviews) != 0 {
+		t.Fatalf("the old version received a review: %+v", reviews)
+	}
+	requireTaken(t, "approve the current version", f.approve(t, child.Key, parentApprovalOwnerToken,
+		map[string]any{"verification_version": 2}), http.StatusCreated)
+	f.requireReview(t, first.Artifact.ID, 2)
+}
+
+func TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := f.child(t, f.parentRequirementRef())
+	input := map[string]any{
+		"spec_version": 1, "verification_version": 1,
+		"divides": map[string]string{"read-title": f.parentRequirementRef()},
+	}
+	requireParentApprovalNotice(t, f.approve(t, child.Key, parentApprovalOwnerToken, input), child.Key, "Verification")
 	if reviews := listReviews(t, f.rig.handler, child.PrimaryArtifactID); len(reviews) != 0 {
-		t.Fatalf("the rejected input wrote reviews: %+v", reviews)
+		t.Fatalf("the missing Verification left a partial spec approval: %+v", reviews)
+	}
+	verification := f.verification(t, child.Key, f.check("new-check", parentApprovalReadCheck))
+	requireTaken(t, "approve the same versions once Verification exists",
+		f.approve(t, child.Key, parentApprovalOwnerToken, input), http.StatusCreated)
+	f.requireReview(t, child.PrimaryArtifactID, 1)
+	f.requireReview(t, verification.Artifact.ID, 1)
+}
+
+func TestParentApproveASpecWithNoPriorOrNewRequirements(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := asOfIssue(t, f.rig.handler, map[string]any{
+		"project": brokerTestProject, "title": "Describe archive terminology", "parent": f.parent.Key,
+		"spec": "This document provides context. It adds no requirements.\n",
+	})
+	requireTaken(t, "approve context that adds and removes no requirements",
+		f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"spec_version": 1}), http.StatusCreated)
+	f.requireReview(t, child.PrimaryArtifactID, 1)
+
+	required := f.child(t, f.parentRequirementRef())
+	person := reviewDocument(t, f.rig.handler, required.PrimaryArtifactID, "alice", "approved", "")
+	next := uploadDocument(t, f.rig.handler, "/api/v1/issues/"+required.Key, "spec.md", "# Context\n\nThe requirement was removed.\n")
+	refused := f.approve(t, required.Key, parentApprovalOwnerToken, map[string]any{"spec_version": next.Version.Number})
+	requireTaken(t, "a version with no requirements still cannot remove approved work", refused, http.StatusConflict)
+	if code, reason := refusalOf(t, refused); code != "PARENT_APPROVAL_NEEDS_PERSON" || !strings.Contains(reason, "read-title") {
+		t.Fatalf("requirement removal = %s: %s", code, reason)
+	}
+	if reviews := listReviews(t, f.rig.handler, required.PrimaryArtifactID); len(reviews) != 1 || reviews[0].ID != person.ID {
+		t.Fatalf("the refusal changed the person's review: %+v", reviews)
+	}
+}
+
+func TestParentApprovalTakesANewCheckWithTheSameLocalID(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := f.child(t, f.parentRequirementRef())
+	verification := f.verification(t, child.Key, f.check("carried", "The response includes the archive title."))
+	requireTaken(t, "approve a new check whose ID coincides with one in another document",
+		f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
+	f.requireReview(t, verification.Artifact.ID, 1)
+}
+
+func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
+	withMarks := func(text string) string {
+		return strings.Replace(text, "}\n", ` subject="production" program="dispatch"}`+"\n", 1)
+	}
+	t.Run("child check", func(t *testing.T) {
+		t.Parallel()
+		f := newParentApprovalFixture(t)
+		child := f.child(t, f.parentRequirementRef())
+		text := f.check("read-check", parentApprovalReadCheck)
+		first := f.verification(t, child.Key, text)
+		requireTaken(t, "parent approves the initial check",
+			f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"verification_version": 1}), http.StatusCreated)
+		next := f.verification(t, child.Key, withMarks(text))
+		requireTaken(t, "adding proof marks leaves the child's approved assertion unchanged",
+			f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"verification_version": next.Version.Number}), http.StatusCreated)
+		reviews := listReviews(t, f.rig.handler, first.Artifact.ID)
+		if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" {
+			t.Fatalf("the marked check should have one new parent review: %+v", reviews)
+		}
+	})
+	t.Run("carried parent check", func(t *testing.T) {
+		t.Parallel()
+		f := newParentApprovalFixture(t)
+		child := f.child(t, f.parentRequirementRef())
+		verification := f.verification(t, child.Key, withMarks(f.check("read-check", parentApprovalReadCheck)))
+		requireTaken(t, "the child keeps the parent assertion and adds proof marks",
+			f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
+				"verification_version": 1, "carries": map[string]string{"read-check": f.parentCheckRef()},
+			}), http.StatusCreated)
+		f.requireReview(t, verification.Artifact.ID, 1)
+	})
+}
+
+func requireParentApprovalNotice(t *testing.T, response *httptest.ResponseRecorder, parts ...string) {
+	t.Helper()
+	requireTaken(t, "report why no approval was recorded", response, http.StatusOK)
+	answer := decodeBody[struct {
+		Reviews []model.ArtifactReview `json:"reviews"`
+		Notice  string                 `json:"notice"`
+	}](t, response)
+	if len(answer.Reviews) != 0 || answer.Notice == "" {
+		t.Fatalf("expected a notice with no review: %+v", answer)
+	}
+	for _, part := range parts {
+		if !strings.Contains(answer.Notice, part) {
+			t.Fatalf("expected the notice to name %q: %s", part, answer.Notice)
+		}
+	}
+}
+
+func TestRestoringApprovedTextDoesNotCarryAParentReview(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := f.child(t, f.parentRequirementRef())
+	approved := f.check("check", parentApprovalReadCheck)
+	first := f.verification(t, child.Key, approved)
+	requireTaken(t, "approve the original Verification text", f.approve(t, child.Key, parentApprovalOwnerToken,
+		map[string]any{"verification_version": 1}), http.StatusCreated)
+	f.verification(t, child.Key, f.check("check", parentApprovalDraftCheck))
+	restored := f.verification(t, child.Key, approved)
+	if restored.Artifact.ID != first.Artifact.ID || restored.Version.Number != 3 {
+		t.Fatalf("restored text = %s v%d, want a new version v3 of %s", restored.Artifact.ID, restored.Version.Number, first.Artifact.ID)
+	}
+	f.requireReview(t, first.Artifact.ID, 1)
+}
+
+func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := f.child(t, f.parentRequirementRef())
+	review := f.verification(t, child.Key, f.check("check", parentApprovalReadCheck))
+	links := map[string]string{"read-title": f.parentRequirementRef()}
+	for _, input := range []map[string]any{
+		{},
+		{"spec_version": 0, "verification_version": 1},
+		{"spec_version": -1},
+		{"spec_version": nil, "verification_version": 1},
+		{"spec_version": 1, "divides": nil},
+		{"spec_version": 1, "divides": map[string]any{"read-title": nil}},
+		{"verification_version": "1"},
+		{"verification_version": 1, "divides": map[string]string{}},
+		{"spec_version": 1, "divides": links, "carries": map[string]string{}},
+		{"verification_version": 1, "divides": links},
+	} {
+		bad := f.approve(t, child.Key, parentApprovalOwnerToken, input)
+		requireTaken(t, "the request shape does not describe document versions and maps", bad, http.StatusBadRequest)
+		if code, _ := refusalOf(t, bad); code != "INVALID_JSON" {
+			t.Fatalf("invalid document input %v returned %q, want INVALID_JSON", input, code)
+		}
+	}
+	for _, artifactID := range []string{child.PrimaryArtifactID, review.Artifact.ID} {
+		if reviews := listReviews(t, f.rig.handler, artifactID); len(reviews) != 0 {
+			t.Fatalf("the rejected input wrote reviews: %+v", reviews)
+		}
 	}
 	requireTaken(t, "the same map with the child spec version", f.approve(t, child.Key, parentApprovalOwnerToken,
-		map[string]any{"spec_version": 1, "divides": links}), http.StatusCreated)
+		map[string]any{"spec_version": 1, "divides": links, "verification_version": 1,
+			"carries": map[string]string{}}), http.StatusCreated)
 	f.requireReview(t, child.PrimaryArtifactID, 1)
+	f.requireReview(t, review.Artifact.ID, 1)
+}
+
+func TestParentApprovalOpenAPIDescribesItsRequiredShape(t *testing.T) {
+	t.Parallel()
+	schema := newTourContract(t).schemaAt(t, "components", "schemas", "ParentApprovalInput")
+	for _, test := range []struct {
+		body string
+		want bool
+	}{
+		{`{}`, false},
+		{`{"spec_version":0,"verification_version":1}`, false},
+		{`{"verification_version":1,"divides":{}}`, false},
+		{`{"spec_version":1,"carries":{}}`, false},
+		{`{"spec_version":1,"divides":null}`, false},
+		{`{"spec_version":1,"divides":{"requirement":null}}`, false},
+		{`{"spec_version":1}`, true},
+		{`{"verification_version":1}`, true},
+		{`{"spec_version":1,"verification_version":2,"divides":{},"carries":{}}`, true},
+	} {
+		var body any
+		if err := json.Unmarshal([]byte(test.body), &body); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.Validate(body); (err == nil) != test.want {
+			t.Errorf("schema validates %s with %v; want accepted=%t", test.body, err, test.want)
+		}
+	}
 }
 
 func TestParentApprovalRefusesANonOwnerWithoutWriting(t *testing.T) {
@@ -316,13 +577,18 @@ func TestParentApprovalReportsScopeOrWeakerChecksWithoutAsking(t *testing.T) {
 				t.Errorf("refusal changed Verification reviews: %+v (previous review %q)", reviews, previousReview)
 			}
 			artifactID, version := verification.Artifact.ID, verification.Version.Number
+			blockID := "own-check"
 			if name == "no approved serves link" {
 				artifactID, version = child.PrimaryArtifactID, 1
+				blockID = "read-title"
+			} else if strings.Contains(name, "parent-carried") {
+				blockID = "carried"
 			}
 			f.requireNoAsk(t, child.Key)
 			if body := response.Body.String(); !strings.Contains(body, artifactID) ||
-				!strings.Contains(body, fmt.Sprintf("v%d", version)) || !strings.Contains(body, "A person must approve") {
-				t.Fatalf("refusal did not name the document, exact version, and reason: %s", body)
+				!strings.Contains(body, fmt.Sprintf("v%d", version)) || !strings.Contains(body, blockID) ||
+				!strings.Contains(body, "A person must approve") {
+				t.Fatalf("refusal did not name the document, exact version, and block %s: %s", blockID, body)
 			}
 		})
 	}
@@ -366,7 +632,7 @@ func TestParentApprovalRefusalLeavesTheExistingSpecRequestAlone(t *testing.T) {
 	}
 }
 
-func TestParentApprovalSettlesBothSeparateCurrentRequests(t *testing.T) {
+func TestParentApprovalLeavesBothPersonsApprovalRequestsOpen(t *testing.T) {
 	t.Parallel()
 	f := newParentApprovalFixture(t)
 	child := f.child(t, f.parentRequirementRef())
@@ -379,34 +645,35 @@ func TestParentApprovalSettlesBothSeparateCurrentRequests(t *testing.T) {
 		inbox.seedAskWithReaderThread(t, child.Key, id)
 	}
 
-	requireTaken(t, "approve both documents with separate requests", f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
+	response := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
 		"spec_version": 1, "verification_version": 1,
 		"divides": map[string]string{"read-title": f.parentRequirementRef()},
-	}), http.StatusCreated)
+	})
+	requireTaken(t, "record reviews without resolving either person's request", response, http.StatusCreated)
+	recorded := decodeBody[parentApprovalResponse](t, response).Reviews
+	if len(recorded) != 2 || recorded[0].ArtifactID != child.PrimaryArtifactID ||
+		recorded[1].ArtifactID != verification.Artifact.ID {
+		t.Fatalf("response reviews = %+v, want one review of each submitted document", recorded)
+	}
 	path := "/api/v1/issues/" + child.Key + "/asks?state=open"
 	read := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, "alice")
 	requireTaken(t, "read open requests after parent approval", read, http.StatusOK)
-	if asks := decodeBody[[]model.Ask](t, read); len(asks) != 0 {
-		t.Fatalf("open requests = %+v, want both %s and %s answered", asks, specAsk.ID, checkAsk.ID)
+	asks := decodeBody[[]model.Ask](t, read)
+	if len(asks) != 2 {
+		t.Fatalf("open requests = %+v, want both %s and %s still open", asks, specAsk.ID, checkAsk.ID)
 	}
-	path = "/api/v1/issues/" + child.Key + "/asks?state=all"
-	read = dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, "alice")
-	requireTaken(t, "read the parent's settlements", read, http.StatusOK)
-	resolved := decodeBody[[]model.Ask](t, read)
-	if len(resolved) != 2 {
-		t.Fatalf("resolved asks = %+v, want both requests settled by a session", resolved)
-	}
-	for _, ask := range resolved {
-		if ask.Answer != nil || ask.Resolution == nil || ask.Resolution.Actor.Kind != "session" ||
-			ask.Resolution.Actor.ID != brokerTestSession {
-			t.Fatalf("request %s settlement = %+v, want the parent architect's real session and no person's answer", ask.ID, ask.Resolution)
+	want := map[string]bool{specAsk.ID: true, checkAsk.ID: true}
+	for _, ask := range asks {
+		if !want[ask.ID] || ask.Answer != nil || ask.Resolution != nil {
+			t.Fatalf("parent approval changed the person's request: %+v", ask)
 		}
+		delete(want, ask.ID)
 		requireNoOwnDismissal(t, inbox, ownWrite{person: "alice", rootID: ask.ID})
 		requireNoOwnDismissal(t, inbox, ownWrite{person: "bob", rootID: ask.ID})
 	}
 }
 
-func TestAWithdrawnPersonApprovalNeedsALink(t *testing.T) {
+func TestAParentCannotBypassAWithdrawnPersonApproval(t *testing.T) {
 	t.Parallel()
 	f := newParentApprovalFixture(t)
 	child := f.child(t, f.parentRequirementRef())
@@ -417,7 +684,7 @@ func TestAWithdrawnPersonApprovalNeedsALink(t *testing.T) {
 	if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != 2 {
 		t.Fatalf("child spec upload = %s v%d, want %s v2", next.Artifact.ID, next.Version.Number, child.PrimaryArtifactID)
 	}
-	requireTaken(t, "an unlinked requirement whose only person approval was withdrawn",
+	requireTaken(t, "a prose edit cannot bypass a person's withdrawal of approval",
 		f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"spec_version": 2}), http.StatusConflict)
 	f.requireNoAsk(t, child.Key)
 }
@@ -431,6 +698,40 @@ func TestAnUnlinkedNewRequirementNeedsAPerson(t *testing.T) {
 	f.requireNoAsk(t, child.Key)
 }
 
+func TestParentApprovalNamesAnUnreadableStoredVersion(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := f.child(t, f.parentRequirementRef())
+	input := map[string]any{"spec_version": 1, "divides": map[string]string{"read-title": f.parentRequirementRef()}}
+	storeDeclaredVersion(t, f.rig.database, f.parent.PrimaryArtifactID, 1, declaredVariant{
+		name: "stored spec from a newer build", unknown: true,
+	})
+	response := f.approve(t, child.Key, parentApprovalOwnerToken, input)
+	requireParentApprovalNotice(t, response, f.parent.PrimaryArtifactID, "version 1")
+	if reviews := listReviews(t, f.rig.handler, child.PrimaryArtifactID); len(reviews) != 0 {
+		t.Fatalf("the unreadable parent document left a review: %+v", reviews)
+	}
+}
+
+func TestParentApprovalFormRefusalTellsTheArchitectWhatToFix(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixtureOn(t, testServerOptions{specRoots: brokerTestProject + "-1"})
+	child := f.child(t, f.parentRequirementRef())
+	doc := f.verification(t, child.Key, f.check("check", "The check passes when pull request #12 merges."))
+	response := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"verification_version": doc.Version.Number})
+	requireTaken(t, "refuse a check that breaks the form", response, http.StatusConflict)
+	form := decodeBody[specFormError](t, response)
+	if form.Code != "SPEC_FORM" || len(form.Findings) == 0 || form.ChangesReason != "" ||
+		strings.Contains(form.NextStep, "Request changes") || !strings.Contains(form.NextStep, "fix") && !strings.Contains(form.NextStep, "Fix") {
+		t.Fatalf("the form refusal did not tell the architect to fix the text: %+v", form)
+	}
+	fixed := f.verification(t, child.Key, f.check("check", "The read returns a response."))
+	requireTaken(t, "approve the check after it fits the form",
+		f.approve(t, child.Key, parentApprovalOwnerToken,
+			map[string]any{"verification_version": fixed.Version.Number}), http.StatusCreated)
+	f.requireReview(t, fixed.Artifact.ID, fixed.Version.Number)
+}
+
 type parentApprovalFixture struct {
 	rig    *brokerTokenRig
 	caller *brokerCaller
@@ -439,7 +740,13 @@ type parentApprovalFixture struct {
 
 func newParentApprovalFixture(t *testing.T) parentApprovalFixture {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{documentClock: clocktest.Held()})
+	return newParentApprovalFixtureOn(t, testServerOptions{})
+}
+
+func newParentApprovalFixtureOn(t *testing.T, options testServerOptions) parentApprovalFixture {
+	t.Helper()
+	options.documentClock = clocktest.Held()
+	rig := newBrokerTokenRigOn(t, options)
 	caller := newBrokerCaller(t)
 	rig.broker.Says(parentApprovalOwnerToken, liveNamedToken(caller.jkt))
 	child := liveNamedToken(caller.jkt)

@@ -1,21 +1,37 @@
 {
+  "anyOf": [
+    {
+      "required": [
+        "spec_version"
+      ]
+    },
+    {
+      "required": [
+        "verification_version"
+      ]
+    }
+  ],
+  "dependentRequired": {
+    "carries": [
+      "verification_version"
+    ],
+    "divides": [
+      "spec_version"
+    ]
+  },
   "properties": {
     "carries": {
-      "additionalProperties": {
-        "type": "string"
-      },
-      "type": "object"
+      "$ref": "#/components/schemas/ParentApprovalLinks"
     },
     "divides": {
-      "additionalProperties": {
-        "type": "string"
-      },
-      "type": "object"
+      "$ref": "#/components/schemas/ParentApprovalLinks"
     },
     "spec_version": {
+      "minimum": 1,
       "type": "integer"
     },
     "verification_version": {
+      "minimum": 1,
       "type": "integer"
     }
   },

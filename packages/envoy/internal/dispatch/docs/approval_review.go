@@ -60,6 +60,21 @@ const DesignReviewAuthoritySQL = `(
 	(` + recordedParentApprovalSQL + ` and ` + currentParentSQL + `)
 )`
 
+// StandingDesignVersionSQL selects the highest version whose newest authorized verdict approves it.
+func StandingDesignVersionSQL(artifactID string) string {
+	return `
+		select version
+		from (
+			select distinct on (version) version, state
+			from artifact_reviews
+			where artifact_id = ` + artifactID + ` and ` + DesignReviewAuthoritySQL + `
+			order by version, ` + ReviewOrder + `
+		) latest
+		where state = 'approved'
+		order by version desc
+		limit 1`
+}
+
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
 const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key`
 
@@ -129,17 +144,14 @@ func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifac
 	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
-// PlanParentReview queues a proven parent decision and makes it visible to the ask settlement
-// in the same transaction.
+// PlanParentReview queues an exact-version approval and publishes its event after commit.
 func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, artifact model.Artifact, version int, parent string, actor model.Actor, reason string, written func(model.ArtifactReview, model.Event)) error {
-	if err := recordPendingReview(ctx, l.tx, artifact.ID, model.ArtifactReview{
-		ArtifactID: artifact.ID, Version: version, State: "approved", Kind: ReviewKindParentOwner,
-		Actor: actor, ParentIssueKey: &parent,
-	}); err != nil {
-		return err
-	}
+	sink := eventSink(ctx)
 	return l.Queue(func(b *store.WriteBatch) error {
-		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, written)
+		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, func(review model.ArtifactReview, event model.Event) {
+			sink(event)
+			written(review, event)
+		})
 	})
 }
 

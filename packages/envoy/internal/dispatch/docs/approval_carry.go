@@ -185,11 +185,7 @@ func (s *Service) gate() FormGate {
 // (latestVersion) in place of the stored reads before it can carry twice.
 var errApprovalCarriedTwice = errors.New("a transaction carries one document's approval at most once")
 
-// refuseSecondCarry refuses the carry when the ledger queueing tx's writes already holds a
-// pending review of artifactID (Ledger.PendingReview): writeCarriedReview alone records one
-// (recordPendingReview), so its presence means this transaction has carried an approval for this
-// document already (errApprovalCarriedTwice). A transaction no ledger queues holds no pending
-// review and passes.
+// refuseSecondCarry keeps a document from carrying its approval twice in one transaction.
 func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	if _, carried := queueFor(ctx, tx).PendingReview(artifactID); carried {
 		return fmt.Errorf("carry the approval of document %s twice in one transaction: %w", artifactID, errApprovalCarriedTwice)
@@ -654,16 +650,8 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if open != nil {
 		// This document's own review, the one this carry queues, is never read back: the carry
 		// hands its verdict over (carriedAtNamedVersion), which is what known is for. Every
-		// other document the request names is read as this transaction's queued writes leave its
-		// reviews: a review of one of them stands queued and unwritten where a carry of that
-		// document ran earlier in this transaction - the reopen's follow carries each document
-		// of the issue in one transaction (FollowClosedIssueVersions) - since writeCarriedReview
-		// is the one writer that records a review on the ledger (recordPendingReview,
-		// Ledger.PendingReview), and the table answers for every other document. A version write
-		// carries once, for its own document: a copied ask's other documents are settled in
-		// transactions of their own (SettleCopiesOf marks them owed), and an answer route's
-		// reviews of the other named documents are queued after the block write, which writes no
-		// version.
+		// other document uses its pending review if this transaction already carried one,
+		// or its stored review otherwise.
 		closes, err := namedDocumentsApproved(ctx, tx, open.Approval.Documents, artifactID, carriedAtNamedVersion(open, artifactID, number), queueFor(ctx, tx))
 		if err != nil {
 			return err
@@ -819,21 +807,8 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, 
 	return tree, stored.Text, pmdoc.OtherRenderer(stored.RendererVersion), true, nil
 }
 
-// AnswerSatisfiedApproval settles an existing request only if all its named versions stand
-// approved after this transaction's direct parent reviews.
-func AnswerSatisfiedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, ask *model.Ask,
-	actor model.Actor, spec string, origins text.Origins) error {
-	approved, err := namedDocumentsApproved(ctx, tx, ask.Approval.Documents, "", false, queueFor(ctx, tx))
-	if err != nil || !approved {
-		return err
-	}
-	return answerApprovalAsk(ctx, tx, broker, ask.Approval.Documents[0].ArtifactID, ask, actor,
-		"The parent's architect approved the named versions.", spec, origins, eventSink(ctx))
-}
-
-// answerApprovalAsk settles the open approval request. A person supplies an Approve answer;
-// a session's parent approval resolves it in that session's name. The answer or resolution goes
-// through asks.PlanSettle, and the facts it states follow its event. The write names the open state it
+// answerApprovalAsk answers the open approval request with Approve in the original reviewer's
+// name. Its answer and facts are written through asks.PlanSettle. The write names the open state it
 // answers from: a request that is no longer open is an error, not a second answer, which the
 // update's guard returns (asks.ErrStateMoved), so the write phase stops there. The answer's time
 // is the transaction's now() (transactionNow), as the answer route's is: each process's host
@@ -848,17 +823,10 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 	if err != nil {
 		return err
 	}
-	at := answeredAt.UTC()
+	answer := model.AskAnswer{User: actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: answeredAt.UTC()}
 	var held graphstore.Uncaused
-	eventType := "ask.answered"
-	var change asks.Change
-	if actor.Kind == "session" {
-		change = asks.Resolved(AskResolution("resolved", reason, actor, at))
-		eventType = "ask.resolved"
-	} else {
-		change = asks.Answered(model.AskAnswer{User: actor.ID, Selected: []string{ApprovalOptionApprove}, Text: &reason, At: at})
-	}
-	change.From, change.Who, change.At, change.Held = asks.StateOpen, actor, at, &held
+	change := asks.Answered(answer)
+	change.From, change.Who, change.At, change.Held = asks.StateOpen, actor, answer.At, &held
 	settled, err := planSettle(ctx, tx, ask.ID, change)
 	if err != nil {
 		return fmt.Errorf("answer approval ask: %w", err)
@@ -875,7 +843,7 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 	// of its own. The answer holds the parts alone, so the step reconciles the question's
 	// references after them too and settles the forms queue there (questionReconciled false).
 	changes, parts, err := planAskPartsCounted(ctx, tx, refs.NewReader(ctx, tx, ask.Author, "ask", ask.ID, origins),
-		answered, at, false, model.ReferenceChanges{})
+		answered, answer.At, false, model.ReferenceChanges{})
 	if err != nil {
 		return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
 	}
@@ -893,14 +861,11 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 			return fmt.Errorf("index the parts of approval ask %s: %w", ask.ID, err)
 		}
 		// The ask's thread_logins are read by the event's insert, after the answer's update.
-		base := model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec))
-		var payload any = base
-		if eventType == "ask.answered" {
-			payload = model.AskAnsweredEventPayload{AskEventPayload: base}
-		}
 		if err := broker.QueueAppendWithLogins(b, model.Event{
 			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-			Type: eventType, Actor: actor, Payload: payload,
+			Type: "ask.answered", Actor: actor, Payload: model.AskAnsweredEventPayload{
+				AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec)),
+			},
 		}, events.ThreadLoginsOf(ask.ID), sink); err != nil {
 			return fmt.Errorf("append approval ask answer: %w", err)
 		}

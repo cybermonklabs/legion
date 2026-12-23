@@ -295,9 +295,7 @@ var (
 	// daemon session.
 	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
 	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
-	ParentApprovalOutsideScope       = Condition{"the child changes approved scope or an agreed check"}
-	ParentApprovalBadInput           = Condition{"the approval has invalid versions, unmatched maps, or invalid block IDs"}
-	ParentApprovalVersionMoved       = Condition{"the child's named document version is no longer current"}
+	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
 	// while another item's outage is open, and an end of an item whose join has not opened its
 	// issue. Each is answered again by the same write once the other has landed, so its answer

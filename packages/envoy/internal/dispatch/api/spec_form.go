@@ -528,16 +528,15 @@ func (r *specFormRefusal) body(code string) specFormError {
 // (approvedSpecTexts): the names of their components and interfaces, which are nouns of the
 // system and no person, and their terms, which are the root's list of terms (R50). It reads every
 // document before it judges one, so that a line of the term-line form outside Terms is judged
-// against the definitions of every document of the call, whatever their order. A person's
-// approval (specform.ActApproval) judges in the transaction that writes it, and it takes the lock
-// of each root's list before it reads that list (lockSpecTerms).
+// against the definitions of every document of the call, whatever their order. A review judges
+// in the transaction that writes it and locks each root's list before reading it (lockSpecTerms).
 func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	var result specFormResult
 	if len(f.roots) == 0 && act != actRead {
 		return result, nil
 	}
 	judge := &specFormJudge{
-		form: f, q: q, lock: act == specform.ActApproval,
+		form: f, q: q, lock: act == specform.ActApproval || act == specform.ActParentApproval,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
 		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
 	}

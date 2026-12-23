@@ -315,13 +315,22 @@
     },
     {
       "id": "G17",
-      "reads": "the list of terms' reads of a document's approvals, each with a select of artifact_reviews of its own: approvedSpecTexts takes each document's newest approved version, and definitionJoinsQuery each approval's version, event and time",
+      "reads": "only person approvals supply the root's definitions: approvedSpecTexts selects each document's newest version approved by a person, and definitionJoinsQuery orders definitions by those approvals",
       "anchors": [
         ["envoy/internal/dispatch/api/spec_terms.go", "func (f SpecForm) approvedSpecTexts("],
         ["envoy/internal/dispatch/api/spec_terms.go", "var definitionJoinsQuery ="]
       ],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_terms_test.go",
+          "TestOnlyPersonApprovalsSupplyGoverningSpecTerms"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_terms_test.go",
+          "TestOnlyPersonApprovalsOrderGoverningSpecTerms"
+        ]
+      ],
       "later": []
     },
     {
@@ -390,12 +399,13 @@
     },
     {
       "id": "G23",
-      "reads": "check results use the highest Verification version that still has a person's approval or the current parent architect's approval (latestVerificationApprovalSQL). The newest authorized verdict for each version decides whether it still stands, and the reader applies only where the project gates a step. resolveCheck, approvedVerificationVersion and indexedCheckBlock read only the version number.",
+      "reads": "check results and the parent approval route share the highest standing design version query. The newest authorized verdict per version decides whether it stands. For Verification results, use that query for all children and for roots whose project gates design; otherwise use the live document.",
       "anchors": [
         [
           "envoy/internal/dispatch/api/results_settled_check.go",
-          "const latestVerificationApprovalSQL ="
+          "var latestVerificationApprovalSQL ="
         ],
+        ["envoy/internal/dispatch/docs/approval_review.go", "func StandingDesignVersionSQL("],
         ["envoy/internal/dispatch/api/results.go", "func indexedCheckBlock("]
       ],
       "mode": "go typed",
@@ -407,18 +417,22 @@
         [
           "envoy/internal/dispatch/api/parent_approval_test.go",
           "TestTheFormerParentApprovalDoesNotAuthorizeTheChild"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_verification_test.go",
+          "TestUngatedChildResultsUseNewestApprovedVerification"
         ]
       ],
       "later": []
     },
     {
       "id": "G24",
-      "reads": "the parent architect's review route returns the stored reviews in full. It reads standing reviews for scope and the approval history for checks the child must keep. Queued reviews supply the same settlement decision as stored reviews.",
+      "reads": "the parent architect's review route returns stored reviews. It reads the newest deciding verdict across versions, the standing scope, and the history of approved checks the child must keep. The write leaves open requests for a person's approval unchanged.",
       "anchors": [
         ["envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalResponse struct"],
         ["envoy/internal/dispatch/api/parent_approval.go", "type parentApprovalDocument struct"],
         ["envoy/internal/dispatch/api/parent_approval.go", "func (s *server) takeParentApproval("],
-        ["envoy/internal/dispatch/api/parent_approval.go", "func readDesignReviewAt("],
+        ["envoy/internal/dispatch/api/parent_approval.go", "func readNewestDesignReview("],
         ["envoy/internal/dispatch/api/parent_approval.go", "func readParentApprovalBasis("],
         ["envoy/internal/dispatch/docs/approval_review.go", "func (l *Ledger) PlanParentReview("]
       ],
@@ -430,11 +444,11 @@
         ],
         [
           "envoy/internal/dispatch/api/parent_approval_test.go",
-          "TestParentApprovalSettlesBothSeparateCurrentRequests"
+          "TestParentApprovalLeavesBothPersonsApprovalRequestsOpen"
         ],
         [
           "envoy/internal/dispatch/api/parent_approval_test.go",
-          "TestAWithdrawnPersonApprovalNeedsALink"
+          "TestTheParentCannotApprovePastAPersonsRequestForChanges"
         ]
       ],
       "later": []

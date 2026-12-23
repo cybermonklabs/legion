@@ -50,14 +50,14 @@ function review(id: string, artifactId: string, version: number) {
   };
 }
 
-async function cli(answer: Response) {
+async function cli(answer: Response, args: string[] = argv) {
   const root = directory();
   const requests: { method: string; path: string; authorization: string | null; body: unknown }[] =
     [];
   let stdout = "";
   let stderr = "";
   const code = await runDispatchCli(
-    argv,
+    args,
     {
       HOME: root,
       DISPATCH_STATE_DIR: root,
@@ -104,6 +104,29 @@ async function cli(answer: Response) {
   return { code, stdout, stderr, requests };
 }
 
+test.each([
+  ["--verification-version", "--divides-json"],
+  ["--spec-version", "--carries-json"],
+] as const)(
+  "dispatch parent-approve refuses %s with an empty %s and no matching version",
+  async (version, map) => {
+    const result = await cli(Response.json({}), [
+      "parent-approve",
+      "--issue",
+      "CHILD-2",
+      version,
+      "2",
+      map,
+      "{}",
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.requests).toEqual([]);
+    expect(result.stdout + result.stderr).toContain(
+      "also give the version of the document it describes"
+    );
+  }
+);
+
 test("dispatch parent-approve sends the named versions and maps and prints the recorded reviews", async () => {
   const result = await cli(
     Response.json(
@@ -122,6 +145,15 @@ test("dispatch parent-approve sends the named versions and maps and prints the r
   const lines = result.stdout.split("\n");
   expect(lines.find((line) => line.includes("spec-review"))).toMatch(/\bv(?:ersion\s+)?2\b/i);
   expect(lines.find((line) => line.includes("check-review"))).toMatch(/\bv(?:ersion\s+)?3\b/i);
+});
+
+test("dispatch parent-approve prints a notice when no review was recorded", async () => {
+  const notice = "Verification (document child-checks) is at version 4. Review that version first.";
+  const result = await cli(Response.json({ reviews: [], notice }));
+  expect(result.code, result.stdout + result.stderr).toBe(0);
+  expect(result.requests).toEqual([approvalRequest]);
+  expect(result.stdout).toContain(notice);
+  expect(result.stdout).not.toContain("is approved");
 });
 
 test("dispatch parent-approve reports the exact version that needs a person's approval", async () => {

@@ -79,7 +79,6 @@ var Sites = []string{
 	"cmd/dispatch-seed/write_items.go#writeComments insert comments",
 	"cmd/dispatch-seed/write_items.go#writeMessages insert messages",
 	"docs/approval_carry.go#answerApprovalAsk asks.Answered",
-	"docs/approval_carry.go#answerApprovalAsk asks.Resolved",
 	"docs/ask_blocks.go#createAskBlock insert asks",
 	"docs/ask_blocks.go#restoreRetractedAsk asks.Restored",
 	"docs/ask_row.go#PlanAskResolution asks.Resolved",

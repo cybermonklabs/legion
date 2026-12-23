@@ -585,6 +585,15 @@ export async function parentApproveCommand(context: CommandContext): Promise<Dis
   );
   const payload = "payload" in answer ? asObject(answer.payload) : null;
   const reviews = payload?.["reviews"];
+  const notice = payload?.["notice"];
+  if (
+    Array.isArray(reviews) &&
+    reviews.length === 0 &&
+    typeof notice === "string" &&
+    notice !== ""
+  ) {
+    return withWriteRecipients({ text: notice, details: { issue, reviews, notice } }, payload);
+  }
   if (!Array.isArray(reviews) || reviews.length === 0) {
     throw new Error("Dispatch did not return any recorded child design reviews.");
   }

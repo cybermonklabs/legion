@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "notice": {
+      "type": "string"
+    },
     "reviews": {
       "items": {
         "$ref": "#/components/schemas/ArtifactReview"

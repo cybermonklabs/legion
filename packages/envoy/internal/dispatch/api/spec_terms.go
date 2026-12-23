@@ -142,6 +142,7 @@ var approvedSpecTextsQuery = `
 			from (
 				select artifact_reviews.version from artifact_reviews
 				where artifact_reviews.artifact_id = covered.id and artifact_reviews.state = 'approved'
+				  and artifact_reviews.kind = '` + docs.ReviewKindPerson + `'
 				order by ` + docs.ReviewOrder + `
 				limit 1
 			) latest
@@ -160,10 +161,7 @@ var approvedSpecTextsQuery = `
 // root is root (refs.IssueDescendants, less each named root below root and its own subtree). One
 // statement reads every such document with the markdown of that version, in the order of
 // docs.LatestApprovedReview, so the statements of a judgment do not grow with the documents under
-// its root; a document that no person approved has no row. Only a person approves a covered
-// document: a plan review approves a plan document alone (createArtifactPlanReview), whose role
-// its slug gives (documentRole). So an agent's version adds nothing to the list until the person
-// approves it.
+// its root. Only person approvals supply definitions to the root's list.
 //
 // The list holds one definition of each term (R50), by specform.TermKey. A term that one document
 // alone defines, or that the root's terms.md defines, has that definition. Of the definitions of a
@@ -412,7 +410,7 @@ type definitionOf struct {
 	key      string
 }
 
-// definitionJoinsQuery reads each approval of each document that $1 names, newest first in the
+// definitionJoinsQuery reads each person approval of each document that $1 names, newest first in the
 // order the approvals' events committed (docs.ReviewOrder): its version, its event (events.id, 0
 // for an approval from before reviews kept their event, migration 0120) and its time. The newest
 // approval of each version other than the one $2 names for its document also carries that
@@ -427,6 +425,7 @@ var definitionJoinsQuery = `
 			row_number() over (partition by artifact_id, version order by ` + docs.ReviewOrder + `) as of_version
 		from artifact_reviews
 		where artifact_id = any($1::uuid[]) and state = 'approved'
+		  and kind = '` + docs.ReviewKindPerson + `'
 	)
 	select ap.artifact_id::text, ap.version, coalesce(e.id, 0), ap.created_at,
 		case when ap.version <> latest.version and ap.of_version = 1 then coalesce(` + versions.TextOf("v") + `, '') end,
