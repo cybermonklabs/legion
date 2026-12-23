@@ -714,10 +714,30 @@ export interface ModSessionState {
   readonly unread: readonly string[]
 }
 
+/**
+ * What a refusal or a failure of the mod's wrote into the session: `nothing` where the mod can
+ * show the message never reached the engine, and `maybe` wherever it cannot, as for a submit that
+ * threw after the engine may have taken the prompt. It is set where the refusal is made, the one
+ * place that knows, and the server reads a Send's outcome by it, never by the refusal's words. A
+ * mod built before the class answers with none, which the server reads as `maybe`
+ * (`../src/mod-link.ts`, `writeClass`): a plugin updated in place can pair such a mod with a newer
+ * server, and a missing class read as `nothing` would tell the person a Send that may have run
+ * never did.
+ */
+export type ModWriteClass = "nothing" | "maybe"
+
+/**
+ * Whether the write-once record of a message the mod wrote is in the store (`./mod-writer.ts`,
+ * `writeOnce`): `unsaved` where the store refused to save it, so a later copy of the event finds
+ * no record and is written again. A mod built before the field answers with none, which the
+ * server reads as `unsaved` (`../src/mod-link.ts`, `recordState`).
+ */
+export type ModRecordState = "saved" | "unsaved"
+
 export type ComposerRecoveryResult =
   | { readonly kind: "prompt"; readonly uuid: string }
   | { readonly kind: "command"; readonly output: ModCallResults["command.run"] }
-  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "refused"; readonly reason: string; readonly wrote?: ModWriteClass }
 
 /** Composer admission restores and releases the draft; running a command is a separate call. */
 export type ComposerAdmissionResult =
@@ -812,11 +832,30 @@ export interface ModCallResults {
    * resend submitted the card a second time, while a person's own message had Dispatch tell
    * them their session dropped a prompt it had in fact taken (INFRA-1026 review). This is the
    * one statement of that rule; the writer's own doc blocks name it rather than repeat it.
+   *
+   * A refusal says what it wrote (`ModWriteClass`). A write of an Envoy event says whether its
+   * write-once record is in the store (`ModRecordState`), `saved` too where it was answered from
+   * that record; a write with no event id keeps no record and says nothing of one.
    */
   "session.message":
-    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
-    | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
-    | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
+    | {
+        readonly as: "row"
+        readonly uuid: string
+        readonly deny?: undefined
+        readonly record?: ModRecordState
+      }
+    | {
+        readonly as: "prompt"
+        readonly uuid?: undefined
+        readonly deny?: undefined
+        readonly record?: ModRecordState
+      }
+    | {
+        readonly deny: string
+        readonly as: "row" | "prompt"
+        readonly uuid?: undefined
+        readonly wrote?: ModWriteClass
+      }
   "session.state": ModSessionState
   "session.withdraw": { readonly armed: boolean }
   /** `cancelled` says the armed withdrawal was dropped before a turn's end took it. `stop` is
@@ -824,7 +863,7 @@ export interface ModCallResults {
    *  appended: the one the turn's `turn-complete` event carries. An answer without `stop`, an
    *  older mod's included, means nothing was committed. */
   "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
-  "composer.prepare": { readonly deny?: string }
+  "composer.prepare": { readonly deny?: string; readonly wrote?: ModWriteClass }
   "composer.ready": { readonly ready: boolean }
   "composer.finish": ComposerAdmissionResult
   "composer.run": ModCallResults["command.run"]
@@ -857,9 +896,18 @@ export type ModRequest = {
 
 export type ModResultValue = ModCallResults[ModCallName]
 
+/** A failure carries what it wrote (`ModWriteClass`). One whose message the mod wrote nothing for
+ *  because its store refused to read the message's write-once record carries the store's error
+ *  (`storeRefusal`), which the server says on its stderr: the mod has no surface of its own. */
 export type ModResult =
   | { readonly id: string; readonly ok: true; readonly value: ModResultValue }
-  | { readonly id: string; readonly ok: false; readonly error: string }
+  | {
+      readonly id: string
+      readonly ok: false
+      readonly error: string
+      readonly wrote?: ModWriteClass
+      readonly storeRefusal?: string
+    }
 
 /** The body of `GET /healthz`. */
 export interface ModHealthBody {

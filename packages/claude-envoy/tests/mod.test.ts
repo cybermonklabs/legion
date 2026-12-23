@@ -51,6 +51,7 @@ import type {
 } from "claude-code"
 import { register } from "../hooks/mod"
 import {
+  type ComposerRecovery,
   HOST_STOPPED,
   MOD_INBOX_HEADER,
   MOD_INBOX_VARIABLE,
@@ -153,10 +154,21 @@ const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const appends: { readonly uuid: string; readonly text: string }[] = []
 const submits: { readonly text: string; readonly asUser: boolean }[] = []
 let dropNextPrompt: string | undefined
+/** What the engine's next `$.prompt.submit` throws, as a submit that fails after the engine may
+ *  have taken the prompt does. */
+let throwNextPrompt: Error | undefined
 let holdNextPrompt: PromiseWithResolvers<void> | undefined
 let draft: PromptBox = { text: "", cursor: 0 }
 let stoppedCommand = false
 let holdNextAppend: PromiseWithResolvers<void> | undefined
+/** The refusal the engine answers the next `$.session.append` with, as another plugin's
+ *  `session.append` hook refuses a row. */
+let denyNextAppend: string | undefined
+let throwNextAppend: Error | undefined
+/** What the next `$.store.get` and the next `$.store.set` throw, as a store file that cannot be
+ *  read or written does. */
+let refuseNextStoreRead: Error | undefined
+let refuseNextStoreWrite: Error | undefined
 /** This plugin's `$.store`, which is a JSON file on the live binary and a map here: values
  *  round-trip as `JSON.parse(JSON.stringify(value))` and `keys()` is insertion order, both
  *  measured on 2.1.310 (`/legion/scratch/tmp/infra-1026-store`). */
@@ -420,6 +432,12 @@ function engineOn(directory: string): EngineInterface {
         const heldAppend = holdNextAppend
         holdNextAppend = undefined
         if (heldAppend !== undefined) await heldAppend.promise
+        const deny = denyNextAppend
+        denyNextAppend = undefined
+        if (deny !== undefined) return { deny }
+        const thrown = throwNextAppend
+        throwNextAppend = undefined
+        if (thrown !== undefined) throw thrown
         const uuid = appendedRow(appends.length + 1)
         appends.push({ text: rowText(args.message.content), uuid })
         return { message: { ...args.message, isMeta: true, role: "user" } as const, uuid }
@@ -438,6 +456,9 @@ function engineOn(directory: string): EngineInterface {
         const drop = dropNextPrompt
         dropNextPrompt = undefined
         if (drop !== undefined) return { drop }
+        const thrown = throwNextPrompt
+        throwNextPrompt = undefined
+        if (thrown !== undefined) throw thrown
         if (args.text.startsWith("/"))
           throw new Error("a text beginning with / would run a command (host check)")
         submits.push({ asUser: args.asUser === true, text: args.text })
@@ -495,10 +516,16 @@ function engineOn(directory: string): EngineInterface {
     // store spike, `/legion/scratch/tmp/infra-1026-store/README.md`).
     store: {
       get: async (key) => {
+        const refusal = refuseNextStoreRead
+        refuseNextStoreRead = undefined
+        if (refusal !== undefined) throw refusal
         const held = store.get(key)
         return held === undefined ? undefined : JSON.parse(held)
       },
       set: async (key, value) => {
+        const refusal = refuseNextStoreWrite
+        refuseNextStoreWrite = undefined
+        if (refusal !== undefined) throw refusal
         store.set(key, JSON.stringify(value))
       },
       delete: async (key) => {
@@ -659,6 +686,27 @@ function message(
     message: kind === "card" ? { kind, text } : { kind, messageId: MESSAGE, text },
     ...(eventId === undefined ? {} : { eventId }),
   })
+}
+
+/** What a request rejected with: the error's message and the write class it carries, which the
+ *  server reads a failure of the mod's by. */
+interface Failure {
+  readonly message: string
+  readonly wrote: unknown
+}
+
+/** The `Failure` `request` rejects with, read as the request is made, since a rejection nothing
+ *  is listening for yet fails the run on its own; a request that resolves fails the row with what
+ *  it resolved with. */
+async function failure(request: Promise<unknown>): Promise<Failure> {
+  const error = await request.then(
+    (value) => {
+      throw new Error(`the request resolved with ${JSON.stringify(value)}`)
+    },
+    (error: unknown) => error,
+  )
+  if (!(error instanceof Error)) throw new Error(`the request rejected with ${String(error)}`)
+  return { message: error.message, wrote: "wrote" in error ? error.wrote : undefined }
 }
 
 /** A turn, started and ended with the steps `requests` names, as Claude Code drives the hooks. */
@@ -870,13 +918,19 @@ test("a row stored behind a prompt the session dropped is pointed at", async () 
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
-  expect(await prompting).toEqual({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" })
+  const dropped = await prompting
 
   await until("the prompt at the row the dropped prompt left", () => submits.length === sent + 1)
   expect(promptLike(submits[sent]?.text)).toBe(
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
   await turn("turn-after-dropped", 1)
+  // Read once the row's turn is over, so a refusal of the wrong shape fails this row alone.
+  expect(dropped).toEqual({
+    as: "prompt",
+    deny: "a UserPromptSubmit hook blocked it",
+    wrote: "nothing",
+  })
 })
 
 // The same row one tick later (INFRA-1026 review, round five): the prompt it was stored behind
@@ -900,7 +954,7 @@ test("a row stored behind a prompt dropped while that row was being stored is po
 
   dropNextPrompt = "a UserPromptSubmit hook blocked it"
   held.resolve()
-  expect(await prompting).toEqual({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" })
+  const dropped = await prompting
   heldRow.resolve()
   expect((await storing).as).toBe("row")
 
@@ -909,6 +963,12 @@ test("a row stored behind a prompt dropped while that row was being stored is po
     promptLike(unreadRowPrompt([{ kind: "card", text: behind }])),
   )
   await turn("turn-after-strand", 1)
+  // Read once the row's turn is over, so a refusal of the wrong shape fails this row alone.
+  expect(dropped).toEqual({
+    as: "prompt",
+    deny: "a UserPromptSubmit hook blocked it",
+    wrote: "nothing",
+  })
 })
 
 // An idle session takes the message as the prompt of a new turn and nothing else: an appended
@@ -1100,20 +1160,128 @@ test("a person's message and the card its resend becomes are one write", async (
 // recorded under it all the same, which is what keeps the resend of that event from writing
 // the message a second time — unrecorded, it was written twice, and for a person's own
 // message Dispatch told them their session had dropped a prompt it took (INFRA-1026 review).
+// The answer says the record saved, and so does the resend's, answered from that record.
 test("a prompt the session took is recorded, so the resend of its event writes nothing", async () => {
   const words = "the staging box is yours for the afternoon"
   const sent = submits.length
   const stored = appends.length
 
   // No uuid, because there is no row to name — and no `deny`, because the session has it.
-  expect(await message(words, "evt-taken", "person")).toEqual({ as: "prompt" })
+  const taken = await message(words, "evt-taken", "person")
   expect(submits[sent]).toEqual({ asUser: true, text: words })
 
-  expect(await message(words, "evt-taken")).toEqual({ as: "prompt" })
+  const resent = await message(words, "evt-taken")
   expect(submits.length).toBe(sent + 1)
   expect(appends.length).toBe(stored)
   await turn("turn-after-taken", 1)
+  // Read once the row's turn is over, so an answer of the wrong shape fails this row alone.
+  expect(taken).toEqual({ as: "prompt", record: "saved" })
+  expect(resent).toEqual({ as: "prompt", record: "saved" })
 })
+
+// The record of a write is saved after the write, and a store that refuses that save leaves the
+// message written with no record: a later copy of its event would find none and be written
+// again. So the answer says the record did not save, and the server offers no later copy. Each
+// row below ends with a turn, pass or fail, so a prompt it wrote never holds the next row's write.
+test("a prompt the session took whose record the store refuses to save answers that the record is unsaved", async () => {
+  const words = "a prompt whose record the store does not keep"
+  const sent = submits.length
+  refuseNextStoreWrite = new Error("ENOSPC: no space left for the plugin's store")
+  try {
+    expect(await message(words, "evt-unsaved", "person")).toEqual({
+      as: "prompt",
+      record: "unsaved",
+    })
+    expect(submits.slice(sent)).toEqual([{ asUser: true, text: words }])
+  } finally {
+    await turn("turn-after-unsaved", 1)
+  }
+})
+
+// With no record of an event the mod cannot tell its first copy from a resend, so a store that
+// refuses the read of the record gets no write: the mod answers that it may have written, which
+// keeps the server from offering the message again, and carries the store's words, which the
+// server's stderr says, since the mod has nowhere of its own to say them.
+test("a first copy whose record the store refuses to read is not written, its failure may have written, and the server says the store's words", async () => {
+  const cause = "EIO: the plugin's store could not be read"
+  const sent = submits.length
+  const stored = appends.length
+  const warned = linkWarnings.length
+  refuseNextStoreRead = new Error(cause)
+  try {
+    const refused = await failure(
+      message("a card whose record the store cannot read", "evt-unread"),
+    )
+    expect(refused.wrote).toBe("maybe")
+    expect(refused.message).toContain(cause)
+    expect(submits).toHaveLength(sent)
+    expect(appends).toHaveLength(stored)
+    // The server says it as it reads the failure, before the request rejects.
+    expect(linkWarnings.slice(warned).join("\n")).toContain(cause)
+  } finally {
+    await turn("turn-after-unread", 1)
+  }
+})
+
+// The same refusal on a resend: the first copy was written and recorded, and the store then
+// refuses the read of that record, so a write would put the message in front of the model twice.
+test("a resend whose record the store refuses to read is not written a second time", async () => {
+  const card = "a card written once and sent again while the store refuses its read"
+  const sent = submits.length
+  const stored = appends.length
+  try {
+    expect((await message(card, "evt-unread-resend")).as).toBe("prompt")
+    refuseNextStoreRead = new Error("EIO: the plugin's store could not be read")
+    expect((await failure(message(card, "evt-unread-resend"))).wrote).toBe("maybe")
+    expect(submits.slice(sent)).toEqual([{ asUser: false, text: card }])
+    expect(appends).toHaveLength(stored)
+  } finally {
+    await turn("turn-after-unread-resend", 1)
+  }
+})
+
+// The server tells a refusal that wrote nothing, which it may answer as a Send that never ran,
+// from a failure that may have written, which it must not, by the class each answer carries and
+// never by its words.
+test("a row the engine refuses to append is a refusal that wrote nothing", async () => {
+  const stored = appends.length
+  let denied: ModCallResults["session.message"] | undefined
+  await turn("turn-append-denied", 1, async () => {
+    denyNextAppend = "another plugin's session.append hook refused the row"
+    denied = await message("a card another plugin refuses")
+  })
+  expect(denied).toEqual({
+    as: "row",
+    deny: "another plugin's session.append hook refused the row",
+    wrote: "nothing",
+  })
+  expect(appends).toHaveLength(stored)
+})
+
+// A submit or an append that throws can have thrown after the engine took the message.
+test.each(["submit", "append"] as const)(
+  "a %s the engine throws on is a failure that may have written",
+  async (call) => {
+    const thrown = `Claude Code's ${call} failed`
+    const sent = submits.length
+    const write = () => failure(message(`a card whose ${call} throws`))
+    let failed: Failure | undefined
+    if (call === "submit") {
+      throwNextPrompt = new Error(thrown)
+      failed = await write()
+    } else {
+      await turn("turn-append-throws", 1, async () => {
+        throwNextAppend = new Error(thrown)
+        failed = await write()
+      })
+    }
+    expect(failed).toEqual({
+      message: `the mod could not session.message: ${thrown}`,
+      wrote: "maybe",
+    })
+    expect(submits).toHaveLength(sent)
+  },
+)
 
 // A submit resolves when the engine takes the prompt, and one that waits behind a turn already
 // running took 8.5 s, 11.2 s and 12.4 s on 2.1.310
@@ -1197,6 +1365,7 @@ test("a person's message past the bound of unread person rows is refused unwritt
   const past = WITHDRAWABLE_MESSAGE_LIMIT + 1
 
   expect(await unread()).toEqual([])
+  let pastBound: ModCallResults["session.message"] | undefined
   await turn(turnId, 0, async () => {
     // These messages arrive before this turn's first model request.
     for (const n of held) expect(await deliver(n)).toBe(appendedRow(stored + n))
@@ -1210,6 +1379,9 @@ test("a person's message past the bound of unread person rows is refused unwritt
     )
     expect(submits).toHaveLength(sent)
     expect(await unread()).toEqual(held.map(messageId))
+    // The mod's own answer past the bound: a refusal made before any write.
+    pastBound = await message(text(past), undefined, "person")
+    expect(appends).toHaveLength(stored + WITHDRAWABLE_MESSAGE_LIMIT)
 
     // The first request reads all admitted rows; turn.complete then has nothing to point at.
     await runStep({ turnId, index: 0, model: MODEL_WITH_EFFORT, messageCount: held.length + 1 })
@@ -1224,6 +1396,12 @@ test("a person's message past the bound of unread person rows is refused unwritt
     interactive: true,
     idle: true,
     unread: [],
+  })
+  // Read once the row's turns are over, so a refusal of the wrong shape fails this row alone.
+  expect(pastBound).toEqual({
+    as: "prompt",
+    deny: expect.stringContaining(String(WITHDRAWABLE_MESSAGE_LIMIT)),
+    wrote: "nothing",
   })
 })
 
@@ -1506,7 +1684,7 @@ test.each(literalBodies)(
     const saved = { text: "Unsent draft", cursor: 5 }
     draft = saved
     dropNextPrompt = HOST_STOPPED
-    expect(await message(text, undefined, "person")).toMatchObject({ deny: HOST_STOPPED })
+    const stopped = await message(text, undefined, "person")
     expect(
       await server.request("composer.prepare", {
         token,
@@ -1575,6 +1753,8 @@ test.each(literalBodies)(
     expect(await message(text, undefined, "person")).toEqual({ as: "prompt" })
     expect(submits.at(-1)).toEqual({ asUser: true, text })
     await turn(`${token}-taken`, 1)
+    // Read once the row's turn is over, so a refusal of the wrong shape fails this row alone.
+    expect(stopped).toEqual({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" })
   },
 )
 
@@ -1603,6 +1783,7 @@ test("a missing marker fails closed, preserves newer input, and never attributes
   expect(await server.request("composer.finish", { token, sent: true })).toEqual({
     kind: "refused",
     reason: "the prompt changed before the guarded Dispatch Send",
+    wrote: "nothing",
   })
   expect(draft).toEqual({ text: "A newer draft", cursor: 2 })
 })
@@ -1705,6 +1886,329 @@ test("after Esc the exact command runs once without a model prompt and restores 
     engine.command.run = originalRun
   }
 })
+
+/** A guarded prompt recovery of `text`, prepared and ready under a fresh token as the server arms
+ *  one, with `saved` the draft it holds the composer's place for. Answers the token and the
+ *  marker the composer holds. */
+async function armedPrompt(
+  saved: PromptBox,
+  text = "the guarded Send's own words",
+): Promise<{ readonly token: string; readonly marker: string }> {
+  const { server } = started()
+  const token = randomUUID()
+  const marker = `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
+  draft = saved
+  expect(
+    await server.request("composer.prepare", {
+      token,
+      deadline: Date.now() + 3_000,
+      recovery: { kind: "prompt", marker, text, messageId: MESSAGE },
+    }),
+  ).toEqual({})
+  expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+  return { token, marker }
+}
+
+/** Asks the mod to finish the composer of `token` as sent, and comes back once the mod has taken
+ *  the request, its answer still to come: a row that then moves the host's clock past the
+ *  composer's deadline moves it after a finish the server sent before that deadline. */
+async function finishTaken(
+  token: string,
+): Promise<{ readonly answer: Promise<ModCallResults["composer.finish"]> }> {
+  const taken: NonNullable<typeof heldCallResult> = {
+    call: "composer.finish",
+    reached: Promise.withResolvers<void>(),
+    release: Promise.withResolvers<void>(),
+  }
+  taken.release.resolve()
+  heldCallResult = taken
+  try {
+    const answer = started().server.request("composer.finish", { token, sent: true })
+    void answer.catch(() => undefined)
+    await waitUntil("the mod's take of the finish", () => taken.id !== undefined)
+    // The mod reads the poll's requests and calls into the composer in the turn that read them.
+    await loopTurn()
+    return { answer }
+  } finally {
+    heldCallResult = undefined
+  }
+}
+
+// Every refusal of a guarded recovery says what it wrote. One made before the composer could
+// hand the Send to the engine wrote nothing.
+test("each prepare the mod refuses is a refusal that wrote nothing", async () => {
+  const { engine, server, turnStart, turnComplete } = started()
+  const marker = (): string => `${RECOVERY_MARKER_PREFIX}${randomUUID()}`
+  const prepare = (recovery: ComposerRecovery) =>
+    server.request("composer.prepare", {
+      token: randomUUID(),
+      deadline: Date.now() + 3_000,
+      recovery,
+    })
+  const prompt = (marked: string, text = "the guarded Send's own words"): ComposerRecovery => ({
+    kind: "prompt",
+    marker: marked,
+    text,
+    messageId: MESSAGE,
+  })
+  const nothing = (deny: string) => ({ deny, wrote: "nothing" as const })
+
+  let busy: ModCallResults["composer.prepare"] | undefined
+  await turn("turn-prepare-busy", 0, async () => {
+    busy = await prepare(prompt(marker()))
+  })
+  expect(busy).toEqual(nothing("Claude Code is not idle at its composer"))
+  expect(await prepare(prompt(`${RECOVERY_MARKER_PREFIX}not-a-uuid`))).toEqual(
+    nothing("the guarded Dispatch Send names no recovery marker"),
+  )
+  expect(await prepare(prompt(marker(), "/context"))).toEqual(
+    nothing("the Dispatch input is not a literal prompt"),
+  )
+
+  const read = engine.prompt.read
+  engine.prompt.read = async () => {
+    await turnStart(engine, { text: "go", turnId: "turn-during-read" }, async (e) => ({
+      turnId: e.turnId,
+    }))
+    return draft
+  }
+  try {
+    expect(await prepare(prompt(marker()))).toEqual(
+      nothing("Claude Code is not idle at its composer"),
+    )
+  } finally {
+    engine.prompt.read = read
+    await turnComplete(
+      engine,
+      {
+        answer: "done",
+        durationMs: 1,
+        isAborted: false,
+        reason: "answer",
+        turnId: "turn-during-read",
+      },
+      async (e) => ({ text: e.answer }),
+    )
+  }
+
+  const fill = engine.prompt.fill
+  const saved = { text: "Unsent draft", cursor: 5 }
+  draft = saved
+  engine.prompt.fill = async (box) =>
+    box.text.startsWith(RECOVERY_MARKER_PREFIX) ? { ...box, isFilled: false } : await fill(box)
+  try {
+    expect(await prepare(prompt(marker()))).toEqual(
+      nothing("Claude Code did not fill the exact composer input"),
+    )
+  } finally {
+    engine.prompt.fill = fill
+  }
+  expect(draft).toEqual(saved)
+})
+
+test("a guarded Send the engine drops after the hook rewrote it is a refusal that wrote nothing", async () => {
+  const { engine, promptSubmit, server } = started()
+  const { token, marker } = await armedPrompt({ text: "Unsent draft", cursor: 5 })
+  const drop = "a UserPromptSubmit hook blocked the Send"
+  draft = { text: "", cursor: 0 }
+  expect(
+    await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async () => ({
+      drop,
+    })),
+  ).toEqual({ drop })
+  expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+    kind: "refused",
+    reason: drop,
+    wrote: "nothing",
+  })
+})
+
+test("a slash command run from the armed composer before the hook takes the Send is a refusal that wrote nothing", async () => {
+  const { commandRun, engine, server } = started()
+  const { token } = await armedPrompt({ text: "Unsent draft", cursor: 5 })
+  const reason = "the command changed before the guarded Dispatch Send"
+  expect(
+    await commandRun(
+      engine,
+      { command: "usage", args: "", origin: { kind: "composer" } },
+      async () => {
+        throw new Error("a replacement slash command must not run")
+      },
+    ),
+  ).toEqual({ text: reason })
+  expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+    kind: "refused",
+    reason,
+    wrote: "nothing",
+  })
+})
+
+// A finish the server sends as not sent is a composer nobody submitted; one sent as sent may have
+// handed the Send to the engine, which did not report it by the deadline. A draft the mod could
+// not restore replaces that refusal and keeps what it wrote.
+test.each([
+  ["not sent, its draft restored", "nothing", false, true],
+  ["not sent, its draft not restored", "nothing", false, false],
+  ["sent, its draft restored", "maybe", true, true],
+  ["sent, its draft not restored", "maybe", true, false],
+] as const)(
+  "a guarded Send with no report of its submission, %s, is a refusal that wrote %s",
+  async (_, wrote, sent, restored) => {
+    const { engine, server } = started()
+    const saved = { text: "Unsent draft", cursor: 5 }
+    const { token } = await armedPrompt(saved)
+    const fill = engine.prompt.fill
+    if (!restored) {
+      engine.prompt.fill = async (box) =>
+        box === saved ? { ...draft, isFilled: false } : await fill(box)
+    }
+    try {
+      const answer = sent
+        ? (await finishTaken(token)).answer
+        : server.request("composer.finish", { token, sent })
+      if (sent) await hostClock.step(3_000)
+      expect(await answer).toEqual({
+        kind: "refused",
+        reason: restored
+          ? "Claude Code did not report the guarded composer submission"
+          : "Claude Code did not restore the previous draft",
+        wrote,
+      })
+    } finally {
+      engine.prompt.fill = fill
+    }
+  },
+)
+
+// The mod gives a guarded composer up at its own deadline, and restores the draft. A finish the
+// server sent before that deadline can reach the mod after it, though the hook handed the Send to
+// the engine and its row landed in time: the refusal the mod answers then may have written. So
+// may the refusal of a finish whose composer the mod no longer holds.
+test.each(["while the mod restores the draft", "after the mod gave the composer up"] as const)(
+  "a finish of a Send the hook handed over that reaches the mod after its deadline, %s, is a refusal that may have written",
+  async (when) => {
+    const { appended, engine, promptSubmit, server } = started()
+    const saved = { text: "Unsent draft", cursor: 5 }
+    const text = "the Send the hook handed over before the deadline"
+    const { token, marker } = await armedPrompt(saved, text)
+    const fill = engine.prompt.fill
+    const restoring = Promise.withResolvers<void>()
+    const restore = Promise.withResolvers<void>()
+    if (when === "after the mod gave the composer up") restore.resolve()
+    engine.prompt.fill = async (box) => {
+      if (box === saved) {
+        restoring.resolve()
+        await restore.promise
+      }
+      return await fill(box)
+    }
+    const uuid = `${token}-row`
+    try {
+      draft = { text: "", cursor: 0 }
+      expect(
+        await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async (e) => {
+          await appended(
+            engine,
+            {
+              door: "prompt",
+              origin: { kind: "composer" },
+              uuid,
+              message: { type: "user", content: [{ type: "text", text: e.text }] },
+            },
+            async (row) => ({ message: row.message, uuid: row.uuid }),
+          )
+          return { text: e.text }
+        }),
+      ).toEqual({ text })
+      expect((await rowReported(uuid)).dispatchMessageId).toBe(MESSAGE)
+      await hostClock.step(3_000)
+      await restoring.promise
+      if (when === "while the mod restores the draft") {
+        const { answer } = await finishTaken(token)
+        restore.resolve()
+        expect(await answer).toEqual({
+          kind: "refused",
+          reason: "Claude Code did not report the guarded composer submission",
+          wrote: "maybe",
+        })
+      } else {
+        await waitUntil("the mod to give the composer up", () => draft === saved)
+        expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+          kind: "refused",
+          reason: "the guarded composer input expired",
+          wrote: "maybe",
+        })
+      }
+    } finally {
+      restore.resolve()
+      engine.prompt.fill = fill
+    }
+  },
+)
+
+// A command recovery's admission refused before the admitted command runs wrote nothing: the
+// hook dropped the marker, and the command runs only once the mod admits it.
+test.each(["its draft not restored", "newer input in the composer", "a turn started"] as const)(
+  "a command admission refused after %s is a refusal that wrote nothing",
+  async (change) => {
+    const { engine, promptSubmit, server, turnStart, turnComplete } = started()
+    const token = randomUUID()
+    const saved = { text: "Unsent draft", cursor: 5 }
+    const fill = engine.prompt.fill
+    draft = saved
+    expect(
+      await server.request("composer.prepare", {
+        token,
+        deadline: Date.now() + 3_000,
+        recovery: { kind: "command", command: "context", args: "", text: "/context" },
+      }),
+    ).toEqual({})
+    expect(await server.request("composer.ready", { token })).toEqual({ ready: true })
+    const marker = draft.text
+    draft = { text: "", cursor: 0 }
+    expect(
+      await promptSubmit(engine, { text: marker, origin: { kind: "composer" } }, async () => {
+        throw new Error("a command marker must not reach the model")
+      }),
+    ).toEqual({ drop: "Dispatch is submitting your command." })
+    if (change === "its draft not restored") {
+      engine.prompt.fill = async (box) =>
+        box === saved ? { ...draft, isFilled: false } : await fill(box)
+    }
+    if (change === "newer input in the composer") draft = { text: "Newer input", cursor: 3 }
+    if (change === "a turn started") {
+      await turnStart(engine, { text: "go", turnId: "turn-before-admission" }, async (e) => ({
+        turnId: e.turnId,
+      }))
+    }
+    try {
+      expect(await server.request("composer.finish", { token, sent: true })).toEqual({
+        kind: "refused",
+        reason: {
+          "its draft not restored": "Claude Code did not restore the previous draft",
+          "newer input in the composer": "the composer changed before draft restoration",
+          "a turn started": "Claude Code is not idle at its composer",
+        }[change],
+        wrote: "nothing",
+      })
+    } finally {
+      engine.prompt.fill = fill
+      if (change === "a turn started") {
+        await turnComplete(
+          engine,
+          {
+            answer: "done",
+            durationMs: 1,
+            isAborted: false,
+            reason: "answer",
+            turnId: "turn-before-admission",
+          },
+          async (e) => ({ text: e.answer }),
+        )
+      }
+    }
+  },
+)
 
 /** Drive the real router, session, socket and mod together; only the native engine is a fixture. */
 async function commandDelivery(
@@ -2500,6 +3004,36 @@ test("an answer too long for a post is answered with its size and the limit, in 
     engine.command.list = list
   }
   expect(Math.max(...postedChars.slice(first))).toBeLessThanOrEqual(CLAUDE_CODE_POST_LIMIT)
+})
+
+// The reason an answer cannot be posted can stand in for a write's answer, a row the session
+// holds, so it may have written.
+test("a message whose answer is too long for a post is answered with a failure that may have written", async () => {
+  const { engine, turnStart, turnComplete } = started()
+  const append = engine.session.append
+  const turnId = "turn-answer-too-long"
+  engine.session.append = async (args) => ({
+    message: { ...args.message, isMeta: true, role: "user" } as const,
+    uuid: "u".repeat(CLAUDE_CODE_POST_LIMIT),
+  })
+  await turnStart(engine, { text: "go", turnId }, async (e) => ({ turnId: e.turnId }))
+  try {
+    expect(await failure(message("a card whose row id is too long to answer"))).toEqual({
+      message: expect.stringContaining(`more than the ${CLAUDE_CODE_POST_LIMIT} Claude Code posts`),
+      wrote: "maybe",
+    })
+  } finally {
+    engine.session.append = append
+    await runStep({ turnId, index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+    await turnComplete(
+      engine,
+      { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId },
+      async (e) => ({ text: e.answer }),
+    )
+    // The row's append crosses in pieces, one post each. The mod posts in queue order, so its
+    // turn's end reaching the server means every piece has, and the next row's posts are its own.
+    await eventsThrough((event) => event.kind === "turn-complete" && event.turnId === turnId)
+  }
 })
 
 // The mod holds at most 2048 events while it cannot post them, and drops the oldest past that, so

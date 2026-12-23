@@ -27,6 +27,7 @@ import {
   type ModCallResults,
   type ModContentBlock,
   type ModEvent,
+  type ModRecordState,
   type ModTurnReason,
   type ModUnreadMessage,
   type ModWithdrawal,
@@ -135,6 +136,19 @@ function recordedWrite(value: unknown): RecordedWrite | undefined {
   return typeof uuid === "string" ? { uuid, as } : undefined
 }
 
+/** The store refused to read the write-once record of an Envoy event's message, so the writer
+ *  wrote nothing (`writeOnce`). `refusal` is the store's own error. */
+export class StoreReadRefused extends Error {
+  readonly refusal: string
+
+  constructor(eventId: string, refusal: string) {
+    super(
+      `the plugin's store refused to read the record of event ${eventId}, so the message was not written: ${refusal}`,
+    )
+    this.refusal = refusal
+  }
+}
+
 export interface MessageWriterOptions {
   /**
    * The session now, or undefined before `session.start` and after the link gave up.
@@ -225,25 +239,29 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   /** Record what `eventId`'s message was written as, and drop the oldest records past
    *  `CARD_RECORD_MAX`. `keys()` answers in insertion order, so the oldest are the first of
-   *  them (the issue's store spike). A store that refuses the write leaves no record and the
-   *  message stands: a later copy of that event would then be written a second time, which is
-   *  the one case this rule misses and the one the crash case already covers
-   *  (`docs/site/src/content/docs/dispatch/envoy.md`). */
+   *  them (the issue's store spike). Answers whether the record saved: a store that refuses the
+   *  write leaves the message with no record, so a later copy of that event would be written a
+   *  second time, and the answer to the write says so for the server, which offers it no later
+   *  copy. */
   const remember = async (
     engine: WriterHost,
     eventId: string,
     write: RecordedWrite,
-  ): Promise<void> => {
+  ): Promise<ModRecordState> => {
     try {
       await engine.storeSet(recordKey(eventId), write)
+    } catch {
+      return "unsaved"
+    }
+    try {
       const keys = (await engine.storeKeys()).filter((key) => key.startsWith(CARD_KEY_PREFIX))
       for (const old of keys.slice(0, keys.length - CARD_RECORD_MAX)) {
         await engine.storeDelete(old)
       }
     } catch {
-      // The record is a saving, not the write itself; a store that refuses it costs nothing
-      // here and there is nowhere in a session to report it to.
+      // The record is saved; the store stays past the bound until a later write's pass trims it.
     }
+    return "saved"
   }
 
   /** Register the row Claude Code writes for the prompt carrying `text`, so that row is
@@ -408,6 +426,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       return {
         as: "prompt",
         deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+        wrote: "nothing",
       }
     }
     let stoppedCard = false
@@ -433,12 +452,12 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       // A card arriving while the host is stopped waits in the conversation instead of
       // starting a turn. Only a person's own Send may use terminal recovery.
       if (sent.drop !== HOST_STOPPED || args.message.kind === "person") {
-        return { deny: sent.drop, as: "prompt" }
+        return { deny: sent.drop, as: "prompt", wrote: "nothing" }
       }
       stoppedCard = true
     }
     const answer = await engine.append({ message: { type: "user", content: args.content } })
-    if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
+    if (answer.deny !== undefined) return { deny: answer.deny, as: "row", wrote: "nothing" }
     // Claude Code does not re-enter this mod's own `session.append` hook for a row this mod
     // appended, so the row reaches the server's mapper nowhere else and a card delivered into
     // a running turn was drawn nowhere at all (INFRA-1026, handoff v6). Measured in the issue's
@@ -502,16 +521,27 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       async () => {
         let written: ModCallResults["session.message"]
         try {
-          const recorded = recordedWrite(
-            await engine.storeGet(recordKey(eventId)).catch(() => undefined),
-          )
-          // A store that refuses the read answers nothing, so the message is written again:
-          // at-least-once is this path's rule, and a message lost is the failure that matters.
-          written = recorded ?? (await writeMessage(engine, args))
-          if (recorded === undefined && written.deny === undefined) {
-            // The write is the record: a prompt the engine took is recorded with no row of its
-            // own, which is what keeps the resend from writing it again.
-            await remember(engine, eventId, written)
+          let stored: unknown
+          try {
+            stored = await engine.storeGet(recordKey(eventId))
+          } catch (error) {
+            // With no record this copy cannot be told from a resend of one already written, and
+            // a message written twice is a Send run twice, so nothing is written.
+            throw new StoreReadRefused(
+              eventId,
+              error instanceof Error ? error.message : String(error),
+            )
+          }
+          const recorded = recordedWrite(stored)
+          if (recorded !== undefined) {
+            written = { ...recorded, record: "saved" }
+          } else {
+            written = await writeMessage(engine, args)
+            if (written.deny === undefined) {
+              // The write is the record: a prompt the engine took is recorded with no row of
+              // its own, which is what keeps the resend from writing it again.
+              written = { ...written, record: await remember(engine, eventId, written) }
+            }
           }
         } catch (error) {
           settle.reject(error)
@@ -632,6 +662,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     notePending: () => noting?.promise,
     pointerPending: () => pointing,
-    rememberPrompt: (engine, eventId) => remember(engine, eventId, { as: "prompt" }),
+    rememberPrompt: async (engine, eventId) => {
+      await remember(engine, eventId, { as: "prompt" })
+    },
   }
 }
