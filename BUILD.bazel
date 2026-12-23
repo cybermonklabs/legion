@@ -2,12 +2,6 @@ load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
 load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
-# runs, fails a Go change whose BUILD.bazel change is missing; `bazel run //:gazelle` writes it.
-#
-# The library of a package is named after its directory and its test <directory>_test. Every Go
-# rule is //bazel/go:defs.bzl's, which declares the package's all_files and context_files, and its
-# go_test adds //:bazel_pins to its data.
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
@@ -26,27 +20,18 @@ gazelle_test(
     workspace = "//:BUILD.bazel",
 )
 
-# The Bazel version is an input of every test target through its macro.
 filegroup(
     name = "bazel_pins",
     srcs = [".bazelversion"],
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, visible to every package: a target of another package names the file
-# it reads in its own data, so a file added here, or a new reader of one, needs no edit of this file.
 # keep
 exports_files(
     glob(["**"]),
     visibility = ["//visibility:public"],
 )
 
-# What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
-# them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
-# manifest installs, the patches, and the Bun version. A Bun test reaches them through
-# //:bun_install_key; bun_build, bun_output and the bun_checkout tool hold them directly.
-# bazel/test-inventory.sh holds every Bun test target that installs to the lock inputs of the root
-# manifest.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -74,12 +59,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The key of the install a Bun test runs on (bazel/bun/install-key.ts): the install's inputs, less
-# the manifest fields no install reads. A Bun test holds it in place of the inputs
-# (bazel/bun/defs.bzl), so an edit to such a field (a script, a version, a note) leaves the key as
-# it was, and reruns only the tests that hold that manifest themselves. Its srcs are the inputs,
-# so bazel-diff still selects the tests when one changes, and bazel/test-inventory.sh finds the
-# lock inputs reaching them through it.
 genrule(
     name = "bun_install_key",
     srcs = [":bun_install_inputs"],
@@ -92,8 +71,6 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
-# The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
-# `go run` itself holds them beside the go_srcs of what it builds (bazel/go/srcs.bzl).
 filegroup(
     name = "go_work",
     srcs = [
@@ -112,9 +89,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
-# (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
-# vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
     srcs = [
@@ -125,17 +99,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The sleep rule's Biome plugin, which an override of the root biome.json names, and one of each
-# nested configuration that runs the rule (packages/claude-envoy's and packages/test-fixtures').
 filegroup(
     name = "biome_sleep_plugin",
     srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
-# The guides of this package that scripts/semantic-line-breaks.guides.test.ts holds to semantic line
-# breaks. Each package's ARCHITECTURE.md is named in the test's own data, so this group holds files
-# of this one package and an edit to another package's guide selects nothing through it.
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
@@ -153,9 +122,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The prose under docs/ that is this package's (docs/site is its own), which the embedding queue's
-# coverage-scale test loads as its corpus (internal/dispatch/embedqueue/coverage_scale_test.go,
-# repositoryProse), with //docs/site:all_files and //skills:tree.
 # keep
 filegroup(
     name = "files_docs_all",
@@ -163,11 +129,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Not .git: in a linked worktree it is a file naming the main repository's git directory (REPO.bazel
-# leaves out .git only where it is a directory, as in CI's clone), and a copy of the tree that holds
-# it, as bazel/bun/runner.sh makes for //:tree, would read and write the checkout's own repository:
-# its git_index `git init` reinitialized it and indexed the copy into the worktree's index
-# (INFRA-7852).
 # keep
 filegroup(
     name = "all_files",
@@ -178,18 +139,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# docs/testing.md and its per-rule guides under docs/testing, for the targets that read them all.
 filegroup(
     name = "testing_guides",
     srcs = ["docs/testing.md"] + glob(["docs/testing/*.md"]),
     visibility = ["//visibility:public"],
 )
 
-# deploy/kubernetes, for the targets that read it whole, such as the docs site's generator
-# (//docs/site:build).
 # keep
 filegroup(
     name = "deploy_kubernetes",
@@ -197,8 +154,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
-# .github/docker, for the targets that hash it.
 # keep
 filegroup(
     name = "github_docker",
@@ -206,10 +161,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Browser shards read these setup declarations as well as their package data. These pins
-# describe the runtime the shard job sets up around the target: the container image's recipe and
-# the image and tool pins it is built from, and the Bun the job's steps build the contracts with.
-# The browser workflow itself is no input: an edit to a job of it changes nothing a shard runs.
 # keep
 filegroup(
     name = "dispatch_browser_runtime_inputs",
@@ -224,12 +175,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The rows of .github/ci-tools.yaml whose tools the shard job sets up before a shard runs, for the
-# x86_64 runner it runs on alone (ci.yaml's test-browser job and dispatch-browser.yaml's
-# shard-share job each run on ubuntu-24.04): .github/actions/setup-bazel's bazelisk, Bazel and
-# bazel-remote (the job asks for no bazel-diff), and .github/actions/setup-bun's Bun, whose row is
-# the baseline one on a CPU without avx2. An edit to any other row, an -aarch64 row among them,
-# re-keys no shard; a job moved to an arm64 runner moves these rows with it.
 ci_tools_excerpt(
     name = "dispatch_browser_ci_tools_excerpt",
     ci_tools = ".github/ci-tools.yaml",
@@ -242,7 +187,6 @@ ci_tools_excerpt(
     ],
 )
 
-# The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
     name = "github_pgvector_textsearch",
@@ -250,7 +194,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The tar-build image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
     name = "github_tar_build",
@@ -258,18 +201,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# No test builds the images of .github/ci-images.yaml's `built:` rows
-# (.github/docker/browser.Dockerfile, .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-# and .github/tar-build/tar-build.Dockerfile). .github/workflows/ci-image-build.yaml, which
-# .github/workflows/image-publish.yaml calls, builds each one and pushes it.
-# //.github/scripts:check_ci_images_package (rule 10 of .github/scripts/check-ci-images.sh) refuses
-# a tree whose recipe hash differs from the label of the image at its row's digest, so a recipe
-# change lands with the row of an image built from it; each job pins a digest of the package, the
-# worker image's tar stage names its row, and the change that moves the row moves the pins that
-# must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
-# merge group, and no job would run what it built.
-
-# Every workflow, for the targets that read each of them.
 # keep
 filegroup(
     name = "github_workflows",
@@ -277,9 +208,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Every architecture note, which //packages/envoy/cmd/architecture-check:architecture_notes judges
-# whole (.github/actions/architecture-check/action.yml, inputs.path.default), for the targets that
-# read the notes.
 # keep
 filegroup(
     name = "dispatch_architecture",
@@ -287,8 +215,6 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
 # keep
 filegroup(
     name = "dispatch_spec",

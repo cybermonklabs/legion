@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
-# Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
     ":manifest_paths",
     "//:bazel_pins",
@@ -22,7 +21,6 @@ _MANIFEST_READS = [
     "//tools/models/cmd/models",
 ]
 
-# The sandboxed runner also compiles the model's Go code and replays, including fault trees.
 # keep
 filegroup(
     name = "model_reads",
@@ -38,8 +36,6 @@ filegroup(
     ],
 )
 
-# Job test-arm64: the model manifest's validation, run from the root: `models validate`. `env` runs
-# the command by its runfiles path, which checkout.sh expands.
 with_tools_test(
     name = "formal_models_validate",
     size = "small",
@@ -58,9 +54,6 @@ with_tools_test(
     ],
 )
 
-# Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
-# run), whose ids this list names. This target fails, naming each, unless `models select --depth
-# ci` gives exactly these ids, so a model added to the manifest without its target fails here.
 with_tools_test(
     name = "formal_models_listed",
     size = "small",
@@ -70,53 +63,29 @@ with_tools_test(
         "tests/models/matrix-leg.sh",
         "listed",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
         "delivery-promise",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct
         "delivery-promise-notifications-restore-direct",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic
         "delivery-promise-notifications-restore-topic",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_direct
         "delivery-promise-restart-fanout-restore-direct",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_topic
         "delivery-promise-restart-fanout-restore-topic",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_kept
         "delivery-promise-restart-restore-direct-kept",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0
         "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1
         "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up
         "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost
         "delivery-promise-restart-restore-direct-older-registered-copy-lost",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_unregistered
         "delivery-promise-restart-restore-direct-older-unregistered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_kept
         "delivery-promise-restart-restore-topic-kept",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0
         "delivery-promise-restart-restore-topic-older-copy-kept-k0",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up
         "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_lost
         "delivery-promise-restart-restore-topic-older-copy-lost",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_fanout
         "delivery-promise-restore-fanout",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_registered
         "delivery-promise-restore-streams-direct-registered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_unregistered
         "delivery-promise-restore-streams-direct-unregistered",
-        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_topic
         "delivery-promise-restore-streams-topic",
-        # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
-        # //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch
         "role-epoch",
-        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
         "stall-notice-envoy/go-tests",
-        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint
         "stall-notice-envoy/quint",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
@@ -129,7 +98,6 @@ with_tools_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -165,9 +133,6 @@ exports_files(
     ],
 )
 
-# The stall-notice-envoy files internal/mergestate's tests read: the model and its instances,
-# which the replays run, the namespace trace module the canonical-discovery replay runs, and the
-# README and the manifest, which the README check compares.
 # keep
 filegroup(
     name = "stall_notice_envoy",
@@ -181,7 +146,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
-# The script each formal-model leg's target runs (matrix-leg.sh run).
 exports_files(
     ["matrix-leg.sh"],
     visibility = [
@@ -193,11 +157,8 @@ exports_files(
     ],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The models command reads the Quint models and their patches, as well as the
-# manifest, when the runner tests it inside a copied tree.
 # keep
 filegroup(
     name = "nested_manifest_paths",
@@ -210,7 +171,6 @@ filegroup(
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
 
-# The loader reads the model notes, Quint closure and planted fault patches.
 # keep
 filegroup(
     name = "manifest_paths",

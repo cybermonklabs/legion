@@ -10,7 +10,6 @@ _PACKAGE = glob(
     ],
 )
 
-# What scripts/build.ts reads: every file the published plugin is built from.
 _BUILD_SOURCES = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
@@ -21,31 +20,18 @@ _BUILD_SOURCES = _PACKAGE + [
     "//skills:tree",
 ]
 
-# What scripts/verify-build.sh and tests/build-inputs.test.ts read beside them:
-# .github/scripts/release-push.sh, whose check-built verify-build.sh runs.
 _BUILD_DATA = _BUILD_SOURCES + [
     "//.github/scripts:reads_claude_envoy_build",
 ]
 
-# The root files the tests read: tests/envoy-channel-server.test.ts imports both marketplace
-# manifests, and tests/answers-claude.test.ts runs the Claude Code release the pin names.
 _ROOT_FILES = [
     "//:.agents/plugins/marketplace.json",
     "//:.claude-code-pin",
     "//:.claude-plugin/marketplace.json",
 ]
 
-# What a target that packs or probes the install reads beside its data: the install's inputs
-# (//:bun_install_inputs), not only its key. tests/build-inputs.test.ts probes the root manifest,
-# bun.lock, the patches and the manifest of each workspace package a bundle reads, and the packs
-# (`bun pm pack`: tests/pack-check.sh and the packed-plugin tests) resolve each `workspace:`
-# dependency through the manifests of the install's workspaces. bun_test, bun_test_build_inputs
-# and pack hold it.
 _PACKS = ["//:bun_install_inputs"]
 
-# What the tests read beside the build's inputs: the release scripts they copy into roots of their
-# own and run (with scripts/daemon-contract.sh beside them), the root files above, the test helpers
-# of envoy-client and pi-shared, and contracts' fixtures.
 _TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
     "//.github/actions/private-names-packed-plugin:all_files",
     "//.github/scripts:reads_claude_envoy",
@@ -56,14 +42,6 @@ _TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
     "//scripts:daemon-contract.sh",
 ]
 
-# Nothing commits dist/ or legion/: release.yaml's claude_envoy_build builds them. A target whose
-# tests or pack read them extracts the tar of :built, the one build of this tree, into the package
-# of its copy, as release-push.sh extract-built extracts the tar verify-build.sh made; the
-# BUN_RUNNER_RUNFILE_ONLY_ variable reads the tar from the runfiles and keeps it out of the copy.
-# verify_build alone runs verify-build.sh: its two builds, their comparison and check-built. The
-# copy holds each of skills/* as a directory, where the checkout holds a link into the root's
-# skills/, which the pack's prepack requires: scripts/pack-skills.sh --restore writes the links
-# back first.
 _UNPACK_BUILT = """
 tar -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/claude-envoy-built.tar" -C packages/claude-envoy --no-same-owner
 """
@@ -72,8 +50,6 @@ _BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n"
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
-# The plugin built from this tree once (tests/built.sh: verify-build.sh's first build and its tar),
-# for the targets that take _BUILT.
 bun_output(
     name = "built",
     srcs = _BUILD_SOURCES,
@@ -83,13 +59,6 @@ bun_output(
     ],
 )
 
-# Job test-arm64: `bun run lint --diagnostic-level=warn --max-diagnostics=none`, with this package's
-# biome.json named on the command line (--config-path). That file is self-contained (`"root":
-# false`, no `extends`); unnamed, Biome would check the copy under the root biome.json, whose
-# formatting differs (the root's `"semicolons": "always"`, this file's `"asNeeded"`): named, it is
-# the one configuration Biome reads, so the root biome.json and .gitignore are no input of this
-# target. An override of it names the sleep rule's plugin (.github/biome/no-test-sleep.grit), which
-# Biome must read to run under it, so the plugin is.
 bun_script_test(
     name = "lint",
     bun_args = [
@@ -100,9 +69,6 @@ bun_script_test(
     data = _PACKAGE + ["//:biome_sleep_plugin"],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
-# resources:memory: its processes held 1,084 MB at once (run 50601219288's test-arm64 (12), its
-# leg's `ci-leg: machine` line at 08:27:56Z), with a tenth more (INFRA-6469).
 bun_script_test(
     name = "typecheck",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
@@ -111,10 +77,6 @@ bun_script_test(
     tags = ["resources:memory:1200"],
 )
 
-# Job test-arm64: the release's build and check of the plugin
-# (`bun run verify-build <tar>`). The tar must be outside the repository's root, the copy's: the
-# argument, from the package's directory of the copy ($TEST_TMPDIR/ws), names
-# $TEST_TMPDIR/claude-envoy-built.tar.
 bun_script_test(
     name = "verify_build",
     bun_args = ["../../../claude-envoy-built.tar"],
@@ -122,16 +84,11 @@ bun_script_test(
     script = "verify-build",
 )
 
-# The package's `test` script is two `bun run`s, and each is a lane of this file, so Bazel's JUnit
-# flags reach both: `test:main` (bun_test) and `test:alone` (bun_test_alone). Each lane's
-# `before` holds the script to those two, so a command the script gains fails here rather than
-# running in no target.
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/claude-envoy",
     "bun run test:main && bun run test:alone",
 )
 
-# The real-host and open-asks files run in bun_test_alone, not the wider test:main worker pool.
 _ALONE = [
     "tests/open-asks-hook.test.ts",
     "tests/answers-claude.test.ts",
@@ -141,8 +98,6 @@ _ALONE = [
     "tests/codex-real-terminal.test.ts",
 ]
 
-# The test file bun_test_build_inputs runs by name; bun_test's `test:main` run leaves it out
-# (--path-ignore-patterns in its bun_args).
 _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
 _ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
@@ -256,10 +211,6 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# The real-host and open-asks files run in separate Bun workers under the same four-CPU
-# reservation. The open-asks rows keep the hook's production deadlines. The other files build
-# the plugin they run in private directories. The Claude and Codex pins are declared tools.
-# The reference cases use separate session IDs on the target's private NATS service.
 bun_test(
     name = "bun_test_alone",
     size = "large",
@@ -279,13 +230,6 @@ bun_test(
     ],
 )
 
-# Job test-arm64: the check that the Claude Code plugin's build input list covers what the build
-# reads (`bun test tests/build-inputs.test.ts`): the build's two halves, run in a subprocess, each
-# read matched against scripts/build-inputs.txt with git in a scratch repository, run by the path
-# @legion/test-fixtures/version-control-tools gives (packages/test-fixtures' sources are data). The
-# test refuses a read outside the repository's root, and the packages the bundles read are in the
-# install's store, so the store is inside the copy (store_in_copy). Where the sandbox's mounts
-# refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
     srcs = [_BUILD_INPUTS_TEST],
@@ -296,10 +240,6 @@ bun_test(
     tmpdir_left_empty = True,
 )
 
-# Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
-# (tests/pack-check.sh), after the build they pack (_BUILT): both tarballs go to the target's
-# undeclared outputs, which the leg keeps in its bazel-bep artifact
-# (.github/scripts/leg-evidence.sh).
 bun_script_test(
     name = "pack",
     before = _BUILT,
@@ -316,7 +256,6 @@ bun_script_test(
     env = _BUILT_ENV,
 )
 
-# The stall suite starts its own loopback stack from the Bazel-built binaries.
 bun_test(
     name = "bun_test_stall",
     size = "medium",
@@ -333,11 +272,6 @@ bun_test(
     tools = ["envoy_stack"],
 )
 
-# The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
-# src/claude-rows.ts, scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts, and the
-# live-conversation fixture plugin's hook, scripts/e2e/lib/live-conversation-claude/hooks/note.ts,
-# references hooks/claude-mod.d.ts, which declares the "claude-code" module it imports), for
-# //scripts/e2e/lib:typecheck.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
@@ -348,19 +282,12 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts reads when its
-# module loads: the browser group that runs that spec takes them through the spec's entry in
-# packages/dispatch/e2e/browser-reads.bzl.
 filegroup(
     name = "reads_dispatch",
     srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
-# reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests and build outputs, and the workspace packages they import.
-# //packages/pi-envoy:smoke_role_takeover spawns it as a `claude` process's channel.
 filegroup(
     name = "channel_server",
     srcs = _PACKAGE + [
@@ -386,15 +313,11 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
-# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
 )
 
-# The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
@@ -404,11 +327,8 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
-# architecture.
 exports_files(
     ["ARCHITECTURE.md"],
     visibility = ["//scripts:__pkg__"],

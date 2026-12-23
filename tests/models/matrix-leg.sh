@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# tests/models/matrix-leg.sh
-#
-# Run the manifest's CI or deep model legs. The listed mode checks the complete set of leg IDs
-# at the selected depth against the IDs named by the Bazel test declarations.
-#
-# Usage, from the root of the checkout:
-#   tests/models/matrix-leg.sh run <models> <leg id> [ci|deep]
-#     Runs that leg at the selected depth (ci by default) with --enforce-limit and writes
-#     the events and summary to the test's undeclared outputs.
-#     MODELS_JAVA is set only when the leg needs Java. Postgres connection variables are cleared
-#     for legs that do not use Postgres.
-#   tests/models/matrix-leg.sh listed <models> <leg id>... [ci|deep]
-#     Fails unless the selected depth's leg IDs match.
-#   <models>  the models command (//tools/models/cmd/models).
-#   <leg id>  a leg's id in the matrix: its model's id, or <model>/<leg> for a leg of a depth's legs.
-#
-# Exits with the models command's status, 1 when the listed ids differ, or 2 when it cannot run
-# (a usage error, or no single leg of the given id).
 set -euo pipefail
 
 usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh listed <models> <leg id>... [ci|deep]'
@@ -48,7 +30,6 @@ case $mode in
     command=(run "$(jq -r .model <<<"$leg")")
     name=$(jq -r .leg <<<"$leg")
     [[ -z $name ]] || command+=(--leg "$name")
-    # The runner's default sees all CPUs on the node, not the test's cgroup quota.
     jobs=$("$models" cpus)
     if [[ -n ${MODELS_JOB_LIMIT:-} && $jobs -gt $MODELS_JOB_LIMIT ]]; then
       jobs=$MODELS_JOB_LIMIT
