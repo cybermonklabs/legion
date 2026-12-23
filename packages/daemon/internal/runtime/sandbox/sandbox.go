@@ -134,7 +134,7 @@ type Runtime struct {
 	podShapes                                map[podShapeKey]string
 	cacheConfig                              RepositoryCache
 	cacheRepositories                        func() []ghrepo.Repository
-	paused                                   func() (int64, bool)
+	paused                                   func() bool
 	cacheDial                                func(ctx context.Context, network, address string) (net.Conn, error)
 	gitBaseURL                               string
 	gitCA                                    []byte

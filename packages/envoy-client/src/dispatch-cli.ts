@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
@@ -422,6 +423,12 @@ export async function runDispatchCli(
   if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
   const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
+  const privateReservation =
+    parsed.tool === "dispatch_api" &&
+    parsed.args.method === "POST" &&
+    typeof parsed.args.path === "string" &&
+    isSessionMoveAPIPath(parsed.args.path);
+  const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({
       tool: parsed.tool,
@@ -434,7 +441,7 @@ export async function runDispatchCli(
       return refuse(new ToolInputError(parsed.tool, problems).message, USAGE, parsed.tool);
     }
     if (parsed.dryRun) {
-      print(JSON.stringify(parsed.args, null, 2));
+      print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
       return OK;
     }
     const resolved = await unhostedDispatch(env, commandName(parsed.tool));
@@ -522,7 +529,7 @@ export async function runDispatchCli(
       }
       if (verdict.warning !== undefined) io.stderr(`${verdict.warning}\n`);
     }
-    print(JSON.stringify(parsed.args, null, 2));
+    print(privateReservation ? reservationDryRun : JSON.stringify(parsed.args, null, 2));
     return OK;
   }
   const resolved = await callDispatch(session, env, {

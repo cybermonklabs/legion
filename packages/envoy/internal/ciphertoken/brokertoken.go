@@ -60,6 +60,9 @@ type Caller struct {
 	Session       string
 	Person        string
 	PersonPod     bool
+	SandboxUID    string
+	BoxMachine    string
+	KeyThumbprint string `json:"-"`
 	Service       string
 	Projects      []string
 	ProjectScope  string
@@ -223,6 +226,7 @@ func (v *Verifier) VerifyKeptUntil(ctx context.Context, r *http.Request) (Caller
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
 		return Caller{}, time.Time{}, v.refused(err, signed, answer.Thumbprint)
 	}
+	caller.KeyThumbprint = answer.Thumbprint
 	return caller, entry.until, nil
 }
 

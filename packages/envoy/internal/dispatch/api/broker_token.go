@@ -199,6 +199,16 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		refusal.retryAfter = 1
 		return model.Actor{}, false, refusal
 	}
+	if caller.PersonPod && caller.Session != "" {
+		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
+		if err != nil {
+			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
+		}
+		if current.sandbox != "" && (caller.SandboxUID != current.sandbox || model.CanonicalLogin(caller.Person) != current.person) {
+			return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
+				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
+		}
+	}
 	if err := s.recordSessionToken(r.Context(), caller); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -238,6 +248,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			CI:            caller.CI,
 			Principal:     caller.Principal(),
 			PersonPod:     caller.PersonPod,
+			BoxMachine:    caller.BoxMachine,
+			KeyThumbprint: caller.KeyThumbprint,
 		},
 		Proven: true,
 	}
