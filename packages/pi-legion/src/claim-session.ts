@@ -42,9 +42,69 @@ export function attributionInputs(
   };
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+/**
+ * Owns a root architect's or a phase worker's claim: the boot, through the claim boot every
+ * harness shares (`bootLegionClaim`, `@legion/pi-shared/legion-claim-core`), and the capability it
+ * registered. A Legion pane boots as its own Oh My Pi process and holds exactly one claim for its
+ * whole lifetime, so the capability is plain closure state, set before `claims/ready`: the
+ * daemon's task can arrive the moment ready answers, and the phase-stall hook reads the capability
+ * when it does. The ready carries no capability report: the session's capability rows are
+ * measured later, on its own interval.
+ *
+ * The Envoy name is taken last, after `claims/ready` has answered and at the session's first
+ * turn (INFRA-1573): the listener keeps a message published to a role no session holds and hands
+ * the whole kept lane over the moment the role is claimed, so a name taken before the daemon's
+ * task lets that lane take the session's first turn while the task waits for it to end, and a
+ * name taken as a turn starts puts the lane inside a turn that is already running. The signal is
+ * {@link ClaimSession.firstTurnStarted}, which `legion.ts` calls from `agent_start`, and the
+ * bound the boot falls back to is this session's own `claimFirstTurnBoundMs`, so a role brought
+ * back with no task of its own still takes its name and still hears what waited for it. Only the
+ * claim is deferred: the boot itself is still awaited inside `session_start`, where no turn of
+ * this session can begin.
+ *
+ * The transcript is recorded as the bootstrapped session before the registration; the jj
+ * attribution (`exportJjSessionAttribution`) runs once it answered, before the capability is set.
+ * A 4xx registration refusal, and any failure after a registration, exit the process, except
+ * once the session's stop has begun ({@link ClaimSession.stop}): the stop ends the process
+ * itself, and an exit in its middle would cut its role release and its DELETE short. The host's
+ * stop can begin before this session hears of its own: in RPC mode a SIGTERM runs pi-envoy's stop
+ * and emits no `session_shutdown`. A refusal or a failure that comes then, such as a ready the
+ * daemon refuses once its registration deadline retired this process, exits once the host's stop
+ * has ended, and at most at its bound (`exitAfterHostStop`), with the same status.
+ */
+=======
+/**
+ * Owns a root architect's or a phase worker's claim: the boot, through the claim boot every
+ * harness shares (`bootLegionClaim`, `@legion/pi-shared/legion-claim-core`), and the capability it
+ * registered. A Legion pane boots as its own Oh My Pi process and holds exactly one claim for its
+ * whole lifetime, so the capability is plain closure state, set before `claims/ready`: the
+ * daemon's task can arrive the moment ready answers, and the phase-stall hook reads the capability
+ * when it does. The ready carries no capability report: the session's capability rows are
+ * measured later, on its own interval.
+ *
+ * The Envoy name is taken last, after `claims/ready` has answered and at the session's first
+ * turn (INFRA-1573): the listener keeps a message published to a role no session holds and hands
+ * the whole kept lane over the moment the role is claimed, so a name taken before the daemon's
+ * task lets that lane take the session's first turn while the task waits for it to end, and a
+ * name taken as a turn starts puts the lane inside a turn that is already running. The signal is
+ * {@link ClaimSession.firstTurnStarted}, which `legion.ts` calls from `agent_start`, and the
+ * bound the boot falls back to is this session's own `claimFirstTurnBoundMs`, so a role brought
+ * back with no task of its own still takes its name and still hears what waited for it. Only the
+ * claim is deferred: the boot itself is still awaited inside `session_start`, where no turn of
+ * this session can begin.
+ *
+ * The transcript is recorded as the bootstrapped session before the registration; the jj
+ * attribution (`exportJjSessionAttribution`) runs once it answered, before the capability is set.
+ * A registration failure waits for the host's exit pass rather than cutting off Envoy
+ * deregistration. In RPC mode a SIGTERM may have started that pass without a `session_shutdown`.
+ */
+>>>>>>> f18118e6
 export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
+    readonly startShutdown?: () => Promise<void> | undefined;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
@@ -100,8 +160,27 @@ export function createClaimSession(
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
       stop: () => {
         if (!stopped.signal.aborted) void exitAfterHostStop(deps, 1);
+||||||| 31582146
+      // A boot the session's stop overtook exits nothing: the stop ends the process itself. A boot
+      // that fails while the host's stop runs exits once that stop has ended.
+      stop: () => {
+        if (!stopped.signal.aborted) void exitAfterHostStop(deps, 1);
+=======
+      // A shutdown the session already observed owns the exit.
+      stop: (stage) => {
+        if (stopped.signal.aborted) return;
+        if (stage === "registered") return exitAfterHostStop(deps, 1);
+        return exitAfterHostStop(
+          {
+            exitProcess: deps.exitProcess,
+            hostStop: () => deps.hostStop() ?? deps.startShutdown?.(),
+          },
+          1
+        );
+>>>>>>> f18118e6
       },
     });
   };

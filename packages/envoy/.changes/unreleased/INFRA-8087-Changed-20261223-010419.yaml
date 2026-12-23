@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `//packages/envoy/cmd/dispatch-seed:dispatch-seed_test` runs under Bazel's moderate 300 s
+  timeout again, in place of the long 900 s one. The long timeout was set while its seeds ran near
+  300 s. Since INFRA-6469 made those seeds smaller, the target passes well inside 300 s, so a pull
+  request's CI run tests it again when a change reaches it.
+time: 2026-12-23T01:04:19Z
+custom:
+  Issue: INFRA-8087

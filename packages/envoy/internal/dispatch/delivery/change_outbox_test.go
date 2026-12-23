@@ -466,9 +466,20 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	for i := range unfinished {
 		unfinished[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started}
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, unfinished, ListedWhileRunning()); err != nil {
 		t.Fatalf("write the run's jobs unfinished: %v", err)
 	}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+	// MarkRunJobsUnfetchable refuses a run that holds job rows, so the mark is set by hand: what
+	// matters here is that the write's clearing of it moves the run's row, which the run's change
+	// trigger logs (0100's delivery_runs_changed ignores jobs_complete alone).
+=======
+	// MarkRunJobsUnfetchable refuses a run that holds job rows, so the mark is set by hand: what
+	// matters here is that the write's clearing of it moves the run's row, which the run's change
+	// trigger logs (delivery_runs_changed ignores the job-listing markers jobs_complete,
+	// jobs_final_attempt and jobs_final_digest).
+>>>>>>> f18118e6
 	if _, err := pool.Exec(ctx, `
 		update delivery_runs set jobs_unfetchable_at = now(), jobs_unfetchable_reason = 'a listing that failed'
 		where repo = 'acme/widgets' and run_id = 811
@@ -482,7 +493,15 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 	}
 
 	gate := takeChangeLock(t, ctx, pool)
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, true) })
+||||||| 31582146
+	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, true) })
+	// The jobs write waits for the change log's lock.
+=======
+	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, nil, jobs, ListedAfterEnd(nil)) })
+	// The jobs write waits for the change log's lock.
+>>>>>>> f18118e6
 	storetest.WaitForLockWaiters(t, gate, 1)
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_runs where repo = 'acme/widgets' and run_id = 811`) {
 		t.Error("the jobs write waits for the change log's lock holding no lock of its run's row: it takes the change log's lock before its rows")

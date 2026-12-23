@@ -33,20 +33,6 @@ var v2BrokerCalls = map[string][]brokerCall{
 	"DELETE /api/v2/me/signins/{id}":             {brokerRevokeSignInCall},
 }
 
-// TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the calls the /api/v2 credential
-// handlers make of the secrets broker to the refusals the broker answers on its routes, as its
-// reference generator prints them from its source into brokerRefusalsFile (readBrokerReference):
-// each refusal the broker answers there is one the call declares, by the broker's code at the
-// broker's status - its 404 NOT_FOUND as the object the path names, and its refusals of
-// Dispatch's own call at the 502 (its token's) or 503 (its RATE_LIMITED, and its
-// ISSUER_UNAVAILABLE, the broker's own 503) of apicode's constants - and the call declares no
-// other. A code the broker adds, renames or moves to another status fails the generator's test
-// until brokerRefusalsFile is written again, and then fails this one until the call declares it
-// as the broker answers it. Each member a refusal's body carries there beside code and error is
-// one brokerRefusalV2 carries, so /api/v2 keeps it; answer_id, which the broker's answer
-// middleware adds to every 4xx refusal (internal/cipher/answer) rather than its route's writer,
-// is outside the reference and brokerRefusalV2 carries it too. Every /api/v2 route that relays to
-// the broker is listed in v2BrokerCalls.
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
@@ -142,6 +128,61 @@ type brokerReference struct {
 	Members  map[string]map[string]bool
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// Capture from packages/envoy:
+//
+//	jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' cmd/cipher-refgen/testdata/refusals.json > internal/dispatch/api/testdata/broker-refusals.json
+func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/broker-refusals.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference, err := decodeBrokerReference(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "POST /v1/credential-requests/{record}/approve"
+	if !reference.Refusals[route]["403 DECIDE_ON_BROKER_PAGE"] {
+		t.Errorf("%s refusals = %v, want 403 DECIDE_ON_BROKER_PAGE", route, reference.Refusals[route])
+	}
+	if !reference.Members[route]["DECIDE_ON_BROKER_PAGE approve_url"] {
+		t.Errorf("%s refusal members = %v, want DECIDE_ON_BROKER_PAGE approve_url", route, reference.Members[route])
+	}
+}
+
+// brokerRefusalsFile is the broker's coded refusals and the members of their bodies as its
+// reference generator prints them from the broker's source (cipher-refgen --refusals), committed
+// beside the generator, whose TestTheCommittedRefusalsAreWhatTheSourcePrints fails while the file
+// is stale. Reading the file, not the source, keeps every Go file the generator parses out of
+// this package's test inputs. The Bazel target holds it in its data.
+=======
+// Capture from packages/envoy:
+//
+//	jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' cmd/cipher-refgen/testdata/refusals.json > internal/dispatch/api/testdata/broker-refusals.json
+func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("testdata/broker-refusals.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference, err := decodeBrokerReference(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const route = "POST /v1/credential-requests/{record}/approve"
+	if !reference.Refusals[route]["403 DECIDE_ON_BROKER_PAGE"] {
+		t.Errorf("%s refusals = %v, want 403 DECIDE_ON_BROKER_PAGE", route, reference.Refusals[route])
+	}
+	if !reference.Members[route]["DECIDE_ON_BROKER_PAGE approve_url"] {
+		t.Errorf("%s refusal members = %v, want DECIDE_ON_BROKER_PAGE approve_url", route, reference.Members[route])
+	}
+}
+
+// brokerRefusalsFile is the output of cipher-refgen --refusals. The Bazel target reads this
+// fixture in place of the Go files the generator parses.
+>>>>>>> f18118e6
 const brokerRefusalsFile = "packages/envoy/cmd/cipher-refgen/testdata/refusals.json"
 
 func readBrokerReference(t *testing.T) brokerReference {

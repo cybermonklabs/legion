@@ -95,6 +95,7 @@ type windowTestGitHub struct {
 	directRefused        bool
 	refuseDirectReads    int
 	approvalCheckRefused bool
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	refuseInternal       bool
 	nodeRefused          map[int]string
 	omitDirect           map[int]bool
@@ -125,6 +126,143 @@ type windowTestGitHub struct {
 	holdReviews          func()
 	requestID            string
 	initialReads         map[int]int
+||||||| 31582146
+	// refuseInternal has the refusal of a page of reviews (reviewsRefused), of a stack
+	// (stackRefused), of an approval check (approvalCheckRefused) and of a pull request
+	// (nodeRefused) answer INTERNAL, with internal's message, in place of FORBIDDEN.
+	refuseInternal bool
+	// nodeRefused is, by number, the field of that pull request GitHub refuses (refusal), in its
+	// node of the list and in its alias of a direct read, or "." for the pull request itself. GitHub
+	// nulls the nearest field its schema lets be null: a field held non-null, such as mergeable,
+	// nulls the pull request, and latestOpinionatedReviews nulls itself alone.
+	nodeRefused map[int]string
+	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
+	beforeQuery func()
+	beforeQueue func()
+	// beforeList, when set, is called as each page of the open pull request list arrives, outside
+	// the fake's lock, after the read took its start on the database's clock: an event it records
+	// fences that page's writes off.
+	beforeList func()
+	// beforeQueueOf, when set, is called with the repository's name as each read of its merge queue
+	// arrives, after beforeQueue and outside the fake's lock.
+	beforeQueueOf       func(repo string)
+	beforeDirect        func() // called before the fake answers a direct read, outside its lock
+	beforeDirectContext func(context.Context)
+	// beforeDirectOf, when set, is called with the repository's name as each direct read of it
+	// arrives, outside the fake's lock.
+	beforeDirectOf func(repo string)
+	beforeREST     func() // called before the fake answers a head read, outside its lock
+	queue          []any  // the merge queue's entries; none when nil
+	directReads    int
+	queueReads     int  // reads of the merge queue
+	queueRefused   bool // GitHub refuses every read of the merge queue
+	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
+	queueRateLimited bool
+	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
+	restRateLimited bool
+	// limitedInstallation, when set, is the installation (installationIDFromToken) whose every
+	// query GitHub answers with its spent GraphQL budget, or, with limitRules, whose every read of
+	// a branch's rules it answers with its spent REST budget.
+	limitedInstallation int64
+	limitRules          bool
+	// restRefused answers every REST read of a pull request with GitHub's 500.
+	restRefused bool
+	// restForbidden answers every REST read of a pull request with GitHub's 403 for a resource the
+	// installation may not read, which is no rate limit.
+	restForbidden bool
+	// restRead counts the REST reads of each pull request, by "owner/repo#number".
+	restRead map[string]int
+	// app is the fake App behind the reconcile's client, whose installation lookup a test can
+	// answer 404 (fakeGitHub.answerInstallation).
+	app *fakeGitHub
+	// reviewsPastBound answers each further page of a pull request's reviews with one more page,
+	// up to the first page past windowReviewPages pages in all, which it answers as the last.
+	reviewsPastBound bool
+	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
+	reviewsRefused bool
+	// reviewsGone answers every further page of a pull request's reviews with no pull request.
+	reviewsGone bool
+	reviewPages int
+	// holdReviews, when set, is called as a further page of a pull request's reviews arrives, outside
+	// the fake's lock, and the page then answers nothing until its request ends.
+	holdReviews func()
+	// requestID, when set, is the request id each INTERNAL refusal asks to be quoted, as GitHub's
+	// does.
+	requestID string
+	// initialReads counts each pull request's first reads of a pass by number: each node of a page
+	// of the list that the window reads from the list (windowListRead), and each number a query of
+	// aliased pull requests asks for (a direct read, or a read of stale mergeability), answered or
+	// refused. A further page of reviews and a REST read of a head row count as none.
+	initialReads map[int]int
+=======
+	// refuseInternal has the refusal of a page of reviews (reviewsRefused), of a stack
+	// (stackRefused), of an approval check (approvalCheckRefused) and of a pull request
+	// (nodeRefused) answer INTERNAL, with internal's message, in place of FORBIDDEN.
+	refuseInternal bool
+	// nodeRefused is, by number, the field of that pull request GitHub refuses (refusal), in its
+	// node of the list and in its alias of a direct read, or "." for the pull request itself. GitHub
+	// nulls the nearest field its schema lets be null: a field held non-null, such as mergeable,
+	// nulls the pull request, and latestOpinionatedReviews nulls itself alone.
+	nodeRefused map[int]string
+	omitDirect  map[int]bool // omit the alias entirely, without a GraphQL error
+	beforeQuery func()
+	beforeQueue func()
+	// beforeList, when set, is called as each page of the open pull request list arrives, outside
+	// the fake's lock, after the read took its start on the database's clock: an event it records
+	// fences that page's writes off.
+	beforeList func()
+	// beforeQueueOf, when set, is called with the request's context and the repository's name as
+	// each read of its merge queue arrives, after beforeQueue and outside the fake's lock.
+	beforeQueueOf       func(ctx context.Context, repo string)
+	beforeDirect        func() // called before the fake answers a direct read, outside its lock
+	beforeDirectContext func(context.Context)
+	// beforeDirectOf, when set, is called with the repository's name as each direct read of it
+	// arrives, outside the fake's lock.
+	beforeDirectOf func(repo string)
+	beforeREST     func() // called before the fake answers a head read, outside its lock
+	queue          []any  // the merge queue's entries; none when nil
+	directReads    int
+	queueReads     int  // reads of the merge queue
+	queueRefused   bool // GitHub refuses every read of the merge queue
+	// queueRateLimited answers every read of the merge queue with GitHub's spent GraphQL budget.
+	queueRateLimited bool
+	// restRateLimited answers every REST read of a pull request with GitHub's spent REST budget.
+	restRateLimited bool
+	// limitedInstallation, when set, is the installation (installationIDFromToken) whose every
+	// query GitHub answers with its spent GraphQL budget, or, with limitRules, whose every read of
+	// a branch's rules it answers with its spent REST budget.
+	limitedInstallation int64
+	limitRules          bool
+	// restRefused answers every REST read of a pull request with GitHub's 500.
+	restRefused bool
+	// restForbidden answers every REST read of a pull request with GitHub's 403 for a resource the
+	// installation may not read, which is no rate limit.
+	restForbidden bool
+	// restRead counts the REST reads of each pull request, by "owner/repo#number".
+	restRead map[string]int
+	// app is the fake App behind the reconcile's client, whose installation lookup a test can
+	// answer 404 (fakeGitHub.answerInstallation).
+	app *fakeGitHub
+	// reviewsPastBound answers each further page of a pull request's reviews with one more page,
+	// up to the first page past windowReviewPages pages in all, which it answers as the last.
+	reviewsPastBound bool
+	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
+	reviewsRefused bool
+	// reviewsGone answers every further page of a pull request's reviews with no pull request.
+	reviewsGone bool
+	reviewPages int
+	// holdReviews, when set, is called as a further page of a pull request's reviews arrives, outside
+	// the fake's lock, and the page then answers nothing until its request ends.
+	holdReviews func()
+	// requestID, when set, is the request id each INTERNAL refusal asks to be quoted, as GitHub's
+	// does.
+	requestID string
+	// initialReads counts each pull request's first reads of a pass by number: each node of a page
+	// of the list that the window reads from the list (windowListRead), and each number a query of
+	// aliased pull requests asks for (a direct read, or a read of stale mergeability), answered or
+	// refused. A further page of reviews and a REST read of a head row count as none.
+	initialReads map[int]int
+>>>>>>> f18118e6
 }
 
 func (g *windowTestGitHub) internal() string {
@@ -221,7 +359,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			beforeList()
 		}
 		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
-			beforeQueueOf(queueOf)
+			beforeQueueOf(req.Context(), queueOf)
 		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()

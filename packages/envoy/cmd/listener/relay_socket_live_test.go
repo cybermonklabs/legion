@@ -2,6 +2,49 @@
 
 package main
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// relay_socket_live_test.go holds rows 1-10 of the relay socket (relay_socket.go), and row 5b, an
+// owner's Reset, against what a deployment runs:
+//
+//   - nats-server at testnats.HubImage whose only users are the two edge replicas', each holding
+//     natsgrant.Edge for its machine id, and Dispatch's, holding natsgrant.Dispatch, which creates
+//     the stream and publishes each row's messages; there is no session user and no no_auth_user.
+//     These are the lists core.EdgePermissions and core.DispatchPermissions wrap
+//     (infra/core's TestEdgePermissionsAreTheEdgeGrant holds the first pair equal);
+//   - two envoy-listener processes in edge mode, serving the one project PRIV: replica A holds the
+//     session's registration, so its consumer and its relay, and replica B serves its relay socket;
+//   - broker tokens from the real broker (internal/cipher/ciphertest, BROKER_TEST_DATABASE_URL)
+//     whose access tokens live 30 s, traded from a device login a person approved, with the
+//     broker's project check answered by projectaccesstest. Rows 7, 9 and 10 alone need an answer
+//     the test changes, and take it from ciphertokentest's stand-in.
+//
+// The binary is built with its sockets' check every second (relaySocketCheckBuild), so a row waits
+// for one tick and the broker's live answer, which is reused for at most
+// ciphertoken.AffirmativeCacheTTL.
+
+=======
+// relay_socket_live_test.go holds rows 1–3 and 5–10 of the relay socket (relay_socket.go), and
+// row 5b, an owner's Reset, against what a deployment runs. Row 4 drives the socket clock in
+// relay_socket_test.go.
+//
+//   - nats-server at testnats.HubImage whose only users are the two edge replicas', each holding
+//     natsgrant.Edge for its machine id, and Dispatch's, holding natsgrant.Dispatch, which creates
+//     the stream and publishes each row's messages; there is no session user and no no_auth_user.
+//     These are the lists core.EdgePermissions and core.DispatchPermissions wrap
+//     (infra/core's TestEdgePermissionsAreTheEdgeGrant holds the first pair equal);
+//   - two envoy-listener processes in edge mode, serving the one project PRIV: replica A holds the
+//     session's registration, so its consumer and its relay, and replica B serves its relay socket;
+//   - broker tokens from the real broker (internal/cipher/ciphertest, BROKER_TEST_DATABASE_URL)
+//     whose access tokens live 30 s, traded from a device login a person approved, with the
+//     broker's project check answered by projectaccesstest. Rows 7, 9 and 10 alone need an answer
+//     the test changes, and take it from ciphertokentest's stand-in.
+//
+// The binary is built with its sockets' check every second (relaySocketCheckBuild), so a row waits
+// for one tick and the broker's live answer, which is reused for at most
+// ciphertoken.AffirmativeCacheTTL.
+
+>>>>>>> f18118e6
 import (
 	"crypto/ecdsa"
 	"encoding/json"
@@ -377,6 +420,7 @@ func (r *relayLiveRig) publish(t *testing.T, session string) contracts.Envelope 
 	return item
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 	t.Helper()
 	if frame.Op != "msg" {
@@ -394,6 +438,34 @@ func answer(client *relaySocketClient, frame relayFrameRead) {
 	client.pub(frame.Reply, relayReplyDone)
 }
 
+||||||| 31582146
+// envelopeOf is the envelope a msg frame carries.
+func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
+	t.Helper()
+	if frame.Op != "msg" {
+		t.Fatalf("the socket sent %s, want a msg", frame.raw)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame.data(t), &item); err != nil {
+		t.Fatalf("the frame %s carries no envelope: %v", frame.raw, err)
+	}
+	return item
+}
+
+// answer answers a msg frame received and then done, as a session that wrote it does.
+func answer(client *relaySocketClient, frame relayFrameRead) {
+	client.pub(frame.Reply, relayReplyReceived)
+	client.pub(frame.Reply, relayReplyDone)
+}
+
+// requireClosed waits up to within for the server to close client with code and reason, passing
+// over the frames it sends meanwhile, and answers when the close arrived; what names the change
+// the close follows, which a failure repeats.
+=======
+// requireClosed waits up to within for the server to close client with code and reason, passing
+// over the frames it sends meanwhile, and answers when the close arrived; what names the change
+// the close follows, which a failure repeats.
+>>>>>>> f18118e6
 func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration, code int, reason, what string) time.Time {
 	t.Helper()
 	deadline := time.After(within)
@@ -532,6 +604,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	rig.requireNoViolation(t)
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 // If this test fails because it is brittle, delete it.
 func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	t.Parallel()
@@ -568,6 +641,55 @@ func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
 	rig.requireNoViolation(t)
 }
 
+||||||| 31582146
+// Row 4: with the 30 s tokens and the check every second, the open socket closes 4401 within
+// relayLiveCloseBound after its token's expiry and no sooner; a message stored after the close
+// reaches S only once it opens again with a fresh token, and the message it held unanswered at the
+// close is sent again, so no frame is lost. Control: the check loop removed; the socket stays open
+// past the expiry, and the row fails naming how long it waited.
+func TestAnOpenSocketClosesWhenItsTokenExpires(t *testing.T) {
+	t.Parallel()
+	rig := newRelayLiveRig(t, relayLiveOptions{})
+	s := rig.login(t, "ses_live_expired", relayLivePerson)
+	token := rig.mustTrade(t, s)
+	client := rig.open(t, s, token.token)
+	rig.register(t, s, token.token, "epoch-1")
+
+	held := rig.publish(t, s.id)
+	if got := envelopeOf(t, client.next(15*time.Second)); got.EventID != held.EventID {
+		t.Fatalf("the socket sent %s, want %s", got.EventID, held.EventID)
+	}
+	closed := requireClosed(t, client, time.Until(token.expires)+relayLiveCloseBound, relaySocketCloseExpired, relaySocketReasonExpired,
+		"its token expiring at "+token.expires.UTC().Format(time.RFC3339))
+	if late := closed.Sub(token.expires); late > relayLiveCloseBound || late < -time.Second {
+		t.Fatalf("the socket closed %s after its token's expiry, want within %s of it and not before", late.Round(time.Millisecond), relayLiveCloseBound)
+	}
+	after := rig.publish(t, s.id)
+
+	fresh := rig.mustTrade(t, s)
+	reopened := rig.open(t, s, fresh.token)
+	rig.register(t, s, fresh.token, "epoch-2")
+	seen := map[string]bool{}
+	deadline := time.Now().Add(listenerWaitBound(t))
+	for !seen[held.EventID] || !seen[after.EventID] {
+		if time.Now().After(deadline) {
+			t.Fatalf("after the reopen the socket was sent %v, want both %s (unanswered at the close) and %s (stored after it)", seen, held.EventID, after.EventID)
+		}
+		frame := reopened.next(time.Until(deadline))
+		seen[envelopeOf(t, frame).EventID] = true
+		answer(reopened, frame)
+	}
+	rig.requireNoViolation(t)
+}
+
+// Row 5: the broker revokes S's token (POST /v1/oauth/revoke); the open socket closes 4403 within
+// relayLiveCloseBound of the revoke, long before its expiry, and the revoked token opens no
+// socket again. Control: the check loop removed, as row 4's.
+=======
+// Row 5: the broker revokes S's token (POST /v1/oauth/revoke); the open socket closes 4403 within
+// relayLiveCloseBound of the revoke, long before its expiry, and the revoked token opens no
+// socket again. Removing the periodic check leaves this socket open after the revoke.
+>>>>>>> f18118e6
 func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -589,6 +711,24 @@ func TestAnOpenSocketClosesWhenItsTokenIsRevoked(t *testing.T) {
 	rig.requireNoViolation(t)
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// Row 5b: an owner's Reset, as a removal does, makes Dispatch relay the broker's revoke of each
+// device login the person approved (POST /v1/launcher-credentials/{id}/revoke-by-approver), which
+// ends every token traded from it. The open socket closes 4403 within relayLiveCloseBound of the
+// revoke, long before its token's expiry; the traded token opens no socket again, and the login's
+// refresh is refused, so the machine trades for no other token. Control, in the same row: the other
+// person's socket, whose login stands, stays open; and the check loop removed, the socket stays
+// open past the revoke and the row fails naming how long it waited, as row 4's.
+=======
+// Row 5b: an owner's Reset, as a removal does, makes Dispatch relay the broker's revoke of each
+// device login the person approved (POST /v1/launcher-credentials/{id}/revoke-by-approver), which
+// ends every token traded from it. The open socket closes 4403 within relayLiveCloseBound of the
+// revoke, long before its token's expiry; the traded token opens no socket again, and the login's
+// refresh is refused, so the machine trades for no other token. Control, in the same row: the other
+// person's socket, whose login stands, stays open; and the check loop removed, the socket stays
+// open past the revoke and the row fails naming how long it waited.
+>>>>>>> f18118e6
 func TestAnOpenSocketClosesAfterAResetRevokesItsLogin(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})

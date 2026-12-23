@@ -418,10 +418,54 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 	return work
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// countSpeedStatement counts the work of one statement under one of its two plans (speedWork), on
+// connection, a connection of the untraced pool: once to warm the connection, whose first run of a
+// statement can read catalog pages a later one does not, then speedSettleReads times to be
+// counted. The generic plan is the one plan_cache_mode = force_generic_plan makes a prepared
+// statement run from its first execution, the plan a connection's later runs get
+// (speedCustomPlans), as analyzeGenericListingPlan reads it.
+//
+// The reads must agree on the plan's shape and its rows — the nodes, the walks, the rows the plan
+// produces and reads and throws away, and the rows it answers — which is the statement's work and
+// what the machine cannot move; two reads that answer different rows are a count of a different
+// plan, and the test stops. The buffer accesses are the fewest any read made (speedWork.buffers):
+// the first read of a heap page whose tuples a committed transaction wrote sets the page's hint
+// bits and, where the visibility map does not yet mark the page all-visible, fetches the heap
+// through an index-only scan, so a read before the pages settle accesses more buffers than the
+// read's own work (3,135 against 3,069 for the body's unplaced fault on a loaded arm64 CI runner,
+// 2026-11-23; a quiet amd64 node reads 3,069 every time of 40). The fewest is the settled floor,
+// the pages the plan touches once the hint bits are set, which is one number on either
+// architecture; the extra reads only ever add to it. A count of no rows or no buffer accesses is a
+// plan this read could not see into, so the test stops on that too.
+=======
+// countSpeedStatement counts the work of one statement under one of its two plans (speedWork), on
+// connection, a connection of the untraced pool: once to warm the connection, whose first run of a
+// statement can read catalog pages a later one does not, then speedSettleReads times to be
+// counted. The generic plan is the one plan_cache_mode = force_generic_plan makes a prepared
+// statement run from its first execution, the plan a connection's later runs get
+// (speedCustomPlans), as analyzeGenericListingPlan reads it.
+// Per-node clock readings are not used: TIMING OFF still measures rows, loops and buffers.
+//
+// The reads must agree on the plan's shape and its rows — the nodes, the walks, the rows the plan
+// produces and reads and throws away, and the rows it answers — which is the statement's work and
+// what the machine cannot move; two reads that answer different rows are a count of a different
+// plan, and the test stops. The buffer accesses are the fewest any read made (speedWork.buffers):
+// the first read of a heap page whose tuples a committed transaction wrote sets the page's hint
+// bits and, where the visibility map does not yet mark the page all-visible, fetches the heap
+// through an index-only scan, so a read before the pages settle accesses more buffers than the
+// read's own work (3,135 against 3,069 for the body's unplaced fault on a loaded arm64 CI runner,
+// 2026-11-23; a quiet amd64 node reads 3,069 every time of 40). The fewest is the settled floor,
+// the pages the plan touches once the hint bits are set, which is one number on either
+// architecture; the extra reads only ever add to it. A count of no rows or no buffer accesses is a
+// plan this read could not see into, so the test stops on that too.
+>>>>>>> f18118e6
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
-	statement, bound := "explain (analyze, buffers, format json) "+query, arguments
+	const analyze = "explain (analyze, buffers, timing off, format json) "
+	statement, bound := analyze+query, arguments
 	if generic {
 		for _, setup := range []string{"set plan_cache_mode = force_generic_plan", "prepare speed_statement as " + query} {
 			if _, err := connection.Exec(ctx, setup); err != nil {
@@ -435,7 +479,7 @@ func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string,
 				}
 			}
 		}()
-		statement, bound = "explain (analyze, buffers, format json) execute speed_statement"+speedLiterals(t, arguments), nil
+		statement, bound = analyze+"execute speed_statement"+speedLiterals(t, arguments), nil
 	}
 	explain := func() speedWork {
 		var raw []byte

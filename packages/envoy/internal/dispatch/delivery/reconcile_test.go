@@ -433,12 +433,8 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	if jobsCalls.Load() != 1 {
 		t.Fatalf("jobs endpoint called %d times, want 1", jobsCalls.Load())
 	}
-	unfetchable, err := RunJobsUnfetchable(ctx, pool, "acme/widgets", 901)
-	if err != nil {
-		t.Fatalf("RunJobsUnfetchable after first pass: %v", err)
-	}
-	if !unfetchable {
-		t.Fatal("RunJobsUnfetchable = false after a permanent 404, want true")
+	if !runJobsUnfetchable(t, ctx, pool, "acme/widgets", 901) {
+		t.Fatal("the run carries no jobs-unfetchable mark after a permanent 404, want one")
 	}
 
 	reconcile.runOnce(ctx)
@@ -448,15 +444,11 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 901, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 901, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z"), CompletedAt: ptrTime("2024-01-01T02:05:00Z")},
-	}, true); err != nil {
+	}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("UpsertRunJobs (simulating a live webhook retry): %v", err)
 	}
-	unfetchable, err = RunJobsUnfetchable(ctx, pool, "acme/widgets", 901)
-	if err != nil {
-		t.Fatalf("RunJobsUnfetchable after recovery: %v", err)
-	}
-	if unfetchable {
-		t.Fatal("RunJobsUnfetchable = true after a successful UpsertRunJobs, want false")
+	if runJobsUnfetchable(t, ctx, pool, "acme/widgets", 901) {
+		t.Fatal("the run still carries its jobs-unfetchable mark after a successful UpsertRunJobs, want none")
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 901)
 	if err != nil {
@@ -467,7 +459,31 @@ func TestReconcileMarksA404RunJobsUnfetchableAndSkipsItUntilItRecovers(t *testin
 	}
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 // If this test fails because it is brittle, delete it.
+||||||| 31582146
+// TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConcurrency proves the
+// errgroup.WithContext + SetLimit(8) rate-limit stop end to end: among several partial rows, the
+// one answering a 403 secondary-rate-limit response must stop every further completion from
+// starting (never more than the ones already in flight when it happened), and the pass must be
+// reported failed, not successful.
+=======
+// runJobsUnfetchable reads whether repo's run runID carries a MarkRunJobsUnfetchable mark.
+func runJobsUnfetchable(t *testing.T, ctx context.Context, pool *store.Pool, repo string, runID int64) bool {
+	t.Helper()
+	var unfetchable bool
+	if err := pool.QueryRow(ctx, `select jobs_unfetchable_at is not null from delivery_runs where repo = $1 and run_id = $2`, repo, runID).Scan(&unfetchable); err != nil {
+		t.Fatalf("read the jobs-unfetchable mark of run %d of %s: %v", runID, repo, err)
+	}
+	return unfetchable
+}
+
+// TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConcurrency proves the
+// errgroup.WithContext + SetLimit(8) rate-limit stop end to end: among several partial rows, the
+// one answering a 403 secondary-rate-limit response must stop every further completion from
+// starting (never more than the ones already in flight when it happened), and the pass must be
+// reported failed, not successful.
+>>>>>>> f18118e6
 func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConcurrency(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -585,7 +601,7 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until)
+	err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until, nil)
 	if err == nil {
 		t.Fatal("reconcileWorkflow: err = nil, want the second run's rate limit to fail the pass")
 	}

@@ -120,6 +120,68 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject holds the edge's frame rule to the
+// project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProject).
+// Dispatch sends an issue's event to a session by the session's name - the owner route, the
+// claimant, a primary document's author, an author route, a follower, the previous claimant, a
+// mention (the API's send, and the outbox's copy to a session whose mention failed), a targeted
+// message and a role forward - on the session's own agent subject or on the role's lane, under a
+// topic that names the session or the lane and no project. Each kind is built here as Dispatch
+// builds it, from Dispatch's own model types (the outbox's envelope with its topic set to the
+// destination, or the API's send through contracts.AgentSendEnvelope, with the event it carries),
+// once with another project's event, which is withheld, and once with the token's project's,
+// which passes. The mention and targeted-message frames carry an issue's event with an empty
+// project, as Dispatch sends them, so their project is the one the issue key names. A payload the
+// plugin does not read as an event, one with no project, one whose project and issue key disagree,
+// and a key of the payload that readers disagree on are withheld; a frame of another source passes
+// by its topic whatever its payload says.
+=======
+func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"child.status", "child.added", "child.removed"} {
+		t.Run(kind, func(t *testing.T) {
+			subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", kind)
+			for _, row := range []struct {
+				name, child string
+				projects    []string
+				want        frameVerdict
+			}{
+				{"only parent", "OTHER-2", []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+				{"both", "OTHER-2", []string{"PRIV", "OTHER"}, framePasses()},
+				{"same project", "PRIV-2", []string{"PRIV"}, framePasses()},
+				{"unreadable child", "not-an-issue", []string{"PRIV", "OTHER"}, frameDrops(withheldDispatchProjectUnread)},
+			} {
+				payload := map[string]string{"child_key": row.child}
+				if kind == "child.status" {
+					payload["from"], payload["to"] = "todo", "in_progress"
+				}
+				data := routed(t, issueEvent("PRIV", kind, payload), subject, "")
+				if got := edgeFrameVerdict(nil, payloadSession, row.projects, subject, data); got != row.want {
+					t.Errorf("%s: verdict %+v, want %+v", row.name, got, row.want)
+				}
+			}
+		})
+	}
+}
+
+// TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject holds the edge's frame rule to the
+// project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProjects).
+// Dispatch sends an issue's event to a session by the session's name - the owner route, the
+// claimant, a primary document's author, an author route, a follower, the previous claimant, a
+// mention (the API's send, and the outbox's copy to a session whose mention failed), a targeted
+// message and a role forward - on the session's own agent subject or on the role's lane, under a
+// topic that names the session or the lane and no project. Each kind is built here as Dispatch
+// builds it, from Dispatch's own model types (the outbox's envelope with its topic set to the
+// destination, or the API's send through contracts.AgentSendEnvelope, with the event it carries),
+// once with another project's event, which is withheld, and once with the token's project's,
+// which passes. The mention and targeted-message frames carry an issue's event with an empty
+// project, as Dispatch sends them, so their project is the one the issue key names. A payload the
+// plugin does not read as an event, one with no project, one whose project and issue key disagree,
+// and a key of the payload that readers disagree on are withheld; a frame of another source passes
+// by its topic whatever its payload says.
+>>>>>>> f18118e6
 func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)

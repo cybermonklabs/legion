@@ -163,9 +163,37 @@ _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+# The package's race binary, compiled and linked once: its eight shards (api_test and
+# api_test_shard_2 to api_test_shard_8) and the race parts below that are shared run it.
+=======
+# The 48 shards and shared race parts below run one compiled race binary.
+>>>>>>> f18118e6
 go_test(
     name = "api_test",
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+    # Every _test.go file of the directory: a test file added, renamed or removed later is in
+    # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
+=======
+    size = "medium",  # keep
+    # Every _test.go file of the directory: a test file added, renamed or removed later is in
+    # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
+>>>>>>> f18118e6
     srcs = glob(["*_test.go"]),  # keep
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+    # Every test of the package but the tests that need no database, the dispatch command's test,
+    # the access-plan check and the corpus measurements, each a part of its own below, dealt over
+    # the shards by rules_go's test main (shards): a test added later lands in a shard with no
+    # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
+    # is here; BOARD_TELEMETRY's tests start the event store's containers.
+=======
+    # Tests with dedicated parts, including the board telemetry tests that start
+    # containers, are excluded before rules_go distributes the rest. The partition
+    # test checks that each remaining test runs in exactly one shard.
+>>>>>>> f18118e6
     args = [
         "-test.skip",
         anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + APPEND_COST + BOARD_TELEMETRY),
@@ -197,6 +225,16 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+        "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
+        # The broker's refusals that TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the
+        # broker calls to, as cipher-refgen prints them from the broker's source and its own test
+        # holds the file to that source: the file, not the source, which is every non-test Go file
+        # of the module.
+=======
+        "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
+>>>>>>> f18118e6
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
@@ -207,7 +245,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -221,11 +259,35 @@ go_test(
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
     shards = 8,  # keep
+||||||| 31582146
+    # Eight shards, each a target CI places in a leg of its own: in #10241's CI run 50191670816
+    # they took 195 to 459 s, each under 600 s, so none is slow. Each reserves 9,600 MB, the whole
+    # of CI's local memory (.bazelrc, build:ci --local_resources=memory=9600), so a leg runs
+    # nothing else with a memory reservation beside a shard: one shard's race binary reached
+    # 7,756 MB and its Postgres 476 MB (ci-leg's machine lines), and which shard holds the test
+    # that needs it moves as tests are added, since a test's shard is its place in the binary's
+    # list.
+    shards = 8,  # keep
+=======
+    # The shards each reserve the local memory budget because a test that needs
+    # a large database can move to a different shard when tests are added.
+    shards = 48,  # keep
+>>>>>>> f18118e6
     tags = ["resources:memory:9600"],  # keep
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+    # bun and the install bun_checkout publishes, which check_states_publish_test.go runs over
+    # packages/contracts' schema in the tree of the declared files (source_tree); and the
+    # PostgreSQL client tools, whose pg_dump and pg_restore a past-time search test runs.
+=======
+    # The state-event schema checks publish the Bun install only on the shards that run them.
+    # The PostgreSQL client tools run the dump and restore for a past-time search test.
+>>>>>>> f18118e6
     tools = [
         "bun",
-        "bun_checkout",
+        "bun_checkout_lazy",
         "postgresql",
         "source_tree",
     ],  # keep

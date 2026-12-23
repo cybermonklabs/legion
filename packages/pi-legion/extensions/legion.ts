@@ -98,7 +98,7 @@ import {
   rereadRecords,
 } from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
-import { ompHostStop } from "../src/host-stop";
+import { ompHostStop, quitOmpHost } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
@@ -129,9 +129,30 @@ process.once("exit", () => skillCollections.dispose());
 const repositorySkills = new RepositorySkills();
 process.once("exit", () => repositorySkills.dispose());
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 let exitProcess: (code: number) => never = (code) => process.exit(code) as never;
 export function setLegionBootstrapExitForTests(hook: (code: number) => never): void {
   exitProcess = hook;
+||||||| 31582146
+// Fatal bootstrap failures call this instead of `process.exit` directly, so a
+// test can substitute a throwing stand-in without killing the test runner. The stall watch's
+// last step reaches this same seam, since that exit is the one the daemon reads as a death.
+// Production callers never override it.
+let exitProcess: (code: number) => never = (code) => process.exit(code) as never;
+export function setLegionBootstrapExitForTests(hook: (code: number) => never): void {
+  exitProcess = hook;
+=======
+// Fatal bootstrap failures call this instead of `process.exit` directly, so a
+// test can substitute a throwing stand-in without killing the test runner. The stall watch's
+// last step reaches this same seam, since that exit is the one the daemon reads as a death.
+// Production callers never override it.
+const nativeExit = (code: number): never => process.exit(code) as never;
+let exitProcess = nativeExit;
+let quitHost: (code: number) => Promise<void> | undefined = quitOmpHost;
+export function setLegionBootstrapExitForTests(hook?: (code: number) => never): void {
+  exitProcess = hook ?? nativeExit;
+  quitHost = hook === undefined ? quitOmpHost : () => undefined;
+>>>>>>> f18118e6
 }
 
 let stallProcessHost: (deps: StallProcessesDeps) => StallWatchdogProcesses = createStallProcesses;
@@ -352,11 +373,19 @@ export default function legionExtension(pi: PiApi): void {
     cyberPolicyRefusal,
   });
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+  // A root architect's or phase worker's claim, and the operator-launched controller's. Each exit
+  // a failed claim makes waits for the host's stop where that stop has begun (`ompHostStop`).
+=======
+  // A worker whose registration failed must deregister its Envoy session before it can exit.
+>>>>>>> f18118e6
   const claimSession = createClaimSession({
     daemon: roleDaemon,
     persistedTranscript,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    startShutdown: () => quitHost(1),
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
@@ -544,6 +573,20 @@ export default function legionExtension(pi: PiApi): void {
     }
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+    // The controller registers through the controller session and gets the `legion` tool's
+    // controller operations (`OPERATIONS.controller` in `src/tools.ts`); each but `read_state`
+    // mints its own controller grant.
+=======
+    // Oh My Pi can start a turn when this handler times out while the daemon is still answering.
+    // Tool calls still require the session's registered claim.
+    registerLegionTool();
+    await activateLegionTool();
+    // The controller registers through the controller session and gets the `legion` tool's
+    // controller operations (`OPERATIONS.controller` in `src/tools.ts`); each but `read_state`
+    // mints its own controller grant.
+>>>>>>> f18118e6
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
     } else {
@@ -579,6 +622,41 @@ export default function legionExtension(pi: PiApi): void {
           void reportActivity(paneContext, { turnEnd: false });
         }
       }, activityPeriodMs);
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+      /**
+       * INFRA-927: the session measures its six capability rows on a managed interval of the
+       * schedule's own, while it is idle, up to three times, until every row is present — a check
+       * that lost the boot-time race stayed reported open for the session's whole life, since the
+       * boot measured once and never again. The architect measures first at the sixth tick as
+       * every other role of `LEGION_ROLES` does (`CAPABILITY_FIRST_DUE_TICK` plus its index in
+       * `LEGION_ROLES`); its extra readies make its waiting notices due at once, which is the same
+       * release a relaunched architect's ready already makes. A role outside `LEGION_ROLES`, such
+       * as one an issue's plan defines, measures first at the twelfth tick. The schedule counts its ticks in 5 s
+       * steps (`CAPABILITY_TICK_MS`), so its interval keeps that period whatever period the
+       * readings above run on.
+       *
+       * The measurement's input is snapshotted here, since the host's accessors answer only from
+       * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
+       * so the rows see the tool surface `session_start` exposes.
+       */
+=======
+      /**
+       * INFRA-927: the session measures its six capability rows on a managed interval of the
+       * schedule's own, while it is idle, up to three times, until every row is present — a check
+       * that lost the boot-time race stayed reported open for the session's whole life, since the
+       * boot measured once and never again. The architect measures first at the sixth tick as
+       * every other role of `LEGION_ROLES` does (`CAPABILITY_FIRST_DUE_TICK` plus its index in
+       * `LEGION_ROLES`); its extra readies make its waiting notices due at once, which is the same
+       * release a relaunched architect's ready already makes. A role outside `LEGION_ROLES`, such
+       * as one an issue's plan defines, measures first at the twelfth tick. The schedule counts its ticks in 5 s
+       * steps (`CAPABILITY_TICK_MS`), so its interval keeps that period whatever period the
+       * readings above run on.
+       *
+       * The measurement's input is snapshotted here, since the host's accessors answer only from
+       * a handler and throw at factory time.
+       */
+>>>>>>> f18118e6
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
       if (capabilityClaim !== undefined) {
         const capabilityInput = {
@@ -612,8 +690,6 @@ export default function legionExtension(pi: PiApi): void {
         }, CAPABILITY_TICK_MS);
       }
     }
-    registerLegionTool();
-    await activateLegionTool();
   });
 
   pi.on("before_agent_start", async (event, context) => {

@@ -20,11 +20,15 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(800, DeliveryRunKindDeploy, started, started)); err != nil {
+	run := changeTestRun(800, DeliveryRunKindDeploy, started, started)
+	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
+	finished := started.Add(4 * time.Minute)
+	// The run as a pass's listing holds it once it has ended.
+	listed := []FetchedRun{{RunID: 800, CompletedAt: &finished}}
 	build := DeliveryRunJob{Repo: "acme/widgets", RunID: 800, Name: "build", StartedAt: &started}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 800, nil, []DeliveryRunJob{build}, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 800, nil, []DeliveryRunJob{build}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs while running: %v", err)
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 800)
@@ -34,17 +38,20 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].CompletedAt != nil {
 		t.Fatalf("jobs while running = %+v, want build without completed_at", jobs)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{800})
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", listed)
 	if err != nil {
 		t.Fatalf("ListRunIDsSkippingJobs: %v", err)
 	}
 	if skip[800] {
 		t.Fatal("a run whose jobs were read while it ran is skipped, want it listed")
 	}
-	finished := started.Add(4 * time.Minute)
-	success := DeliveryJobConclusionSuccess
+	success, runSuccess := DeliveryJobConclusionSuccess, DeliveryRunConclusionSuccess
+	run.CompletedAt, run.Conclusion = &finished, &runSuccess
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("UpsertRun once ended: %v", err)
+	}
 	build.CompletedAt, build.Conclusion = &finished, &success
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 800, nil, []DeliveryRunJob{build}, true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 800, nil, []DeliveryRunJob{build}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("UpsertRunJobs once ended: %v", err)
 	}
 	jobs, err = ListRunJobs(ctx, pool, "acme/widgets", 800)
@@ -54,7 +61,7 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	if len(jobs) != 1 || jobs[0].CompletedAt == nil || !jobs[0].CompletedAt.Equal(finished) {
 		t.Fatalf("jobs once ended = %+v, want build completed at %v", jobs, finished)
 	}
-	skip, err = ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{800})
+	skip, err = ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", listed)
 	if err != nil {
 		t.Fatalf("ListRunIDsSkippingJobs: %v", err)
 	}
@@ -63,27 +70,41 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	}
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 // If this test fails because it is brittle, delete it.
 func TestACompleteJobsWriteRefusesARunningJob(t *testing.T) {
+||||||| 31582146
+// TestACompleteJobsWriteRefusesARunningJob: complete is the monotonic run-level flag, so a caller
+// cannot set it from a list that still holds a job without its completion.
+func TestACompleteJobsWriteRefusesARunningJob(t *testing.T) {
+=======
+// TestAListingAfterARunEndedThatHoldsARunningJobLeavesItForTheBackfill: a listing made after the
+// run ended marks the run's jobs complete only when every job of it has finished, so one that
+// still holds a job without its completion stores that job and leaves the run on the backfill's
+// list.
+func TestAListingAfterARunEndedThatHoldsARunningJobLeavesItForTheBackfill(t *testing.T) {
+>>>>>>> f18118e6
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(802, DeliveryRunKindDeploy, started, started)); err != nil {
+	ended, success := started.Add(10*time.Minute), DeliveryRunConclusionSuccess
+	run := changeTestRun(802, DeliveryRunKindDeploy, started, started)
+	run.CompletedAt, run.Conclusion = &ended, &success
+	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
-	err := UpsertRunJobs(ctx, pool, "acme/widgets", 802, nil, []DeliveryRunJob{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 802, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 802, Name: "widgets-release / widgets-release", StartedAt: &started},
-	}, true)
-	if err == nil || !strings.Contains(err.Error(), "widgets-release / widgets-release") {
-		t.Fatalf("UpsertRunJobs complete with a running job = %v, want an error naming the job", err)
+	}, ListedAfterEnd(nil)); err != nil {
+		t.Fatalf("UpsertRunJobs after the run ended, with a running job: %v", err)
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 802)
-	if err != nil || len(jobs) != 0 {
-		t.Fatalf("jobs after refused complete write = %+v, %v; want none", jobs, err)
+	if err != nil || len(jobs) != 1 || jobs[0].CompletedAt != nil {
+		t.Fatalf("jobs after the listing = %+v, %v; want the one running job", jobs, err)
 	}
-	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []int64{802})
+	skip, err := ListRunIDsSkippingJobs(ctx, pool, "acme/widgets", []FetchedRun{{RunID: 802, CompletedAt: &ended}})
 	if err != nil || skip[802] {
-		t.Fatalf("backfill skips run after refused complete write (%v), want it listed", err)
+		t.Fatalf("backfill skips the run after a listing that holds a running job (%v), want it listed", err)
 	}
 }
 
@@ -91,23 +112,25 @@ func TestALateReadNeverUndoesAFinishedJob(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(801, DeliveryRunKindDeploy, started, started)); err != nil {
+	finished := started.Add(20 * time.Minute)
+	success, runSuccess := DeliveryJobConclusionSuccess, DeliveryRunConclusionSuccess
+	run := changeTestRun(801, DeliveryRunKindDeploy, started, started)
+	run.CompletedAt, run.Conclusion = &finished, &runSuccess
+	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
-	finished := started.Add(20 * time.Minute)
-	success := DeliveryJobConclusionSuccess
 	production := "widgets-release / widgets-release"
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 801, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 801, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &success},
 		{Repo: "acme/widgets", RunID: 801, Name: production, StartedAt: &started, CompletedAt: &finished, Conclusion: &success},
-	}, true); err != nil {
+	}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("UpsertRunJobs finished: %v", err)
 	}
 	before := latestChange(t, ctx, pool)
 
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 801, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 801, Name: production, StartedAt: &started},
-	}, false); err != nil {
+	}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs late: %v", err)
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 801)
@@ -144,18 +167,18 @@ func TestRunJobApplyStepRoundTripsAndResistsALateRead(t *testing.T) {
 		Repo: "acme/widgets", RunID: 806, Name: "production / production-apply", StartedAt: &started,
 		ApplyStep: new(step), ApplyStepConclusion: &skipped,
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 806, nil, []DeliveryRunJob{running}, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 806, nil, []DeliveryRunJob{running}, ListedWhileRunning()); err != nil {
 		t.Fatalf("store running job: %v", err)
 	}
 	finished := started.Add(10 * time.Minute)
 	success := DeliveryJobConclusionSuccess
 	running.CompletedAt, running.Conclusion, running.ApplyStepConclusion = &finished, &success, &success
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 806, nil, []DeliveryRunJob{running}, true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 806, nil, []DeliveryRunJob{running}, ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("store finished job: %v", err)
 	}
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 806, nil, []DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 806, Name: running.Name, StartedAt: &started, ApplyStep: new(step),
-	}}, false); err != nil {
+	}}, ListedWhileRunning()); err != nil {
 		t.Fatalf("store stale running job: %v", err)
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 806)
@@ -181,7 +204,7 @@ func TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn(t *testing.T) {
 	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 804, nil, []DeliveryRunJob{
 		{Repo: "acme/widgets", RunID: 804, Name: "test", StartedAt: &started, CompletedAt: &finished, Conclusion: &success},
 		{Repo: "acme/widgets", RunID: 804, Name: "test", StartedAt: &started},
-	}, false); err != nil {
+	}, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs with a repeated name: %v", err)
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 804)
@@ -193,11 +216,23 @@ func TestAListingThatRepeatsAJobNameStoresItAsWritingEachInTurn(t *testing.T) {
 	}
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// TestAnEmptyListingStillWritesTheRunRow: GitHub may list no jobs for a run that has not created
+// them yet. Such a listing writes no job, but it is still a successful listing: it clears the run's
+// jobs-unfetchable mark, and its complete flag reaches the run row.
+=======
+// TestAnEmptyListingStillWritesTheRunRow: GitHub may list no jobs for a run that has not created
+// them yet. Such a listing writes no job, but it is still a successful listing: it clears the run's
+// jobs-unfetchable mark, made while the run ran or after it ended. It marks the run's jobs complete
+// in neither case, since it proves nothing of the jobs GitHub has still to create.
+>>>>>>> f18118e6
 func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	if err := UpsertRun(ctx, pool, changeTestRun(805, DeliveryRunKindDeploy, started, started)); err != nil {
+	run := changeTestRun(805, DeliveryRunKindDeploy, started, started)
+	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("UpsertRun: %v", err)
 	}
 	if err := MarkRunJobsUnfetchable(ctx, pool, "acme/widgets", 805, "not found"); err != nil {
@@ -215,17 +250,25 @@ func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 		t.Fatal("the run is not marked unfetchable before the listing")
 	}
 
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 805, nil, nil, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 805, nil, nil, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs with an empty listing: %v", err)
 	}
 	if unfetchable, complete := runRow(); unfetchable || complete {
 		t.Fatalf("run after an empty listing: unfetchable %v, jobs_complete %v; want false and false", unfetchable, complete)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 805, nil, nil, true); err != nil {
-		t.Fatalf("UpsertRunJobs with an empty complete listing: %v", err)
+	ended, success := started.Add(10*time.Minute), DeliveryRunConclusionSuccess
+	run.CompletedAt, run.Conclusion = &ended, &success
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("UpsertRun once ended: %v", err)
 	}
-	if _, complete := runRow(); !complete {
-		t.Fatal("jobs_complete after an empty complete listing = false, want true")
+	if err := MarkRunJobsUnfetchable(ctx, pool, "acme/widgets", 805, "not found"); err != nil {
+		t.Fatalf("MarkRunJobsUnfetchable once ended: %v", err)
+	}
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 805, nil, nil, ListedAfterEnd(nil)); err != nil {
+		t.Fatalf("UpsertRunJobs with an empty listing after the run ended: %v", err)
+	}
+	if unfetchable, complete := runRow(); unfetchable || complete {
+		t.Fatalf("run after an empty listing made after it ended: unfetchable %v, jobs_complete %v; want false and false", unfetchable, complete)
 	}
 	jobs, err := ListRunJobs(ctx, pool, "acme/widgets", 805)
 	if err != nil || len(jobs) != 0 {
@@ -233,6 +276,33 @@ func TestAnEmptyListingStillWritesTheRunRow(t *testing.T) {
 	}
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock: a run's jobs and the run's own completion are
+// written by separate consumers (JobIntake and Intake) and race for the same run. A single-statement
+// run write takes the run row's lock and then, in delivery_runs' change trigger, the change log's
+// advisory lock (0100); the jobs write must take the two in that order too. Here the change log's
+// lock is held while the jobs write starts and waits for it, then the run write starts and waits
+// behind it, and then the lock is let go: in the opposite order the jobs write would hold the
+// change log's lock while it waits for the row the run write holds, and Postgres refuses one of
+// them as a deadlock (40P01). Each write runs on a connection of its own, and each wait watches
+// that write's backend (storetest.WaitForQueuedBehind), so no other backend queued behind the gate
+// ends either wait, a write that answers before it queued fails at once, and the run write starts
+// only once the jobs write has queued.
+=======
+// TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock: a run's jobs and the run's own completion are
+// written by separate consumers (JobIntake and Intake) and race for the same run. A single-statement
+// run write takes the run row's lock and then, in delivery_runs' change trigger, the change log's
+// advisory lock (0100); the jobs write must take the two in that order too. Here the change log's
+// lock is held while the jobs write starts and waits for it, then the run write starts and waits
+// behind it, and then the lock is let go: in the opposite order the jobs write would hold the
+// change log's lock while it waits for the row the run write holds, and Postgres refuses one of
+// them as a deadlock (40P01). Each write runs on a connection of its own, and each wait watches
+// that write's backend (storetest.WaitForQueuedBehind), so no other backend queued behind the gate
+// ends either wait, a write that answers before it queued fails at once, and the run write starts
+// only once the jobs write has queued. The job intake listed the jobs while the run ran, so its
+// write records no final-listing proof, and the reconcile reads the run's jobs again.
+>>>>>>> f18118e6
 func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	pool, _ := deliveryTestPool(t)
@@ -261,7 +331,7 @@ func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	}
 	jobsPool, jobsPID := oneConnectionPool(t, pool)
 	jobsDone := make(chan error, 1)
-	go func() { jobsDone <- UpsertRunJobs(ctx, jobsPool, "acme/widgets", 803, nil, jobs, true) }()
+	go func() { jobsDone <- UpsertRunJobs(ctx, jobsPool, "acme/widgets", 803, nil, jobs, ListedWhileRunning()) }()
 	if err, early := storetest.WaitForQueuedBehind(t, gate, jobsPID, jobsDone); early {
 		t.Fatalf("the jobs write answered (%v) before it queued behind the change log's lock this test holds", err)
 	}
@@ -286,11 +356,12 @@ func TestAJobsWriteAndARunWriteOfOneRunNeverDeadlock(t *testing.T) {
 	}
 	var completed *time.Time
 	var complete bool
-	if err := pool.QueryRow(ctx, `select completed_at, jobs_complete from delivery_runs where repo = 'acme/widgets' and run_id = 803`).Scan(&completed, &complete); err != nil {
+	var finalAttempt *int
+	if err := pool.QueryRow(ctx, `select completed_at, jobs_complete, jobs_final_attempt from delivery_runs where repo = 'acme/widgets' and run_id = 803`).Scan(&completed, &complete, &finalAttempt); err != nil {
 		t.Fatalf("read the run: %v", err)
 	}
-	if completed == nil || !completed.Equal(finished) || !complete {
-		t.Fatalf("run after both writes: completed_at %v, jobs_complete %v; want %v and true", completed, complete, finished)
+	if completed == nil || !completed.Equal(finished) || !complete || finalAttempt != nil {
+		t.Fatalf("run after both writes: completed_at %v, jobs_complete %v, jobs_final_attempt %v; want %v, true and null", completed, complete, finalAttempt, finished)
 	}
 }
 
@@ -307,7 +378,7 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 	for i, name := range names {
 		running[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 813, Name: name, StartedAt: &started}
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, running, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, running, ListedWhileRunning()); err != nil {
 		t.Fatalf("UpsertRunJobs while running: %v", err)
 	}
 	finished, success := started.Add(10*time.Minute), DeliveryJobConclusionSuccess
@@ -341,9 +412,25 @@ func TestTwoJobsWritesOfOneRunListingItsJobsInOppositeOrdersNeverDeadlock(t *tes
 		t.Fatalf("take the pause's lock: %v", err)
 	}
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	first := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, forward, true) })
+||||||| 31582146
+	first := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, forward, true) })
+	// The first jobs write reaches its first job's update.
+=======
+	first := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, forward, ListedAfterEnd(nil)) })
+	// The first jobs write reaches its first job's update.
+>>>>>>> f18118e6
 	storetest.WaitForLockWaiters(t, gate, 1)
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	second := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, reversed, true) })
+||||||| 31582146
+	second := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, reversed, true) })
+	// The second jobs write queues behind the first write.
+=======
+	second := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 813, nil, reversed, ListedAfterEnd(nil)) })
+	// The second jobs write queues behind the first write.
+>>>>>>> f18118e6
 	storetest.WaitForLockWaiters(t, gate, 2)
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the writes on: %v", err)
@@ -373,7 +460,7 @@ func jobsForLockTest(t *testing.T, pool *store.Pool, runID int64) []DeliveryRunJ
 		{Repo: run.Repo, RunID: runID, Name: "build", StartedAt: &started},
 		{Repo: run.Repo, RunID: runID, Name: "test", StartedAt: &started},
 	}
-	if err := UpsertRunJobs(ctx, pool, run.Repo, runID, nil, jobs, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, run.Repo, runID, nil, jobs, ListedWhileRunning()); err != nil {
 		t.Fatal(err)
 	}
 	for i := range jobs {
@@ -400,7 +487,7 @@ func TestAJobsWriteOfThePreviousReleaseAndOneOfThisBuildNeverDeadlock(t *testing
 		where repo = $1 and run_id = $2`, repo, runID, true); err != nil {
 		t.Fatal(err)
 	}
-	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, true) })
+	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
 	storetest.WaitForLockWaiters(t, previous, 1)
 
 	_, err = previous.Exec(ctx, `
@@ -435,7 +522,7 @@ func TestAJobsWriteTakesItsJobRowsInNameOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Reverse(jobs)
-	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, true) })
+	head := goTimed(func() error { return UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, ListedAfterEnd(nil)) })
 	storetest.WaitForLockWaiters(t, reader, 1)
 
 	err = reader.QueryRow(ctx, lockJob, repo, runID, "test").Scan(new(int))
@@ -455,7 +542,7 @@ func TestAJobsWriteOfARunThatIsNotStoredAnswersAnError(t *testing.T) {
 		{Repo: repo, RunID: runID, Name: "build", StartedAt: &started, CompletedAt: &finished, Conclusion: &success},
 		{Repo: repo, RunID: runID, Name: "test", StartedAt: &started, CompletedAt: &finished, Conclusion: &success},
 	}
-	err := UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, true)
+	err := UpsertRunJobs(ctx, pool, repo, runID, nil, jobs, ListedAfterEnd(nil))
 	if !errors.Is(err, ErrRunGone) {
 		t.Errorf("the jobs write of a run that is not stored answered %v; want ErrRunGone", err)
 	} else if message := err.Error(); !strings.Contains(message, repo) || !strings.Contains(message, fmt.Sprint(runID)) {

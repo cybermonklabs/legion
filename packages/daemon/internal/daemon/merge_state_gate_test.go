@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -99,7 +100,10 @@ func TestATransportFailureKeepsTheBackoff(t *testing.T) {
 // sets, nothing at 1, and at most queryHoldMost. At the floor share, 0.01, a long query is capped;
 // at a share far below it, which the loader refuses, whose pause a time.Duration could not hold,
 // the pause is still the cap, never a wrapped value below nothing. A runtime takes the share the
-// configuration names and the default when it names none.
+// configuration names and the default when it names none. The gate reads time.Now, time.Until and
+// time.NewTimer itself, with no clock.Clock and no I/O, so its two runs are in a synctest bubble:
+// the stand-in query's 40 ms and the gate's pause after it are on the bubble's clock, where the
+// second query begins exactly three times the first's time after it ended.
 func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -121,6 +125,7 @@ func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 		}
 	}
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	gate := newQueryGate(0.25)
 	clock := clocktest.New(time.Now())
 	gate.clock = clock
@@ -131,7 +136,47 @@ func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 		clock.Advance(took)
 		end = clock.Now()
 		return nil
+||||||| 31582146
+	gate := newQueryGate(0.25)
+	ctx := context.Background()
+	// The query times itself, from its first statement to its last: the gate's own timing, which
+	// it paces by, begins before the first and ends after the last, so it is no shorter.
+	var end, start time.Time
+	var took time.Duration
+	err := gate.run(ctx, func() error {
+		began := time.Now()
+		time.Sleep(40 * time.Millisecond)
+		end = time.Now()
+		took = end.Sub(began)
+		return nil
+=======
+	synctest.Test(t, func(t *testing.T) {
+		gate := newQueryGate(0.25)
+		ctx := context.Background()
+		// The query times itself, from its first statement to its last: the gate's own timing,
+		// which it paces by, begins before the first and ends after the last, and no time passes
+		// in the bubble between them, so the two are the same.
+		var end, start time.Time
+		var took time.Duration
+		err := gate.run(ctx, func() error {
+			began := time.Now()
+			time.Sleep(40 * time.Millisecond)
+			end = time.Now()
+			took = end.Sub(began)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("the first query: %v", err)
+		}
+		if err := gate.run(ctx, func() error { start = time.Now(); return nil }); err != nil {
+			t.Fatalf("the second query: %v", err)
+		}
+		if gap := start.Sub(end); took != 40*time.Millisecond || gap != 3*took {
+			t.Fatalf("the second query began %s after the first ended, which took %s: want three times that at a share of a quarter", gap, took)
+		}
+>>>>>>> f18118e6
 	})
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	if err != nil {
 		t.Fatalf("the first query: %v", err)
 	}
@@ -152,6 +197,18 @@ func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 	if err := testwait.Receive(t, "the second query's answer", second); err != nil {
 		t.Fatalf("the second query: %v", err)
 	}
+||||||| 31582146
+	if err != nil {
+		t.Fatalf("the first query: %v", err)
+	}
+	if err := gate.run(ctx, func() error { start = time.Now(); return nil }); err != nil {
+		t.Fatalf("the second query: %v", err)
+	}
+	if gap := start.Sub(end); gap < 3*took || gap > 3*took+time.Second {
+		t.Fatalf("the second query began %s after the first ended, which took %s: want three times that at a share of a quarter", gap, took)
+	}
+=======
+>>>>>>> f18118e6
 
 	w := readRuntime(nil, "", quietLogger())
 	if got := w.queryGate("implement write acme").share; got != config.DefaultGitHubGraphQLShare {

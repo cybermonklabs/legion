@@ -1,4 +1,4 @@
-import { outage } from "@legion/contracts/http-status";
+import { setTimeout as wait } from "node:timers/promises";
 import type { LegionRegistration } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
@@ -6,6 +6,7 @@ import {
   callReadyWithRetry,
   LegionDaemonApiError,
   type LegionDaemonClient,
+  LegionRegistrationNotSentError,
   type ReadyInput,
   type RegisterInput,
 } from "./daemon-client";
@@ -26,7 +27,15 @@ export interface LegionClaimHost {
   readonly onRoleRegained: (listener: (role: string, reason: string) => Promise<void>) => void;
   readonly log: (line: string) => void;
   readonly stopping: string;
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
   readonly stop: () => void;
+||||||| 31582146
+  /** Ends the claim's agent, so the daemon launches it again. */
+  readonly stop: () => void;
+=======
+  /** Stops the agent; registration failure waits for the stop before startup can proceed. */
+  readonly stop: (stage: "registering" | "registered") => void | Promise<void>;
+>>>>>>> f18118e6
 }
 
 export type ClaimStep =
@@ -45,18 +54,134 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+/**
+ * Boots a claim on `/legion/v1/claims/*`, the same on every harness: `claims/register`; the
+ * host's first-turn signal registered (`onFirstTurn`), which is why a turn that starts while the
+ * ready below is still being retried is not lost; `afterRegister`; the capability recorded;
+ * `claims/ready`, retried on an outage or a transport failure (`callReadyWithRetry`); the regain
+ * listener, which re-runs that same ready each time the heartbeat regains the role; and then,
+ * after this function has settled, the Envoy role claimed at the first turn the signal reported
+ * or at the bound, whichever comes first, naming the session the registration says this one
+ * replaces (`replaces`), whose unread messages the listener then hands to this one.
+ *
+ * The name is taken last because the Envoy listener keeps a message published to a role no
+ * session holds and hands the whole kept lane over the moment the role is claimed: claimed before
+ * the daemon's task, that lane takes the session's first turn and the task waits for the turn to
+ * end; claimed at the first turn, it arrives inside a turn that is already running. Nothing of a
+ * message is held, delayed, reordered or read here — only when this session answers to its name.
+ *
+ * The claim step is out of this function, and out of its one `try`, because a host awaits the
+ * whole boot where no turn of its session can begin: pi-legion awaits it inside its
+ * `session_start` handler, and Oh My Pi reads no input until every such handler has returned, so
+ * a boot that waited there for a first turn would deadlock. `bootLegionClaim` settles once ready
+ * has answered, with the claim still to come, and what it answers carries that step's own promise
+ * ({@link LegionClaimBoot.claimed}).
+ *
+ * The ready carries no capability report. The session measures its capability rows later, on the
+ * interval it runs while it is idle (`packages/pi-legion/src/capability-schedule.ts`).
+ *
+ * A registration the daemon refuses (a 4xx other than a 408 or a 429: a spent boot token, another
+ * contract) and any failure after a registration are logged and `stop` the agent, since neither
+ * changes on retry. An outage at the registration (`outage`: a 5xx, a 408 or a 429) is logged and
+ * rejects, as a request that never reached the daemon does unlogged: both leave the agent to the
+ * daemon's registration deadline. A claim the listener refuses is logged and stops the agent in
+ * exactly the same words, now after the daemon may have delivered a task: the relaunch re-sends a
+ * delivery that is pending and unconfirmed, the path a death inside a turn already takes. A
+ * refusal of the registration, and a failure after a registration, once the host's `signal`
+ * aborted - the host stopping - is not logged, and a failure after a registration is not stopped
+ * on either: the host's stop ends the agent itself.
+ */
+=======
+// Leave room in Oh My Pi's 30 s session_start handler for the exit pass (HOST_STOP_GRACE_MS).
+const REGISTER_RETRY_BUDGET_MS = 20_000;
+
+async function registerWhileDaemonStarts(
+  host: LegionClaimHost,
+  signal: AbortSignal
+): Promise<LegionRegistration> {
+  let waiting = false;
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      return await host.daemon.register(host.registration, signal);
+    } catch (error) {
+      // A lost response may have spent the boot token. Only repeat a request that never reached
+      // the daemon.
+      if (signal.aborted || !(error instanceof LegionRegistrationNotSentError)) throw error;
+      if (!waiting) {
+        host.log("claims/register could not reach the daemon; waiting for it to answer");
+        waiting = true;
+      }
+      await wait(1_000, undefined, { signal });
+    }
+  }
+}
+
+/**
+ * Boots a claim on `/legion/v1/claims/*`, the same on every harness: `claims/register`; the
+ * host's first-turn signal registered (`onFirstTurn`), which is why a turn that starts while the
+ * ready below is still being retried is not lost; `afterRegister`; the capability recorded;
+ * `claims/ready`, retried on an outage or a transport failure (`callReadyWithRetry`); the regain
+ * listener, which re-runs that same ready each time the heartbeat regains the role; and then,
+ * after this function has settled, the Envoy role claimed at the first turn the signal reported
+ * or at the bound, whichever comes first, naming the session the registration says this one
+ * replaces (`replaces`), whose unread messages the listener then hands to this one.
+ *
+ * The name is taken last because the Envoy listener keeps a message published to a role no
+ * session holds and hands the whole kept lane over the moment the role is claimed: claimed before
+ * the daemon's task, that lane takes the session's first turn and the task waits for the turn to
+ * end; claimed at the first turn, it arrives inside a turn that is already running. Nothing of a
+ * message is held, delayed, reordered or read here — only when this session answers to its name.
+ *
+ * The claim step is out of this function, and out of its one `try`, because a host awaits the
+ * whole boot where no turn of its session can begin: pi-legion awaits it inside its
+ * `session_start` handler, and Oh My Pi reads no input until every such handler has returned, so
+ * a boot that waited there for a first turn would deadlock. `bootLegionClaim` settles once ready
+ * has answered, with the claim still to come, and what it answers carries that step's own promise
+ * ({@link LegionClaimBoot.claimed}).
+ *
+ * The ready carries no capability report. The session measures its capability rows later, on the
+ * interval it runs while it is idle (`packages/pi-legion/src/capability-schedule.ts`).
+ *
+ * A failed boot stops the agent so it cannot take a turn without its claim.
+ * A claim the listener refuses also stops the agent, after the daemon may have delivered a task:
+ * the relaunch re-sends a delivery that is pending and unconfirmed.
+ * When the host's signal has aborted, its own shutdown already owns the exit.
+ */
+>>>>>>> f18118e6
 export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClaimBoot> {
   const { daemon } = host;
   let claim: LegionRegistration;
+  const deadline = AbortSignal.timeout(REGISTER_RETRY_BUDGET_MS);
+  const signal = host.signal ? AbortSignal.any([host.signal, deadline]) : deadline;
   try {
-    claim = await daemon.register(host.registration);
+    claim = await registerWhileDaemonStarts(host, signal);
   } catch (error) {
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
     if (!(error instanceof LegionDaemonApiError)) throw error;
     if (host.signal?.aborted !== true) {
       host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
+||||||| 31582146
+    if (!(error instanceof LegionDaemonApiError)) throw error;
+    // A refusal the host's stop overtook says nothing: the stop ends the agent itself.
+    if (host.signal?.aborted !== true) {
+      host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
+=======
+    if (!host.signal?.aborted) {
+      if (deadline.aborted) {
+        host.log(
+          `claims/register did not answer within ${REGISTER_RETRY_BUDGET_MS} ms; ${host.stopping}`
+        );
+      } else if (error instanceof LegionDaemonApiError) {
+        host.log(`claims/register registration failed (${error.status}): ${error.detail}`);
+      } else {
+        host.log(`claims/register registration failed: ${messageFor(error)}`);
+      }
+      await host.stop("registering");
+>>>>>>> f18118e6
     }
-    if (error.status < 400 || outage(error.status)) throw error;
-    host.stop();
     return { claimed: Promise.resolve() };
   }
   const firstTurn = listenForFirstTurn(host);
@@ -105,7 +230,7 @@ function stopAfterRegistration(host: LegionClaimHost, role: string, error: unkno
   host.log(
     `claim boot failed after claims/register registered ${role}; ${host.stopping}: ${messageFor(error)}`
   );
-  host.stop();
+  void host.stop("registered");
 }
 
 function listenForFirstTurn(host: LegionClaimHost): (claim: () => void) => void {

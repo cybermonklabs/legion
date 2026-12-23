@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -23,6 +25,48 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// notDeployedRig is a listener's /v1 routes over a stream a hub move's quiesce can narrow, with
+// a sender limit of one message a minute and a burst of one (senderLimitRig), and a core
+// subscriber of every notification topic on a connection of its own: it is handed a core publish
+// of any notification topic, and the request of a JetStream publish of one too, so what it is
+// handed tells a send that went nowhere from one that went out over core NATS. The listener's
+// client reads the deployed subjects every 100 ms (newNotDeployedRig), or every refresh a row gives
+// (newNotDeployedRigReading), beside the reads a judgement makes, on a ticker of its own and within
+// a wait of nats.go's, neither of which a clock of the module reaches, and the rig waits for each
+// such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
+// requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
+// timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
+// and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
+// message holds the delivery configuration's clock there too, so the keep's window
+// (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
+// answer a row reads ends at a bound on the machine's clock but one: each 503 a row reads is the
+// bus's refusal before it sends, or a keep whose publish went out and no JetStream answered
+// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on the wall clock.
+// The window is armed on the routes' clock, which the 504's row sets back to the real clock, where
+// it measures the window.
+=======
+// notDeployedRig is a listener's /v1 routes over a stream a hub move's quiesce can narrow, with
+// a sender limit of one message a minute and a burst of one (senderLimitRig), and a core
+// subscriber of every notification topic on a connection of its own: it is handed a core publish
+// of any notification topic, and the request of a JetStream publish of one too, so what it is
+// handed tells a send that went nowhere from one that went out over core NATS. The listener's
+// client reads the deployed subjects every 100 ms (newNotDeployedRig), or every refresh a row gives
+// (newNotDeployedRigReading), beside the reads a judgement makes, on a ticker of its own and within
+// a wait of nats.go's, neither of which a clock of the module reaches, and the rig waits for each
+// such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
+// requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
+// timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
+// and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
+// message holds the delivery configuration's clock there too, so the keep's window
+// (roleKeepPublishWindow) and its read of the role's holder end when the bus answers them. So no
+// answer a row reads ends at a bound on the machine's clock: each 503 a row reads is the bus's
+// refusal before it sends, or a keep whose publish went out and no JetStream answered
+// (keepUnanswered), and the 504 the send's window's end (publishDeliveryWindow), on a fake clock
+// of the 504's row's own that the row moves past that end; that row's step on the real clock
+// reads only that its answer comes no sooner than that window.
+>>>>>>> f18118e6
 type notDeployedRig struct {
 	*senderLimitRig
 	js       natsgo.JetStreamContext
@@ -476,20 +520,26 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504AndCostsOne(t *testing.T) {
 	t.Parallel()
 	const (
-		sender = "ses_not_deployed_role_sender"
-		holder = "ses_not_deployed_role_holder"
-		role   = "not-deployed-role"
-		what   = "a role send while the stream lacks its holder's agent subject"
+		sender       = "ses_not_deployed_role_sender"
+		windowSender = "ses_not_deployed_role_window_sender"
+		holder       = "ses_not_deployed_role_holder"
+		role         = "not-deployed-role"
+		what         = "a role send while the stream lacks its holder's agent subject"
 	)
 	agent := contracts.LegacyAgentSubject(holder)
 	rig := newNotDeployedRig(t)
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	rig.deps.clock = clock.Real()
+||||||| 31582146
+	// The routes run on the real clock in this row, since the row measures the send's window
+	// (publishDeliveryWindow, armed on the routes' clock) there: its verdict reads the wall clock.
+	rig.deps.clock = clock.Real()
+=======
+>>>>>>> f18118e6
 	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
-	forwards := rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
-		return forward()
-	})
 	original := rig.narrow(t, agent)
 	baseline := rig.lastSeq(t)
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 
 	started := time.Now()
 	answer := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
@@ -497,12 +547,71 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	answer.requireStatus(t, what, http.StatusGatewayTimeout)
 	if elapsed < publishDeliveryWindow {
 		t.Fatalf("%s: answered after %s, want the %s window to have ended first", what, elapsed, publishDeliveryWindow)
+||||||| 31582146
+
+	// Step 1: the 504 once the window has ended, after at least one forward, and its one line,
+	// which names the sender because the send cost it one.
+	started := time.Now()
+	answer := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, nil)
+	elapsed := time.Since(started)
+	answer.requireStatus(t, what, http.StatusGatewayTimeout)
+	if elapsed < publishDeliveryWindow {
+		t.Fatalf("%s: answered after %s, want the %s window to have ended first", what, elapsed, publishDeliveryWindow)
+=======
+	// endsWithTheRow gives request a context the row's cleanup cancels, so a send that a failed
+	// step leaves forwarding on its goroutine (startLimited) ends with the row.
+	endsWithTheRow := func(request *http.Request) *http.Request {
+		ctx, cancel := context.WithCancel(request.Context())
+		t.Cleanup(cancel)
+		return request.WithContext(ctx)
+>>>>>>> f18118e6
 	}
+
+	// Step 1: on a fake clock of the row's own (routes) the window ends only where the row moves it.
+	// A forward waits the client's request wait, to the shared give-up (forwardWindow), under a
+	// context the window's end does not cancel (startRoleForward), so the end cuts no forward's
+	// flush short and the answer is the 504 alone, with its one line, which names the sender as the
+	// send cost it one. The send's pause between forwards (publishRetryPause) stays on the real
+	// clock, so the send forwards again while this clock stands.
+	routes := clocktest.New(time.Unix(0, 0))
+	rig.deps.clock = routes
+	var answered atomic.Int64
+	rig.interceptForwards(func(_ int, forward func() (func() (bus.StoredAck, error), error)) (func() (bus.StoredAck, error), error) {
+		wait, err := forward()
+		if err != nil {
+			answered.Add(1)
+			return nil, err
+		}
+		return func() (bus.StoredAck, error) {
+			ack, err := wait()
+			answered.Add(1)
+			return ack, err
+		}, nil
+	})
+	pending := rig.start(endsWithTheRow(rig.publishRequestFrom(t, sender, contracts.RoleTopicPrefix+role, nil)))
+	awaitAnswered := func(condition string, want int64) {
+		t.Helper()
+		testwait.Until(t, condition, func() (int64, bool) {
+			pending.requireUnanswered(t, "its window ended")
+			n := answered.Load()
+			return n, n >= want
+		})
+	}
+	// An answered forward also shows that the route has read its arrival on routes, from which it
+	// arms the window, so the moves below end the window where they say.
+	awaitAnswered("the send's first forward to be answered", 1)
+	routes.Advance(publishDeliveryWindow - time.Nanosecond)
+	// A send that gives up before its window ends answers early. Waiting, with the send still
+	// unanswered, for as many answered forwards as the window holds at the send's pause between
+	// them fails a send that stops after any but the last of them, however slowly the machine
+	// makes them.
+	more := int64(publishDeliveryWindow / publishRetryPause)
+	awaitAnswered(fmt.Sprintf("%d more forwards to be answered a nanosecond before the window's end", more), answered.Load()+more)
+	routes.Advance(time.Nanosecond)
+	answer := pending.answer(t)
+	answer.requireStatus(t, what, http.StatusGatewayTimeout)
 	if answer.Reason != string(sendDeliveryFailed) || answer.Holder != holder {
 		t.Fatalf("%s: body %s, want reason %s naming holder %s", what, answer.raw, sendDeliveryFailed, holder)
-	}
-	if *forwards == 0 {
-		t.Fatalf("%s: the send made no forward, so its 504 says nothing of a forward the stream did not store", what)
 	}
 	answer.requireOutcome(t, what, outcomeDeliveryFailed)
 	if answer.line["status"] != float64(http.StatusGatewayTimeout) {
@@ -510,6 +619,35 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 	}
 	answer.requireNamed(t, what, sender)
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+	// Step 2: the stream stored nothing, on the holder's agent subject or elsewhere.
+=======
+	// Step 2: on the real clock, on which production arms the send's window, the send answers no
+	// sooner than that window (publishDeliveryWindow) after the request, at one of the window's two
+	// ends: the 504, or the 503 maybe_stored where a loaded machine holds the last forward's flush
+	// past the end. Load only makes the answer later, so this step reads no bound a slow machine can
+	// break. It runs the send's own end of its window (forwardWindow reaching nothing left), which
+	// step 1's fake never reaches, and it has a sender of its own, since step 1 spent the first
+	// sender's one message.
+	rig.deps.clock = clock.Real()
+	started := time.Now()
+	ended := rig.start(endsWithTheRow(rig.publishRequestFrom(t, windowSender, contracts.RoleTopicPrefix+role, nil))).answer(t)
+	if elapsed := time.Since(started); elapsed < publishDeliveryWindow {
+		t.Fatalf("%s, on the real clock: answered after %s, want the %s window to have ended first; status %d, body %s", what, elapsed, publishDeliveryWindow, ended.status, ended.raw)
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal([]byte(ended.raw), &refusal)
+	deliveryFailed := ended.status == http.StatusGatewayTimeout && ended.Reason == string(sendDeliveryFailed)
+	maybeStored := ended.status == http.StatusServiceUnavailable && refusal.Code == listenerwire.CodeMaybeStored
+	if !deliveryFailed && !maybeStored {
+		t.Fatalf("%s, on the real clock: status %d, body %s, want the 504 %s or the 503 %s", what, ended.status, ended.raw, sendDeliveryFailed, listenerwire.CodeMaybeStored)
+	}
+
+	// Step 3: the stream stored nothing, on the holder's agent subject or elsewhere.
+>>>>>>> f18118e6
 	if got := rig.storedOn(t, agent); got != 0 {
 		t.Fatalf("%s: the stream holds %d messages on %s, want none", what, got, agent)
 	}
@@ -517,6 +655,14 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 		t.Fatalf("%s: the stream's last sequence moved from %d to %d, want no message stored", what, baseline, after)
 	}
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+	// Step 3: once the stream captures the subject again it still holds no late copy of the
+	// forward, and the sender's next message is refused for its rate: the 504 cost it its one.
+=======
+	// Step 4: once the stream captures the subject again it still holds no late copy of the
+	// forward, and the sender's next message is refused for its rate: the 504 cost it its one.
+>>>>>>> f18118e6
 	rig.restore(t, original, agent)
 	if got := rig.storedOn(t, agent); got != 0 {
 		t.Fatalf("after the restore the stream holds %d messages on %s, want none", got, agent)

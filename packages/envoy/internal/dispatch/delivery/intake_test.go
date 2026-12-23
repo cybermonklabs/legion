@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -134,12 +135,21 @@ func holdsTransactionID(t *testing.T, pool *store.Pool, pid uint32) bool {
 	return holds
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// seedDeliverySettings writes a delivery_settings row with acme/widgets-shaped placeholders.
+=======
+// seededProduction is the production rule seedDeliverySettings writes.
+var seededProduction = Production{JobNames: []string{"widgets-release / widgets-release"}}
+
+// seedDeliverySettings writes a delivery_settings row with acme/widgets-shaped placeholders.
+>>>>>>> f18118e6
 func seedDeliverySettings(t *testing.T, ctx context.Context, pool *store.Pool) DeliverySettings {
 	t.Helper()
 	settings, err := PutSettings(ctx, pool, DeliverySettings{
 		DeployRepo:           "acme/widgets",
 		DeployWorkflowPath:   ".github/workflows/deploy.yml",
-		ProductionJobNames:   []string{"widgets-release / widgets-release"},
+		ProductionJobNames:   slices.Clone(seededProduction.JobNames),
 		PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
 		PopulationAuthors:    []string{"octocat"},
 		ExcludedRepos:        []string{"acme/playground"},

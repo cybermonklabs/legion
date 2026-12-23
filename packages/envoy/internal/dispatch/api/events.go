@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -54,11 +55,11 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
-		if answerNotModified(w, r, etag) {
+		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), "")
+		key.etag = s.eventFeedETag(lastSeq, createdAt, options, key.sight, trees)
+		if answerNotModified(w, r, key.etag) {
 			return
 		}
-		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
 		if s.listAnswers.answer(w, key) {
 			return
 		}
@@ -88,10 +89,54 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, key, encoded, issueHeld)
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+||||||| 31582146
+// eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
+// it is, that issue's newest event sequence and the query that pages it, closed with the lines
+// both lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
+// key: a validator is compared against the one URL that gave it.
+//
+// The issue is named by its created_at rather than its key, because the key is the one part of it
+// that comes back. last_seq is a counter of the row, so a key taken by a new issue stands at
+// sequences the issue before it stood at, and nothing else in the hash would tell the two feeds
+// apart: a reader of the new issue would be answered 304, or written the bytes this server kept
+// for the old one. That is what the browser harness does between scenarios - it empties `issues`
+// and restarts each project's numbering, so every scenario's issues take the keys of the last
+// one's (packages/dispatch/e2e/reset.ts) - and it is the reading a restored database gives a
+// process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
+// the comment list's validator hashes it beside its own counters, which a new issue under the key
+// reaches again too (commentListETag). It is the same fact, read the same way, that tells the
+// event relay an event log that was reset under its cursor from one that merely went quiet
+// (events.EventLogWasReset).
+func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+=======
+// eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
+// it is, that issue's newest event sequence and the query that pages it, closed with the lines
+// both lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
+// key: a validator is compared against the one URL that gave it.
+//
+// The issue is named by its created_at rather than its key, because the key is the one part of it
+// that comes back. last_seq is a counter of the row, so a key taken by a new issue stands at
+// sequences the issue before it stood at, and nothing else in the hash would tell the two feeds
+// apart: a reader of the new issue would be answered 304, or written the bytes this server kept
+// for the old one. That is what the browser harness does between scenarios - it empties `issues`
+// and restarts each project's numbering, so every scenario's issues take the keys of the last
+// one's (packages/dispatch/e2e/reset.ts) - and it is the reading a restored database gives a
+// process that outlived the restore. So the row's birth stamp is hashed in beside the column, as
+// the comment list's validator hashes it beside its own counters, which a new issue under the key
+// reaches again too (commentListETag). It is the same fact, read the same way, that tells the
+// event relay an event log that was reset under its cursor from one that merely went quiet
+// (events.EventLogWasReset).
+func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, sight string, trees bool) string {
+>>>>>>> f18118e6
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
+	// A child can become unreadable without a write to the parent.
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range options.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -221,6 +266,24 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
+var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+
+var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
+	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
+
+// childEventVisibility holds parent-owned child events to the project of the child before a
+// page or count is formed. The child's key names its project even after it leaves that parent.
+func childEventVisibility(ctx context.Context, arguments []any) (string, []any) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return "", arguments
+	}
+	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
+	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
+	return ` and (not (e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[])) or ` +
+		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `)`, arguments
+}
+
 func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
 	var predicate, ownerValue string
 	switch {
@@ -231,8 +294,16 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	default:
 		return nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
+	conditions := func(arguments ...any) (string, []any) {
+		exclude, arguments := options.excludeTypesCondition(arguments...)
+		if owner.IssueKey == nil {
+			return exclude, arguments
+		}
+		visible, arguments := childEventVisibility(ctx, arguments)
+		return exclude + visible, arguments
+	}
 	if len(options.ids) > 0 {
-		exclude, arguments := options.excludeTypesCondition(ownerValue, options.ids)
+		exclude, arguments := conditions(ownerValue, options.ids)
 		return s.readEventRows(ctx, who, eventSelect+`
 			where `+predicate+` and e.id = any($2)`+exclude+`
 			order by e.seq asc
@@ -240,19 +311,19 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	}
 	if options.descending {
 		if options.hasBefore {
-			exclude, arguments := options.excludeTypesCondition(ownerValue, options.before, options.limit)
+			exclude, arguments := conditions(ownerValue, options.before, options.limit)
 			return s.readEventRows(ctx, who, eventSelect+`
 				where `+predicate+` and e.seq < $2`+exclude+`
 				order by e.seq desc limit $3
 			`, arguments...)
 		}
-		exclude, arguments := options.excludeTypesCondition(ownerValue, options.limit)
+		exclude, arguments := conditions(ownerValue, options.limit)
 		return s.readEventRows(ctx, who, eventSelect+`
 			where `+predicate+exclude+`
 			order by e.seq desc limit $2
 		`, arguments...)
 	}
-	exclude, arguments := options.excludeTypesCondition(ownerValue, options.after, options.limit)
+	exclude, arguments := conditions(ownerValue, options.after, options.limit)
 	return s.readEventRows(ctx, who, eventSelect+`
 		where `+predicate+` and e.seq > $2`+exclude+`
 		order by e.seq asc limit $3

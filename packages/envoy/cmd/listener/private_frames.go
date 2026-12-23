@@ -77,6 +77,54 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	return framePasses()
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// privateFrameProjects is the projects msg is a frame of, read with the readers the edge's frame
+// rule uses (edgeFrameVerdict), or, for a frame they cannot place, the reason the edge withholds it
+// under. The projects are those its subject names (topicNamedProjects) - the listener's own lanes
+// among them, a failed delivery's report being the project's of the subject it reports on - those
+// its envelope's topic names, and, for a Dispatch frame, the project of the event its payload
+// carries (dispatchFrameEvent, dispatchEventProject), on any subject, since Dispatch routes an
+// issue's event to a session or a role under a topic that names no project. A frame on an agent
+// subject is a message to the session, which its subject says nothing about: a role forward, a
+// role-marked send, a kept or a taken copy and a targeted Dispatch event all arrive there. It is
+// judged by what its envelope carries instead: the projects its topic names, unless the topic is an
+// agent subject, a message to a session, and the project the claim of its role works for, the role
+// the relay reads (readRoleFrame) and the role its role mark names (store.RoleClaimKeyOf), as
+// roleFrameVerdict reads them. A person's message in the session's own conversation, a send from
+// another session, Dispatch's announcement of its fleet's build (dispatchAnnouncement) and a frame
+// of no project name none.
+//
+// The readers cannot place, as the edge cannot: a frame whose topic, role mark, source, payload or
+// event key readers disagree on (frameKeyWithheld's ambiguous_key and prototype_key); a frame on an
+// agent subject whose topic or role mark no read can tell (withheldFrameUnread); and a Dispatch
+// frame whose payload is no event and no announcement (dispatchAnnouncement), whose event's project
+// and issue key disagree, or whose event names neither and is no person's message in the session's
+// own conversation on its own agent subject (withheldDispatchProjectUnread).
+=======
+// privateFrameProjects is the projects msg is a frame of, read with the readers the edge's frame
+// rule uses (edgeFrameVerdict), or, for a frame they cannot place, the reason the edge withholds it
+// under. The projects are those its subject names (topicNamedProjects) - the listener's own lanes
+// among them, a failed delivery's report being the project's of the subject it reports on - those
+// its envelope's topic names, and, for a Dispatch frame, the projects of the event its payload
+// carries (dispatchFrameEvent, dispatchEventProjects), on any subject, since Dispatch routes an
+// issue's event to a session or a role under a topic that names no project. A frame on an agent
+// subject is a message to the session, which its subject says nothing about: a role forward, a
+// role-marked send, a kept or a taken copy and a targeted Dispatch event all arrive there. It is
+// judged by what its envelope carries instead: the projects its topic names, unless the topic is an
+// agent subject, a message to a session, and the project the claim of its role works for, the role
+// the relay reads (readRoleFrame) and the role its role mark names (store.RoleClaimKeyOf), as
+// roleFrameVerdict reads them. A person's message in the session's own conversation, a send from
+// another session, Dispatch's announcement of its fleet's build (dispatchAnnouncement) and a frame
+// of no project name none.
+//
+// The readers cannot place, as the edge cannot: a frame whose topic, role mark, source, payload or
+// event key readers disagree on (frameKeyWithheld's ambiguous_key and prototype_key); a frame on an
+// agent subject whose topic or role mark no read can tell (withheldFrameUnread); and a Dispatch
+// frame whose payload is no event and no announcement (dispatchAnnouncement), whose event's project
+// and issue key disagree, or whose event names neither and is no person's message in the session's
+// own conversation on its own agent subject (withheldDispatchProjectUnread).
+>>>>>>> f18118e6
 func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string) {
 	topic, _, err := exactFrameTopic(msg.Data)
 	if err != nil {
@@ -127,11 +175,17 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		}
 		return nil, withheldDispatchProjectUnread
 	}
-	project, placed := dispatchEventProject(event)
+	project, child, placed, err := dispatchEventProjects(event)
+	if err != nil {
+		return nil, frameKeyWithheld(err).reason
+	}
 	switch {
 	case project != "":
 		if project != contracts.NoProject {
 			named = append(named, project)
+		}
+		if child != "" {
+			named = append(named, child)
 		}
 		return named, ""
 	case placed || delivery == nil:

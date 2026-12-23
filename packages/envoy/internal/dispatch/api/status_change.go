@@ -519,8 +519,13 @@ type statusChangeMove struct {
 }
 
 func (move statusChangeMove) line(named string) string {
+	key := issueBelowForComment(legionProjectOf(named), move.Key)
 	if move.Option == optionUnlinkChildren {
-		return fmt.Sprintf("- %s removed from %s (`%s`)", move.Key, named, move.Option)
+		return fmt.Sprintf("- %s removed from %s (`%s`)", key, named, move.Option)
+	}
+	if key != move.Key {
+		// The comment is shared by readers of the parent, not necessarily of the child.
+		return fmt.Sprintf("- %s moved (`%s`)", key, move.Option)
 	}
 	return fmt.Sprintf("- %s moved from `%s` to `%s` (`%s`)", move.Key, move.From, move.To, move.Option)
 }
@@ -529,9 +534,23 @@ func movesLeftOutLine(count int) string {
 	return fmt.Sprintf("- and %d more, each with a comment of its own", count)
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 func (run *statusChangeRun) because(options ...string) string {
+||||||| 31582146
+// because is the reason that each comment of a status change gives for its change: the caller, the
+// issue the call names, each of options in a code span of its own, and the rule sentence. The
+// comment of each step of an option gives its one option, and the comment on the named issue gives
+// each option that changed an issue (namedComment).
+func (run *statusChangeRun) because(options ...string) string {
+=======
+// because is the reason that each comment of a status change gives for its change: the caller, the
+// issue the call names, each of options in a code span of its own, and the rule sentence. The
+// comment of each step of an option gives its one option, and the comment on the named issue gives
+// each option that changed an issue (namedComment).
+func (run *statusChangeRun) because(named string, options ...string) string {
+>>>>>>> f18118e6
 	return fmt.Sprintf("because %s's status change of %s passed `%s`. %s",
-		run.callerName, run.key, strings.Join(options, "` and `"), statusChangeRuleSentence)
+		run.callerName, named, strings.Join(options, "` and `"), statusChangeRuleSentence)
 }
 
 func (run *statusChangeRun) namedComment() string {
@@ -567,7 +586,7 @@ func (run *statusChangeRun) namedComment() string {
 	if left > 0 {
 		lines.WriteString("\n" + movesLeftOutLine(left))
 	}
-	return "Dispatch changed the issues below, " + run.because(options...) + "\n" + lines.String()
+	return "Dispatch changed the issues below, " + run.because(run.key, options...) + "\n" + lines.String()
 }
 
 func (run *statusChangeRun) finish(issue model.Issue) error {
@@ -629,8 +648,9 @@ func (run *statusChangeRun) call(step statusChangeStep, fence *issueWriteFence, 
 		return call
 	}
 	call.comment = &issueComment{author: parentStatusRuleActor}
-	named, status := run.key, run.change.status
-	because := run.because(step.option)
+	named := issueBelowForComment(legionProjectOf(step.key), run.key)
+	status := run.change.status
+	because := run.because(named, step.option)
 	call.step.moved = func(before model.Issue) statusChangeMove {
 		move := statusChangeMove{Key: step.key, Option: step.option}
 		if !step.reparent {

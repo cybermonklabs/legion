@@ -136,18 +136,28 @@ failing_example:
 `,
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// specPaddingFile is a spec file of size bytes that the graph logic takes (specgraph.Judge finds
+// no problem in it): one term, padding-term<n>, as print writes it, whose definition is a run of
+// letters as long as the size needs. A size below the shortest such file is an error, as is a
+// printed file of another size.
+=======
+// specPaddingFile makes a canonical term of exactly size bytes. The printer puts a single
+// unbroken word on one line regardless of length, so render the short form and extend that word.
+>>>>>>> f18118e6
 func specPaddingFile(n, size int) (string, error) {
 	term := specgraph.Term{ID: fmt.Sprintf("padding-term%04d", n), Name: "padding", Definition: "a"}
 	shortest, err := term.Print()
 	if err != nil || size < len(shortest) {
 		return "", fmt.Errorf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
 	}
-	term.Definition = strings.Repeat("a", size-len(shortest)+1)
-	printed, err := term.Print()
-	if err != nil || len(printed) != size {
-		return "", fmt.Errorf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
+	const definition = "definition:\n  - a\n"
+	prefix, ok := strings.CutSuffix(shortest, definition)
+	if !ok {
+		return "", fmt.Errorf("the padding term's print does not end in %q", definition)
 	}
-	return printed, nil
+	return prefix + "definition:\n  - " + strings.Repeat("a", size-len(shortest)+1) + "\n", nil
 }
 
 const specResultsWorkflowPath = ".github/workflows/ci-results.yaml"
@@ -697,6 +707,22 @@ func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 // write their result.
 func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	t.Parallel()
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+	// Each row builds the files it hands GitHub in its own subtest, so the four rows build theirs
+	// at the same time. The two rows at each bound hand GitHub the same padding files but the last
+	// (the 999 small files the padded sets share, and the fifteen files of notes.MaxFileSize the
+	// summed sets share). Printing those files is most of what building a set costs, and nearly
+	// all of what a row whose set the listing refuses costs, so each padding file is printed once,
+	// by the first row that asks for it: a row that asks for a file another row is printing waits
+	// for that print, and takes it.
+=======
+	// Each row builds the files it hands GitHub in its own subtest, so the four rows build theirs
+	// at the same time. The two rows at each bound hand GitHub the same padding files but the last
+	// (the 999 small files the padded sets share, and the fifteen files of notes.MaxFileSize the
+	// summed sets share). Each padding file is made once: a row that asks for a file another
+	// row is building waits for that build, and takes the same bytes.
+>>>>>>> f18118e6
 	type paddingKey struct{ n, size int }
 	var mu sync.Mutex
 	prints := map[paddingKey]func() (string, error){}

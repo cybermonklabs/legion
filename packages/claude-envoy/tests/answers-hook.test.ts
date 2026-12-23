@@ -900,6 +900,27 @@ function deviceLoginNotFinished(run: HookRun): string {
   return `the read with this machine's device login, which a process of its own makes, had not finished ${Math.round(printDeadline(run))} ms after the hook started`
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// A read whose credential is a trade of this machine's device login may refresh the login, which
+// spends its refresh token and holds its lock until the refresh's answer is kept, for longer than
+// the 5 s the hosts give this hook before they kill it. The hook leaves that read to its refresher,
+// a process of its own that no host waits on or kills, and exits by its deadline; the refresher,
+// whose own read may give up first, exits only once the lock is let go. Here the first refresh's
+// answer never reaches the refresher. Its read gives up on the credential within the 9 s the read's
+// 10 s leaves it (`credentialDeadline`), and only a refresher still running when the refresh's own
+// bound sends it again, at half the trade attempt named here (12 s), keeps the login.
+=======
+// A read whose credential is a trade of this machine's device login may refresh the login, which
+// spends its refresh token and holds its lock until the refresh's answer is kept: for up to its
+// trade attempt (`TRADE_ATTEMPT_MS`, 30 s by default and 24 s in this row), longer than the 20 s
+// the hosts give this hook before they kill it. The hook leaves that read to its refresher,
+// a process of its own that no host waits on or kills, and exits by its deadline; the refresher,
+// whose own read may give up first, exits only once the lock is let go. Here the first refresh's
+// answer never reaches the refresher. Its read gives up on the credential within the 9 s the read's
+// 10 s leaves it (`credentialDeadline`), and only a refresher still running when the refresh's own
+// bound sends it again, at half the trade attempt named here (12 s), keeps the login.
+>>>>>>> f18118e6
 test("a read with the device login is left to the refresher: the hook exits by its deadline while the refresher's trade holds the login's lock, and the refresher exits only after it kept the refreshed login", async () => {
   const dispatch = standinDispatch()
   dispatch.route = { kind: "list", items: [answer("ask-d", "Never read: the trade is held.", 1)] }

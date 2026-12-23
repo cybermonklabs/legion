@@ -193,7 +193,16 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
         "testdata/approval-readers.json",
+||||||| 31582146
+        "testdata/approval-readers.json",
+        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
+        # which test/route-answers.ts reads.
+=======
+        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
+        # which test/route-answers.ts reads.
+>>>>>>> f18118e6
         ":api_documents",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
@@ -276,10 +285,7 @@ all_files()
 # keep
 exports_files(
     ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/lint/approvalreaders:__pkg__"],
 )
 
 # keep

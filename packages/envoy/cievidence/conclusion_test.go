@@ -21,10 +21,7 @@ var documentedConclusions = map[string]ConclusionClass{
 	"":                ClassNotCompleted,
 }
 
-// TestEveryConclusionGitHubDocumentsHasOneClass reads every conclusion enum of GitHub's OpenAPI
-// description (testdata/github-conclusions.json) and holds each value, and no conclusion, to its
-// class in the class table (conclusionClasses). A value GitHub adds fails the test until it has a
-// class.
+// Check all the values in the pinned GitHub schema through the public classifier.
 func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 	raw, err := os.ReadFile("testdata/github-conclusions.json")
 	if err != nil {
@@ -48,32 +45,65 @@ func TestEveryConclusionGitHubDocumentsHasOneClass(t *testing.T) {
 			}
 		}
 	}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	if len(documented) == 0 {
 		t.Fatal("the GitHub schema fixture contains no conclusion values")
 	}
 	documented[""] = true
+||||||| 31582146
+=======
+	if len(documented) == 1 {
+		t.Fatal("GitHub's schema fixture did not enumerate any conclusions")
+	}
+>>>>>>> f18118e6
 	for value := range documented {
 		want, named := documentedConclusions[value]
 		if !named {
 			t.Errorf("GitHub documents the conclusion %q, which has no class here", value)
 			continue
 		}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 		conclusion := Conclusion(value)
 		if got := conclusion.Class(); got != want {
+||||||| 31582146
+		if _, known := conclusionClasses[Conclusion(value)]; !known {
+			t.Errorf("the class table does not know the conclusion %q", value)
+			continue
+		}
+		if got := Conclusion(value).Class(); got != want {
+=======
+		if got := Conclusion(value).Class(); got != want {
+>>>>>>> f18118e6
 			t.Errorf("the class of %q is %s, want %s", value, got, want)
 		}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 		if got, wantEnded := conclusion.Ended(), want != ClassNotCompleted; got != wantEnded {
 			t.Errorf("Ended(%q) = %t, want %t", value, got, wantEnded)
 		}
+||||||| 31582146
+	}
+	values := make([]string, 0, len(documented))
+	for value := range documented {
+		values = append(values, value)
+	}
+	slices.Sort(values)
+	if len(values) != 12 {
+		t.Errorf("GitHub documents %d conclusions and no conclusion (%q), want 11 and no conclusion", len(values)-1, values)
+	}
+	undocumented := Conclusion("concluded_somehow")
+	if _, known := conclusionClasses[undocumented]; known || undocumented.Class() != ClassFail {
+		t.Errorf("an undocumented conclusion is known %v with class %s, want unknown with class %s", known, undocumented.Class(), ClassFail)
+=======
+	}
+	if got := Conclusion("concluded_somehow").Class(); got != ClassFail {
+		t.Errorf("unknown conclusion class = %s, want %s", got, ClassFail)
+>>>>>>> f18118e6
 	}
 }
 
 func TestExactKindsAndClassPredicatesKeepReaderOutcomes(t *testing.T) {
 	t.Parallel()
-	values := []string{"concluded_somehow", "SUCCESS", "failure\n", " timed_out", "unknown"}
-	for value := range documentedConclusions {
-		values = append(values, value)
-	}
+	values := []string{"success", "failure", "timed_out", "skipped", "cancelled", "", "concluded_somehow", "SUCCESS", "failure\n", " timed_out", "unknown"}
 	for _, raw := range values {
 		t.Run(raw, func(t *testing.T) {
 			t.Parallel()
@@ -84,10 +114,30 @@ func TestExactKindsAndClassPredicatesKeepReaderOutcomes(t *testing.T) {
 			if c.IsExactTimeout() != (raw == "timed_out") {
 				t.Errorf("exact timeout changed for %q", raw)
 			}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 			if _, known := documentedConclusions[raw]; !known {
 				if c.Class() != ClassFail || c.Ended() {
 					t.Errorf("unknown conclusion %q: class %s, ended %t; want failure without evidence of completion", raw, c.Class(), c.Ended())
 				}
+||||||| 31582146
+			if (class == ClassPass) != (raw == "success") {
+				t.Errorf("strict success changed for %q", raw)
+			}
+			if (class == ClassNoResult) != (raw == "neutral" || raw == "skipped") {
+				t.Errorf("no-result membership changed for %q", raw)
+			}
+			if (class == ClassPass || class == ClassNoResult) != (raw == "success" || raw == "neutral" || raw == "skipped") {
+				t.Errorf("ordinary passed-work membership changed for %q", raw)
+			}
+			if (class == ClassCancelled) != (raw == "cancelled") {
+				t.Errorf("outside cancellation changed for %q", raw)
+=======
+			switch raw {
+			case "concluded_somehow", "SUCCESS", "failure\n", " timed_out", "unknown":
+				if got := c.Class(); got != ClassFail {
+					t.Errorf("unrecognized conclusion %q got class %s, want %s", raw, got, ClassFail)
+				}
+>>>>>>> f18118e6
 			}
 		})
 	}

@@ -39,6 +39,149 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// This file is the one proof that spans both services. Every other test of INFRA-249 exercises
+// one of them: the listener's route against its own stores, or Dispatch against a stand-in
+// listener. Here the real listener mux and the real Dispatch mux run together over one real NATS
+// and one real Postgres, so "a mention reaches a session the listener's cache has not refilled"
+// is observed end to end — at the agent's own endpoint — rather than inferred from two halves.
+//
+// It lives in package main because the listener's HTTP mux is built here (registerV1Routes,
+// api.go) and no package outside cmd/listener can build it. So this file imports Dispatch, not
+// the other way round.
+
+=======
+func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	database := migratedDispatchDatabase(t)
+	dispatch, broker, background := dispatchMux(t, database, "", nil, nil, nil)
+	call := func(t *testing.T, method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set(rigUserHeader, rigHuman)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		dispatch.ServeHTTP(response, request)
+		requireStatus(t, response, status, method+" "+path)
+		return response
+	}
+	for _, project := range []string{"ALPHA", "PRIV"} {
+		call(t, http.MethodPost, "/api/v1/projects", fmt.Sprintf(`{"key":%q,"name":%q}`, project, project), http.StatusCreated)
+	}
+	create := func(project, title, parent string) string {
+		body := fmt.Sprintf(`{"project":%q,"title":%q,"parent":%q,"force":true}`, project, title, parent)
+		response := call(t, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.NewDecoder(response.Body).Decode(&issue); err != nil || issue.Key == "" {
+			t.Fatalf("read key of %q: %q, %v", title, issue.Key, err)
+		}
+		return issue.Key
+	}
+	parent := create("ALPHA", "Parent issue", "")
+	nextParent := create("ALPHA", "Another parent issue", "")
+	child := create("PRIV", "Child issue", parent)
+	if result, err := database.Pool.Exec(t.Context(), `update projects set owner = $1, visibility = 'private' where key = 'PRIV'`, rigHuman); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("make the child's project private in Dispatch: %v (%v)", result, err)
+	}
+	rig.makePrivate(t, "PRIV")
+
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	markerSubject := contracts.DispatchIssueSubject("ALPHA", parent, "issue.marker")
+	topics := []string{
+		contracts.DispatchIssueSubject("ALPHA", parent, "child.>"),
+		contracts.DispatchIssueSubject("ALPHA", nextParent, "child.>"),
+		markerSubject,
+	}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "parent-only subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+	runOutboxThrough(t, rig.harness, database, broker, rig.harness.client, background.RelayIntent)
+
+	for _, row := range []struct {
+		name, write, status string
+		want                map[string]string
+	}{
+		{"status", `{"status":"in_progress"}`, "in_progress", map[string]string{parent: "child.status"}},
+		{"unlink", `{"parent":null}`, "", map[string]string{parent: "child.removed"}},
+		{"link", fmt.Sprintf(`{"parent":%q}`, parent), "", map[string]string{parent: "child.added"}},
+		{"move", fmt.Sprintf(`{"parent":%q}`, nextParent), "", map[string]string{parent: "child.removed", nextParent: "child.added"}},
+		{"close", `{"status":"done"}`, "done", map[string]string{nextParent: "child.status"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			call(t, http.MethodPatch, "/api/v1/issues/"+child, row.write, http.StatusOK)
+			seen := make(map[string]string, len(row.want))
+			published := make(map[string]int64, len(row.want))
+			for len(seen) < len(row.want) {
+				frame := testwait.Receive(t, "an authorized child event", allowed.frames)
+				var event struct {
+					ID       int64  `json:"id"`
+					IssueKey string `json:"issue_key"`
+					Type     string `json:"type"`
+					Payload  struct {
+						ChildKey string `json:"child_key"`
+						To       string `json:"to"`
+					} `json:"payload"`
+				}
+				if err := json.Unmarshal([]byte(frame.item.Payload), &event); err != nil {
+					t.Fatalf("decode parent event: %v", err)
+				}
+				if want := row.want[event.IssueKey]; want == "" || want != event.Type || event.ID == 0 ||
+					event.Payload.ChildKey != child || event.Payload.To != row.status ||
+					(seen[event.IssueKey] != "" && seen[event.IssueKey] != frame.item.EventID) {
+					t.Fatalf("subscriber naming both projects received %s; want one %v naming %s with status %q",
+						frame.item.Payload, row.want, child, row.status)
+				}
+				seen[event.IssueKey] = frame.item.EventID
+				published[frame.item.EventID] = event.ID
+			}
+			// Both forms of the owner's topic must be published before the marker is stored.
+			for _, id := range published {
+				testwait.Until(t, fmt.Sprintf("outbox publication of event %d on all subjects", id), func() (bool, bool) {
+					done := publishedEventAt(t, database, id) != nil
+					return done, done
+				})
+			}
+			marker, _ := rig.storeEvent(t, markerSubject)
+			for {
+				frame := testwait.Receive(t, "a parent-only frame up to the marker", limited.frames)
+				if frame.item.EventID == marker.EventID {
+					break
+				}
+				if _, wasPublished := published[frame.item.EventID]; wasPublished {
+					t.Errorf("parent-only subscriber received child event %s: %s", frame.item.EventID, frame.item.Payload)
+				}
+				if strings.Contains(frame.item.Payload, child) || (row.status != "" && strings.Contains(frame.item.Payload, fmt.Sprintf("%q", row.status))) {
+					t.Errorf("parent-only subscriber received private child data: %s", frame.item.Payload)
+				}
+			}
+			for {
+				frame := testwait.Receive(t, "an authorized frame up to the marker", allowed.frames)
+				if frame.item.EventID == marker.EventID {
+					break
+				}
+				if _, known := published[frame.item.EventID]; !known {
+					t.Fatalf("unexpected frame before the marker: %+v", frame.item)
+				}
+			}
+		})
+	}
+}
+
+// This file is the one proof that spans both services. Every other test of INFRA-249 exercises
+// one of them: the listener's route against its own stores, or Dispatch against a stand-in
+// listener. Here the real listener mux and the real Dispatch mux run together over one real NATS
+// and one real Postgres, so "a mention reaches a session the listener's cache has not refilled"
+// is observed end to end — at the agent's own endpoint — rather than inferred from two halves.
+//
+// It lives in package main because the listener's HTTP mux is built here (registerV1Routes,
+// api.go) and no package outside cmd/listener can build it. So this file imports Dispatch, not
+// the other way round.
+
+>>>>>>> f18118e6
 const (
 	rigMachineID         = "test-machine"
 	rigHuman             = "alice"
@@ -203,6 +346,20 @@ func queueingDispatchMux(
 	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock, configure func(*dispatchapi.DepsInput),
 ) http.Handler {
 	t.Helper()
+	mux, broker, background := dispatchMux(t, database, envoyURL, publisher, clk, configure)
+	relayIntentsBeside(t, database, broker, background)
+	return mux
+}
+
+// dispatchMux is queueingDispatchMux with no relay beside it, answering the API's events broker
+// and background too, for a test that runs Dispatch's one outbox itself, publishing events and
+// relaying the API's delivery intents, as cmd/dispatch's does with NATS on. Every outbox loop over
+// one database takes the same hold, so an outbox started beside the relay would stand by for as
+// long as the relay-only loop holds it, and publish nothing.
+func dispatchMux(
+	t *testing.T, database *dispatchstore.Store, envoyURL string, publisher *bus.Client, clk clock.Clock, configure func(*dispatchapi.DepsInput),
+) (http.Handler, *events.Broker, dispatchapi.Background) {
+	t.Helper()
 	tokens, err := auth.ParseSharedAgentTokens(rigAgentToken)
 	if err != nil {
 		t.Fatalf("parse the shared agent token: %v", err)
@@ -243,10 +400,20 @@ func queueingDispatchMux(
 		t.Fatalf("new Dispatch API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+	// The wait returns once the server's lifetime, t.Context(), is cancelled, which it is just
+	// before the cleanups run, and it must finish before the database pool closes — the cleanup
+	// registered first, so the one registered here runs first. The relay beside it stops first.
+=======
+	// The wait returns once the server's lifetime, t.Context(), is cancelled, which it is just
+	// before the cleanups run, and it must finish before the database pool closes — the cleanup
+	// registered first, so the one registered here runs first. A relay or an outbox a caller starts
+	// after this stops first.
+>>>>>>> f18118e6
 	background := dispatchapi.Register(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
-	relayIntentsBeside(t, database, broker, background)
-	return mux
+	return mux, broker, background
 }
 
 func relayIntentsBeside(t *testing.T, database *dispatchstore.Store, broker *events.Broker, background dispatchapi.Background) {

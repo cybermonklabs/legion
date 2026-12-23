@@ -467,6 +467,14 @@ func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+	// This test is the regular runs/deploy step's: a finished backfill lists nothing, so every
+	// listing it records is the regular step's.
+=======
+	// This test is the regular deploy runs step's: a finished backfill lists nothing, so every
+	// listing it records is the regular step's.
+>>>>>>> f18118e6
 	finished := time.Now().UTC()
 	for _, backfill := range []struct{ step, path string }{
 		{backfillStep(DeliveryRunKindDeploy), ".github/workflows/deploy.yml"},

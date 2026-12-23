@@ -656,6 +656,31 @@ func liveIntakeWindow() TimeWindow {
 	return TimeWindow{Start: time.Unix(0, 0), End: time.Now().Add(time.Hour)}
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// handleWorkflowEnvelope processes one `kind:"workflow"` envelope for the workflow bound to kind
+// (the deploy workflow or the PR-checks workflow, whichever subject this consumer was bound to).
+// The envelope's repo/run_id are used only to know which run to ask GitHub about: every stored
+// field (head SHA, timing, conclusion, URL, PR number) comes from FetchWorkflowRun's own answer,
+// never trusted from the envelope directly -- an Envoy /v1 bearer (any agent session) can publish
+// an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a
+// forged value could otherwise rewrite a real run's stored facts. A run row is written whatever
+// its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
+// are fetched and written only once GitHub reports the run concluded. It reports whether it stored
+// the run, with or without its jobs.
+=======
+// handleWorkflowEnvelope processes one `kind:"workflow"` envelope for the workflow bound to kind
+// (the deploy workflow or the PR-checks workflow, whichever subject this consumer was bound to).
+// The envelope's repo/run_id are used only to know which run to ask GitHub about: every stored
+// field (head SHA, timing, conclusion, URL, PR number) comes from FetchWorkflowRun's own answer,
+// never trusted from the envelope directly -- an Envoy /v1 bearer (any agent session) can publish
+// an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a
+// forged value could otherwise rewrite a real run's stored facts. A run row is written whatever
+// its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
+// are fetched and written only once GitHub reports the run concluded, as a listing made after the
+// fetched attempt ended, whole or not (listedAfterEnd). It reports whether it stored the run, with
+// or without its jobs.
+>>>>>>> f18118e6
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -682,12 +707,12 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 const maxCommitPages = 5

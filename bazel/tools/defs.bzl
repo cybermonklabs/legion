@@ -50,6 +50,20 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+    # A test's Go subprocess runs cgo with this compiler and its own headers and runtime.
+=======
+    # Declares the same publisher and install, but leaves publication to the test that uses it.
+    "bun_checkout_lazy": struct(
+        files = {
+            "LEGION_LAZY_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
+            "LEGION_LAZY_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
+        },
+        data = ["//:bun_install_inputs"],
+    ),
+    # A test's Go subprocess runs cgo with this compiler and its own headers and runtime.
+>>>>>>> f18118e6
     "cc": struct(
         files = {
             "CC": "//bazel/tools:zig-cc.sh",

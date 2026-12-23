@@ -152,7 +152,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1))); err != nil {
 		t.Fatalf("store attempt 1's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(1), "after attempt 1's complete listing")
@@ -183,7 +183,7 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	if err := UpsertRun(ctx, pool, attemptRun(2, false)); err != nil {
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
-	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), true)
+	err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
 	if !errors.Is(err, ErrRunAttemptMoved) {
 		t.Fatalf("attempt 1's late jobs write answered %v; want ErrRunAttemptMoved", err)
 	}
@@ -250,6 +250,22 @@ func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *stor
 	}
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain: attempt 2's jobs are proved
+// complete, and then a replica of the release before writes attempt 1's jobs over them, through
+// the statement that release writes with, leaving jobs_complete true and the proof's attempt 2 in
+// place. This release reads no proof, so its next pass reads attempt 2's jobs from GitHub and
+// stores them again. A pass that took the proof as standing would skip the read and keep attempt
+// 1's jobs.
+=======
+// TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain: attempt 2's jobs are proved
+// complete, and then a replica of the release before writes attempt 1's jobs over them, through
+// the statement that release writes with, leaving jobs_complete true and the proof's attempt 2 in
+// place. The stored jobs then no longer match the digest attempt 2's final listing recorded, so
+// the next pass reads attempt 2's jobs from GitHub and stores them again. A pass that took the
+// proof as standing would skip the read and keep attempt 1's jobs.
+>>>>>>> f18118e6
 func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -257,7 +273,7 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	if err := UpsertRun(ctx, pool, attemptRun(2, true)); err != nil {
 		t.Fatalf("store attempt 2: %v", err)
 	}
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), true); err != nil {
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedAfterEnd(new(2))); err != nil {
 		t.Fatalf("store attempt 2's jobs: %v", err)
 	}
 	requireJobsProof(t, ctx, pool, new(2), "after attempt 2's complete listing")

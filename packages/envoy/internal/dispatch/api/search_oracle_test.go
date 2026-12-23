@@ -2746,6 +2746,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
 			fixture := newSearchResultsFixture(t)
+			// The reference's temporary changes are rolled back. The live reads
+			// can all use the same settled search items instead of draining again.
+			drainSearchItems(t, ctx, fixture.database)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
@@ -2872,7 +2875,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 						page := parameters
 						page.offset = offset
-						arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
+						arguments := bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
 						want := reference(t, key).page(offset, page.limit)
 						got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
 						requirePresentAnswer(t, ctx, fixture.database, page, got, want)
@@ -3033,6 +3036,48 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+	// The first phase: main's answer to each statement, filter and page, on the table as the fill
+	// wrote it, every row whole.
+=======
+	// Both phases only read the fixture. Keep one transaction for adjacent reads
+	// with the same settings, but finish it before the sweep changes the fixture.
+	var reading pgx.Tx
+	var applied []string
+	endReads := func() {
+		if reading != nil {
+			if err := reading.Rollback(ctx); err != nil {
+				t.Errorf("finish the oracle reads: %v", err)
+			}
+			reading = nil
+		}
+	}
+	defer endReads()
+	read := func(t *testing.T, statement string, arguments []any, settings []string) statementAnswer {
+		t.Helper()
+		if reading == nil || !slices.Equal(applied, settings) {
+			endReads()
+			var err error
+			reading, err = w.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the oracle reads: %v", err)
+			}
+			for _, setting := range settings {
+				if _, err := reading.Exec(ctx, setting); err != nil {
+					t.Fatalf("set up the oracle reads: %v", err)
+				}
+			}
+			applied = settings
+		}
+		answer := statementAnswer{rows: []string{}}
+		runSearchStatementIn(t, ctx, reading, statement, arguments, nil, answer.read)
+		return answer
+	}
+
+	// The first phase: main's answer to each statement, filter and page, on the table as the fill
+	// wrote it, every row whole.
+>>>>>>> f18118e6
 	type cutCase struct {
 		name       string
 		unfiltered bool
@@ -3072,14 +3117,24 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.meaning {
 					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+||||||| 31582146
+				// main's statements at 88530c67 number their parameters as this build's do, so both
+				// sides bind the same arguments.
+				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+=======
+				// main's statements at 88530c67 number their parameters as this build's do, so both
+				// sides bind the same arguments.
+				mainAnswer := read(t, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
+>>>>>>> f18118e6
 				unfiltered := filter.narrow == nil && page.offset == 0
 				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
 					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
 						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
 				}
 				if statement.meaning && unfiltered {
-					both := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
+					both := read(t, mainAt8853AsOfStatement(text, true, cut.Time(), set), arguments, settings)
 					if slices.Equal(both.rows, mainAnswer.rows) {
 						t.Fatalf("%s, unfiltered first page: main's statement with its document and comment arms answers as the oracle without them, so the comparison could not find a head that still ranked a comment by meaning at a cut:\n%s",
 							statement.name, strings.Join(mainAnswer.rows, "\n"))
@@ -3096,6 +3151,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 			}
 		}
 	}
+	endReads()
 
 	swept, err := textversions.SweepToEnd(context.Background(), w.database)
 	if err != nil {
@@ -3117,8 +3173,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		t.Fatalf("%s's version at the cut is marked %q after the sweep, want 'version': the second phase would read no narrowed row at the cut", w.issue, atTheCut)
 	}
 	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := readStatementAnswer(t, ctx, w.database, c.live, c.arguments, c.settings)
+		if passed := t.Run(c.name, func(t *testing.T) {
+			got := read(t, c.live, c.arguments, c.settings)
 			if !slices.Equal(got.rows, c.main.rows) {
 				t.Fatalf("this build's statement at the cut, on the table under the rule, answered\n%s\nwant main's on the table the fill wrote\n%s",
 					strings.Join(got.rows, "\n"), strings.Join(c.main.rows, "\n"))
@@ -3131,6 +3187,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				t.Fatalf("the unfiltered first page at the cut holds %v, want the document %s deleted after the cut and not "+
 					"the document %s deleted before it", got.items, goneAfter.ID, goneBefore.ID)
 			}
-		})
+		}); !passed {
+			endReads()
+		}
 	}
 }

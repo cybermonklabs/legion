@@ -394,6 +394,42 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 	return WindowCodeOwners{}, nil
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+// readPullFiles reads head's changed files (ListPullRequestFiles) and records them at its head and
+// base, a renamed file under both its paths, since its change touches both. A list as long as
+// GitHub lists at most (PullRequestFilesMost) is whole only where the pull request's own count of
+// changed files (changed_files) equals the number of distinct files the list names; where the count
+// is above PullRequestFilesMost GitHub cut the list short, and the read records it as unread, which
+// no later read at that head can change; where the count is missing or is not the number of files
+// named, as where the list names a file twice, the read is no answer and records nothing, so a
+// later read tries again. A successful page of the list that passes the bound even at the smaller
+// page size (*githubapp.PullRequestFilesPageTooLargeError), which the same list meets again at the
+// same head, is recorded as unread too. The listing answers for GitHub's current head, so the read
+// records it only where a read of the pull request after it (GET /pulls/{number}) answers head's
+// head and base; a failed read, or one at another head or base, records nothing, so a later read
+// reads the files again. The whole read takes at most windowFileReadTimeout; one it cuts short
+// records no list. capped is whether it recorded the list as unread. A read that fails on its own,
+// its bound among the reasons but neither a rate limit nor the end of outer, records its failure at
+// head's head and base (merge_window_file_failures), which puts that pull request behind those
+// of its group whose read never failed there (passFileHeads).
+=======
+// readPullFiles reads head's changed files (ListPullRequestFiles) and records them at its head and
+// base, a renamed file under both its paths, since its change touches both. If the list reaches
+// GitHub's cap (PullRequestFilesMost) and GitHub counts more files, it is recorded as unread.
+// Otherwise, if the reported count (changed_files) differs from the number of distinct file
+// names, the read fails without recording a list, so a later pass tries again.
+// A successful page of the list that passes the bound even at the smaller
+// page size (*githubapp.PullRequestFilesPageTooLargeError), which the same list meets again at the
+// same head, is recorded as unread too. The listing answers for GitHub's current head, so the read
+// records it only where a read of the pull request after it (GET /pulls/{number}) answers head's
+// head and base; a failed read, or one at another head or base, records nothing, so a later read
+// reads the files again. The whole read takes at most windowFileReadTimeout; one it cuts short
+// records no list. capped is whether it recorded the list as unread. A read that fails on its own,
+// its bound among the reasons but neither a rate limit nor the end of outer, records its failure at
+// head's head and base (merge_window_file_failures), which puts that pull request behind those
+// of its group whose read never failed there (passFileHeads).
+>>>>>>> f18118e6
 func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, head PullRequestHead, postpone *[]PullRequestHead) (stored, capped bool, err error) {
 	ctx, cancel := r.clock.WithTimeout(outer, windowFileReadTimeout)
 	defer cancel()
@@ -461,8 +497,8 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		}
 		slices.Sort(files)
 		files = slices.Compact(files)
-		if len(listed) >= PullRequestFilesMost && pull.ChangedFiles != len(files) {
-			return false, false, fmt.Errorf("GitHub lists %d entries of #%d, the most it lists, naming %d files, and counts %d", len(listed), head.Number, len(files), pull.ChangedFiles)
+		if pull.ChangedFiles != len(files) {
+			return false, false, fmt.Errorf("GitHub lists %d entries of #%d naming %d files, but counts %d", len(listed), head.Number, len(files), pull.ChangedFiles)
 		}
 		named := len(files)
 		for _, f := range listed {

@@ -84,7 +84,29 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 // gives, pending among them, to every field the contract names for it, each kept through a
 // revision under the names a reader reads.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	statusMembers := []string{"context", "state", "created_at", "target_url", "description", "creator_login", "creator_id", "id"}
+||||||| 31582146
+	statusMembers := map[string]string{
+		"Context": "context", "State": "state", "CreatedAt": "created_at", "TargetURL": "target_url",
+		"Description": "description", "CreatorLogin": "creator_login", "CreatorID": "creator_id", "ID": "id",
+	}
+	statusType := reflect.TypeFor[cievidence.Status]()
+	if statusType.NumField() != len(statusMembers) {
+		t.Errorf("the contract's status has %d fields, want %d: name a new one here", statusType.NumField(), len(statusMembers))
+	}
+=======
+	type wireStatus struct {
+		Context      string    `json:"context"`
+		State        string    `json:"state"`
+		CreatedAt    time.Time `json:"created_at"`
+		TargetURL    string    `json:"target_url"`
+		Description  string    `json:"description"`
+		CreatorLogin string    `json:"creator_login"`
+		CreatorID    int64     `json:"creator_id"`
+		ID           int64     `json:"id"`
+	}
+>>>>>>> f18118e6
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
@@ -100,17 +122,36 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 			}
 			var members struct {
 				Record struct {
-					Statuses []map[string]json.RawMessage `json:"statuses"`
+					Statuses []wireStatus `json:"statuses"`
 				} `json:"record"`
 			}
 			plain := inflate(t, text)
 			if err := json.Unmarshal(plain, &members); err != nil {
 				t.Fatal(err)
 			}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 			for _, member := range statusMembers {
 				if _, ok := members.Record.Statuses[0][member]; !ok {
 					t.Errorf("the revision's status has no %q: %s", member, plain)
 				}
+||||||| 31582146
+			for field, member := range statusMembers {
+				value, ok := fieldAt(reflect.ValueOf(decoded), field)
+				if !ok || value.IsZero() {
+					t.Errorf("the status has no %s, or loses it: %+v", field, decoded)
+				}
+				if _, ok := members.Record.Statuses[0][member]; !ok {
+					t.Errorf("the revision's text names the status's %s by no member %q: %s", field, member, plain)
+				}
+=======
+			want := wireStatus{
+				Context: status.Context, State: string(state), CreatedAt: status.CreatedAt,
+				TargetURL: status.TargetURL, Description: status.Description,
+				CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID, ID: status.ID,
+			}
+			if got := members.Record.Statuses; len(got) != 1 || got[0] != want {
+				t.Errorf("wire statuses = %+v, want one entry %+v", got, want)
+>>>>>>> f18118e6
 			}
 		})
 	}
@@ -142,23 +183,41 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 	if !reflect.DeepEqual(decoded, answer) {
 		t.Fatalf("the answer read back is %+v, want %+v", decoded, answer)
 	}
-	runs := answer.Runs()
-	if len(runs) != len(answer.CheckRuns) {
-		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(answer.CheckRuns))
+	runs := decoded.Runs()
+	if len(runs) != len(decoded.CheckRuns) {
+		t.Fatalf("Runs gives %d runs of the answer's %d", len(runs), len(decoded.CheckRuns))
 	}
 	for i, run := range runs {
 		if run.Read == nil || *run.Read != answer.Read {
-			t.Errorf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
+			t.Fatalf("run %d of the answer carries the read point %v, want %+v", run.ID, run.Read, answer.Read)
 		}
-		if answer.CheckRuns[i].Read != nil {
+		if decoded.CheckRuns[i].Read != nil {
 			t.Errorf("Runs changed the answer's own run %d", run.ID)
 		}
 	}
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
 	runs[0].Read.Boundary++
 	if runs[1].Read.Boundary != answer.Read.Boundary {
 		t.Error("changing the first run's read boundary changed the second run")
 	}
 	if got := answer.Runs()[0].Read.Boundary; got != answer.Read.Boundary {
 		t.Errorf("changing a returned boundary changed a subsequent Runs result to %d", got)
+||||||| 31582146
+	// The boundary orders the answer against what the record holds: a differing completion the
+	// record took at the boundary is settled by it, one taken after it is not.
+	differing := completed
+	differing.Conclusion = cievidence.ConclusionFailure
+	differing.Seq = answer.Read.Boundary
+	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Newer {
+		t.Errorf("the answer against a differing completion taken at its boundary is %s, want newer", got)
+	}
+	differing.Seq = answer.Read.Boundary + 1
+	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Unresolved {
+		t.Errorf("the answer against a differing completion taken after its boundary is %s, want unresolved", got)
+=======
+	runs[0].Read.Boundary++
+	if runs[1].Read.Boundary != answer.Read.Boundary || decoded.Read.Boundary != answer.Read.Boundary {
+		t.Errorf("changing one returned read point changed another: runs = %+v, answer = %+v", runs, decoded.Read)
+>>>>>>> f18118e6
 	}
 }

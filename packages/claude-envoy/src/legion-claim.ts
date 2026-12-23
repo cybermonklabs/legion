@@ -120,6 +120,53 @@ export interface LegionClaim {
   readonly claimed: Promise<void>
 }
 
+<<<<<<< d00d0711341df8d9c0551ca3261a506646c8ac75
+||||||| 31582146
+/**
+ * Boots the pane's claim in the background of the server (`bootLegionClaim`): waits for the
+ * transcript, and in a pod whose launcher keeps it (`launcherSaves`) for the launcher's first save
+ * of it too, registers with it as the session file (`agentId` is the session id,
+ * `pluginContract` this build's own contract), sends `claims/ready` with no
+ * capability report, again each time the heartbeat regains the role, and claims the claim
+ * token's Envoy role soft last of all — at this session's first turn (`onFirstTurn`) or at the
+ * bound this pane's environment names, whichever comes first — recording it with the channel
+ * session, whose heartbeat re-asserts it. A failure the core stops on ends the pane through
+ * `stop`; a failure before a registration is logged and leaves the pane to the daemon's
+ * registration deadline.
+ *
+ * A claim the listener refuses naming this very session is waited out rather than stopped on:
+ * the pane the daemon relaunched with `--resume` meets the standing claim of the process it
+ * replaced, and that claim is granted the moment nobody has answered for it inside the
+ * listener's live window (`roleWaitMs`). Stopping instead would hand the daemon a relaunch that
+ * meets the same claim, for a whole window of relaunches.
+ *
+ * The claim is asked again every {@link ROLE_CLAIM_RETRY_MS} for up to
+ * {@link ROLE_CLAIM_WAIT_MS}, the listener's live window and one attempt more, which is the
+ * whole of what can explain such a refusal.
+ */
+=======
+/**
+ * Boots the pane's claim in the background of the server (`bootLegionClaim`): waits for the
+ * transcript, and in a pod whose launcher keeps it (`launcherSaves`) for the launcher's first save
+ * of it too, registers with it as the session file (`agentId` is the session id,
+ * `pluginContract` this build's own contract), sends `claims/ready` with no
+ * capability report, again each time the heartbeat regains the role, and claims the claim
+ * token's Envoy role soft last of all — at this session's first turn (`onFirstTurn`) or at the
+ * bound this pane's environment names, whichever comes first — recording it with the channel
+ * session, whose heartbeat re-asserts it. A failure while waiting for the transcript leaves
+ * the pane to the daemon's registration deadline.
+ *
+ * A claim the listener refuses naming this very session is waited out rather than stopped on:
+ * the pane the daemon relaunched with `--resume` meets the standing claim of the process it
+ * replaced, and that claim is granted the moment nobody has answered for it inside the
+ * listener's live window (`roleWaitMs`). Stopping instead would hand the daemon a relaunch that
+ * meets the same claim, for a whole window of relaunches.
+ *
+ * The claim is asked again every {@link ROLE_CLAIM_RETRY_MS} for up to
+ * {@link ROLE_CLAIM_WAIT_MS}, the listener's live window and one attempt more, which is the
+ * whole of what can explain such a refusal.
+ */
+>>>>>>> f18118e6
 export function startLegionClaim(deps: {
   readonly pane: LegionPane
   readonly sessionID: string
