@@ -87,8 +87,9 @@ const (
 // It runs when DISPATCH_APPEND_COST is 1 and skips otherwise: it takes minutes of wall clock,
 // which no ordinary run of this package should pay.
 //
-//nolint:paralleltest // it times appends against each other in wall-clock time, which the parallel tests' load on the same server would stretch unevenly.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it times appends against each other in wall-clock time, which the parallel tests' load on the same server would stretch unevenly.
 func TestAnAppendWaitsAtMostOneFillBatchWithThePairStored(t *testing.T) {
 	if os.Getenv(appendCostEnv) != "1" {
 		t.Skipf("set %s=1 to run the append-cost measurement, minutes of wall clock", appendCostEnv)

@@ -188,7 +188,7 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry, relay: true})
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
@@ -267,7 +267,7 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	var sent []map[string]any
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, relay: true})
 	web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set(contracts.DispatchTimingHeader, "1")
 		r.Header.Set(contracts.DispatchMessageSourceHeader, contracts.DispatchLiveViewMessageSource)
@@ -497,7 +497,7 @@ func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
 	sent := []map[string]any{}
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, noAgentPublisher: true, relay: true})
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Restart the deploy.", "delivery": "steer",
 	}, "alice")

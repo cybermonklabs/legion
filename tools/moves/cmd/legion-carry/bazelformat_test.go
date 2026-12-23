@@ -17,27 +17,16 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// bazelGraph is the head of cybermonklabs/legion#6877, whose whole tree these tests move and
-// carry: its .bazelversion and MODULE.bazel (Gazelle v0.54.0), its root BUILD.bazel with the
-// `gazelle` target and its directives, its Bazel support under bazel/, and every BUILD.bazel
-// Gazelle wrote for its Go packages. A test fetches the commit from the repository that
-// bazelGraphSource names, and runs bazel, buildozer and buildifier from PATH, as the carry does.
 const (
 	bazelGraph       = "e1d913cca477f8dc94e99aa99fec09691b0d4e78"
 	bazelGraphSource = "LEGION_TEST_BAZEL_GRAPH"
 )
 
-// nativeCheckout is a git checkout of bazelGraph, on branch main, for one test.
 type nativeCheckout struct {
 	dir, bin string
-	started  bool // a bazel command ran in dir
+	started  bool
 }
 
-// newNative skips the test, naming what is missing and how to give it, unless bazel, buildozer
-// and buildifier are on PATH and bazelGraphSource names a git repository, a directory or a URL,
-// that holds bazelGraph. It builds legion-carry, keeps the machine's HOME, where Bazel keeps its
-// caches and reads the user's .bazelrc, and fetches bazelGraph into the test's own directory. A
-// cleanup stops the Bazel server a test command started there and removes its output base.
 func newNative(t *testing.T) *nativeCheckout {
 	t.Helper()
 	source := os.Getenv(bazelGraphSource)
@@ -74,8 +63,6 @@ func newNative(t *testing.T) *nativeCheckout {
 	return c
 }
 
-// nativeRun runs program in dir and returns its exit code and its output; a program that cannot
-// start answers -1.
 func nativeRun(dir, program string, args ...string) (int, string, string) {
 	cmd := exec.Command(program, args...)
 	cmd.Dir = dir
@@ -93,7 +80,6 @@ func nativeRun(dir, program string, args ...string) (int, string, string) {
 	}
 }
 
-// tail is the end of a tool's diagnostics, for a failure message.
 func tail(s string) string {
 	if len(s) > 6000 {
 		return "…" + s[len(s)-6000:]
@@ -106,8 +92,6 @@ func (c *nativeCheckout) bazel(args ...string) (int, string, string) {
 	return nativeRun(c.dir, "bazel", args...)
 }
 
-// requireGazelleClean runs the checkout's own Gazelle in diff mode over the whole tree, which
-// must report no change.
 func (c *nativeCheckout) requireGazelleClean(t *testing.T) {
 	t.Helper()
 	if code, stdout, stderr := c.bazel("run", "//:gazelle", "--", "-mode=diff"); code != 0 || stdout != "" {
@@ -115,7 +99,6 @@ func (c *nativeCheckout) requireGazelleClean(t *testing.T) {
 	}
 }
 
-// print is buildozer's print of attrs for the rules label names, one rule a line.
 func (c *nativeCheckout) print(t *testing.T, label, attrs string) string {
 	t.Helper()
 	code, stdout, stderr := nativeRun(c.dir, "buildozer", "print "+attrs, label)
@@ -125,7 +108,6 @@ func (c *nativeCheckout) print(t *testing.T, label, attrs string) string {
 	return strings.TrimSpace(stdout)
 }
 
-// tool runs a standard tool in the checkout, as the test's own step, and fails unless it exits 0.
 func (c *nativeCheckout) tool(t *testing.T, program string, args ...string) {
 	t.Helper()
 	if code, stdout, stderr := nativeRun(c.dir, program, args...); code != 0 {
@@ -133,7 +115,6 @@ func (c *nativeCheckout) tool(t *testing.T, program string, args ...string) {
 	}
 }
 
-// replace replaces the first old in the work tree's file p with new, failing where p holds no old.
 func (c *nativeCheckout) replace(t *testing.T, p, old, new string) {
 	t.Helper()
 	content := testrepo.Read(t, c.dir, p)
@@ -143,7 +124,6 @@ func (c *nativeCheckout) replace(t *testing.T, p, old, new string) {
 	testrepo.Write(t, c.dir, map[string]string{p: strings.Replace(content, old, new, 1)})
 }
 
-// commitMap commits m's manifest.json in its registry directory, with files beside it.
 func (c *nativeCheckout) commitMap(t *testing.T, m manifest.Manifest, files map[string]string, message string) {
 	t.Helper()
 	if files == nil {
@@ -153,8 +133,6 @@ func (c *nativeCheckout) commitMap(t *testing.T, m manifest.Manifest, files map[
 	testrepo.Commit(t, c.dir, files, nil, message)
 }
 
-// move makes the move m as its author does: the map committed alone, `legion-carry apply`, and
-// what it left committed.
 func (c *nativeCheckout) move(t *testing.T, m manifest.Manifest) {
 	t.Helper()
 	c.commitMap(t, m, nil, "map "+m.ID)
@@ -162,7 +140,6 @@ func (c *nativeCheckout) move(t *testing.T, m manifest.Manifest) {
 	testrepo.Commit(t, c.dir, nil, nil, "move "+m.ID)
 }
 
-// lines is each line of s that starts with prefix.
 func lines(s, prefix string) []string {
 	var matched []string
 	for line := range strings.Lines(s) {
@@ -173,7 +150,6 @@ func lines(s, prefix string) []string {
 	return matched
 }
 
-// rootModuleMap folds #6877's Go modules into the root module used by the clock visibility test.
 func rootModuleMap() manifest.Manifest {
 	return manifest.Manifest{
 		ID: "20261208103000-root-module", Kind: manifest.ModuleMerge,
@@ -187,11 +163,6 @@ func rootModuleMap() manifest.Manifest {
 	}
 }
 
-// rootModule makes the root-module move on the checked-out branch as tools/moves/README.md,
-// "Patches after a kind transform", says: the kind-only map applied, then the configuration diff
-// recorded against its staged tree, so that MODULE.bazel reads the root go.mod and //:go_work
-// holds the root module's files. With format, the map also sets bazel_format, and the whole map
-// is applied once to the map's parent; without it, the index already holds the move.
 func (c *nativeCheckout) rootModule(t *testing.T, format bool) manifest.Manifest {
 	t.Helper()
 	m := rootModuleMap()
@@ -327,8 +298,6 @@ func TestBazelFormatRename(t *testing.T) {
 		t.Cleanup(func() {
 			testrepo.Git(t, c.dir, "reset", "-q", "--hard", base)
 		})
-		// Native Gazelle writes no fresh BUILD.bazel for a package it gives no rules, so the
-		// fresh-name comparison reads none for this script package's new path.
 		const scripts, tooling = "packages/envoy/infra/scripts", "packages/envoy/infra/tooling"
 		rules := c.print(t, "//"+scripts+":all", "kind name")
 		c.move(t, manifest.Manifest{ID: "20261208142500-tooling", Kind: manifest.FileRename,
@@ -493,7 +462,7 @@ func TestBazelFormatRename(t *testing.T) {
 			t.Errorf("packages/envoy/BUILD.bazel does not name the renamed binary by its package")
 		}
 		switch code, stdout, stderr := nativeRun(c.dir, "git", "grep", "-n", "-E", `//packages/envoy/cmd/listener\b|cmd/stream:listener(_lib|_test)?["']`, "--", ":(glob)**/BUILD.bazel", ":(glob)**/*.bzl"); code {
-		case 1: // git grep matched no line
+		case 1:
 		case 0:
 			t.Errorf("a Bazel file still names an old target:\n%s", stdout)
 		default:
@@ -510,7 +479,6 @@ func TestBazelFormatRename(t *testing.T) {
 func TestBazelFormatExtract(t *testing.T) {
 	c := newNative(t)
 	const api, routes, live = "packages/envoy/internal/dispatch/api", "packages/envoy/internal/dispatch/routes", "packages/envoy/dispatchwire/live"
-	// A wider visibility than Gazelle gives api's path: one a person set, which a reset would lose.
 	c.replace(t, api+"/BUILD.bazel", `    visibility = ["//packages/envoy:__subpackages__"],`, "    visibility = [\n        \"//packages/daemon:__subpackages__\",\n        \"//packages/envoy:__subpackages__\",\n    ],")
 	testrepo.Write(t, c.dir, map[string]string{live + "/doc.go": "// Package live holds the live protocol frames.\npackage live\n"})
 	if code, stdout, stderr := c.bazel("run", "//:gazelle", "--", live); code != 0 {
@@ -610,8 +578,6 @@ func TestRegistryComposedMap(t *testing.T) {
 		t.Errorf("go.work is still in the work tree: %v", err)
 	}
 
-	// The README's recovery: resolve and stage the conflict, finish the formatting, run the
-	// native checks, commit.
 	resolved := conflict.ReplaceAllString(module, "$1")
 	resolved = strings.Replace(resolved, `go_deps.from_file(go_mod = "//:go.mod")`, `go_deps.from_file(go_mod = "//:go.mod")  # the branch's note`, 1)
 	testrepo.Write(t, c.dir, map[string]string{"MODULE.bazel": resolved})

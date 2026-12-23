@@ -30,6 +30,7 @@ import (
 //     TestTheIssueCommentListAnswersEachVersionItsOwnShape;
 //   - the no-route hint: TestAuthAndOriginRefusalsCarryACode in the routes package;
 //   - the answers read's timing for the keyword fill's pause: TestTheV2AnswersReadIsTimedToo.
+//
 // If this test fails because it is brittle, delete it.
 func TestEveryPathKeyedBehaviourHoldsOnV2(t *testing.T) {
 	t.Parallel()

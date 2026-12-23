@@ -52,6 +52,9 @@ func (row keptRow) same(other keptRow) bool {
 
 func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.T) {
 	t.Parallel()
+	// No outbox beside the server: the test holds the decision.kept event's xmin to the
+	// transaction of the decision_keeps row, and an outbox that records the event published
+	// rewrites that row in a transaction of its own (dispatch://INFRA-7343).
 	handler, database, _, s := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")

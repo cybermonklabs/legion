@@ -91,8 +91,9 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 	return mux
 }
 
-//nolint:paralleltest // captureLog replaces the default logger.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // captureLog replaces the default logger.
 func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	var brokerCalls atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -625,8 +626,9 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 // file and why it could not be read, never the path: the path here is a made-up token, as one
 // pasted where the path goes would be.
 //
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(t *testing.T) {
 	rig := newFakeBrokerRig(t)
 	const pasted = "madeUpAccountToken0123456789abcdef"

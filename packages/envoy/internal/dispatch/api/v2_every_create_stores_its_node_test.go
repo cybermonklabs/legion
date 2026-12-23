@@ -67,8 +67,7 @@ type v2CreateCall struct {
 	postCall
 	id func(everyKindFixture) string
 	// daemon sends the request as the proven Legion daemon of the fixture's project
-	// (storeWriterRig.asProjectDaemon), the one caller the outage route takes
-	// (callerIsProjectDaemon), rather than as alice.
+	// (storeWriterRig.asProjectDaemon), the one caller the outage route takes, rather than as alice.
 	daemon bool
 }
 

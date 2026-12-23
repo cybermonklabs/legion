@@ -239,16 +239,16 @@ func TestAnAfterReadAtACutAnswersNoChange(t *testing.T) {
 	t.Parallel()
 	rig := newAsOfRig(t)
 	issue := createInteractionIssue(t, rig.handler, "ANS", "After at a cut", "The issue's spec.")
-	f := &answersFixture{handler: rig.handler, database: rig.database, issue: issue.Key}
+	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
 	f.route(t, "session:"+answersSession)
 	f.comment(t, map[string]any{"body": "Before the cursor."}, "alice")
-	f.publishOutbox(t)
+	f.publishOutboxItself(t)
 	full := f.list(t, answersSession, "")
 	if full.Cursor == "" {
 		t.Fatal("the full read of the present carries no cursor")
 	}
 	f.comment(t, map[string]any{"body": "After the cursor."}, "alice")
-	f.publishOutbox(t)
+	f.publishOutboxItself(t)
 	rig.settle(t)
 	cut := databaseCut(t, f.database)
 

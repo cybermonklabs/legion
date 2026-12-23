@@ -987,8 +987,9 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 // load as much as the advice's own work, so only this twin holds it; the count's plan is the row
 // above's, which every run checks.
 //
-//nolint:paralleltest // it holds the write's time on the machine's clock to two seconds, which the load of the package's parallel tests could push past.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds the write's time on the machine's clock to two seconds, which the load of the package's parallel tests could push past.
 func TestWriteAdviceOnALongIssueHistoryAnswersUnderTwoSeconds(t *testing.T) {
 	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
 	handler, _, served, issueKey := adviceOnALongIssueHistory(t, nil)

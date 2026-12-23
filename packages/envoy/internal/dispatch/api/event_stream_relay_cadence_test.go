@@ -76,6 +76,7 @@ const cadenceXid = uint64(1) << 40
 // notifies the relay.
 func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	t.Parallel()
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
 	_, database, deps := newTestServer(t, testServerOptions{})
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)
@@ -114,6 +115,7 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 // committed, so the script never claims the write ended before it did.
 func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing.T) {
 	t.Parallel()
+	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
@@ -216,12 +218,12 @@ func awaitNoSettlementPending(t *testing.T, database *store.Store) {
 // and waits for the generation's goroutines to return (testwait.Returns).
 func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStreamRelay, *relayClock, *cadenceHorizonDB, <-chan relayRead) {
 	t.Helper()
-	horizon := &cadenceHorizonDB{HorizonDB: database.Pool}
+	horizon := &cadenceHorizonDB{Pool: database.Pool}
 	served := directServer(deps)
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := newEventStreamRelay(served, lifetime)
-	fake := newRelayClock(relay)
+	fake := newRelayClock(t, relay)
 	relay.gapFallback = time.Hour
 	reads := make(chan relayRead, 64)
 	relay.afterRead = func(safe int64, gap events.Gap) {
@@ -378,7 +380,7 @@ func relayOwnArmed(t *testing.T, fake *relayClock, what string) []time.Time {
 // and the oldest event writer its read found replaced by the next scripted observation's, so the
 // test decides which observation proves which.
 type cadenceHorizonDB struct {
-	events.HorizonDB
+	*store.Pool
 
 	mu     sync.Mutex
 	from   int64
@@ -406,8 +408,24 @@ func (db *cadenceHorizonDB) left() int {
 	return len(db.script)
 }
 
-func (db *cadenceHorizonDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	return &cadenceResults{BatchResults: db.HorizonDB.SendBatch(ctx, batch), db: db}
+// Acquire hands out a connection of the pool on which the observations and marks the Horizon
+// sends have their rows rewritten (cadenceResults).
+func (db *cadenceHorizonDB) Acquire(ctx context.Context) (cadenceConn, error) {
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		return cadenceConn{}, err
+	}
+	return cadenceConn{HorizonConn: conn, db: db}, nil
+}
+
+// cadenceConn is a connection of a cadenceHorizonDB's pool.
+type cadenceConn struct {
+	events.HorizonConn
+	db *cadenceHorizonDB
+}
+
+func (c cadenceConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return &cadenceResults{BatchResults: c.HorizonConn.SendBatch(ctx, batch), db: c.db}
 }
 
 // cadenceResults is an observation's results with its two rows rewritten (cadenceRow): the mark's,

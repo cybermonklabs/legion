@@ -350,9 +350,11 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.kind != "" {
 		group.Model.Endpoint.Kind = options.kind
 	}
+	// The relay runs beside the server: a rewrite or a definition reaches its writer session as a
+	// side question the relay sends, which the rig's listener records (dispatch://INFRA-7343).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
 		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
@@ -852,8 +854,9 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 // started end before it puts the wait back, since each run's goroutine reads it; so it runs alone,
 // never in parallel with another test of the package.
 //
-//nolint:paralleltest // it sets the package's sideQuestionWait, which every run of the package reads.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets the package's sideQuestionWait, which every run of the package reads.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	kept := sideQuestionWait
 	// Registered before the server, so it runs after the server's cleanup has waited out every run.
@@ -1324,7 +1327,9 @@ func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 }
 
 // A rewrite's ask.rewriting and ask.rewrite_failed notify nobody: each is stored with notify
-// false, the broker holds each quiet (events.Quiet), and no session is sent either.
+// false, the broker holds each quiet (events.Quiet), the outbox beside the server publishes each
+// on its issue's topics alone, which carry it to an open page and to no session as a card, and no
+// session is sent either.
 func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -1334,7 +1339,7 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteFailed)
 	rows, err := rig.database.Pool.Query(context.Background(), `
-		select type, notify, payload, cardinality(published_destinations) from events
+		select type, notify, payload, published_destinations from events
 		where type in ('ask.rewriting', 'ask.rewrite_failed') and payload->>'id' = $1 order by id`, id)
 	if err != nil {
 		t.Fatal(err)
@@ -1346,7 +1351,7 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 			eventType    string
 			notify       bool
 			payload      []byte
-			destinations int
+			destinations []string
 		)
 		if err := rows.Scan(&eventType, &notify, &payload, &destinations); err != nil {
 			t.Fatal(err)
@@ -1355,8 +1360,11 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 		if err := json.Unmarshal(payload, &decoded); err != nil {
 			t.Fatal(err)
 		}
-		if notify || destinations != 0 || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
-			t.Errorf("%s: notify %v, published to %d topics, quiet %v; want a quiet event published to none",
+		onIssueTopics := !slices.ContainsFunc(destinations, func(subject string) bool {
+			return !strings.HasPrefix(subject, "notifications.dispatch.issue.") || !strings.HasSuffix(subject, "."+eventType)
+		})
+		if notify || !onIssueTopics || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
+			t.Errorf("%s: notify %v, published to %q, quiet %v; want a quiet event published on its issue's topics alone",
 				eventType, notify, destinations, events.Quiet(model.Event{Type: eventType, Payload: decoded}))
 		}
 		types = append(types, eventType)
@@ -3174,8 +3182,9 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 // past the integer column are refused 400 DEFINITION_INPUT before any query or model call, on
 // both /api/v1 and /api/v2 and for both a decision block and a document, with no ERROR log line.
 //
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	blockID := rig.uploadBlock(rewriteDocument("Wait."))

@@ -1,7 +1,6 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -85,7 +84,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
-        "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -190,9 +188,8 @@ COUNTED_WALK_PACKAGES = [
 APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
 
 # The board's read of the event store as a restricted member and its control
-# (legion_board_viewer_filter_test.go), which start the event store's ClickHouse, NATS server and
-# reader through telemetrytest: they run in api_board_telemetry_containers_test alone, which loads
-# those images, and api_test skips them.
+# (legion_board_viewer_filter_test.go). Only api_board_telemetry_containers_test
+# runs them and starts the event-store services.
 BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
@@ -418,7 +415,6 @@ go_test(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -544,39 +540,28 @@ go_test_part(
     ],
 )
 
-# BOARD_TELEMETRY on api_test's race binary (shared) and Postgres (its postgres service, which a
-# part inherits), with the event store's ClickHouse, NATS server and reader started from the
-# images of .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
-# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names;
-# telemetrytest.EnvOptions), as the telemetry package's container parts start them. Its data adds
-# the helper to api_test's. Its memory is api_no_database_test's for the race binary and the
-# telemetry parts' 1,500 MB for the store's containers, both reservations, not a measurement of
-# this part.
+# BOARD_TELEMETRY runs on api_test's race binary with sandbox PostgreSQL and event-store services.
+# Its memory reservation covers the race binary and its servers.
 # keep
 go_test_part(
     name = "api_board_telemetry_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
         anchored(BOARD_TELEMETRY),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = ["//packages/envoy/internal/eventstoreimage"],
-    deadline = 900,
-    env = _API_ENV | {
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-    },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_redpanda_connect",
+    deadline = 150,
+    env = _API_ENV,
+    services = [
+        "clickhouse",
+        "nats_event_store",
+        "postgres",
     ],
     shared = True,
     tags = [
-        "requires-docker",
         "resources:memory:5500",
     ],
 )
@@ -762,36 +747,7 @@ go_coverage_test_binary(
     coverpkg = COUNTED_WALK_PACKAGES,
 )
 
-# The mention sender's claim model, in //go:build !race files, alone on a runner,
-# on the plain binary (shared).
-# keep
-go_test_part(
-    name = "api_claim_model_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTheMentionSenderClaimModel",
-        ]),
-        "-test.v",
-    ],
-    deadline = 300,
-    services = [],
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-test-services",
-        "x86_64",
-    ],
-)
-
-# The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the
-# inventory of the issue tree's members at a stored version) and the Bun tests of
-# //packages/contracts read by relative path (scripts/gen-go.test.ts's historicalTreeShapesOutput),
-# named in their data.
+# The generated issue-tree inventory that gen-go.ts --check compares with its render.
 # keep
 filegroup(
     name = "reads_contracts",

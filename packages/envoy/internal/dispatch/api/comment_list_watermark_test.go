@@ -88,7 +88,7 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := openCommentDeliveryAttempt(ctx, tx, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}); err != nil {
+	if _, err := openCommentDeliveryAttempt(ctx, tx, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"}, nil); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -105,36 +105,41 @@ func TestADeliveryClaimMovesTheCommentListsValidator(t *testing.T) {
 	}
 }
 
-// The resolution a sender records on its claimed attempt before it sends moves the validator too,
-// on the same terms: recordCommentDeliveryResolution writes the session the frame is going to
-// onto the pending row in a transaction of its own and appends no event, and the list shows that
+// The resolution the relay records on its claimed attempt before it sends moves the validator too,
+// on the same terms: recordCommentIntentResolution writes the session the frame is going to onto
+// the pending row in a transaction of its own and appends no event, and the list shows that
 // session.
 func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
+	// No relay runs beside this server, so the attempt and its intent stay pending under the claim
+	// the write committed until the test records the resolution itself.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "RESOLVEW", "A delivery resolution", "A spec")
-	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment whose delivery is about to be resolved.")
+	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "A comment whose delivery is about to be resolved.", "mentions": []map[string]any{{"target": "session:s1"}},
+	}))
 	target := commentListOf(issue.Key)
 
 	ctx := context.Background()
-	tx, err := served.begin(ctx)
-	if err != nil {
-		t.Fatalf("open the claim's transaction: %v", err)
+	intent := model.DeliveryIntent{PostKind: model.IntentPostComment, PostID: comment.ID, Target: "session:s1", Attempt: 1}
+	claim := attemptClaim{attempt: 1}
+	if err := database.Pool.QueryRow(ctx, `
+		select i.id::text, d.claimed_at from delivery_intents i
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		where i.post_kind = 'comment' and i.post_id = $1 and i.target = 'session:s1' and i.attempt = 1
+	`, comment.ID).Scan(&intent.ID, &claim.claimedAt); err != nil {
+		t.Fatalf("read the mention's intent and the claim its write committed: %v", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	claim, err := openCommentDeliveryAttempt(ctx, tx, comment, ResolvedMention{Target: "session:s1", Delivery: "steer"})
+	stored, err := served.loadComment(ctx, database.Pool, comment.ID)
 	if err != nil {
-		t.Fatalf("claim the delivery attempt: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the claim: %v", err)
+		t.Fatalf("load comment %s: %v", comment.ID, err)
 	}
 
-	// The validator the claim left behind: what moves from here is the resolution alone.
-	before := commentListValidator(t, handler, target, "GET "+target+" after the claim")
+	// The validator the write left behind: what moves from here is the resolution alone.
+	before := commentListValidator(t, handler, target, "GET "+target+" after the write")
 	lastSeq := issueLastSeq(t, database, issue.Key)
 	resolved := ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: new("s1")}
-	recorded, _, held, err := served.recordCommentDeliveryResolution(ctx, comment, resolved, claim, nil)
+	recorded, _, held, err := served.recordCommentIntentResolution(ctx, intent, stored, resolved, claim, nil)
 	if err != nil {
 		t.Fatalf("record the delivery's resolution: %v", err)
 	}

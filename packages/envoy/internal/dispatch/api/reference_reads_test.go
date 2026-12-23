@@ -236,8 +236,9 @@ func TestAMemberCarriesTheRetryAfterItsSingleReadWrote(t *testing.T) {
 // The first member's stand-in read closes the request and fails with the cancel it met; the second
 // meets the closed request too.
 //
-//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	logged := captureDebugLog(t)
 	ctx, closeRequest := context.WithCancel(context.Background())
@@ -501,8 +502,9 @@ func TestAMemberPanicNetHTTPLogsIsRaisedOverAHeldAbort(t *testing.T) {
 // ran for that caller. A member answered below 500 writes no line. The single reads are stand-in
 // routes on the mux the members run through, one of which answers 503.
 //
-//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	logged := captureDebugLog(t)
 	s := &server{}

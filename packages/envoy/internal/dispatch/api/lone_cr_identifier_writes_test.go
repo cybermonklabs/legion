@@ -176,7 +176,9 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	listener := sessionListener(t, &live, &sends)
 	testcleanup.Add(t, listener.Close)
 	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
-	options.envoyURL, options.files = listener.URL, filestest.NewMemory()
+	// The relay runs beside the server: the test drives it through a wrapped handler, which no
+	// shared wait can start a relay for (relayBesideServing).
+	options.envoyURL, options.files, options.relay = listener.URL, filestest.NewMemory(), true
 	handler, database, _ := newTestServer(t, options)
 	projects := 0
 	issue := func(t *testing.T) string {
@@ -410,7 +412,7 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
-	rig := newControllerAPIRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url})
+	rig := newControllerAPIRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url, relay: true})
 	handler, database := rig.handler, rig.database
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix+" turn_id", func(t *testing.T) {

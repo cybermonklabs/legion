@@ -434,6 +434,7 @@ func TestEditedLegacyTableCellPipeDocumentStalesApproval(t *testing.T) {
 		t.Fatalf("approval after editing legacy table = %#v, want stale review v1 at latest v2", got.Approval)
 	}
 }
+
 // If this test fails because it is brittle, delete it.
 func TestHeaderChangesRequestedAnswersTheOpenApprovalAskAndNeedsAReason(t *testing.T) {
 	t.Parallel()

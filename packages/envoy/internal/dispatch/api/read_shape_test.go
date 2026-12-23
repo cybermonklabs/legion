@@ -53,8 +53,9 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 // its page size alone. The /api/v1 issue read names none with no query, and
 // referenced_by_count=none alone when it is read without the issue's own backlink count.
 //
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	handler, _ := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "SHAPE")

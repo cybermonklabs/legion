@@ -1,7 +1,3 @@
-// The rules by which `withSessionAnswers` keeps every list sent and appends a change, on reads
-// through the real `readSessionAnswers`, as the extension reads: each from a Dispatch stand-in of
-// its own and on a clock of its own (`now`), handed on by `carriedAnswers`, the mapping the
-// extension's `sessionAnswersText` calls.
 import { expect, test } from "bun:test";
 import {
   DISPATCH_AS_OF_ABSENT_HEADER,
@@ -43,12 +39,10 @@ import {
 } from "./session-answers-context";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 
-/** A state directory of the case's own, for the read's `answers.json`. */
 const stateDir = temporaryDirectories("session-answers-read");
 
 const NOW = Date.parse("2026-10-27T12:00:00.000Z");
 
-/** A person's answer to the session's ask. */
 const ANSWER: SessionAnswer = {
   ...ITEM,
   kind: "answer",
@@ -57,20 +51,16 @@ const ANSWER: SessionAnswer = {
   ask: { id: "ask-1", question: "Which way should the fix go?" },
 };
 
-/** A person's comment in a thread the session is in. */
 const COMMENT: SessionAnswer = {
   ...ITEM,
   kind: "comment",
   relation: "replied_in_a_comment_thread",
 };
 
-/** `item` with `id`, written `hours` hours before `NOW`, saying `text`. */
 function writtenBefore(hours: number, id: string, text: string, item = ITEM): SessionAnswer {
   return { ...item, id, at: new Date(NOW - hours * 3_600_000).toISOString(), text };
 }
 
-/** The message a request carries the list `text` in, as `userTextMessage` adds it: the list, then
- *  the sentence saying it replaces every earlier list. */
 function listMessage(text: string | undefined): unknown {
   return {
     role: "user",
@@ -100,8 +90,6 @@ function updateMessage(text: string | undefined, notice?: string): unknown {
 }
 
 let dispatchCount = 0;
-/** A read through `readSessionAnswers` at `now()`, with its snapshot, from a Dispatch of its own
- *  that gives `respond(session)` to every read, handed on by `carriedAnswers`. */
 function dispatchReading(respond: (session: string) => Response, now: () => number) {
   dispatchCount += 1;
   const session = `ses_answers_dispatch_${dispatchCount}`;
@@ -121,8 +109,6 @@ function dispatchReading(respond: (session: string) => Response, now: () => numb
     );
 }
 
-/** A read through `readSessionAnswers` at `now()`, from a Dispatch of its own that answers
- *  `items()` whole, handed on by `carriedAnswers`. */
 function readingDispatch(items: () => readonly SessionAnswer[], now: () => number) {
   return dispatchReading((session) => {
     const answered = items();
@@ -162,6 +148,7 @@ test("a new item longer than the character cap appends an update counting only t
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("an edit fits the update when the unchanged item no longer takes up space", async () => {
   const newer = writtenBefore(1, "m-newer", "x".repeat(3_000));
   const shipIt = writtenBefore(2, "c-1", "Ship it.", COMMENT);
@@ -207,6 +194,7 @@ test("an edit fits the update when the unchanged item no longer takes up space",
   });
 });
 
+// If this test fails because it is brittle, delete it.
 test.each([
   { scenario: "an oversized edit", length: 9_000, newer: [] },
   {
@@ -302,6 +290,7 @@ test("a cut read with a newer item reports only removals inside the returned ran
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test.each(["take", "Stop"])(
   "the %s filter does not shrink the range in which a cut read can report a removal",
   async (filter) => {
@@ -452,6 +441,7 @@ test("a second oversized item appends an update counting both items without prin
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("an edit to a never-shown oversized comment appends an update even though the count is the same", async () => {
   const first = writtenBefore(2, "c-1", "w".repeat(9_000), COMMENT);
   let items = [first];
@@ -529,11 +519,6 @@ test("a retracted answer is named without repeating an unchanged message", async
   ]);
 });
 
-// With the only answer in the window retracted, the read has no list to give, and no text; its
-// words still show that answer gone while its time is inside the window. Taking the list sent out
-// would change the request from its place on, so the "no item" list goes after the last message,
-// rather than leave the withdrawn words the newest list; its words are the read's, so the next
-// request appends nothing.
 test('retracting the only answer in the window appends the "no item" list, and the next request appends nothing', async () => {
   let items = [writtenBefore(1, "ask-1", "The second way, please.", ANSWER)];
   let clock = NOW;
@@ -572,7 +557,6 @@ test("an item the 72-hour window left behind keeps the list's place and bytes", 
   const session = {};
   const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
   await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
-  // Two hours on, the window starts after the older item, and Dispatch no longer sends it.
   clock = NOW + 2 * 3_600_000;
   items = [newest];
   const turn = [skill, ask, readCall, readResult];
@@ -585,8 +569,6 @@ test("an item the 72-hour window left behind keeps the list's place and bytes", 
   ]);
 });
 
-// The window can leave a list's every item behind: the read then gives no text, and its words
-// show only items the window left. Nothing a person wrote changed, so the list stays.
 test("a window the clock emptied keeps the list's place and bytes", async () => {
   let items = [writtenBefore(71, "m-old", "Ship it.")];
   let clock = NOW;
@@ -609,13 +591,9 @@ test("a window the clock emptied keeps the list's place and bytes", async () => 
   ]);
 });
 
-/** The cut Dispatch leaves the list out at in the cases below, and the notice a read of that
- *  omission gives. */
 const CUT = "2026-10-27T11:30:00.000000Z";
 const OMITTED_AT_CUT = `${SESSION_ANSWERS_MARKER}\n\nThe list was left out at ${CUT}. Do not use an earlier list as the answer at this cut.`;
 
-/** Dispatch's answer to a read of `session`'s answers that leaves the list out at `CUT`: no
- *  `items` or `total`, and the headers that name the cut and the fields it left out. */
 function omissionAtCut(session: string): Response {
   return Response.json(
     { session_id: session, since: "2026-10-24T11:30:00Z" },
@@ -628,8 +606,6 @@ function omissionAtCut(session: string): Response {
   );
 }
 
-// Dispatch's explicit omission of the list at a cut is its answer to the read, as a list is: it
-// ends the session's failure episode, so the next failed read is told again.
 test("an explicit omission at a cut ends the failure episode, so the next failed read is told again", async () => {
   dispatchCount += 1;
   const session = `ses_answers_dispatch_${dispatchCount}`;
@@ -683,7 +659,6 @@ const RETAINED = [
   writtenBefore(4, WITHDRAWN.id, "Keep this comment.", COMMENT),
 ];
 
-/** The private Stop fact, as the host appends it, not a message in the conversation. */
 function withdrawal(...messageIds: string[]) {
   return {
     type: "custom",
@@ -692,6 +667,7 @@ function withdrawal(...messageIds: string[]) {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("an actual omitted read records an empty snapshot and keeps its bytes after Stop without replacing unrelated lists", async () => {
   dispatchCount += 1;
   const id = `ses_answers_dispatch_${dispatchCount}`;
@@ -741,7 +717,6 @@ test("an actual omitted read records an empty snapshot and keeps its bytes after
     },
   ]);
 
-  // Record an unrelated list too, then append the Stop fact as the real host does.
   omitting = false;
   entries.push(readCall, readResult);
   const turn = [skill, ask, readCall, readResult];
@@ -766,16 +741,10 @@ test("an actual omitted read records an empty snapshot and keeps its bytes after
   expect(failures).toEqual([]);
 });
 
-/** A read through `readSessionAnswers`, with its snapshot, from a Dispatch of its own that leaves
- *  the list out at `CUT` on every read, handed on by `carriedAnswers`. */
 function omittingDispatch() {
   return dispatchReading(omissionAtCut, () => NOW);
 }
 
-// An omission at a cut carries an empty snapshot, but Dispatch left the list out rather than
-// answering that it holds no item, so it is no structured source for a legacy list a Stop
-// affected: that list is left out of the request, with one warning per session, and the request
-// still ends with the omission notice, once.
 test("an explicit omission at a cut is no structured source for a legacy list after Stop", async () => {
   const legacyText = renderSessionAnswers([WITHDRAWN], { now: NOW }).text;
   const legacy = {
@@ -818,9 +787,6 @@ test("an explicit omission at a cut is no structured source for a legacy list af
   expect(JSON.stringify(legacy)).toContain(WITHDRAWN.text);
 });
 
-// After Stop, an older copy's rendered list is read through this copy instead, since it has no
-// structured source. An omission at a cut is no such source either: the older copy's list is left
-// out, with one warning per session, and the request ends with the omission notice, once.
 test("an explicit omission at a cut is no structured source for an older copy's list after Stop", async () => {
   let notices = 0;
   const request = {
@@ -1237,8 +1203,6 @@ test.each([false, true])(
     const retained = writtenBefore(2, WITHDRAWN.id, "Keep this retained answer.", ANSWER);
     const items = messageShown ? [retained, WITHDRAWN] : [WITHDRAWN, retained];
     const options = { now: NOW };
-    // Source order alone cannot say what a renderer printed. Keep the explicit render result
-    // even when the stored source's first item is not the one that list showed.
     const rendered = renderSessionAnswers([messageShown ? WITHDRAWN : retained], options);
     const saved = {
       after: "user@1",
@@ -1356,6 +1320,7 @@ test("a snapshot-only expired cache rebuilds legacy context without an omission 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test.each(["near-cap retained answer", "all expired"] as const)(
   "Stop preserves expired server-tail accounting and the retained near-cap answer (%s)",
   async (mode) => {

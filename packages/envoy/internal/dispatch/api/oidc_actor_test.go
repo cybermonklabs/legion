@@ -248,8 +248,9 @@ func TestSuppliedServiceIsIgnored(t *testing.T) {
 // operator acts on; writing the caller's own strings into the operator's log on
 // every request is a log-injection surface bounded only by the header limit.
 //
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestRejectionLogOmitsTheTokensUnverifiedClaims(t *testing.T) {
 	issuer := newServiceTokenIssuer(t)
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})

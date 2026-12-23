@@ -132,8 +132,9 @@ func TestThePrioritiesReadKeepsItsPlansWithAProjectNamed(t *testing.T) {
 // connection (PostgreSQL 18.6, 2026-11-25). Those three were neither the relations' read nor the
 // walk's, and the hold counted them as the walk's.
 //
-//nolint:paralleltest // its margin is under the three shared buffers that a catalog lookup alone added to a node's count, the case the comment above records. On the corpus (PostgreSQL 18.6, 2026-12-14), the walk read 3962 shared buffers against main's walk's 3962 under each plan, with no project named and with PRDA named: a margin of 0 buffers. A test beside it would change the catalog the server shares: the package's parallel tests create and drop databases on the same Postgres server all the time, and with a margin of 0 buffers one catalog lookup in a node's count fails the test.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // its margin is under the three shared buffers that a catalog lookup alone added to a node's count, the case the comment above records. On the corpus (PostgreSQL 18.6, 2026-12-14), the walk read 3962 shared buffers against main's walk's 3962 under each plan, with no project named and with PRDA named: a margin of 0 buffers. A test beside it would change the catalog the server shares: the package's parallel tests create and drop databases on the same Postgres server all the time, and with a margin of 0 buffers one catalog lookup in a node's count fails the test.
 func TestThePrioritiesReadWalksIssuesOnceOnTheCorpus(t *testing.T) {
 	corpus := seedPrioritiesReadCorpus(t)
 	t.Log(corpus.census)

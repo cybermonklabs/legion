@@ -627,6 +627,7 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 //   - 5b: #70, moved away from H1, holds k3's success there in a key that expires before the key of
 //     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
 //     and once it expires k3 at H1 is no longer yes.
+//
 // If this test fails because it is brittle, delete it.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	t.Parallel()

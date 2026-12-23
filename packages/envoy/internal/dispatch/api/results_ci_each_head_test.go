@@ -192,8 +192,9 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 // run at each open head, each in its own pull request's repository, and a read whose bound ends
 // before it does makes that head alone not known.
 //
-//nolint:paralleltest // it writes the package variable githubapp.RequestTimeout, which every results read of the test binary reads.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it writes the package variable githubapp.RequestTimeout, which every results read of the test binary reads.
 func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	github := newCIEachHeadGitHub()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",

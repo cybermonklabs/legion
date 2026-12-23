@@ -284,8 +284,9 @@ func TestDirectMessageToAStoppedSessionIsQueued(t *testing.T) {
 }
 
 // A mention of a stopped but known session is queued for it too, on one send: the mention's own.
-// The create answers with the attempt pending, pinned to the session, and the mention sender
-// settles it behind the answer.
+// The create answers with its attempt pending and no session pinned - a write of this build
+// resolves no mention, it commits the mention's delivery intent (dispatch://INFRA-7343) - and the
+// relay pins s1 and settles the attempt behind the answer.
 func TestMentionOfAStoppedSessionIsQueuedOnOneSend(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -296,8 +297,8 @@ func TestMentionOfAStoppedSessionIsQueuedOnOneSend(t *testing.T) {
 		"body":     "@s1 pick this up when you are back",
 		"mentions": []map[string]string{{"target": "session:s1"}},
 	}))
-	if len(comment.Deliveries) != 1 || comment.Deliveries[0].SessionID == nil || *comment.Deliveries[0].SessionID != "s1" {
-		t.Fatalf("the mention's deliveries = %#v, want one attempt pinned to s1", comment.Deliveries)
+	if len(comment.Deliveries) != 1 || comment.Deliveries[0].State != "pending" {
+		t.Fatalf("the mention's deliveries = %#v, want its one pending attempt", comment.Deliveries)
 	}
 	attempts := settledCommentDeliveries(t, database, comment.ID)
 	if len(attempts) != 1 || attempts[0].State != "queued" || attempts[0].Error != nil ||
@@ -370,7 +371,7 @@ func TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive(t *testing
 func TestASessionTheListenerDoesNotKnowIsStillRefusedByTheSameText(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.url, noAgentPublisher: true})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.url, noAgentPublisher: true, relay: true})
 
 	created := postAgentMessage(t, handler, "ghost", map[string]any{
 		"body": "Anyone there?", "delivery": "aside",
@@ -460,7 +461,7 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 		t.Fatalf("seed the queued attempt: %v", err)
 	}
 
-	if err := served.resumeOwedDeliveries(ctx); err != nil {
+	if err := served.settleOwedDeliveries(ctx); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	attempts := messageAttempts(t, database, messageID)
@@ -822,6 +823,9 @@ func (rig switchRuleRig) press(t *testing.T, what, messageID, delivery string, n
 // connected_only.
 func (rig switchRuleRig) attempt(t *testing.T, what, messageID string, n int, asked bool) judgedAttempt {
 	t.Helper()
+	// The write commits the attempt and sends nothing itself: the relay sends it and settles it,
+	// so the state this judges is the settled one (dispatch://INFRA-7343).
+	awaitAttemptSettled(t, rig.database, messageID, "", n)
 	attempts := messageAttempts(t, rig.database, messageID)
 	flags := connectedOnlyFlags(t, rig.database, messageID)
 	if len(attempts) != n || len(flags) != n {
@@ -847,7 +851,13 @@ func (rig switchRuleRig) store(t *testing.T, author, body string) string {
 }
 
 // strand writes a message to s1 by author whose attempt 1 its sender left pending in delivery,
-// claimed ten minutes ago, which is what the delivery sweep takes.
+// claimed ten minutes ago, which is what the build before the delivery intents swept up and what
+// this build's relay adopts (outbox.adoptOldBuildAttempts). The row carries no delivery intent
+// and is written in SQL, so nothing notifies the relay of it: the wake is what sets a pass
+// going, as strandIntentsOf wakes one, and that pass reads the attempt as one the adoption can
+// take and arms the adoption's own next turn for it (outbox.nextIntentPass). Without the wake
+// the pass of a server nothing else writes to waits on its wake channel, reads nothing and arms
+// nothing, and the attempt stays pending (dispatch://INFRA-7343).
 func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, connectedOnly bool) string {
 	t.Helper()
 	messageID := rig.store(t, author, body)
@@ -859,13 +869,14 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 	`, messageID, delivery, author, model.ConnectedOnlyColumn(connectedOnly)); err != nil {
 		t.Fatalf("strand the message's attempt: %v", err)
 	}
+	wakeTheRelay(t, rig.database)
 	return messageID
 }
 
 // sweep runs one pass of the delivery sweep.
 func (rig switchRuleRig) sweep(t *testing.T) {
 	t.Helper()
-	if err := rig.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := rig.served.settleOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 }
