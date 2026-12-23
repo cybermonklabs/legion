@@ -1,5 +1,4 @@
 import Engine.Proofs.R12b.WorkerRequest
-import Engine.Proofs.R12b.ReplayPair
 
 namespace Engine.V7.Proofs.R12b
 
@@ -140,9 +139,11 @@ private theorem stopKeepsWorkers (s : TimedFleet.State) (stop : StopReceipt)
     rw [NativeTiming.applyStopExactly _ _ _ _ before] at present
     by_cases retire : NativeTiming.retires stop old
     · rw [ite_eq_left retire] at present
+      have exactAttempt := Option.some.inj present
       subst a
       exact prior id old before role
     · rw [ite_eq_right retire] at present
+      have exactAttempt := Option.some.inj present
       subst a
       exact prior id old before role
 
@@ -235,12 +236,6 @@ theorem originalWorkerRequested (r : Runner Original) (boot : Boots r) : WorkerR
   · exact originalWorkerIntentRequested r n key id intent
   · exact (sampleKeepsWorkers r n (configuredWorkersAuthorized r boot n)).1 id ⟨key, .worker, .running⟩ first rfl
 
-theorem originalWorkerRequestedWitness (merge : OpaqueMerge.State) :
-    ∃ r : Runner Original, Boots r ∧ WorkerRequested r := by
-  obtain ⟨original, _, boot, _⟩ := ReplayTrace.stopResumeMatchedRuns merge
-  exact ⟨original, boot, originalWorkerRequested original boot⟩
-
 #print axioms originalWorkerRequested
-#print axioms originalWorkerRequestedWitness
 
 end Engine.V7.Proofs.R12b

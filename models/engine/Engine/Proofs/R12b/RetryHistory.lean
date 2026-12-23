@@ -174,6 +174,133 @@ theorem receivesRetriedAuthoredReply (merge : OpaqueMerge.State) :
     .request _ rfl (.publish _ duty .committed rfl rfl rfl rfl rfl),
     .request _ rfl (.receive _ .committed rfl rfl), rfl⟩
 
+private def mount (s : RuleRunner.State) : RuleRunner.State :=
+  { s with request := some { id := 5 } }
+
+private inductive BeforeWire : RuleRunner.Event → Prop where
+  | fleet (e : TimedFleet.Event) : BeforeWire (.fleet e)
+  | eligibility (q : RuleRunner.EligibilityVerdict) : BeforeWire (.eligibility q)
+  | ingress (id : SessionId) : BeforeWire (.ingress (.ready id))
+  | ready (id : SessionId) : BeforeWire (.acceptReady id)
+  | answer (id owed : Nat) : BeforeWire (.duties (.answer id owed))
+
+private theorem mountedStep (v : RequestTransport.Variant) {s t : RuleRunner.State} {p e}
+    (kind : BeforeWire e) (edge : RuleRunner.Step Original s p e t) :
+    RuleRunner.Step (rules v) (mount s) p e (mount t) := by
+  cases kind with
+  | fleet e =>
+    cases edge with
+    | fleet move mode gap permits parent native drain => exact .fleet _ move mode gap permits parent native drain
+    | admission move mode gap permits parent native drain => exact .admission _ move mode gap permits parent native drain
+    | parent move mode gap permits native drain => exact .parent _ move mode gap permits native drain
+  | eligibility q =>
+    cases edge
+    exact .eligibility _ _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  | ingress id =>
+    cases edge
+    exact .ingress _ _ (by assumption)
+  | ready id =>
+    cases edge
+    exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption)
+  | answer id owed =>
+    cases edge
+    exact .duties _ trivial (by assumption) (by assumption)
+
+private def sample (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => mount (RuleRunner.grantLaunchState merge 0)
+  | 1 => mount (RuleRunner.grantLaunchState merge 1)
+  | 2 => mount (RuleRunner.grantLaunchState merge 2)
+  | 3 => mount (RuleRunner.grantLaunchState merge 3)
+  | 4 => mount (RuleRunner.grantLaunchState merge 4)
+  | 5 => mount (RuleRunner.grantLaunchState merge 5)
+  | 6 => mount (RuleRunner.grantLaunchState merge 6)
+  | 7 => mount (configuredReady merge)
+  | 8 => mount (EarlyAnswerTrace.sample merge 0)
+  | 9 => mount (EarlyAnswerTrace.sample merge 1)
+  | 10 => mount (EarlyAnswerTrace.sample merge 2)
+  | 11 => mount (EarlyAnswerTrace.sample merge 3)
+  | 12 => starting merge
+  | 13 => authored merge
+  | 14 => requested merge
+  | 15 => accepted merge
+  | 16 => onWire merge
+  | _ => lost merge
+
+private def event : Nat → RuleRunner.Event
+  | 0 => RuleRunner.grantLaunchEvent 0
+  | 1 => RuleRunner.grantLaunchEvent 1
+  | 2 => RuleRunner.grantLaunchEvent 2
+  | 3 => RuleRunner.grantLaunchEvent 3
+  | 4 => RuleRunner.grantLaunchEvent 4
+  | 5 => RuleRunner.grantLaunchEvent 5
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => EarlyAnswerTrace.event 0
+  | 9 => EarlyAnswerTrace.event 1
+  | 10 => EarlyAnswerTrace.event 2
+  | 11 => EarlyAnswerTrace.event 3
+  | 12 => .fleet authorEvent
+  | 13 => .fleet enqueueEvent
+  | 14 => .fleet answerEvent
+  | 15 => .request (.publish 5)
+  | _ => .request (.lose 5)
+
+private def owner : Nat → Part
+  | 0 | 1 | 3 | 9 | 11 | 14 | 15 => .dispatch
+  | 8 | 10 | 12 => .agent
+  | _ => .daemon
+
+private theorem actual (merge : OpaqueMerge.State) (v : RequestTransport.Variant) (n : Nat)
+    (within : n < 17) : RuleRunner.Step (rules v) (sample merge n) (owner n) (event n) (sample merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact mountedStep v (.fleet _) (RuleRunner.grantLaunchStep merge 0 (by decide))
+  · exact mountedStep v (.eligibility _) (RuleRunner.grantLaunchStep merge 1 (by decide))
+  · exact mountedStep v (.fleet _) (RuleRunner.grantLaunchStep merge 2 (by decide))
+  · exact mountedStep v (.fleet _) (RuleRunner.grantLaunchStep merge 3 (by decide))
+  · exact mountedStep v (.fleet _) (RuleRunner.grantLaunchStep merge 4 (by decide))
+  · exact mountedStep v (.fleet _) (RuleRunner.grantLaunchStep merge 5 (by decide))
+  · exact mountedStep v (.ingress 3) (configuredArchitectStarts merge).1
+  · exact mountedStep v (.ready 3) (configuredArchitectStarts merge).2
+  · exact mountedStep v (.fleet _) (EarlyAnswerTrace.authoredAskStep merge false 0 (by decide))
+  · exact mountedStep v (.fleet _) (EarlyAnswerTrace.authoredAskStep merge false 1 (by decide))
+  · exact mountedStep v (.fleet _) (EarlyAnswerTrace.authoredAskStep merge false 2 (by decide))
+  · exact mountedStep v (.answer 2 4) (EarlyAnswerTrace.authoredAskStep merge false 3 (by decide))
+  · exact typedAuthor merge v
+  · exact typedEnqueue merge v
+  · exact typedAnswer merge v
+  · exact .request _ rfl (.publish _ duty .committed rfl rfl rfl rfl rfl)
+  · exact .request _ rfl (.lose _ .committed rfl rfl)
+  · omega
+
+/-- The request cursor is empty at configured boot, and the same finite
+history reaches a lost, unreceived reply on each transport policy. -/
+def lostPrefix (merge : OpaqueMerge.State) (v : RequestTransport.Variant) :
+    FairContinuation.Prefix (rules v) 17 where
+  state := sample merge
+  sender _ := {}
+  owner := owner
+  event := event
+  senderEvent _ := none
+  valid n bound := by
+    refine ⟨actual merge v n bound, rfl, ?_⟩
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first
+      | exact Or.inr (Or.inl trivial)
+      | exact Or.inr (Or.inr ⟨.ready 3, rfl, trivial⟩)
+      | omega
+
+theorem lostPrefixSameTrace (merge : OpaqueMerge.State) :
+    ∀ n, (lostPrefix merge .original).state n = (lostPrefix merge .dropsTimedOutRetry).state n ∧
+      (lostPrefix merge .original).sender n = (lostPrefix merge .dropsTimedOutRetry).sender n ∧
+      (lostPrefix merge .original).owner n = (lostPrefix merge .dropsTimedOutRetry).owner n ∧
+      (lostPrefix merge .original).event n = (lostPrefix merge .dropsTimedOutRetry).event n := by
+  intro n
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+#print axioms lostPrefixSameTrace
+#print axioms lostPrefix
+
 #print axioms authoredWorkLosesDurableReply
 #print axioms receivesRetriedAuthoredReply
 

@@ -2,6 +2,7 @@ import Engine.Contracts
 import Engine.Proofs.Ownership.Release
 import Engine.Proofs.R12a.StopArrival
 import Engine.Proofs.R12b.ReplayPair
+import Engine.Proofs.R12b.WorkerInvariant
 
 namespace Engine.V7.Proofs.R12b
 
@@ -37,6 +38,13 @@ theorem originalReplayFrames (r : Runner Original) (input : InputTrace)
   exact ⟨originalReplaySnapshot r,
     Ownership.epochSafe r input.limits (fun n => (r.configurationIsImmutable n).trans configured),
     Contracts.Proofs.R12a.originalRetirement r configured _⟩
+
+theorem originalWorkerRequestedWitness (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ WorkerRequested r := by
+  obtain ⟨original, _, boot, _⟩ := ReplayTrace.stopResumeMatchedRuns merge
+  exact ⟨original, boot, originalWorkerRequested original boot⟩
+
+#print axioms originalWorkerRequestedWitness
 
 theorem originalReplayFramesWitness (merge : OpaqueMerge.State) :
     ∃ (r : Runner Original) input, Boots r ∧ CausalInputs r input ∧ Temporal r ∧

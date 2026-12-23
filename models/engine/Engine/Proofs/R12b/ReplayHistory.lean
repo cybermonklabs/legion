@@ -73,11 +73,14 @@ running architect before any authored work or ask is introduced. -/
 def configuredArchitect (merge : OpaqueMerge.State) : RuleRunner.State :=
   { awake merge with gap := none }
 
+def configuredReady (merge : OpaqueMerge.State) : RuleRunner.State :=
+  { buffered merge with gap := none }
+
 theorem configuredArchitectStarts (merge : OpaqueMerge.State) :
-    ∃ ready, RuleRunner.Step Original (RuleRunner.grantLaunchState merge 6) .daemon (.ingress (.ready 3)) ready ∧
-      RuleRunner.Step Original ready .daemon (.acceptReady 3) (configuredArchitect merge) := by
-  let ready := { buffered merge with gap := none }
-  exact ⟨ready, .ingress _ (.ready 3) rfl, readyConsumesWith merge .original none⟩
+    RuleRunner.Step Original (RuleRunner.grantLaunchState merge 6) .daemon
+      (.ingress (.ready 3)) (configuredReady merge) ∧
+    RuleRunner.Step Original (configuredReady merge) .daemon (.acceptReady 3) (configuredArchitect merge) :=
+  ⟨.ingress _ (.ready 3) rfl, readyConsumesWith merge .original none⟩
 
 #print axioms configuredArchitectStarts
 

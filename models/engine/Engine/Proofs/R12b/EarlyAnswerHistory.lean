@@ -166,6 +166,38 @@ private theorem register (merge : OpaqueMerge.State) (faulty : Bool) :
     · rintro i ⟨kind, id⟩ captured
       cases kind <;> cases captured
 
+def sample (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => configuredArchitect merge
+  | 1 => authored merge
+  | 2 => committed merge
+  | 3 => declared merge
+  | 4 => early merge
+  | _ => registered merge
+
+def owner : Nat → Part
+  | 0 | 2 => .agent
+  | 1 | 3 => .dispatch
+  | _ => .daemon
+
+def event : Nat → RuleRunner.Event
+  | 0 => .fleet authorEvent
+  | 1 => .fleet commitEvent
+  | 2 => .fleet declareEvent
+  | 3 => .duties (.answer 2 4)
+  | _ => .fleet registerEvent
+
+theorem authoredAskStep (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (h : n < 5) :
+    RuleRunner.Step (rules faulty) (sample merge n) (owner n) (event n) (sample merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | later
+  · exact author merge faulty
+  · exact commit merge faulty
+  · exact declare merge faulty
+  · exact answer merge faulty
+  · exact register merge faulty
+  · omega
+
+#print axioms authoredAskStep
+
 /-- The architect authors the ask, Dispatch commits it, and the recipient's
 answer is sampled after the architect declares the wait but before the
 Daemon registers it. Both policies execute the same five authority edges. -/
