@@ -26,3 +26,15 @@ import Engine.Proofs.R9BSilent.FrozenMarker
 import Engine.Proofs.R9BSilent.SilentReaderWindow
 import Engine.Proofs.R9BSilent.TypedWindow
 import Engine.Proofs.R9BSilent.RefusalDutyCoverage
+import Engine.Proofs.R9BSilent.DrainReceiptFrame
+import Engine.Proofs.R9BSilent.InstalledReaderService
+import Engine.Proofs.R9BSilent.LegacyNudgeResolution
+import Engine.Proofs.R9BSilent.OrdinaryCoverage
+import Engine.Proofs.R9BSilent.ParentDutyCoverage
+import Engine.Proofs.R9BSilent.ReplacementDebt
+import Engine.Proofs.R9BSilent.RetiredIncumbent
+import Engine.Proofs.R9BSilent.SilentProgress
+import Engine.Proofs.R9BSilent.StartDrain
+import Engine.Proofs.R9BSilent.TypedCoverage
+import Engine.Proofs.R9BSilent.TypedDispositionProgress
+import Engine.Proofs.R9BSilent.TypedProvenance
