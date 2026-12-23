@@ -230,6 +230,7 @@ type Service struct {
 	refusals                    duty.Work
 	pageApplies                 sync.Map
 	pageCheckJudged             func(crdt.InsertedItem)
+	beforePeerApply             func(room string)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	gateMu                      sync.Mutex
 	nextSettleTimer             atomic.Uint64
