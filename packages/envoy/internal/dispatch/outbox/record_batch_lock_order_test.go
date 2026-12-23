@@ -171,12 +171,8 @@ func (h *recordHold) release() {
 	_ = h.tx.Rollback(context.Background())
 }
 
-// recordStatement is a phrase of recordBatch's own statement, which the record's backend is found
-// by, since the record runs on whatever connection the pool hands it. It comes from the head of
-// the statement: pg_stat_activity keeps only the first track_activity_query_size bytes of it, and
-// the arms graphstore.WriteArms splices in come after that. The fallback record
-// (recordFallbackCopies) opens with the same hold, and updates another table.
-const recordStatement = "%with hold as%recorded as (%update events e set%"
+// Keep the marker at the start of the statement so pg_stat_activity does not truncate it.
+const recordStatement = "%/* dispatch outbox event record */%"
 
 // followTheRecord lets go of each hold the record's backend queues behind, one at a time, until
 // the scan returns, and answers the holds in the order the record queued behind them and how the

@@ -191,9 +191,6 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 	}
 }
 
-// Follower paths keep their existing trims. The trimmed id is the stored key and event's id;
-// the warning names the mounted route, never the request path containing the untrimmed id.
-//
 //nolint:paralleltest // it swaps the default logger (identifierWarnings, logtest.SetDefault).
 func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 	logs := identifierWarnings(t)
@@ -211,11 +208,26 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 			ask := openAskAs(t, handler, key, "session-asker", "Ship it?")
 			for _, sent := range identifierForms("session-follower") {
 				trimmed := strings.TrimSpace(sent)
+				legacy := strings.ContainsAny(trimmed, "\r\n")
 				for _, method := range []string{http.MethodPut, http.MethodDelete} {
+					if legacy && method == http.MethodDelete {
+						seedExec(t, database, "a legacy ask follower",
+							`insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask, trimmed)
+					}
 					before := countRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed)
 					response := identifierWrite(t, logs, method+" "+prefix+"/asks/{id}/followers/{session_id}", "session_id", sent, func() *httptest.ResponseRecorder {
 						return dispatchRequest(t, handler, method, prefix+"/asks/"+ask+"/followers/"+url.PathEscape(sent), nil, "alice")
 					})
+					if legacy && method == http.MethodPut {
+						wantStatus(t, "the follower write", response, http.StatusBadRequest)
+						if n := countRows(t, database, `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`, ask, trimmed); n != 0 {
+							t.Errorf("followers under invalid ID %q = %d, want none", trimmed, n)
+						}
+						if n := countRows(t, database, `select count(*) from events where type like 'ask.follower_%' and payload->>'ask_id' = $1 and payload->>'session_id' = $2`, ask, trimmed); n != before {
+							t.Errorf("invalid follower write appended %d events, want none", n-before)
+						}
+						continue
+					}
 					status, rows := http.StatusNoContent, int64(0)
 					if method == http.MethodPut {
 						rows = 1
@@ -239,11 +251,26 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 		root := createdID(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day do we cut the release?"}, "alice"))
 		for _, sent := range identifierForms("session-follower") {
 			trimmed := strings.TrimSpace(sent)
+			legacy := strings.ContainsAny(trimmed, "\r\n")
 			for _, method := range []string{http.MethodPut, http.MethodDelete} {
+				if legacy && method == http.MethodDelete {
+					seedExec(t, database, "a legacy thread follower",
+						`insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, true)`, root, trimmed)
+				}
 				before := countRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed)
 				response := identifierWrite(t, logs, method+" /api/v1/comments/{id}/followers/{session_id}", "session_id", sent, func() *httptest.ResponseRecorder {
 					return dispatchRequest(t, handler, method, "/api/v1/comments/"+root+"/followers/"+url.PathEscape(sent), nil, "alice")
 				})
+				if legacy && method == http.MethodPut {
+					wantStatus(t, "the thread choice", response, http.StatusBadRequest)
+					if n := countRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2`, root, trimmed); n != 0 {
+						t.Errorf("choices under invalid ID %q = %d, want none", trimmed, n)
+					}
+					if n := countRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before {
+						t.Errorf("invalid thread choice appended %d events, want none", n-before)
+					}
+					continue
+				}
 				wantStatus(t, "the thread choice", response, http.StatusNoContent)
 				if n := countRows(t, database, `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = $3`, root, trimmed, method == http.MethodPut); n != 1 {
 					t.Errorf("choices under %q = %d, want 1", trimmed, n)

@@ -21,7 +21,7 @@ import (
 // TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent holds this where the forward waits for its
 // holder's own live mention, and there the event has no copy of that session at all: a session
 // whose mention of the comment is live is left to that mention on every copy path
-// (destinations.leftToMention). This is the shape where it does. The comment carries two
+// (destinations.leftTo). This is the shape where it does. The comment carries two
 // unanswered @role: mentions, both live, both pinned to no session, and neither role's holder is
 // one this read can name, so no one key stands for either mention and the event's role route
 // waits for them (mentionHolds.waitsForAnUnnamedMention, unpinnedRoleMentions.keyFor). The role
