@@ -124,17 +124,17 @@ type documentSocket interface {
 // the request, so an upgrade resolves it once.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+		reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 		if !judged {
 			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader) {
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
 		if record, held := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); held {
-			record.admitted = admissionOf(pageCaller{caller: reader})
+			record.admitted = admissionOf(pageCaller{caller: reader.actor})
 			close(record.recorded)
 		}
 		socket.ServeHTTP(w, r)

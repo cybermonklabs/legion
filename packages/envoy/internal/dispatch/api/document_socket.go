@@ -84,18 +84,37 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 // person's browser, or a broker-issued token's caller with the token's credential and its list.
 type documentSocketReaderKey struct{}
 
-func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, reader model.Actor) context.Context {
-	return context.WithValue(docs.WithSocketCaller(ctx, caller), documentSocketReaderKey{}, reader)
+type documentSocketReader struct {
+	actor      model.Actor
+	credential socketProjectCredential
+}
+
+func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
+	argument, err := access.CredentialArgument(actor)
+	if err != nil {
+		return nil, err
+	}
+	credential := socketProjectCredential(argument)
+	if caller.Actor.Kind == "user" && !caller.ReadOnly {
+		caller.CanWrite = credential.canReadRoom
+	}
+	return context.WithValue(docs.WithSocketCaller(ctx, caller), documentSocketReaderKey{}, documentSocketReader{
+		actor: actor, credential: credential,
+	}), nil
 }
 
 // documentSocketStillReadsRoom checks the admitted caller's current viewer independently of
 // credential checks. The copy of the request has no viewer from the upgrade's sight gate.
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
-	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
-	if !judged {
+	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
+	if !judged || s.deps.Store == nil {
 		return errSocketNotAdmitted
 	}
-	if !s.roomReadBy(r, reader) {
+	allowed, err := reader.credential.canReadRoom(r.Context(), s.deps.Store.Pool, r.PathValue("room"))
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		return errorf(apicode.ArtifactNotFound, "the admitted credential no longer reads the project of document %s", r.PathValue("room"))
 	}
 	return nil
@@ -176,49 +195,56 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 // through POST /api/v1/artifacts/{id}/edits, which holds every document rule in one write path.
 func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var socket docs.SocketCaller
+		var reader model.Actor
 		if _, presented := ciphertoken.Presented(r); !presented {
 			page, err := s.pageCallerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			socket := docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly}
-			if !socket.ReadOnly {
-				argument, err := access.CredentialArgument(page.caller)
-				if err != nil {
-					s.writeAuthenticationError(w, r, err)
-					return
-				}
-				socket.CanWrite = func(ctx context.Context, q store.Queryer, room string) (bool, error) {
-					var allowed bool
-					err := q.QueryRow(ctx, socketWriteAccessSQL, room, argument).Scan(&allowed)
-					return allowed, err
-				}
+			socket = docs.SocketCaller{Actor: page.person(), ReadOnly: page.caller.Credential.ReadOnly}
+			reader = page.caller
+		} else {
+			caller, _, err := s.optionalActor(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
 			}
-			next(w, r.WithContext(withDocumentSocketCaller(r.Context(), socket, page.caller)))
-			return
+			noted := r
+			if caller.Owner == nil || *caller.Owner == "" {
+				noted = r.WithContext(accesslog.Detached(r.Context()))
+			}
+			recorded, err := bearerSessionActor(noted, caller, nil)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			socket = docs.SocketCaller{Actor: recorded, ReadOnly: true}
+			reader = caller
 		}
-		caller, _, err := s.optionalActor(r)
+		ctx, err := withDocumentSocketCaller(r.Context(), socket, reader)
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		noted := r
-		if caller.Owner == nil || *caller.Owner == "" {
-			noted = r.WithContext(accesslog.Detached(r.Context()))
-		}
-		recorded, err := bearerSessionActor(noted, caller, nil)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		next(w, r.WithContext(withDocumentSocketCaller(r.Context(), docs.SocketCaller{Actor: recorded}, caller)))
+		next(w, r.WithContext(ctx))
 	}
 }
 
-// Read the artifact's project and the selected credential's current visibility in the same
-// statement. Reuse the sight rule, including the socket's refusal of restricted members.
-var socketWriteAccessSQL = `
+// socketProjectCredential is the selected credential's facts, encoded once during upgrade.
+// Both the periodic read and the append transaction resolve current access from these facts.
+type socketProjectCredential []byte
+
+func (credential socketProjectCredential) canReadRoom(ctx context.Context, q store.Queryer, room string) (bool, error) {
+	var allowed bool
+	err := q.QueryRow(ctx, socketProjectAccessSQL, room, []byte(credential)).Scan(&allowed)
+	return allowed, err
+}
+
+// Read the artifact's project and the selected credential's current visibility in one
+// statement, including the upgrade's refusal of restricted members.
+var socketProjectAccessSQL = `
 	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
 	select ` + access.ViewerFlag("current_viewer.arg", "open") + ` and
 		(a.project_key is null or ` + access.ProjectClause("a.project_key", "current_viewer.arg") + `)

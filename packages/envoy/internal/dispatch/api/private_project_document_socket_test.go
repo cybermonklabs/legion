@@ -205,6 +205,39 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 	}
 }
 
+// A member can still see an owned project after becoming restricted, but the
+// document socket cannot serve a restricted viewer. Send no edit in this test.
+func TestADocumentSocketClosesAtProjectReadWhenItsMemberBecomesRestricted(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: time.Second})
+	server := httptest.NewServer(rig.handler)
+	testcleanup.Add(t, server.Close)
+	room := rig.private.document
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	peer := docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+room+"?schema_version="+version,
+		http.Header{"X-Dispatch-User": {brokerTestPerson}}, room, crdt.New())
+	if _, err := peer.AwaitAuthentication(t, version); err != nil {
+		t.Fatalf("authenticate the project owner: %v", err)
+	}
+	tag, err := rig.database.Pool.Exec(t.Context(), `update people set member_kind = 'restricted' where email = $1`, brokerTestPerson)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("restrict the project owner: %v (%s)", err, tag)
+	}
+	next := driveHeartbeats(t, fake, opened.Add(time.Second), int(roomReadInterval/time.Second)-1, time.Second, 1)
+	requireRoomOpen(t, "the restricted member's socket before its project read", peer)
+	fake.Set(next)
+	select {
+	case <-peer.Ended:
+		if dropped, err := peer.DroppedWithoutCloseFrame(); !dropped {
+			t.Errorf("the restricted member's socket did not disconnect without a close frame: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the restricted member's socket stayed open after its next project read")
+	}
+}
+
 // documentSocketAnswer is the document socket's answer at url, a room's socket address, to an
 // upgrade under header: its status; for a refused upgrade, the process header, the content type
 // and the body, which tell a reader as much as the status does; and the code the body names where

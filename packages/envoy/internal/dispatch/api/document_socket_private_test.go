@@ -281,7 +281,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // project as seen where the person sees it (accessrule.PersonSeesProjectSQL in VisibleProjectsSQL) and the
 // credential's list covers it (access.CredentialCovers; access.Credential.Sees is the rule in Go),
 // so a token that lists a private project stops reading it once its person no longer may, and the
-// socket's project read (documentSocketStillReadsRoom, roomReadBy) holds it to that.
+// socket's project read (documentSocketStillReadsRoom) holds it to that.
 //
 // Controls: a project read that reads a token's room by its list alone (CredentialCovers, its
 // person's sight unread), or a check that asks a token only whether the broker still holds it live
@@ -348,7 +348,7 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 }
 
 // lockArtifacts holds the artifacts table, which a document socket's project read reads
-// (artifactProject), under an ACCESS EXCLUSIVE lock until the test ends, so each read started from
+// (socketProjectAccessSQL), under an ACCESS EXCLUSIVE lock until the test ends, so each read started from
 // then on waits on it.
 func lockArtifacts(t *testing.T, database *store.Store) {
 	t.Helper()
