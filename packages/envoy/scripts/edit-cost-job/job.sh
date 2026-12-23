@@ -288,6 +288,8 @@ readonly -a copySkipped=(
   packages/envoy/internal/dispatch/docs/write_corpus_test.go
   packages/envoy/internal/dispatch/docs/write_corpus_compat_test.go
   packages/envoy/internal/dispatch/docs/write_corpus_reads_test.go
+  # The room heap test, through the head's proseFixture1MiB and the layout its seedRendering returns.
+  packages/envoy/internal/dispatch/docs/room_heap_test.go
 )
 
 # skipCopy answers whether copySkipped names this path.
