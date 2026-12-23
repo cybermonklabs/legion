@@ -86,11 +86,9 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			Events: broker, Docs: documents, ServerURL: "https://dispatch.example",
 		},
 	}
-	closeWatch, ok := startup.buildAppContext()
-	if !ok {
+	if !startup.buildAppContext() {
 		t.Fatal("application setup stopped before wiring the event reader")
 	}
-	t.Cleanup(closeWatch)
 
 	const (
 		owner       = "acme"
@@ -128,9 +126,9 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 	defer cancel()
 	journalled := make(chan error, 1)
 	go func() {
-		journalled <- delivery.RecordWindowEvents(readCtx, database.Pool, nil, startup.windowRecords, []string{fullRepo},
+		journalled <- delivery.RecordWindowEvents(readCtx, database.Pool, nil, []string{fullRepo},
 			map[string]string{"kind": "checks", "repo": fullRepo, "number": "7", "sha": sha},
-			map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"ci-ok","id":901,"conclusion":"success"}]`)}, "")
+			map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"ci-ok","id":901,"conclusion":"success"}]`)}, "", startup.windowRecords)
 	}()
 	testwait.Receive(t, "the intake's CI lookup to reach the proxy", gate.Held())
 	if _, found, err := startup.windowReconcileRecords.Head(readCtx, owner, repo, "7", sha); found || !nettimeout.InChain(err) || readCtx.Err() != nil {
