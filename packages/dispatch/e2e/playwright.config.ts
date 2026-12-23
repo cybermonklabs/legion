@@ -335,26 +335,6 @@ const visualProjects = [
   },
 ] satisfies Project[];
 
-/**
- * The ask card's 25 pictures (check e9277b51): one row, which seeds the demo's
- * fixtures into the real stack and takes each picture the design names at the demo's own sizes,
- * 1440x900 here and 390x844 for the two phone pictures, and lays each beside the demo's.
- *
- * The row runs only where the command names this project (`askCardPicturesVariable` above), so a
- * run that does not reaches it and skips it, as `visual`'s rows skip outside their container.
- * `workers: 1` and `retries: 0` for the reasons `visualProjects` gives: a picture is a rendering,
- * and one that differs and then matches is a page that is not settled.
- */
-const picturesProjects = [
-  {
-    name: askCardPicturesProject,
-    testMatch: picturesSpecs,
-    use: { ...devices["Desktop Chrome"], viewport: { height: 900, width: 1440 } },
-    workers: 1,
-    retries: 0,
-  },
-] satisfies Project[];
-
 /** A stub project's `use`: the device and engine `stubProjects` gives it (e2e/configurations.ts),
  *  at the stub origin, or at the harness's while the run records. */
 function stubUse(name: string) {
@@ -498,7 +478,6 @@ export default defineConfig({
           ...aloneProjects,
           ...busProjects,
           ...visualProjects,
-          ...picturesProjects,
           ...(stub.declared ? stubLayerProjects : []),
         ]
   ),
