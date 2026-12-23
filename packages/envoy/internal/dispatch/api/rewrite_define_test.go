@@ -118,6 +118,8 @@ type rewriteListener struct {
 	sends        []map[string]any
 	lookupHold   <-chan struct{}
 	lookupsHeld  int
+	sendHold     <-chan struct{}
+	sendArrived  chan<- struct{}
 }
 
 func (l *rewriteListener) setState(state string) {
@@ -189,7 +191,17 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 			listener.mu.Lock()
 			listener.sends = append(listener.sends, body)
 			count := len(listener.sends)
+			hold, arrived := listener.sendHold, listener.sendArrived
 			listener.mu.Unlock()
+			if arrived != nil {
+				arrived <- struct{}{}
+			}
+			if hold != nil {
+				select {
+				case <-hold:
+				case <-r.Context().Done():
+				}
+			}
 			WriteJSON(w, http.StatusOK, map[string]any{"event_id": fmt.Sprintf("env-%d", count), "recipient": body["target_session"]})
 		default:
 			forward.ServeHTTP(w, r)
@@ -2846,15 +2858,23 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	askID := rig.ask(rewriteQuestion + " The store holds it.")
 	define := map[string]any{"ask_id": askID, "words": []string{"store"}}
 	answeredFirst, unanswered := rig.define("alice", define), rig.define("alice", define)
+	claims := make([]sideQuestionClaim, 0, 2)
+	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
+		rig.oweSideQuestion(id)
+		claim, err := rig.served.claimSideQuestion(t.Context(), id)
+		if err != nil || claim.at.IsZero() {
+			t.Fatalf("claim definition %s's side question: %v, %v", id, claim, err)
+		}
+		claims = append(claims, claim)
+	}
 	if reply := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+answeredFirst.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": askWriter}, "attempt": 1, "body": agentAnswer,
 	}, "agent-token"); reply.Code != http.StatusAccepted {
 		t.Fatalf("the writer's answer: %d %s, want 202", reply.Code, reply.Body.String())
 	}
-	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
-		rig.oweSideQuestion(id)
-		if err := rig.served.recordSideQuestionNotSent(id); err != nil {
-			t.Fatalf("record definition %s's side question as not sent: %v", id, err)
+	for _, claim := range claims {
+		if err := rig.served.settleSideQuestion(claim, false); err != nil {
+			t.Fatalf("record definition %s's side question as not sent: %v", claim.id, err)
 		}
 	}
 	if agent := rig.agentOf(answeredFirst.ID); agent.State != definitionAgentAnswered || agent.Answer != agentAnswer ||

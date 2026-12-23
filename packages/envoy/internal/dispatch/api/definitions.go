@@ -290,79 +290,66 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 	}
 }
 
-func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) (sent bool, err error) {
-	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question)); err != nil {
-		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
-		if err := s.recordSideQuestionNotSent(id); err != nil {
-			return false, fmt.Errorf("record the side question not sent: %w", err)
-		}
-		return false, nil
-	}
-	if err := s.settleSideQuestion(id, writer, question); err != nil {
-		return true, fmt.Errorf("settle the side question sent: %w", err)
-	}
-	return true, nil
+// The claim outlives its listener call. A stopped process leaves a claim that
+// the sweep can take again, using the same delivery key.
+const sideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
+
+const sideQuestionClaimable = `(question_owed or
+	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))`
+
+type sideQuestionClaim struct {
+	id, writer, question string
+	at                   time.Time
 }
 
-const settleSideQuestionSQL = `
-		update definitions set question_owed = false, writer = $2, agent_question = $3
-		where id = $1 and (question_owed or agent_question is null)`
-
-func (s *server) settleSideQuestion(id, writer, question string) error {
-	ctx := s.postContext()
-	tx, err := s.begin(ctx)
+func (s *server) claimSideQuestion(ctx context.Context, id string) (sideQuestionClaim, error) {
+	claim := sideQuestionClaim{id: id}
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
+		where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
+		  and `+sideQuestionClaimable+`
+		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at`,
+		id, intervalOf(sideQuestionWait), intervalOf(sideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claim, nil
+	}
 	if err != nil {
-		return err
+		return sideQuestionClaim{}, fmt.Errorf("claim definition %s's side question: %w", id, err)
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, settleSideQuestionSQL, id, writer, question); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return claim, nil
 }
 
-const settleUnsentSideQuestionSet = `question_owed = false,
+const settleUnsentSideQuestionSet = `question_owed = false, side_question_claimed_at = null,
 			writer = case when agent_answer is null then null else writer end,
 			agent_question = case when agent_answer is null then null else agent_question end`
 
-func (s *server) recordSideQuestionNotSent(id string) error {
-	ctx := s.postContext()
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return err
+func (s *server) settleSideQuestion(claim sideQuestionClaim, sent bool) error {
+	ctx, cancel := context.WithTimeout(s.postContext(), dispatchenvoy.CallWindow)
+	defer cancel()
+	set := `side_question_claimed_at = null`
+	if !sent {
+		set = settleUnsentSideQuestionSet
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `
-		update definitions set `+settleUnsentSideQuestionSet+`
-		where id = $1 and question_owed`, id); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := s.deps.Store.Pool.Exec(ctx, `update definitions set `+set+`
+		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
+	return err
 }
 
-// A pending attempt owns its question. The delivery sweep (attempt zero)
-// handles legacy and completed runs, but never races their model workers.
-const sideQuestionSweepOwned = `(attempts is null or finished_at is not null)`
-
-func (s *server) resumeSideQuestion(ctx context.Context, id string, attempt int16) error {
-	var writer, question string
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(writer, ''), coalesce(agent_question, '') from definitions
-		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()
-		  and (case when $3::smallint = 0 then `+sideQuestionSweepOwned+`
-		            else attempts = $3 and finished_at is null end)`,
-		id, intervalOf(sideQuestionWait), attempt).Scan(&writer, &question)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
+	send, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
+	defer cancel()
+	claim, err := s.claimSideQuestion(send, id)
+	if err != nil || claim.at.IsZero() {
+		return err
 	}
+	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
-		return fmt.Errorf("read definition %s's side question: %w", id, err)
+		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", claim.writer, "error", err)
 	}
-	sent, err := s.sendSideQuestion(ctx, id, writer, question)
-	if sent {
-		slog.Info("dispatch: sent a definition's side question a process left unsent", "definition", id, "session", writer)
+	if err := s.settleSideQuestion(claim, err == nil); err != nil {
+		return fmt.Errorf("settle definition %s's side question: %w", id, err)
 	}
-	return err
+	return nil
 }
 
 type systemFrame struct {
@@ -925,7 +912,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	defer tx.Rollback(ctx)
 	var kept string
 	err = tx.QueryRow(ctx, `
-		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false
+		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false, side_question_claimed_at = null
 		where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
 		returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {

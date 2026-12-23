@@ -167,13 +167,14 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	type definitionRow struct {
 		id, writer, question string
 		createdAt            time.Time
+		claimedAt            *time.Time
 	}
 	ctx := testwait.Context(t)
 	readRow := func() (definitionRow, error) {
 		var row definitionRow
 		err := database.Pool.QueryRow(ctx, `
-			select id::text, coalesce(writer, ''), coalesce(agent_question, ''), created_at
-			from definitions where ask_id = $1::uuid`, ask.ID).Scan(&row.id, &row.writer, &row.question, &row.createdAt)
+			select id::text, coalesce(writer, ''), coalesce(agent_question, ''), created_at, side_question_claimed_at
+			from definitions where ask_id = $1::uuid`, ask.ID).Scan(&row.id, &row.writer, &row.question, &row.createdAt, &row.claimedAt)
 		return row, err
 	}
 	type beforeKill struct {
@@ -193,8 +194,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		read := beforeKill{row: row, held: len(held) > 0}
 		return readWith(read, killed.Output), err == nil && read.held
 	}).read.row
-	if committed.writer != writer || committed.question == "" {
-		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a non-empty side question", committed, writer)
+	if committed.writer != writer || committed.question == "" || committed.claimedAt == nil {
+		t.Fatalf("the definition before SIGKILL = %+v, want the writer %q and a claimed side question", committed, writer)
 	}
 	if n := len(stand.Requests()); n != 0 {
 		t.Fatalf("the stopped process already made %d model calls, want none while the side question's send is held", n)
@@ -209,13 +210,13 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	t.Logf("the killed process's Define request ended with: %v", testwait.Receive(t, "the killed process's Define request to end", posted))
 
-	// The delivery sweep leaves a side question younger than the listener client's window
-	// (dispatchenvoy.CallWindow) to its own process's send. That process is killed, so the test
-	// ages the row past the window instead of waiting it out.
+	// Age the killed process's definition heartbeat and sending claim. Its
+	// successor should claim both without waiting for their real windows.
 	const agedBy = dispatchenvoy.CallWindow + time.Second
 	if err := database.Pool.QueryRow(ctx, `
 		update definitions set created_at = created_at - make_interval(secs => $2),
-			heartbeat_at = now() - interval '20 seconds', started_at = now() - interval '20 seconds'
+			heartbeat_at = now() - interval '20 seconds', started_at = now() - interval '20 seconds',
+			side_question_claimed_at = now() - interval '20 seconds'
 		where id = $1::uuid
 		returning created_at`, committed.id, agedBy.Seconds()).Scan(&committed.createdAt); err != nil {
 		t.Fatalf("age definition %s by %s, past the listener client's window: %v", committed.id, agedBy, err)
@@ -314,6 +315,9 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		}
 		return meaning, meaning == "The table that keeps the drafts."
 	})
+	if row, err := readRow(); err != nil || row.claimedAt != nil {
+		t.Fatalf("the successor did not settle the sending claim: %+v, %v", row, err)
+	}
 	if n := len(stand.Requests()); n != 1 {
 		t.Fatalf("the successor made %d model calls, want one", n)
 	}
