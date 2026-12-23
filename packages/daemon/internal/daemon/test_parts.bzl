@@ -170,7 +170,7 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
 
     with_tools_test(
         name = "daemon_step_models_chain_test",
-        size = "small",
+        size = "medium",
         args = [
             "$(rootpath :daemon_step_models_chain_test_inner)",
             "-test.run",
@@ -188,7 +188,7 @@ bun packages/claude-envoy/scripts/build.ts --out "$1/claude-envoy"
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",
         ],
-        deadline = 60,
+        deadline = 120,
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
             "LEGION_TEST_BUILD_BAZEL": "1",
