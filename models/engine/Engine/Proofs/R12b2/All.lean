@@ -16,3 +16,5 @@ import Engine.Proofs.R12b2.NoticeFair
 import Engine.Proofs.R12b2.DeadlineActivity
 import Engine.Proofs.R12b2.Cascade
 import Engine.Proofs.R12b2.WorkInputs
+import Engine.Proofs.R12b2.WorkOriginal
+import Engine.Proofs.R12b2.WorkerClockControls
