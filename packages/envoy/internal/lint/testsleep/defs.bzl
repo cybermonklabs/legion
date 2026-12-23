@@ -2,20 +2,23 @@
 
 bazel/go/defs.bzl's all_files() calls go_sleep_test() in every package, and it declares the test
 `go_sleep_test` in each one that holds a Go file, in its own directory or in a subdirectory that no
-package of its own holds. The test judges the files of its package that the rule reads by their
-path, whatever their build constraint: each _test.go file, and, in a directory of a test helper
-package, each non-test Go file. Its data are those files, the package's lines of sleeps.txt, which
-an action cuts out of the list (sleeplist rows), and //:bazel_pins (.bazelversion), which every test
-holds. An edit to the list reruns that action in every package, and Bazel reruns a package's test
-only where its lines changed; an edit to a package's other files reruns no sleep test. A line whose
-package no longer holds a Go file is judged by no test.
+package of its own holds, or a go_sleeps.txt. The test judges the files of its package that the rule
+reads by their path, whatever their build constraint: each _test.go file, and, in a directory of a
+test helper package, each non-test Go file. Its data are those files, the package's go_sleeps.txt
+beside its BUILD file, which lists the sleeps that stay, and //:bazel_pins (.bazelversion), which
+every test holds. An edit to a package's list reruns that package's test alone, and an edit to its
+other files reruns no sleep test. A package with a list and no Go file fails its test until the
+list is deleted, and a go_sleeps.txt in a subdirectory of the package, outside testdata, grants
+nothing and fails the test, which names it.
 
-The list itself, its form, its seed and its lines against those at the change base, is
-//packages/envoy/internal/lint/testsleep:testsleep_test's, which reads the maps since the base
-through @moves_since_base (moves.bzl).
+The lists themselves, their form, the seed and their lines against those at the change base, are
+//packages/envoy/internal/lint/testsleep:testsleep_test's, which holds every list through
+//:go_sleeps_tree (bazel/go/defs.bzl), reads the base's through @testsleep_base (base.bzl) and the
+maps since the base through @moves_since_base (moves.bzl).
 """
 
-_TESTSLEEP = "//packages/envoy/internal/lint/testsleep"
+# The name of a package's list, testsleep's ListName.
+LIST = "go_sleeps.txt"
 
 # The Dispatch server tree, where a non-test Go file of a directory with an element that ends in
 # "test" is a test helper (testsleep's serverTree and pathClass).
@@ -48,9 +51,10 @@ def _directory(path):
     return path.rpartition("/")[0] or "."
 
 def go_sleep_test():
-    """Declares the package's go_sleep_test, where the package holds a Go file the rule can read."""
+    """Declares the package's go_sleep_test, where the package holds a Go file the rule can read or a list."""
     files = native.glob(["**/*.go"], exclude = _LEFT_OUT, allow_empty = True)
-    if not files:
+    lists = native.glob(["**/" + LIST], exclude = ["**/testdata/**", "**/node_modules/**"], allow_empty = True)
+    if not files and not lists:
         return
     package = native.package_name()
     directories = sorted({_directory(_from_root(package, file)): True for file in files}.keys())
@@ -59,6 +63,8 @@ def go_sleep_test():
         name = "go_sleep_test",
         size = "small",
         srcs = [file for file in files if file.endswith("_test.go") or _directory(_from_root(package, file)) in helpers],
+        list = LIST if LIST in lists else None,
+        strays = [_from_root(package, each) for each in lists if each != LIST],
         directory = package or ".",
         directories = directories,
         helpers = helpers,
@@ -67,25 +73,18 @@ def go_sleep_test():
     )
 
 def _go_sleep_test_impl(ctx):
-    rows = ctx.actions.declare_file(ctx.label.name + ".rows")
-    ctx.actions.run(
-        executable = ctx.executable._cutter,
-        arguments = ["rows", "-dir", ctx.attr.directory, "-subpackages", ",".join(ctx.attr.subpackages), "-list", ctx.file._list.path, "-out", rows.path],
-        inputs = [ctx.file._list],
-        outputs = [rows],
-        mnemonic = "SleepRows",
-        progress_message = "Cutting the lines of %{label} out of sleeps.txt",
-    )
     executable = ctx.actions.declare_file(ctx.label.name)
     ctx.actions.symlink(output = executable, target_file = ctx.executable._sleeplist, is_executable = True)
-    runfiles = ctx.runfiles(files = ctx.files.srcs + [rows] + ctx.files.data)
+    runfiles = ctx.runfiles(files = ctx.files.srcs + ctx.files.list + ctx.files.data)
     return [
         DefaultInfo(executable = executable, runfiles = runfiles.merge(ctx.attr._sleeplist[DefaultInfo].default_runfiles)),
         RunEnvironmentInfo(environment = {
             "TESTSLEEP_DIRS": ",".join(ctx.attr.directories),
             "TESTSLEEP_HELPERS": ",".join(ctx.attr.helpers),
+            "TESTSLEEP_LIST": ctx.file.list.short_path if ctx.file.list else "",
             "TESTSLEEP_PACKAGE": ctx.attr.directory,
-            "TESTSLEEP_ROWS": rows.short_path,
+            "TESTSLEEP_STRAYS": ",".join(ctx.attr.strays),
+            "TESTSLEEP_SUBPACKAGES": ",".join(ctx.attr.subpackages),
         }),
     ]
 
@@ -94,14 +93,14 @@ _go_sleep_test = rule(
     test = True,
     attrs = {
         "data": attr.label_list(allow_files = True, doc = "More files the test holds: the repository's pins (//:bazel_pins), as every test does, so a new Bazel runs it again."),
-        "directories": attr.string_list(mandatory = True, doc = "The directories of the package's Go files, relative to the repository root."),
+        "directories": attr.string_list(doc = "The directories of the package's Go files, relative to the repository root."),
         "directory": attr.string(mandatory = True, doc = "The package's directory, relative to the repository root, . for the root package."),
         "helpers": attr.string_list(doc = "The directories of directories whose non-test Go files srcs holds."),
+        "list": attr.label(allow_single_file = [".txt"], doc = "The package's go_sleeps.txt, where it holds one."),
         "srcs": attr.label_list(allow_files = [".go"], doc = "The files of the package the rule reads."),
-        "subpackages": attr.string_list(doc = "The packages directly below the package, relative to the repository root, whose lines the package's are not."),
-        "_cutter": attr.label(default = _TESTSLEEP + "/sleeplist", executable = True, cfg = "exec"),
-        "_list": attr.label(default = _TESTSLEEP + ":sleeps.txt", allow_single_file = True),
-        "_sleeplist": attr.label(default = _TESTSLEEP + "/sleeplist", executable = True, cfg = "target"),
+        "strays": attr.string_list(doc = "Each go_sleeps.txt of the package below its directory, relative to the repository root, which grants nothing."),
+        "subpackages": attr.string_list(doc = "The packages directly below the package, relative to the repository root, whose files the package's list may not name."),
+        "_sleeplist": attr.label(default = "//packages/envoy/internal/lint/testsleep/sleeplist", executable = True, cfg = "target"),
     },
-    doc = "The sleep rule over one package's files and its lines of sleeps.txt.",
+    doc = "The sleep rule over one package's files and its go_sleeps.txt.",
 )

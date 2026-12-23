@@ -113,23 +113,20 @@ findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets
 sets against the source build constraints.
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
-of the repository, whatever Go module holds it, by its syntax. Each Bazel package that holds a Go
-file, in its own directory or in a subdirectory with no BUILD file, has a Bazel test
-`:go_sleep_test` that judges the package's files against its lines of
-`internal/lint/testsleep/sleeps.txt`, and `//packages/envoy/internal/lint/testsleep:testsleep_test`
-judges the list itself. A sleep that stays is a line of the list with its reason; a change that
-removes one lowers or deletes its line. Run the list's test with
-`--repo_env=LEGION_BASE_SHA=<commit>` to compare the list with that commit's; without a base it
-judges the list against `seed.txt` alone. `sleeplist check -root <checkout>` makes both judgments
-over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census
-`seed.txt` is held to.
-
-When first widening the Dispatch-only list, `seed.txt` must equal the census of the exact
-base commit, and `sleeps.txt` must equal the merged tree's census.
-Recount after merging that base, keep existing reasons, and give each new or increased entry
-a reason grounded in its source; the test does not read the base's census, so compare
-`sleeplist census` over a checkout of that base with `seed.txt`.
-After the first expansion, both inventories keep their shrink-only rules.
+of the repository, whatever Go module holds it, by its syntax. A Bazel package whose Go tests keep
+a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each
+file and category, `<path> <count> <category> <reason>`, with the path relative to that
+directory. Each Bazel package that holds a Go file, in its own directory or in a subdirectory with
+no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against
+its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and
+`seed.txt` by their form and against those at the change's base. A sleep that stays is a line with
+its reason. A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or
+deletes the lines of the files that lost them, and deletes a list left with no line, and commits
+the lists it rewrote; no change adds a line or raises a count. Run the lists' test with
+`--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it
+judges them against `seed.txt` alone. `sleeplist check -root <checkout> [-base <commit>]` makes the
+same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints
+the census `seed.txt` is held to.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,

@@ -20,6 +20,9 @@ of its own below it, and what those packages' Go targets read besides (`go_tree_
 The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
 Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
 
+The Go sleep rule's list test holds `//:go_sleeps_tree`: the `go_sleeps.txt` of every package, the
+list of real-clock sleeps beside its BUILD file (packages/envoy/internal/lint/testsleep/defs.bzl).
+
 all_files() declares the aggregates of every package, and every package calls it: through
 these rules, or by hand where no rule of this file declares its targets (a package without Go).
 Each aggregate holds its package's own files and the aggregate of each subpackage directly below
@@ -110,7 +113,7 @@ load("//bazel/go:vet.bzl", "vet_module", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
-load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test")
+load("//packages/envoy/internal/lint/testsleep:defs.bzl", "go_sleep_test", SLEEP_LIST = "LIST")
 load("//packages/test-fixtures/sleep-rule:sleep_rule.bzl", "sleep_rule_test")
 load("//tools:source_checks.bzl", "tools_source_checks")
 
@@ -210,8 +213,9 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 def all_files(include_sleep_rule = True):
     """The package's filegroups and their recursive aggregates, once.
 
-    Also declares its `go_sleep_test` where it holds a Go file, and, unless include_sleep_rule is
-    False, the sleep_rule test where it holds a TypeScript test file in the rule's scope.
+    Also declares its `go_sleep_test` where it holds a Go file or a go_sleeps.txt, and, unless
+    include_sleep_rule is False, the sleep_rule test where it holds a TypeScript test file in the
+    rule's scope.
     """
     if not native.existing_rule("all_files"):
         native.filegroup(
@@ -247,6 +251,12 @@ def all_files(include_sleep_rule = True):
             srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("go_sleeps"):
+        native.filegroup(
+            name = "go_sleeps",
+            srcs = native.glob([SLEEP_LIST], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
     if not native.existing_rule("tree"):
         _aggregates()
     if include_sleep_rule and not native.existing_rule("sleep_rule"):
@@ -276,6 +286,11 @@ def _aggregates():
     native.filegroup(
         name = "go_import_tree",
         srcs = [":go_import_files"] + [prefix + sub + ":go_import_tree" for sub in below],
+        visibility = ["//visibility:public"],
+    )
+    native.filegroup(
+        name = "go_sleeps_tree",
+        srcs = [":go_sleeps"] + [prefix + sub + ":go_sleeps_tree" for sub in below],
         visibility = ["//visibility:public"],
     )
 

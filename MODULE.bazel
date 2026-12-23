@@ -464,15 +464,12 @@ change_base(
     ],
 )
 
-# The list and seed at the change base that //packages/envoy/internal/lint/testsleep:testsleep_test
-# holds the head's list to.
-change_base(
-    name = "testsleep_base",
-    paths = [
-        "packages/envoy/internal/lint/testsleep/seed.txt",
-        "packages/envoy/internal/lint/testsleep/sleeps.txt",
-    ],
-)
+# The packages' lists, the seed and, where it still holds it, the repository's one list at the
+# change base, which //packages/envoy/internal/lint/testsleep:testsleep_test holds the head's to
+# (packages/envoy/internal/lint/testsleep/base.bzl).
+testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
+
+testsleep_base(name = "testsleep_base")
 
 # The maps of tools/moves/registry since the change base, in the order main's first-parent history
 # applies them, which the sleep lists' tests follow (packages/envoy/internal/lint/testsleep/moves.bzl).
