@@ -306,7 +306,7 @@ func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
 	if data.ObjectFormat != "" {
 		repo = loadTrees(t, filepath.Join(out, "trees.pack"), data.ObjectFormat)
 	}
-	return compareDeclared(t.Context(), repo, data.Entries)
+	return compareDeclared(t.Context(), repo, data.Entries, "")
 }
 
 func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native check.Report, nativeErr error) {
