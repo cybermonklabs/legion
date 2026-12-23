@@ -2,12 +2,6 @@ import type { ReactNode } from "react";
 
 import { StopTrying } from "./StopTrying";
 
-/** The line of a write past `SEND_DEADLINE_MS` that is still being tried, as every surface draws
- *  it: that it is still sending (`text`, in the surface's `tone`), as a polite status while `live`
- *  holds (and plain text otherwise, so duplicate surfaces of a resumed or sibling write do not
- *  announce twice), and Stop trying (`StopTrying`), on one line that wraps. `className` adds the
- *  surface's own place in its layout, and `marks` are the sentence's own, as a host marks the words
- *  of its page (`PageWords.pageChrome`). */
 export function LateStatus({
   className,
   live = true,
