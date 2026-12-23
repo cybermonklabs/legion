@@ -531,7 +531,8 @@ export const PHASE_OP_SENTENCES = {
     "). If the defect concerns a check, set `check` to its block ID. " +
     "The result gives the defect ID. Read `nextChange` to see which change carries it. " +
     "`state` is `recorded` for a new defect, `same` for a matching defect, or `joined` if a check already tracks it. " +
-    "In a retro after a merge into another issue's branch or a join branch, send findings to the root architect instead. " +
+    "In a retro after a merge into another issue's branch or a join branch, leave requirements covered by an open sibling issue pending. " +
+    "Send only the other unmet requirements to the root architect. " +
     "On `DEFECT_LIMIT_REACHED`, 20 reported defects are open. Tell the architect if one already covers this defect or can be withdrawn.\n\n",
   readBuild:
     "read_build reports the package and version this process loaded and the API contract it supports. " +
@@ -550,9 +551,8 @@ export const PHASE_OP_SENTENCES = {
     "Send its link to the architect and the current worker.\n\n" +
     "On `REVIEW_HEAD_MOVED`, review the new head before submitting a new decision. For your task's default target, wait for a pane with that head. " +
     "On `GITHUB_WRITE_FAILED`, resend the same review at the same head. Legion first checks whether GitHub already posted it. " +
-    "On `REVIEW_SUBMISSION_AMBIGUOUS`, inspect the pull request if several reviews match. " +
-    "If several still match, tell the architect and end the turn without completing. " +
-    "If none matches, resend the same review at the same head. Legion waits two minutes after an uncertain attempt before another post.\n\n",
+    "On `REVIEW_SUBMISSION_AMBIGUOUS`, check the refusal. If the review is not visible yet, retry the same review at the same head after the two-minute wait. " +
+    "For different inline findings or several matches, inspect the pull request. If either remains unresolved, tell the architect and end the turn without completing.\n\n",
 } as const;
 
 /**
@@ -579,7 +579,8 @@ export function legionToolDescription(host: {
     "Without `return_to`, an ordinary failure returns to the first earlier implementation step. If there is none, the step runs again.\n\n" +
     "A test or review task without implementation checks the implementation tasks that supplied its work. " +
     "Follow dependencies through tasks without implementation. Stop each path at its first implementation task. " +
-    "List every failed implementation task ID once in `failed_tasks`. Legion treats unlisted inputs as passed. " +
+    "List every failed implementation task ID once in `failed_tasks`. " +
+    "Legion records passes for the other inputs except those already back for a fix at the commits you checked. " +
     "If the step checks only one input, you can omit `failed_tasks` on failure. Legion then uses that input's ID. " +
     "If only the combined work fails, include any input not on main that can carry the fix. " +
     "The built-in `reviewer` requests changes before completing a failed review and omits `verdict`. " +
