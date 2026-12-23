@@ -23,6 +23,7 @@ private theorem nativeCancellationSource {d d' : NativeDrain.State} {f g : Timed
       subst record
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, nudged, _⟩ := allowed
       refine ⟨nudged, fun owed matching => ?_⟩
+      change successor = some owed at matching
       rw [matching]
       simp [NativeDrain.writeWorkerRedecision, NativeDrain.writeObligation, NativeDrain.world, put]
     · exact (different (by simpa [put, same] using present)).elim
