@@ -38,17 +38,6 @@ import {
 } from "./threads/threads-view-fixture";
 import { useIssueKeymap } from "./useIssueKeymap";
 
-/**
- * The selection bar's `q` and `d` on the new issue page: the page's scope is
- * `issue` (`useIssueKeymap.ts`), so the words a reader selects in a thread's opened record
- * (`threads/ThreadRecord.tsx`) are quoted and defined by the keys of that scope, whether the
- * focus is on the page or on the record's row in the list beside it. Details, drawn beside the
- * outline from the phone's width up, is no dialog, and while a document's editor is on the page
- * it draws the margin's cards, whose words the same keys quote. The outline's own `q`, which
- * moves to the next open question, stands down while such words are selected, and acts as
- * before while none are.
- */
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -59,8 +48,6 @@ afterEach(() => {
   window.getSelection()?.removeAllRanges();
 });
 
-/** Answers every media query as a 1440 px window does: a `max-width` in px, a `min-width` in
- *  rem, and `not all and` either (`IssueTree.test.tsx`'s `setViewport`). */
 function desktopWidth(): void {
   const width = 1440;
   window.matchMedia = ((query: string) => {
@@ -82,17 +69,11 @@ function desktopWidth(): void {
   }) as typeof window.matchMedia;
 }
 
-/** The page's own keys: its scope, its view row's chords and the selection bar's two keys. */
 function PageKeys({ issueKey }: { readonly issueKey: string }): ReactNode {
   useIssueKeymap(issueKey);
   return null;
 }
 
-// ---------------------------------------------------------------------------------------------
-// A thread's opened record, in Threads
-// ---------------------------------------------------------------------------------------------
-
-/** The reader's comment the record of the first two cases opens, with no reply. */
 const COMMENT = (() => {
   const found = commentsInBody.threads.find(
     (row) => row.comment.body === "The list should name the daemon by its project."
@@ -101,15 +82,12 @@ const COMMENT = (() => {
   return found.comment;
 })();
 
-/** The question still open whose record the next two cases open, which the reader may answer. */
 const OPEN_QUESTION = (() => {
   const found = asksThreadBody.threads.find((row) => row.state === "open");
   if (found === undefined) throw new Error("No ask page of the fixtures holds an open question.");
   return found;
 })();
 
-/** Threads at the address the router holds, with the page's keys, as the outline page's stage and
- *  view row draw them (`slots/view-threads.tsx`, `slots/view-row.tsx`). */
 function ThreadsPage(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
@@ -121,7 +99,6 @@ function ThreadsPage(): ReactNode {
   );
 }
 
-/** Threads with the record `id` open, signed in as the reader the fixtures were read for. */
 function renderRecord(id: string) {
   answerThreads();
   const spies = [
@@ -145,7 +122,6 @@ function renderRecord(id: string) {
   };
 }
 
-/** The opened record of `id`, once the entry `entryId` of it has drawn `words`. */
 async function openedRecord(id: string, entryId: string, words: string): Promise<HTMLElement> {
   return waitFor(() => {
     const record = document.querySelector<HTMLElement>(`[data-thread-record="${id}"]`);
@@ -158,9 +134,6 @@ async function openedRecord(id: string, entryId: string, words: string): Promise
   });
 }
 
-/** Where the reader's focus stands as they select words of a record with the mouse: on the page
- *  itself, where a press on words that hold no control leaves it, or on the record's row in the
- *  list, where the press that opened the record left it. */
 const RECORD_PLACES = {
   "on its row in the list": (id: string) => {
     const row = document.querySelector(`[data-thread-row="${id}"] a`);
@@ -203,8 +176,6 @@ for (const [place, focus] of Object.entries(RECORD_PLACES)) {
     const drawn = renderRecord(OPEN_QUESTION.id);
     try {
       const record = await openedRecord(OPEN_QUESTION.id, OPEN_QUESTION.id, OPEN_QUESTION.question);
-      // The record draws the question by the ask body alone (`DashboardAskBody`), no card around
-      // it: its root, while the question takes an answer, carries `data-ask-answering`.
       const body = record.querySelector<HTMLElement>("[data-ask-answering]");
       if (body === null) throw new Error("the record draws no ask body for the question");
       stateCardBox(body);
@@ -225,11 +196,6 @@ for (const [place, focus] of Object.entries(RECORD_PLACES)) {
   });
 }
 
-// ---------------------------------------------------------------------------------------------
-// The outline, with Details beside it
-// ---------------------------------------------------------------------------------------------
-
-/** The outline: an issue holding a comment, then an open question, which `q` moves to. */
 const OUTLINE = node({
   children: [
     node({ id: "comment-1", text: "A comment first.", type: "comment" }),
@@ -255,7 +221,6 @@ const spec: Artifact = {
   versions: [],
 };
 
-/** The thread Details draws open beside the outline, whose reply box a quote lands in. */
 const root: Comment = {
   anchor: null,
   ask_id: null,
@@ -274,10 +239,8 @@ const root: Comment = {
   ...commentDeliveryFields(),
 };
 
-/** The open question Details draws as a card. */
 const ask = issueAsk({ id: "ask-details", question: "Which release path?" });
 
-/** Details' model: the open thread and the question's card, as the drawer draws them. */
 function detailsModel(): MarginSheetModel {
   return {
     readerNavigated: () => false,
@@ -360,12 +323,8 @@ function detailsModel(): MarginSheetModel {
   };
 }
 
-/** The host of Details' panel, which these cases draw none of. */
 const HOLDS_NO_PANEL = () => {};
 
-/** Details' fill of the margin's slot while a document's editor is on the page, as
- *  `slots/details.tsx`'s `DetailsFill` fills it then: the margin's own cards, the threads and
- *  questions of the open document, above the panel, which these keys do not read. */
 function DetailsFill(): null {
   const fill = useCallback(
     (conversation: ReactNode) => (
@@ -377,8 +336,6 @@ function DetailsFill(): null {
   return null;
 }
 
-/** The outline page as far as these keys go: its keys, the outline with its keys, and Details
- *  open beside it. */
 function renderOutline() {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -424,7 +381,6 @@ function renderOutline() {
   );
 }
 
-/** The Details card of the open thread, once its words are drawn. */
 async function threadCard(): Promise<HTMLElement> {
   const card = await screen.findByTestId(`margin-comment-${root.id}`);
   await waitFor(() => {
@@ -435,15 +391,12 @@ async function threadCard(): Promise<HTMLElement> {
   return card;
 }
 
-/** The outline's row that holds the focus, if one does. */
 function focusedRowId(): string | undefined {
   return (
     document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? undefined
   );
 }
 
-// Words selected in a card of Details make `q` the selection bar's: the outline's own `q` stands
-// down, so one press quotes them and moves no row's focus.
 test("with words selected in a Details thread beside the outline, q quotes them and the outline's q stands down", async () => {
   desktopWidth();
   const user = userEvent.setup();
@@ -470,8 +423,6 @@ test("with words selected in a Details thread beside the outline, q quotes them 
   }
 });
 
-// With no words selected the two keys are what the page had: `q` moves to the next open question,
-// and `d` does nothing here.
 test("with no words selected, q moves to the next open question and d defines nothing", async () => {
   desktopWidth();
   const user = userEvent.setup();

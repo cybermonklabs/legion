@@ -1,12 +1,3 @@
-/**
- * What the unit tests of Threads' records and addresses share (`ThreadRecord.test.tsx`,
- * `draft-matrix.threads.test.tsx`, `ThreadRow.test.tsx`, `NewThread.test.tsx`,
- * `ThreadsView.test.tsx`, `ThreadsView.addresses.test.tsx`, `ThreadsView.live.test.tsx`,
- * `../address-target.test.tsx`): the issue the captured fixtures were read from
- * (`fixtures/README.md`), the server's answers to every read Threads sends, Threads drawn at an
- * address under what the app and the page provide, with the router's
- * address and its Back, and a window whose width a case sets.
- */
 import { spyOn } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render } from "@testing-library/react";
@@ -36,20 +27,15 @@ import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { ThreadsView } from "./ThreadsView";
 
-/** The seeded issue the fixtures were read from, and its project. */
 export const KEY = "PDFD720CB-1";
 export const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
 
-/** The address of Threads, and of the record `id`. */
 export function threadsAt(id?: string): string {
   return id === undefined ? `/issues/${KEY}/threads` : `/issues/${KEY}/threads/${id}`;
 }
 
-/** What a case answers a route of All with in place of its captured first page. */
 export type PageAnswers = Partial<Record<"asks" | "comments" | "messages", () => unknown>>;
 
-/** How many reads of each route the page sent: All's three, Agents', and the reader's unread
- *  threads with no limit (Waiting on me's) and with `limit=200` (the read mark's). */
 export interface SentReads {
   agents: number;
   asks: number;
@@ -59,8 +45,6 @@ export interface SentReads {
   limited: number;
 }
 
-/** Answers every read Threads sends with the server's captured answers, a route of All its own
- *  way where `pages` names one, and counts them. */
 export function answerThreads(pages: PageAnswers = {}): SentReads {
   const sent: SentReads = { agents: 0, asks: 0, comments: 0, limited: 0, messages: 0, unread: 0 };
   answerRequests(
@@ -93,19 +77,12 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
       return Response.json(repliesUnreadBody);
     }),
     http.get("/api/v1/me/state", () => Response.json(meStateBody)),
-    // An edit reads its comment's body as it opens (`GET /api/v2/comments/{id}/body`), and Save
-    // waits for that read: the captured comment's body, none of its blocks indexed, under the
-    // ETag of revision 0, which the edit's save sends in If-Match (`useEditBlocks`). A comment the
-    // captures do not hold is answered 404, as Dispatch answers one it does not have.
     http.get("/api/v2/comments/:id/body", ({ params }) => {
       const id = String(params.id);
       const body = capturedCommentBody(id);
       if (body === undefined) return new Response(null, { status: 404 });
       return Response.json({ blocks: [], body, id, indexed: false }, { headers: { ETag: '"0"' } });
     }),
-    // New thread's chooser reads the issue's collaborators as it opens, as the `@` picker does.
-    // No capture holds that read, so it answers as every picker's test does: no agent on the
-    // issue (`search-fixture.ts`). A case about the chooser's parties answers it its own way.
     http.get("/api/v1/issues/:key/collaborators", () =>
       Response.json(issueCollaborators({ issue_key: KEY }))
     )
@@ -113,8 +90,6 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
   return sent;
 }
 
-/** The body of comment `id` as the captured comment pages hold it, a reply's included, or
- *  `undefined` where none holds it. */
 function capturedCommentBody(id: string): string | undefined {
   interface CapturedPost {
     readonly body: string;
@@ -150,7 +125,6 @@ interface Held {
  *  and address handed out in `held`. The stage hands Threads the issue as its read holds it, so a
  *  close made in another session reaches Threads as a closed issue. */
 function AtAddress({ held }: { held: Held }): ReactNode {
-  // The page's keys stand in its scope, which the page pushes (`useIssueKeymap`).
   useKeymapScope("issue");
   const { pathname, search } = useLocation();
   const [issue, setIssue] = useState(ISSUE);
@@ -161,21 +135,14 @@ function AtAddress({ held }: { held: Held }): ReactNode {
   return route === undefined ? null : <ThreadsView issue={issue} route={route} />;
 }
 
-/** Threads as `drawThreads` drew them, as a case drives them. Written out, since the type the
- *  returned object infers names `@testing-library/dom`, which this package does not depend on,
- *  so the declaration could not be written (TS2742). */
 interface DrawnThreads {
-  /** The address the router holds now. */
   address(): string | undefined;
-  /** Returns to the entry before, as the browser's Back does. */
   back(): void;
   client: QueryClient;
   /** Closes the issue, as another session's close reaches the page once its read answers. */
   closeIssue(): void;
-  /** Moves the address to `to`, as a link the reader follows does. */
   go(to: string): void;
   view: RenderResult;
-  /** Unmounts the page and restores what the draw stubbed. */
   done(): void;
 }
 
@@ -232,9 +199,6 @@ export function drawThreads(
   };
 }
 
-/** Whether a window `width` px wide matches `query`, one `(min-width: …)` or `(max-width: …)`
- *  clause in `px` or `rem`, or `not all and` one, as the page's stage asks; any other query
- *  throws, naming it. */
 function widthMatches(width: number, query: string): boolean {
   const negated = /^not all and (.+)$/.exec(query.trim());
   if (negated !== null) return !widthMatches(width, negated[1] ?? "");
@@ -244,7 +208,6 @@ function widthMatches(width: number, query: string): boolean {
   return clause[1] === "min" ? width >= px : width <= px;
 }
 
-/** A window `width` px wide that a case can narrow and widen, as a resize does. */
 export function stubWindow(width: number) {
   const original = window.matchMedia;
   let current = width;

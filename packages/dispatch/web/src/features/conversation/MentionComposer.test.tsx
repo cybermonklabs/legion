@@ -492,7 +492,7 @@ test("an emptied draft takes its pills with it at once", async () => {
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste("See CORE-2");
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     await tick(20);
     expect(pillsDrawn(screen.getByRole("region", { name: "References" }))).toEqual([CORE_2]);
     await user.clear(field);
@@ -515,7 +515,7 @@ test("pills the draft's reading draws while a press is down wait until that pres
     const send = screen.getByRole("button", { name: "Send" });
     // run the task after it in the same call: the press is fired, which moves no clock.
     fireEvent.pointerDown(send);
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     await tick(20);
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
     // The same press's release, fired as its start is.
@@ -540,7 +540,7 @@ test("a press whose context menu takes its pointerup lets go of the pills a task
     await user.paste("See CORE-2");
     // of its calls ends.
     fireEvent.pointerDown(field, { button: 2 });
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     await tick(20);
     expect(screen.queryByRole("region", { name: "References" })).toBeNull();
     // The same press's menu, fired as its start is.
@@ -1745,7 +1745,7 @@ refPickerFakeClockTest("typing a session's folder finds it in the mention picker
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
     await user.paste("@/workspaces/worker");
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     const picker = await screen.findByTestId("ref-picker");
     await waitFor(() => expect(within(picker).getAllByRole("option")).toHaveLength(1));
     const [row] = within(picker).getAllByRole("option");

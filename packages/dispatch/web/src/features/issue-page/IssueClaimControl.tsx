@@ -15,7 +15,6 @@ import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
-/** What the row says of a release that failed, before the reason Dispatch gave. */
 export const RELEASE_FAILED = "Could not release this claim.";
 
 /**
@@ -58,18 +57,11 @@ export function IssueClaimControl({
 }): ReactNode {
   const { releaseClaim } = writes;
   const press = useSubmitGuard();
-  // The issue's claim by its holder and since when: the issue claimed again, by the same holder
-  // or another, holds another claim.
   const held =
     issue.claim === null
       ? null
       : JSON.stringify([issue.claim.actor.kind, issue.claim.actor.id, issue.claim.at]);
-  // The claim the newest press of Release or Retry was made on; until one, the claim the row is
-  // first drawn with.
   const [pressedOn, setPressedOn] = useState(held);
-  // A failure of a release pressed on a claim the issue no longer holds is said by no line,
-  // whatever the write's state, since `useSaidFailure` keeps the line while its Retry is out. The
-  // write forgets such a failure once it stands, so a press on the new claim never draws it.
   const onHeld = pressedOn === held;
   useRefusalOfSubject(releaseClaim, () => onHeld);
   const said = useSaidFailure(releaseClaim);
@@ -95,19 +87,11 @@ export function IssueClaimControl({
       openUntil.current = undefined;
     },
   }).current;
-  // A claim drawn in place of the one the release was pressed on is another session's: the claim's
-  // going after it is no answer of the reader's press.
   useLayoutEffect(() => {
     if (held !== null && held !== pressedOn) released.current = false;
   }, [held, pressedOn]);
-  // The reader's press of Retry, which the line notes as it is pressed (`useRetryHandOff`) and
-  // forgets as Retry leaves the page, with the focus or not, so a later loss moves nothing. The
-  // line goes too when the issue is claimed again in another session, which no Retry did.
   const retry = useRetryHandOff(() => (onHeld ? releaseControl.current : null));
   const claimLeft = useFocusHandOff(() => none.current, released);
-  // Release and Retry send the one release, and a press while it is out sends nothing: the guard
-  // drops a press made before React has drawn the release out, and `isPending` one made after
-  // this row was drawn afresh, with a guard that starts free.
   const release = () => {
     if (releaseClaim.isPending) return;
     setPressedOn(held);
@@ -146,8 +130,6 @@ export function IssueClaimControl({
       {failure === null ? null : (
         <DetailsErrorLine
           failure={failure.count}
-          // A release the reader stopped may have been made, and Retry makes it again, so it is not
-          // said as failed; any other is, in the row's words and then any reason Dispatch gave.
           message={
             stoppedNote(failure, "the release of this claim", "made") ??
             releaseFailedLine(apiErrorMessage(failure.error, ""))
@@ -161,7 +143,6 @@ export function IssueClaimControl({
   );
 }
 
-/** The line of a failed release: the row's words, and `reason` after them where there is one. */
 function releaseFailedLine(reason: string): string {
   return reason === "" ? RELEASE_FAILED : `${RELEASE_FAILED} ${reason}`;
 }

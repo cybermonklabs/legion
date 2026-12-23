@@ -16,23 +16,11 @@ import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-/**
- * New thread (dispatch://INFRA-5704/spec#b-r-new-thread, R10, R11, R15) in each of its states:
- * opened, no agent or no words, sending, refused and sent. The reads of Threads
- * and Dispatch's `201` are the server's answers captured at the stack base (`fixtures/README.md`).
- * No capture holds the agent registry or the issue's collaborators, so the two reads of the `@`
- * picker are answered as every picker's test answers them (`__tests__/search-fixture.ts`): the
- * planner live and holding its role, and the issue's reviewer role, which no live session holds.
- */
-
-/** The role the live planner holds, the planner's session, and the reviewer's role. */
 const PLANNER_ROLE = "role:planner";
 const PLANNER_SESSION = "session:planner-session";
 const REVIEWER_TOKEN = "legion-p-core-1-reviewer";
 const STOPPED_ROLE = `role:${REVIEWER_TOKEN}`;
 
-/** The reviewer as the issue's collaborators record it: a Legion session of the issue whose role
- *  no live session holds now. */
 const REVIEWER: IssueCollaboratorAgent = {
   kind: "session",
   last_at: null,
@@ -48,7 +36,6 @@ const REVIEWER: IssueCollaboratorAgent = {
   title: "Reviewer",
 };
 
-/** Dispatch's `201` to New thread's send. */
 const CREATED = messageCreatedBody as unknown as Message;
 
 const WORDS = "A new thread to the planner.";
@@ -64,18 +51,12 @@ const sendButton = () =>
 const option = (target: string) =>
   panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;
 
-/** The targets the chooser offers, in its order. */
 function partiesOffered(): (string | null)[] {
   return inPanel()
     .queryAllByRole("option")
     .map((one) => one.getAttribute("data-thread-party"));
 }
 
-/**
- * Threads at 1440 px, with every read answered: Threads' own with the captured answers, and the
- * picker's two with the planner and the reviewer. `reads` holds the path of each read under `/api/`
- * the page sends once `record()` is called, whichever handler answers it.
- */
 function drawWithParties() {
   const window = stubWindow(1440);
   const sent = answerThreads();
@@ -88,8 +69,6 @@ function drawWithParties() {
   );
   const reads: string[] = [];
   let recording = false;
-  // Answered last, so it runs first: it notes the read and answers nothing, and the read goes on
-  // to the handler that answers it.
   answerRequests(
     http.get("/api/v1/*", ({ request }) => {
       if (recording) reads.push(new URL(request.url).pathname);
@@ -113,7 +92,6 @@ function drawWithParties() {
   };
 }
 
-/** Waits for All's rows, then opens New thread and waits for its chooser's parties. */
 async function openNewThread(user: UserEvent): Promise<void> {
   await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
   await user.click(screen.getByRole("button", { name: THREADS_WORDS.new_thread }));
@@ -197,9 +175,6 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  // A live party's last activity is the relative `<Timestamp>` the `@` picker draws after its
-  // folder, never lost from the line once the folder alone is its detail. The issue page carries
-  // no `title` (`NoTooltips`), so the exact time is the `<time>`'s `datetime`.
   test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
     const at = drawWithParties();
     const seen = new Date(Date.now() - 5 * 60_000);
@@ -245,9 +220,6 @@ describe("New thread (R10, R11, R15)", () => {
 
   test("a live party that advertises no delivery mode: New thread says that a send to it records a failed attempt, as a direct message's box on main says", async () => {
     const at = drawWithParties();
-    // The session is live and listed, but its capabilities hold no delivery mode
-    // (`deliveryModesOf`), as a session whose plugin cannot reach its conversation advertises.
-    // `plainDelivery` then answers steer, which the server records as a failed attempt.
     at.agents.mockResolvedValue([plannerAgent({ capabilities: [] })]);
     const user = userEvent.setup();
     try {
@@ -287,8 +259,6 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  // Send sends the message as written, so an opening indent stays indented code; words of
-  // whitespace alone offer no Send.
   test("a message that opens with indented code goes with its indent, and whitespace alone offers no Send", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
@@ -313,8 +283,6 @@ describe("New thread (R10, R11, R15)", () => {
     }
   });
 
-  // `/btw` picks the delivery only at the start of the body, so a message that opens with it
-  // after whitespace goes trimmed, and the session is told its words by the way.
   test("a message that opens with /btw after whitespace goes as a BTW of its words", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
@@ -364,8 +332,6 @@ describe("New thread (R10, R11, R15)", () => {
   test("refused with no words of Dispatch's: the line says the message was not sent, not a reply", async () => {
     const at = drawWithParties();
     const user = userEvent.setup();
-    // A failure with no answer of Dispatch's: the write store holds a lost connection's send and
-    // sends it again, so the line is for any other failure, such as an answer it cannot read.
     const create = spyOn(api, "createMessage").mockRejectedValue(
       new TypeError("The answer could not be read.")
     );

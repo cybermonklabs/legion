@@ -6,7 +6,6 @@ import { useEffect, useState } from "react";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 
-/** The search palette's stand-in: a dialog drawn beside the page, outside every row. */
 function Palette({ onClose }: { onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
@@ -16,8 +15,6 @@ function Palette({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** A palette stand-in whose box focuses itself as it is drawn (`autoFocus`), in the commit that
- *  opens the dialog, before the dialog's layout effect. */
 function FieldPalette({ onClose }: { onClose: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
@@ -28,8 +25,6 @@ function FieldPalette({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** The navigation sheet's stand-in: a dialog whose Open search closes it and opens the palette in
- *  one handler, as the navigation sheet's Search and New issue do (`app.tsx`). */
 function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => void }) {
   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   return (
@@ -41,12 +36,6 @@ function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => voi
   );
 }
 
-/**
- * A row whose acts are drawn only while the focus is inside the row, as a focused row of the new
- * page draws its Copy reference, a palette that Ctrl+K opens and Escape closes, and a sheet that
- * the row's Menu opens. `marked` puts the dialog's return mark on the row, as `NodeRow` does on
- * its focusable element, and `field` draws the palette whose box focuses itself.
- */
 function Page({ field = false, marked }: { field?: boolean; marked: boolean }) {
   const [open, setOpen] = useState(false);
   const [sheet, setSheet] = useState(false);
@@ -97,10 +86,6 @@ function Page({ field = false, marked }: { field?: boolean; marked: boolean }) {
   );
 }
 
-/** Draws the page, focuses the row's act, opens the palette from it and closes it with Escape,
- *  once the palette has taken the focus and the act has gone with the row's focus. `field` draws
- *  the palette whose box focuses itself. Answers each focus the row was given from the Escape on
- *  (`rowFocus`), and the unmount. */
 async function closeAfterTheActWent({
   field = false,
   marked,
@@ -134,8 +119,6 @@ async function closeAfterTheActWent({
   return { rowFocus, unmount: () => view.unmount() };
 }
 
-// The close gives the focus back without scrolling the page (`preventScroll`), as every return of
-// the focus does: a reader who scrolled while the palette was open stays where they scrolled.
 test("a dialog closed after its act has gone gives the focus to the act's row", async () => {
   const { rowFocus, unmount } = await closeAfterTheActWent({ marked: true });
   try {
@@ -163,10 +146,6 @@ test("with no marked ancestor or preceding control the focus goes to the region'
   }
 });
 
-// A dialog whose field focuses itself as it opens by `autoFocus` finds the focus in that field at
-// its layout effect, and reads the act it was opened from before that field took it (`openerRef`).
-// The row marked around the act is the act's: closed after the act has gone with the row's focus,
-// the palette gives the focus to that row, without scrolling the page.
 test("a dialog whose field focused itself, closed after its act has gone, gives the focus to the act's row", async () => {
   const { rowFocus, unmount } = await closeAfterTheActWent({ field: true, marked: true });
   try {
@@ -182,9 +161,6 @@ test("a dialog whose field focused itself, closed after its act has gone, gives 
   }
 });
 
-// The row's Menu opens the sheet, whose Open search closes it and opens the palette in one
-// handler: the sheet hands its target, the Menu, to the palette (`handOverFocus`). The Menu went
-// with the row's focus as the sheet opened, so the palette gives the focus to the Menu's row.
 test("a dialog that the act's dialog hands its target to gives the focus to the act's row", async () => {
   const user = userEvent.setup();
   const view = render(

@@ -7,29 +7,13 @@ import type { Actor } from "../../../api/types";
 import type { ReplyParent, ReplyTarget } from "../../conversation/composer-model";
 import { MentionComposer } from "../../conversation/MentionComposer";
 
-/** Nothing to do where the composer would close: a box of Threads goes by its host's state. */
 const noClose = (): void => {};
 
-/** The post a box answers, as the record holds it now. */
 interface AnsweredPost extends ReplyParent {
   readonly id: string;
   readonly author: Actor;
   readonly ask_id?: string | null;
 }
-/**
- * A box of Threads that writes a comment: the
- * box at the foot of a comment thread or of a settled ask, and the box a reply control opens under
- * a comment. It is a `MentionComposer` with the `@` picker, as Dashboard's thread item mounts one
- * (`ThreadItem.tsx`), in the new page's palette (`palette="page"`) as that item draws it on the
- * new page, under this part's own box id (`threads-reply` in `DISPATCH_WRITING_BOXES`), so `@`
- * offers the parties the picker offers on `main` and the agent picked is stored in the comment's
- * mentions. A reply to a comment names it (`reply_to`), which the server stores as its thread's
- * head with the comment it answers (`answers`), and on a settled ask it names the ask (`ask_id`).
- *
- * Its send name is the box's own, so a draft typed in a box that goes - another entry's Reply,
- * Cancel reply, Escape - is kept under it, and the box that opens there again shows it. The box
- * at the foot is the record's standing reply, which nothing ends.
- */
 export function CommentBox({
   closed,
   issueKey,
@@ -38,7 +22,6 @@ export function CommentBox({
   parentKind,
   sendKey,
 }: {
-  /** The issue is closed, which takes a comment all the same; the composer says so itself. */
   readonly closed: boolean;
   readonly issueKey: string;
   /** The box goes: the reader ended the reply with Cancel reply or Escape (`byReader`), or a send
@@ -64,8 +47,6 @@ export function CommentBox({
       onCancelReply={() => onLeave?.(true)}
       onClose={noClose}
       onSent={() => {
-        // Threads' pages stand under these prefixes, so the record draws the
-        // reply where it was sent; the reader's own write moves their unread threads too.
         void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
         if (parentKind === "ask" || (parent.ask_id ?? null) !== null)
           void queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
@@ -81,15 +62,6 @@ export function CommentBox({
   );
 }
 
-/**
- * The reader's own comment opened to edit (R9): a `MentionComposer` over its words, in the new
- * page's palette (`palette="page"`) as `CommentBox`'s, which saves them with
- * `PUT /api/v2/comments/{id}/body` held to the body its editor read (`commentEditRequest`), as
- * part L's edit line does (`IssueComposer.tsx`'s `EditLine`), under this part's own box id
- * (`threads-comment-edit` in `DISPATCH_WRITING_BOXES`). Once the save lands, the issue's comment
- * reads (and, for a comment inside an ask thread, its ask reads) are read again, which Threads'
- * pages stand under, and the box goes.
- */
 export function CommentEditBox({
   body,
   id,
@@ -99,7 +71,6 @@ export function CommentEditBox({
 }: {
   readonly body: string;
   readonly id: string;
-  /** Whether the comment stands inside an ask thread, whose pages are under `["asks", issueKey]`. */
   readonly inAsk?: boolean;
   readonly issueKey: string;
   /** The box goes: the reader closed it (`byReader`), or the save landed. */

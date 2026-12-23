@@ -8,14 +8,8 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import type { KeyedPress } from "../writes/useKeyedWrite";
 import { firstUsable } from "./usable-control";
 
-/** The priority line's write as the mutation cache holds it (`IssuePriorityLine`): the press its
- *  keyed write made (`KeyedPress`), with the set of the issue's own priorities it sends and the
- *  revision of the read that set was drawn from, as the issue's PATCH body names them. */
 type AdvancesSave = KeyedPress<Pick<UpdateIssueInput, "advances" | "advances_revision">>;
 
-/** The set of priorities `press` sent, where it is a priority line's write (`AdvancesSave`), else
- *  `undefined`. That write carries no mutation key, so it is told from every other write by the
- *  revision only it sends. */
 function advancesSent(press: unknown): readonly string[] | undefined {
   const save = press as Partial<AdvancesSave> | undefined;
   return typeof save?.variables?.advances_revision === "number"
@@ -23,8 +17,6 @@ function advancesSent(press: unknown): readonly string[] | undefined {
     : undefined;
 }
 
-/** Whether `a` and `b`, lists that hold no member twice (a set's ids, a set's id and inheritance
- *  pairs), hold the same members, each matched by `same`, in any order. */
 function sameMembers<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean): boolean {
   return a.length === b.length && a.every((x) => b.some((y) => same(x, y)));
 }
@@ -81,11 +73,6 @@ export function usePriorityHandOffs(
   const queryClient = useQueryClient();
   const advancesValue = useRef<HTMLDivElement>(null);
   const addRow = useRef<HTMLDivElement>(null);
-  // The line's picker trigger in `box`, found by the name it carries there: the add name beside
-  // Add (`adds`), "Edit priorities" in the Advances row. The line there is the one the read that
-  // moved it drew afresh, with no write of its own out, so its trigger carries the name it has
-  // with no save in flight (`priorityTriggerName`). Only a hand-off reads it, so the name is
-  // escaped then rather than in every render.
   const triggerIn = (box: HTMLDivElement | null, adds: boolean) =>
     box?.querySelector<HTMLElement>(
       `[aria-label="${CSS.escape(priorityTriggerName(issue.key, adds))}"]`
@@ -98,14 +85,10 @@ export function usePriorityHandOffs(
     const sent = advancesSent(newest?.state.variables);
     const drawn = issue.advances ?? [];
     const own = drawn.filter((entry) => !entry.inherited).map((entry) => entry.id);
-    // Compared in any order: the read need not answer the set in the order the write sent it.
     const sameSet = sent !== undefined && sameMembers(sent, own, (x, y) => x === y);
     if (newest === undefined || !sameSet) return false;
     if (newest.state.status === "pending") return true;
     if (newest.state.status === "error") return endedWithoutVerdict(newest.state.error);
-    // Dispatch answers the PATCH with the issue it wrote, named by its key, whose revision is that
-    // of the set saved and whose priorities are every one it advanced then, inherited ones
-    // included.
     const answer = newest.state.data as
       | Pick<Issue, "advances" | "advances_revision" | "key">
       | null
@@ -116,7 +99,6 @@ export function usePriorityHandOffs(
       (answer == null ||
         (answer.key === issue.key &&
           answer.advances_revision === issue.advances_revision &&
-          // Each by its id and whether it is inherited, in any order, as the own set above.
           sameMembers(answered, drawn, (x, y) => x.id === y.id && x.inherited === y.inherited)))
     );
   };
