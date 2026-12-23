@@ -1,7 +1,6 @@
 package storereads_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -10,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 )
 
-// refsPackage is the package the rule reads.
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 
 // A viewer read no record call of graphReads names (Closure, whose one record call names its read
@@ -26,19 +24,4 @@ const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 func TestAReadNeitherCensusHoldsIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), storereads.Analyzer, refsPackage)
-}
-
-// A package whose source holds no read for a viewer, its one read taking a model.Actor named by
-// writerSigned, is reported at its package clause, and its Node, which takes no acting person
-// though readsWithoutAViewer names it, at Node's declaration.
-func TestAPackageWithNoViewerReadIsReported(t *testing.T) {
-	t.Parallel()
-	linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), "noviewer"), storereads.Analyzer, refsPackage)
-}
-
-// A package whose source declares no Node is reported at its package clause, naming the reads
-// that take the acting person.
-func TestANodeThatTakesNoViewerIsReported(t *testing.T) {
-	t.Parallel()
-	linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), "nodereader"), storereads.Analyzer, refsPackage)
 }

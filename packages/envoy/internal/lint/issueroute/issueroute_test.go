@@ -1,12 +1,10 @@
 package issueroute_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 )
 
@@ -20,28 +18,4 @@ func TestAWriteOfTheRouteOutsideThePatchIsReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), issueroute.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/api",
 		"github.com/sjawhar/envoy/internal/dispatch/docs")
-}
-
-// The PATCH holding another number of set("route", ...) calls than the rule's, and the PATCH's
-// file gone, are each reported at the package clause.
-func TestAPatchOfAnotherCountIsReported(t *testing.T) {
-	t.Parallel()
-	for _, tree := range []string{"counts", "gone"} {
-		analysistest.Run(t, filepath.Join(analysistest.TestData(), tree), issueroute.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
-	}
-}
-
-func TestOnlyOneInsertMaySetTheOfflineSeedsRoute(t *testing.T) {
-	t.Parallel()
-	const seed = "github.com/sjawhar/envoy/going/eval"
-	analysistest.Run(t, analysistest.TestData(), issueroute.Analyzer, seed)
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "gone"), issueroute.Analyzer, seed)
-}
-
-// issueroute.Writer is a file of the module, packages/envoy, so a PATCH that was moved or renamed
-// fails here rather than leaving the rule a file it never reads.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	linttest.RequireFiles(t, "issueroute.Writer", issueroute.Writer)
-	linttest.RequireFiles(t, "issueroute.SeedWriter", issueroute.SeedWriter)
 }

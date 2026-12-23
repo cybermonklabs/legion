@@ -28,16 +28,11 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// module is the prefix of every import path of this module.
-	module = report.ModulePath + "/"
-	// reading is the reading's package, the one package of the module its files may import, and
-	// command the package of its command.
+	module  = report.ModulePath + "/"
 	reading = module + "internal/dispatch/evals/independent"
 	command = reading + "/cmd"
 )
 
-// computations are the packages that compute what the reading is compared with, each with the
-// packages below it, named so a finding says which one the reading reached.
 var computations = []string{
 	module + "internal/dispatch/legion/metrics",
 	module + "internal/dispatch/legionfacts",

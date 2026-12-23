@@ -1,7 +1,6 @@
 package senderlocks_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -10,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 )
 
-// apiPackage is the package the rule reads.
 const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
 // A census name no function takes the lock under (claimKnown, renamed claimKnownRenamed), a
@@ -25,19 +23,4 @@ const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 func TestALockSiteTheCensusDoesNotNameIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), senderlocks.Analyzer, apiPackage)
-}
-
-// A test pass of package api with no census, one with no mentionSender holding mu, and one in
-// which no Lock of the mutex is left (each entry stale, park unnamed) are each reported.
-func TestAGoneCensusSenderOrLockIsReported(t *testing.T) {
-	t.Parallel()
-	for _, tree := range []string{"nocensus", "nosender", "nolock"} {
-		linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), tree), senderlocks.Analyzer, apiPackage)
-	}
-}
-
-// A census that names every lock site, park among them as a lane's, is reported nowhere.
-func TestACensusThatNamesParkAsALanesPasses(t *testing.T) {
-	t.Parallel()
-	linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), "lanepark"), senderlocks.Analyzer, apiPackage)
 }

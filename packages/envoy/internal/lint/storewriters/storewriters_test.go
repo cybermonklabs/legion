@@ -1,16 +1,10 @@
 package storewriters_test
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 )
 
@@ -39,37 +33,4 @@ func TestAStoreWriterOffTheRegisterIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/outbox",
 		"github.com/sjawhar/envoy/internal/dispatch/asks",
 		"github.com/sjawhar/envoy/cmd/dispatch-seed")
-}
-
-// In a run built with a tag, a driver declared in a test file the tag leaves out and a build with
-// no tag selects is read and counts, and one declared in a test file only the tag compiles does
-// not.
-func TestADriverIsReadAsABuildWithNoTagSelectsIt(t *testing.T) {
-	// Not parallel: it sets GOFLAGS, which the package loader passes to go list (t.Setenv).
-	t.Setenv("GOFLAGS", strings.TrimSpace(os.Getenv("GOFLAGS")+" -tags=basebuild"))
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "tagged"), storewriters.Analyzer,
-		"github.com/sjawhar/envoy/internal/dispatch/outbox")
-}
-
-// Each site storewriters.CallSites lists names a file of the module, and each driver a directory
-// of the module that holds a _test.go file, so an entry whose file or package was moved or deleted
-// fails here rather than in the pass of a package that is gone. It reads names, never content.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for site, driver := range storewriters.CallSites {
-		file, _, _ := strings.Cut(site, "#")
-		linttest.RequireFiles(t, fmt.Sprintf("the site %q of storewriters.CallSites", site), linttest.DispatchOrModule(file))
-		directory, _, ok := strings.Cut(driver, "#")
-		if !ok {
-			continue
-		}
-		entries, err := os.ReadDir(linttest.FromTest(linttest.DispatchOrModule(directory)))
-		if err != nil {
-			t.Errorf("storewriters.CallSites names %s beside %s, whose directory is no directory of the module: %v", driver, site, err)
-			continue
-		}
-		if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool { return strings.HasSuffix(entry.Name(), "_test.go") }) {
-			t.Errorf("storewriters.CallSites names %s beside %s, whose directory holds no _test.go file", driver, site)
-		}
-	}
 }

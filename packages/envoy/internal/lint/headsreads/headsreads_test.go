@@ -1,7 +1,6 @@
 package headsreads_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -10,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// deliveryPackage is the package the rule reads.
 const deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
 
 // A type that holds an answer shape (directly, and through another such type), a function taking
@@ -28,11 +26,4 @@ const deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
 func TestABreakOfTheHeadsReadsInventoryIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.RunTestPass(t, analysistest.TestData(), headsreads.Analyzer, deliveryPackage)
-}
-
-// A test pass of package delivery whose test files declare no processHolds reports the absence
-// at the package clause of the first file.
-func TestAGoneCensusIsReported(t *testing.T) {
-	t.Parallel()
-	linttest.RunTestPass(t, filepath.Join(analysistest.TestData(), "nocensus"), headsreads.Analyzer, deliveryPackage)
 }

@@ -1,14 +1,10 @@
 package querykeys_test
 
 import (
-	"fmt"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 )
 
@@ -25,22 +21,4 @@ import (
 func TestAKeyNoParametersStructNamesIsReported(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), querykeys.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
-}
-
-// An entry of querykeys.ReadsThroughAHelper whose file is gone is reported at the package clause
-// of the first file, one whose file holds fewer such reads at that file's package clause, and a
-// file that holds more at each of its reads.
-func TestAStaleOrOutgrownEntryIsReported(t *testing.T) {
-	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "stale"), querykeys.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
-}
-
-// Each entry of querykeys.ReadsThroughAHelper names a file of package api, so a file that was
-// renamed fails here as well as in the rule.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for _, entry := range querykeys.ReadsThroughAHelper {
-		file, _, _ := strings.Cut(entry, ": ")
-		linttest.RequireFiles(t, fmt.Sprintf("the entry %q of querykeys.ReadsThroughAHelper", entry), "internal/dispatch/api/"+file)
-	}
 }

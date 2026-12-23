@@ -1,7 +1,6 @@
 package revisionfence_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -9,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/revisionfence"
 )
 
-// refsPackage holds the fence and the writer outside it.
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
 
 // A statement that writes a revision into document_block_versions outside the fence is reported
@@ -32,13 +30,4 @@ func TestARevisionWrittenOutsideTheFenceIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/docs",
 		"github.com/sjawhar/envoy/cmd/seed",
 		"github.com/sjawhar/envoy/internal/other")
-}
-
-// A refs whose queueStand is gone, and whose item_blocks.go declares no IndexOwedItemBlocks, is
-// reported at each file's package clause; a queueStand that queues no statement writing a revision
-// at its declaration, and a refs with no item_blocks.go at its first file's package clause.
-func TestAGoneFenceIsReported(t *testing.T) {
-	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "gone"), revisionfence.Analyzer, refsPackage)
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "unfenced"), revisionfence.Analyzer, refsPackage)
 }

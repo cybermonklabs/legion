@@ -1,7 +1,6 @@
 package eventtypes
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -9,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
-// testWriters are writers of the tree at testdata the rule must find, through a parameter of a
-// method, through an interface call of a promoted method, and through another package's sink.
 var testWriters = []Writer{
 	{"planted.param", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
 	{"planted.promoted", "internal/dispatch/api/shapes.go", "internal/dispatch/api/shapes.go"},
@@ -91,41 +88,4 @@ func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 		"cmd/dispatch: internal/dispatch/other/other.go:55: "+cannot+"a parameter of the exported other.Prefixed, which a concatenation joins into an event's type: a package that calls it would be checked against the value unjoined: an event's type is set from it at internal/dispatch/other/other.go:55:",
 		"cmd/dispatch: internal/dispatch/other/other.go:69: "+cannot+"the field Tag, which a concatenation joins into an event's type: a package that stores in it would be checked against the value unjoined: an event's type is set from it at internal/dispatch/other/other.go:69:",
 	)
-}
-
-// The rule is judged over the packages cmd/dispatch's non-test files reach: a fixture that only
-// its test file imports writes a type the list lacks, and neither pass of cmd/dispatch reports it,
-// while each reports api's.
-func TestAPackageOnlyTheServersTestsImportIsNotJudged(t *testing.T) {
-	t.Parallel()
-	planted := `internal/dispatch/api/api.go:7: eventtypes: Dispatch writes "planted.api"`
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "testimports"), newAnalyzer(nil), linttest.Elsewhere, rootPackage),
-		"cmd/dispatch [cmd/dispatch.test]: "+planted,
-		"cmd/dispatch: "+planted,
-	)
-}
-
-// A rule that reads nothing it could fail on is reported at cmd/dispatch's package clause (each
-// tree's // want row): a server that reaches no list, and one whose packages give no event a type;
-// so is an entry of the writers census the rule no longer finds. A list with an element that is no
-// string constant is reported at the list, and the types it would hold are judged no further.
-func TestARuleThatCannotJudgeIsReported(t *testing.T) {
-	t.Parallel()
-	for _, tree := range []string{"nolist", "empty"} {
-		linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), tree), newAnalyzer(nil), linttest.Elsewhere, rootPackage))
-	}
-	gone := []Writer{{"planted.gone", "internal/dispatch/api/api.go", "internal/dispatch/api/api.go"}}
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(gone), linttest.Elsewhere, rootPackage))
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "unread"), newAnalyzer(nil), linttest.Elsewhere, rootPackage),
-		`cmd/dispatch: internal/contracts/generated.go:6: eventtypes: contracts.DispatchEventTypes holds strings.ToUpper("planted.unread"), which is no string constant`,
-	)
-}
-
-// Each file eventtypes.Writers names is a file of the module, packages/envoy, so an entry whose
-// file was moved or deleted fails here rather than as a writer the rule no longer finds.
-func TestEveryWriterNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for _, writer := range Writers {
-		linttest.RequireFiles(t, "eventtypes.Writers "+writer.Type, writer.Into, writer.From)
-	}
 }

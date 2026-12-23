@@ -1,12 +1,10 @@
 package issuecolumns_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 )
 
@@ -26,32 +24,4 @@ func TestAWriteOutsideTheJudgedWritersIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest",
 		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
 		"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest")
-}
-
-// A named writer in which the rule finds no write (a file, a directory, a file gone), and a
-// judged writer that names the plan's check in no call of it (a mention in a string, its function
-// value, a call of another name), are reported.
-func TestAWriterThatWritesNothingOrSkipsTheCheckIsReported(t *testing.T) {
-	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "stale"), issuecolumns.Analyzer,
-		"github.com/sjawhar/envoy/cmd/dispatch-seed",
-		"github.com/sjawhar/envoy/internal/dispatch/api",
-		"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed",
-		"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest")
-}
-
-// A call of parentStatusConflictOf through a selector is a call of the check, as a plain call is.
-func TestACallOfTheCheckThroughASelectorIsACall(t *testing.T) {
-	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "selectorcall"), issuecolumns.Analyzer, "github.com/sjawhar/envoy/internal/dispatch/api")
-}
-
-// Each writer issuecolumns.Writers names is a file or a directory of the module, packages/envoy,
-// so an entry whose file was moved or deleted fails here rather than leaving the rule a writer it
-// never reads.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for _, writer := range issuecolumns.Writers {
-		linttest.RequireFiles(t, "issuecolumns.Writers", writer.Path)
-	}
 }

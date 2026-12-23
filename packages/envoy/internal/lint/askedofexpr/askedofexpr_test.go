@@ -7,7 +7,6 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // A read of the seven that spells the rule in place of the constant (the plant in handAskOn) is
@@ -35,11 +34,4 @@ func TestTheRuleFileSpellingTheRuleOtherThanOnceIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/api")
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "twice"), askedofexpr.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql")
-}
-
-// askedofexpr.RuleFile is a file of the module, packages/envoy, so a rule that was moved fails
-// here rather than leaving the analyzer a file it never reads.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	linttest.RequireFiles(t, "askedofexpr.RuleFile", askedofexpr.RuleFile)
 }

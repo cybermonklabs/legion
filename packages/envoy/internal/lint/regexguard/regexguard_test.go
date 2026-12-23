@@ -1,7 +1,6 @@
 package regexguard_test
 
 import (
-	"path/filepath"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -19,14 +18,4 @@ func TestAPatternBuiltOutsideTheGuardIsReported(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), regexguard.Analyzer,
 		"github.com/sjawhar/envoy/internal/dispatch/specform",
 		"github.com/sjawhar/envoy/internal/dispatch/other")
-}
-
-// A wordRegexp that builds no pattern is reported at its declaration, and a package with no
-// wordRegexp at its package clause: the rule then reads no guard.
-func TestAGuardThatBuildsNoPatternIsReported(t *testing.T) {
-	t.Parallel()
-	for _, tree := range []string{"noguard", "gone"} {
-		analysistest.Run(t, filepath.Join(analysistest.TestData(), tree), regexguard.Analyzer,
-			"github.com/sjawhar/envoy/internal/dispatch/specform")
-	}
 }

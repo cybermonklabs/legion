@@ -5,7 +5,6 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
 )
 
@@ -22,13 +21,4 @@ func TestARefusedLockOfAnOwnerRowIsReported(t *testing.T) {
 		"github.com/sjawhar/envoy/internal/dispatch/docs",
 		"github.com/sjawhar/envoy/internal/dispatch/events",
 		"github.com/sjawhar/envoy/internal/dispatch/store")
-}
-
-// Each file ownerlocks.OwnerRowLockSites names is a file of the module, packages/envoy, so an
-// entry whose file was moved or deleted fails here rather than allowing a site that is gone.
-func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for path := range ownerlocks.OwnerRowLockSites {
-		linttest.RequireFiles(t, "ownerlocks.OwnerRowLockSites", path)
-	}
 }

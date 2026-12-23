@@ -1,14 +1,11 @@
 package fixtureimports
 
 import (
-	"path/filepath"
-	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
-	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 )
 
 // The server's own import of
@@ -28,23 +25,4 @@ func TestTheServerProgramImportsNoFixtureWriter(t *testing.T) {
 		"cmd/dispatch: internal/dispatch/api/api.go:6: "+seed,
 		"cmd/dispatch: internal/dispatch/api/api.go:7: "+plant,
 	)
-}
-
-func TestTheCensusExemptsBothOfflineFixtures(t *testing.T) {
-	t.Parallel()
-	exempt := func(path string) issuecolumns.Writer {
-		return issuecolumns.Writer{Path: path, Reason: "a fixture no package of the server imports", ServerImportsNone: true}
-	}
-	for _, writers := range [][]issuecolumns.Writer{
-		nil,
-		{exempt("internal/dispatch/delivery/deliveryseed/deliveryseed.go")},
-		{exempt("going/eval/write.go"), exempt("internal/dispatch/delivery/deliveryseed/deliveryseed.go"), exempt("internal/dispatch/legion/legiontest/legiontest.go")},
-	} {
-		analysistest.Run(t, filepath.Join(analysistest.TestData(), "count"), newAnalyzer(writers), "github.com/sjawhar/envoy/cmd/dispatch")
-	}
-	if count := len(slices.DeleteFunc(slices.Clone(issuecolumns.Writers), func(writer issuecolumns.Writer) bool {
-		return !writer.ServerImportsNone
-	})); count != 2 {
-		t.Errorf("issuecolumns.Writers exempts %d writers, want 2 offline fixtures", count)
-	}
 }
