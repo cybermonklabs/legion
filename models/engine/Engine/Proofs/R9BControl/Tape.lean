@@ -17,7 +17,9 @@ def tapeProjection {rules : Rules} (r : Runner rules) (uniform : r.originalUntil
   choice a := ⟨r.owner a, r.event a, r.senderEvent a, none⟩
   sound s a t legal := by
     change a = s ∧ t = s + 1 at legal
-    obtain ⟨rfl, rfl⟩ := legal
+    obtain ⟨label, after⟩ := legal
+    subst a
+    subst t
     simpa only [Runner.policy, uniform, Nat.not_lt_zero, ite_false] using r.valid s
 
 private theorem tapeSteps {states actions} (legal : tapeSchedule.TraceLegal states actions)
@@ -34,7 +36,7 @@ own actual edges; this does not invent a service for an enabled selector. -/
 structure DrainsQuietly {rules : Rules} (r : Runner rules) : Prop where
   native : ∀ {p selects}, NativeNeed p selects → ∀ n,
     ¬ Recurs (fun k => NativeOffer (r.policy k) ⟨r.state k, r.sender k⟩ p selects) n
-  scoped : ∀ {selects}, ScopedNeed selects → ∀ n,
+  scopedOffers : ∀ {selects}, ScopedNeed selects → ∀ n,
     ¬ Recurs (fun k => NativeOffer (r.policy k) ⟨r.state k, r.sender k⟩ .dispatch (selects (r.state k))) n
   sender : ∀ {p action}, SenderNeed p action → ∀ n,
     ¬ Recurs (fun k => SenderOffer (r.policy k) ⟨r.state k, r.sender k⟩ p action) n
@@ -52,7 +54,7 @@ private theorem tapeCoverage {rules : Rules} (r : Runner rules) (uniform : r.ori
     rfl
   rw [identical]
   exact ⟨fun h n recurring => False.elim (quiet.native h n recurring),
-    fun h n recurring => False.elim (quiet.scoped h n recurring),
+    fun h n recurring => False.elim (quiet.scopedOffers h n recurring),
     fun h n recurring => False.elim (quiet.sender h n recurring),
     fun duty attempt n recurring => False.elim (quiet.duty duty attempt n recurring), quiet.clock, quiet.operator⟩
 

@@ -18,7 +18,6 @@ structure QuietOffers (s : RuleRunner.State) : Prop where
   attempts : ∀ id, (world s).daemon.attempts id = none
   starts : ∀ id, s.fleet.starts id = none
   saved : ∀ id, s.native.savedReady id = none
-  effects : ∀ i id, (s.native.drain.rows i).effects (.start, id) = none
   running : ∀ i, (s.native.drain.ledger s.fleet i).process ≠ .crashed
   failures : ∀ id, s.native.duties.failures id = none
   outcomes : ∀ key, s.native.finalization.outcomes key = none

@@ -1,3 +1,4 @@
+import Engine.Proofs.R9BControl.TimedOffers
 import Engine.Proofs.R9.DrainOwedCut
 import Engine.Proofs.FairContinuation.Prefix
 import Engine.Proofs.R9Wake.WakeReplaySender
@@ -601,7 +602,7 @@ def fixedLatePrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Origin
     · exact ⟨.drain _ rfl (.fence _ _ 0 { oldRow with modeEpoch := 0 } .a2 .a1 rfl
         (by intro h; cases h) rfl rfl rfl (by decide)) (by intro i h; cases h)
         (Or.inr (Or.inr (by intro h; cases h))) trivial, rfl, Or.inr (Or.inl trivial)⟩
-    · exact ⟨.drain _ rfl (.complete _ _ 0 (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ 0
+    · exact ⟨.drain (firstDrainCut merge) rfl (.complete _ _ 0 (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ 0
         ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
         (show 0 < 1 from by decide)) (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial,
         rfl, Or.inr (Or.inl trivial)⟩
@@ -658,8 +659,8 @@ noncomputable def fixedLateFinished (merge : OpaqueMerge.State) : RuleRunner.Sta
   let s := fixedCut merge
   let f := NativeDrain.reflect s.fleet 0 fixedCheckedRow .a1 1
   let drain := (s.native.drain.handoverGrants s.fleet 0 .a1 1).setControl 0 { phase := .active .a1, epoch := 1 }
-  { s with fleet := f, native := { s.native with drain,
-    dutyDrain := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1) } }
+  let dutyDrain := Original.afterNativeDutyDrain s 0 f (.finishSwitch 0 1 .a1)
+  { s with fleet := f, native := { s.native with drain, dutyDrain } }
 
 theorem fixedLateFinish (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (fixedCut merge) .dispatch (.drain (.finishSwitch 0 1 .a1))
@@ -701,7 +702,7 @@ noncomputable def fixedLateTail (merge : OpaqueMerge.State) (sender : RuleRunner
     | succ n =>
       have ⟨mode, gap, quiet, config⟩ := fixedTailFrame merge (n + 1)
       exact ⟨tickLateStep (grows := false) _ mode gap quiet {} config, rfl,
-        Or.inr (Or.inl (by simpa only [RuleRunner.Rules.allowsNormal, quiet]))⟩
+        Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))⟩
 
 private theorem fixedTailClock (merge : OpaqueMerge.State) (n : Nat) :
     (fixedTailState merge (n + 1)).fleet.now = n := by
@@ -1185,7 +1186,8 @@ theorem growingLateTailEnvoyFair (merge : OpaqueMerge.State) (sender : RuleRunne
     rw [lateTailNoRequest] at attached
     cases attached
   · intro n available
-    obtain ⟨m, _, _, _, mark, rfl, actual, _⟩ := available n (Nat.le_refl _)
+    obtain ⟨m, _, _, _, ⟨_, label⟩, actual, _⟩ := available n (Nat.le_refl _)
+    rw [label] at actual
     obtain ⟨_, attached⟩ := reconnectRequiresReplay actual
     change (lateTailState merge m).gap = _ at attached
     rw [lateTailNoReplay] at attached
@@ -1296,12 +1298,13 @@ theorem growingLateCutoverNeverEnds (merge : OpaqueMerge.State) (sender : RuleRu
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
     rcases conclusion.2.1 with native | ⟨attachment, _⟩
     · exact noDrain k _ native
-    · rw [state] at attachment
+    · have absent : (lateTailState merge k).modeIssue = none := by
+        unfold lateTailState
+        split <;> exact (stage merge (k / 3)).unattached
+      rw [state] at attachment
       change (lateTailState merge k).modeIssue = _ at attachment
-      unfold lateTailState at attachment
-      split at attachment <;>
-        have absent := (stage merge (k / 3)).unattached
-        all_goals rw [absent] at attachment <;> cases attachment
+      rw [absent] at attachment
+      cases attachment
   · obtain ⟨k, after, _, release, _⟩ := terminal.2.2.1
     obtain ⟨sample, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_trans later (Nat.le_of_lt after))
     unfold Seen at release
@@ -1312,6 +1315,23 @@ theorem growingLateCutoverNeverEnds (merge : OpaqueMerge.State) (sender : RuleRu
 #print axioms fixedLateCutoverOwed
 #print axioms growingLateCutoverNeverEnds
 
+private theorem initialChoiceAbsent (merge : OpaqueMerge.State) (key : EscalationKey) (since : Nat) :
+    ¬ (lateChecked merge).native.choice.candidate key since := by
+  intro candidate
+  rcases candidate with ⟨c, _⟩ | ⟨⟨_, _, _, h⟩, _, _, _⟩
+  · rcases c with ⟨c, _⟩ | ⟨⟨_, _, _, h⟩, _, _, _⟩
+    · rcases c with ⟨c, _⟩ | ⟨⟨_, _, _, h⟩, _, _, _⟩
+      · rcases c with ⟨c, _⟩ | ⟨⟨_, _, _, h⟩, _, _, _⟩
+        · rcases c with ⟨c, _⟩ | ⟨⟨_, _, _, h⟩, _, _, _⟩
+          · rcases c with ⟨c, _⟩ | ⟨⟨_, _, _, h⟩, _, _, _⟩
+            · exact c
+            · cases h
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+  · cases h
+
 theorem growingLateFailsR9B (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState)
     (r : Runner growing) (b : Boundary) (n : Nat)
     (state : ∀ k, r.state (n + k) = (growingLateTail merge sender).state k)
@@ -1321,12 +1341,6 @@ theorem growingLateFailsR9B (merge : OpaqueMerge.State) (sender : RuleRunner.Sen
   have notOwned : ¬ RuleRunner.nativeDeciderOwns (lateChecked merge).native.drain (lateChecked merge).fleet lateKey := by
     rintro ⟨_, _, _, _, phase, _⟩
     cases phase
-  have noChoice (since : Nat) : ¬ (lateChecked merge).native.choice.candidate lateKey since := by
-    intro candidate
-    repeat' first
-      | exact candidate
-      | rcases candidate with ⟨candidate, _⟩ | ⟨⟨_, attempt, _, impossible⟩, _, _, _⟩
-      | cases impossible
   intro noStranding
   have row : (world (r.state n)).dispatch.issues lateKey.issue = some fixedCheckedRow := by rw [cut]; rfl
   have working : Working (r.state n) lateKey := by
@@ -1363,7 +1377,7 @@ theorem growingLateFailsR9B (merge : OpaqueMerge.State) (sender : RuleRunner.Sen
     · unfold PendingChoice at choice
       rw [cut] at choice
       obtain ⟨since, candidate, _⟩ := choice
-      exact noChoice since candidate
+      exact initialChoiceAbsent merge lateKey since candidate
   · rcases release.1 with architect | ⟨_, worker⟩ | ⟨_, _, _, pending⟩
     · exact notOwned (cut ▸ architect.2.2)
     · exact notOwned (cut ▸ worker.2.2.2.1)
@@ -1381,6 +1395,97 @@ theorem growingLateFailsR9B (merge : OpaqueMerge.State) (sender : RuleRunner.Sen
     cases legacyMode
 
 #print axioms growingLateFailsR9B
+
+open R9BControl
+
+private theorem runningOfRootControl (s : RuleRunner.State) (c : NativeDrain.Control)
+    (actual : s.native.drain.control = put (fun _ => none) 0 (some c)) (live : c.process ≠ .crashed) :
+    ∀ issue, (s.native.drain.ledger s.fleet issue).process ≠ .crashed := by
+  intro issue
+  unfold NativeDrain.State.ledger
+  rw [actual]
+  by_cases root : issue = 0
+  · subst issue
+    simpa [put] using live
+  · simp only [put, ite_eq_right root, Option.getD_none]
+    cases (world s).dispatch.issues issue <;> intro h <;> cases h
+
+private theorem quietAfterCheck (s : RuleRunner.State) (row : Issue) (id : Nat) (prior : QuietOffers s)
+    (configured : s.native.limits = some {}) : QuietOffers (appendCheck s row id) := by
+  refine ⟨prior.gap, prior.request, prior.attached, prior.attempts, prior.starts, prior.saved, ?_,
+    prior.failures, prior.outcomes, prior.recorded, ?_, prior.decisions⟩
+  · intro issue
+    change ¬ ((s.native.drain.ledger (appendCheck s row id).fleet issue).process = .crashed)
+    intro crashed
+    cases control : s.native.drain.control issue with
+    | some saved =>
+      apply prior.running issue
+      simpa only [NativeDrain.State.ledger, control, Option.getD_some] using crashed
+    | none =>
+      simp only [NativeDrain.State.ledger, control, Option.getD_none] at crashed
+      cases (world (appendCheck s row id)).dispatch.issues issue <;> contradiction
+  · intro key since found
+    change (s.native.captureChoice s.fleet (appendCheck s row id).fleet).candidate key since at found
+    simp only [RuleRunner.NativeState.captureChoice, configured, Option.isSome_some, ite_true,
+      NativeChoice.State.capture] at found
+    rcases found with ⟨old, _⟩ | ⟨⟨_, attempt, _, live⟩, _⟩
+    · exact prior.candidate key since old
+    · rw [prior.attempts attempt] at live
+      cases live
+
+private theorem quietAfterTick (s : RuleRunner.State) (prior : QuietOffers s) (configured : s.native.limits = some {}) :
+    QuietOffers (tickLate s) := by
+  refine ⟨prior.gap, prior.request, prior.attached, prior.attempts, prior.starts, prior.saved, ?_,
+    ?_, prior.outcomes, prior.recorded, ?_, prior.decisions⟩
+  · intro issue
+    have drain : (tickLate s).native.drain = s.native.drain := by
+      simp [tickLate, RuleRunner.NativeState.captureFleet, configured, tickKeepsOrdinaryDrain]
+    rw [drain]
+    exact prior.running issue
+  · simpa [tickLate, RuleRunner.NativeState.captureFleet, configured, NativeDuties.State.captureFleet] using prior.failures
+  · simpa [tickLate, RuleRunner.NativeState.captureFleet, NativeChoice.observesFleet, configured] using prior.candidate
+
+private theorem quietAfterCarry (s : RuleRunner.State) (id : Nat) (debt : NativeDutyDrain.Debt)
+    (prior : QuietOffers s) : QuietOffers (carryLate s id debt) :=
+  ⟨prior.gap, prior.request, prior.attached, prior.attempts, prior.starts, prior.saved, prior.running,
+    prior.failures, prior.outcomes, prior.recorded, prior.candidate, prior.decisions⟩
+
+private theorem quietAtStage (merge : OpaqueMerge.State) (n : Nat) : QuietOffers (stage merge n).state := by
+  induction n with
+  | zero =>
+    exact ⟨rfl, rfl, rfl, (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
+      runningOfRootControl _ ⟨.draining .a2 .a1, 1, .running⟩ rfl (by intro h; cases h),
+      (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), initialChoiceAbsent merge, (fun _ => rfl)⟩
+  | succ n prior =>
+    let p := stage merge n
+    have checkedQuiet : QuietOffers (checked p) := quietAfterCheck _ _ _ prior p.limits
+    exact quietAfterTick _ (quietAfterCarry _ _ _ checkedQuiet) p.limits
+
+private theorem growingTailQuietOffers (merge : OpaqueMerge.State) (n : Nat) :
+    QuietOffers (lateTailState merge n) := by
+  let p := stage merge (n / 3)
+  have prior := quietAtStage merge (n / 3)
+  have checkedQuiet : QuietOffers (checked p) := quietAfterCheck _ _ _ prior p.limits
+  unfold lateTailState
+  split
+  · exact prior
+  · exact checkedQuiet
+  · exact quietAfterCarry _ _ _ checkedQuiet
+
+private theorem fixedTailQuietOffers (merge : OpaqueMerge.State) (n : Nat) :
+    QuietOffers (fixedTailState merge n) := by
+  induction n with
+  | zero =>
+    exact ⟨rfl, rfl, rfl, (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
+      runningOfRootControl _ ⟨.draining .a2 .a1, 1, .running⟩ rfl (by intro h; cases h),
+      (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), initialChoiceAbsent merge, (fun _ => rfl)⟩
+  | succ n prior =>
+    cases n with
+    | zero =>
+      exact ⟨rfl, rfl, rfl, (fun _ => rfl), (fun _ => rfl), (fun _ => rfl),
+        runningOfRootControl _ ⟨.active .a1, 1, .running⟩ rfl (by intro h; cases h),
+        (fun _ => rfl), (fun _ => rfl), (fun _ => rfl), initialChoiceAbsent merge, (fun _ => rfl)⟩
+    | succ n => exact quietAfterTick _ prior (fixedTailFrame merge (n + 1)).2.2.2
 
 end
 end Engine.V7.Contracts.Proofs.R9
