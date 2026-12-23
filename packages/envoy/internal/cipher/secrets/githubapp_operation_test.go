@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -53,46 +52,59 @@ func TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt(t *testing.T) {
 	}
 	app := secrets.AppSource{Name: "WIDGETS_APP", Type: "github-app", Value: githubAppValue(t, "123456", key), AppID: "123456"}
 	for _, row := range []struct {
-		name  string
-		serve func(http.ResponseWriter, *http.Request)
+		name   string
+		answer roundTripFunc
 	}{
-		{"no answer begun", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }},
-		{"a body never ended", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Length", "100")
-			w.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(w, `{"id":`)
-			http.NewResponseController(w).Flush()
+		{"no answer begun", func(r *http.Request) (*http.Response, error) {
 			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}},
+		{"a body never ended", func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				Header:        http.Header{"Content-Length": {"100"}},
+				ContentLength: 100,
+				Body:          io.NopCloser(io.MultiReader(strings.NewReader(`{"id":`), stalledUntil{r.Context()})),
+			}, nil
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			requests := make(chan struct{}, 8)
-			github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests <- struct{}{}
-				row.serve(w, r)
-			}))
-			t.Cleanup(github.Close)
-
-			var failed error
-			testwait.Returns(t, "an App operation on a stalled GitHub", func() {
-				response, err := (secrets.GitHubApp{Base: github.URL}).AppOperation(context.Background(), app, secrets.AppRequest{Method: http.MethodGet, Path: "/app"})
-				if err != nil {
-					failed = err
-					return
+			// The attempt's 5 s bound runs out on the bubble's clock, which moves only once every
+			// goroutine of the bubble is durably blocked; one waiting on a socket never is, so
+			// GitHub answers in memory.
+			testwait.Bubble(t, func(t testing.TB) {
+				requests := make(chan struct{}, 8)
+				github := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					requests <- struct{}{}
+					return row.answer(r)
+				})}
+				response, failed := (secrets.GitHubApp{HTTP: github}).AppOperation(context.Background(), app, secrets.AppRequest{Method: http.MethodGet, Path: "/app"})
+				if failed == nil {
+					_, failed = io.ReadAll(response.Body)
+					_ = response.Body.Close()
 				}
-				defer response.Body.Close()
-				_, failed = io.ReadAll(response.Body)
+				if !errors.Is(failed, context.DeadlineExceeded) {
+					t.Fatalf("an App operation on a stalled GitHub failed with %v; want its attempt's deadline", failed)
+				}
+				if row.name == "no answer begun" && !errors.Is(failed, secrets.ErrAppUnanswered) {
+					t.Fatalf("an App operation GitHub never began to answer failed with %v; want ErrAppUnanswered", failed)
+				}
+				if sent := len(requests); sent != 1 {
+					t.Fatalf("an App operation on a stalled GitHub sent %d requests, want one", sent)
+				}
 			})
-			if !errors.Is(failed, context.DeadlineExceeded) {
-				t.Fatalf("an App operation on a stalled GitHub failed with %v; want its attempt's deadline", failed)
-			}
-			if row.name == "no answer begun" && !errors.Is(failed, secrets.ErrAppUnanswered) {
-				t.Fatalf("an App operation GitHub never began to answer failed with %v; want ErrAppUnanswered", failed)
-			}
-			if sent := len(requests); sent != 1 {
-				t.Fatalf("an App operation on a stalled GitHub sent %d requests, want one", sent)
-			}
 		})
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type stalledUntil struct{ ctx context.Context }
+
+func (s stalledUntil) Read([]byte) (int, error) {
+	<-s.ctx.Done()
+	return 0, s.ctx.Err()
 }

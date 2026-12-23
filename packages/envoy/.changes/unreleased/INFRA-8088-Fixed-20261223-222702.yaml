@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt` (`internal/cipher/secrets`) runs each
+  row in a `testing/synctest` bubble against an in-memory GitHub, so the App operation's 5 s
+  attempt bound runs out on the bubble's clock, not in 5 s of real time in two parallel slots.
+  `SlackLogin` takes a `Log` logger, `slog.Default()` when it is nil, and each Slack-login test
+  reads the lines of a logger of its own, so the seven tests that set the process's default
+  logger to read them now run in parallel. A loaded runner no longer takes the package's test
+  binary past its give-up behind these tests.
+time: 2026-12-23T22:27:02Z
+custom:
+  Issue: INFRA-8088

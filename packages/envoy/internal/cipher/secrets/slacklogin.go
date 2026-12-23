@@ -40,6 +40,7 @@ type SlackLogin struct {
 	AuthTestURL string
 	Now         func() time.Time
 	Retry       *Retry
+	Log         *slog.Logger
 
 	mu      sync.Mutex
 	storing map[string]struct{}
@@ -135,6 +136,13 @@ func (m *SlackLogin) now() time.Time {
 	return time.Now()
 }
 
+func (m *SlackLogin) logger() *slog.Logger {
+	if m.Log == nil {
+		return slog.Default()
+	}
+	return m.Log
+}
+
 func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	value, err := ParseValue(typeSlackLogin, req.Value)
 	if err != nil {
@@ -172,7 +180,7 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 			return Minted{}, err
 		}
 		if claim.refused != "" {
-			return Minted{}, logSlackSignIn(ctx, req.Name, key, claim.refused)
+			return Minted{}, m.logSlackSignIn(ctx, req.Name, key, claim.refused)
 		}
 		observed = claim.createdAt
 		if claim.cached.Value != "" {
@@ -203,7 +211,7 @@ func (m *SlackLogin) checkCached(ctx context.Context, client *http.Client, name 
 	code := m.authTest(ctx, client, cached.Value).Error
 	switch code {
 	case "token_revoked", "invalid_auth", "account_inactive", "token_expired", "not_authed":
-		slog.WarnContext(ctx, SlackLoginRevokedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "code", code)
+		m.logger().WarnContext(ctx, SlackLoginRevokedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "code", code)
 		return false
 	default:
 		return true
@@ -224,8 +232,8 @@ func slackSignIn(code string) error {
 	return fmt.Errorf("%w: Slack login needs a new sign-in: %s", ErrMintRefused, code)
 }
 
-func logSlackSignIn(ctx context.Context, name string, key slackChainKey, code string) error {
-	slog.WarnContext(ctx, SlackLoginSignInMessage, "name", name, "source", key.source, "seed", key.seed[:12], "code", code)
+func (m *SlackLogin) logSlackSignIn(ctx context.Context, name string, key slackChainKey, code string) error {
+	m.logger().WarnContext(ctx, SlackLoginSignInMessage, "name", name, "source", key.source, "seed", key.seed[:12], "code", code)
 	return slackSignIn(code)
 }
 
@@ -466,7 +474,7 @@ func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name stri
 		if err := m.settle(ctx, key, claimID, code); err != nil {
 			return Minted{}, &attemptsError{err: err, attempts: attempts}
 		}
-		return Minted{}, &attemptsError{err: logSlackSignIn(ctx, name, key, code), attempts: attempts}
+		return Minted{}, &attemptsError{err: m.logSlackSignIn(ctx, name, key, code), attempts: attempts}
 	}
 	pair := slackPair{tokens: answer.slackTokens, expires: asked.Add(time.Duration(answer.Expires) * time.Second)}
 	stored, err := m.store(ctx, key, claimID, &pair)
@@ -595,8 +603,8 @@ func finishSlackClaim(ctx context.Context, tx secretstore.Tx, key slackChainKey,
 		key.source, key.seed, claimID, code).Scan(&updated)
 }
 
-func (*SlackLogin) logUnsaved(ctx context.Context, name string, key slackChainKey, reason string) {
-	slog.ErrorContext(ctx, SlackLoginUnsavedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "reason", reason)
+func (m *SlackLogin) logUnsaved(ctx context.Context, name string, key slackChainKey, reason string) {
+	m.logger().ErrorContext(ctx, SlackLoginUnsavedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "reason", reason)
 }
 
 func (m *SlackLogin) authTest(ctx context.Context, client *http.Client, access string) slackAnswer {
@@ -630,7 +638,7 @@ func (m *SlackLogin) after(ctx context.Context, client *http.Client, name string
 				key.source, key.seed, pair.team, pair.user, claimID)
 		})
 	}
-	slog.InfoContext(ctx, SlackLoginRefreshedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "refresh_count", pair.count,
+	m.logger().InfoContext(ctx, SlackLoginRefreshedMessage, "name", name, "source", key.source, "seed", key.seed[:12], "refresh_count", pair.count,
 		"team_id", pair.team, "user_id", pair.user, "access_expires_at", pair.expires, "late", late)
 }
 
