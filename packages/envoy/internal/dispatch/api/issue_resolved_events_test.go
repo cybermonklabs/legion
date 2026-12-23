@@ -576,6 +576,15 @@ var issueEventsWithNoIssue = map[string]string{
 	"issue.pull_request_attribution_changed": "its payload is the pull request whose issue changed, with the issue it left, the one it reached and the deciding input as reason text (delivery.IssuePullRequestAttributionEventPayload)",
 	"issue.pull_request_closed":              "its payload is the pull request Dispatch closed, the rule, the issue's status and since when, and the GitHub comment (prclose.IssuePullRequestClosedEventPayload)",
 	"issue.role_holders_changed":             "its payload is the sessions the Legion daemon gave the issue's roles, and the ones before them (issueRoleHoldersChange)",
+	"issue.approval_changed":                 "its payload is the approval of the issue's spec and verification, with its revision and versions (issue.approval_changed.architect of engine-events.schema.json)",
+	"issue.close_basis":                      "its payload is whether the issue's close basis holds, with its revision and what is unmet (issue.close_basis.architect of engine-events.schema.json)",
+	"issue.eligibility_changed":              "its payload is whether the issue may be admitted, with its revision and the unmet blockers (issue.eligibility_changed.architect of engine-events.schema.json)",
+	"issue.goal_closed":                      "its payload is the goal that closed, when and why (issue.goal_closed.architect of engine-events.schema.json)",
+	"issue.goal_opened":                      "its payload is the goal that opened, when, by what and at which approved versions (issue.goal_opened.architect of engine-events.schema.json)",
+	"issue.labels_changed":                   "its payload is the issue's labels and its legion flag (issue.labels_changed.architect of engine-events.schema.json)",
+	"issue.mode_changed":                     "its payload is the issue's mode state, its switch and the target mode (issue.mode_changed.architect of engine-events.schema.json)",
+	"issue.parent_changed":                   "its payload is the issue's old and new parent (issue.parent_changed.architect of engine-events.schema.json)",
+	"issue.status_changed":                   "its payload is the issue's old and new status, who wrote it and why (issue.status_changed.architect of engine-events.schema.json)",
 }
 
 // TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority (E3) is the inventory of the
