@@ -1,0 +1,5 @@
+kind: Added
+body: Engine test builds can stop at named recovery points, withhold one request answer, or exercise a disabled release drain or an early plan refusal. Production builds ignore these controls.
+time: 2026-12-23T11:08:38Z
+custom:
+    Issue: INFRA-3570

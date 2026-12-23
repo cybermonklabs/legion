@@ -19,3 +19,14 @@ Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with the [single-node rig inputs](single-node-acceptance.md) to check that path. The rig sets its own daemon identity for the command; it does not use the driver's identity. The evidence directory retains the command's JSON Lines and the NATS control: the daemon and monitor receive the same status event, while the equivalent daemon user without the engine subscription grant gets a permission error.
+
+## Daemon fault controls
+
+Build the daemon for the scratch rig with `go build -tags enginefault ./cmd/legion` from `packages/daemon`. A build without `enginefault` ignores these settings.
+Set `LEGION_ENGINEFAULT_POINT` in the daemon's environment to select one point in a case that calls it:
+
+- `after-intent`, `after-grant-commit`, `after-receipt`, `after-request-commit`: the daemon prints the point and exits with status 86 without running its deferred cleanup. Restart without the setting to test recovery.
+- `skip-release-drain`: the case suppresses the release drain.
+- `refuse-lost-role-at-apply`: the case exercises the negative control that rejects a missing role when the plan is applied, rather than when that role is due.
+
+Set `LEGION_ENGINEFAULT_HOLD_ANSWER` to a request kind, such as `architect_authority`, to withhold the first matching answer in that daemon process. Other kinds and later answers are not held.
