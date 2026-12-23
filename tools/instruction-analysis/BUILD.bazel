@@ -16,6 +16,16 @@ _TEST_MODULES = {
         "sources_test",
     ],
     "live_reader_test": ["live_test"],
+    "replay_unittest_test": [
+        "clarity_measure_test",
+        "native_replay_test",
+        "pairwise_measure_test",
+        "reconstruct_test",
+        "replay_gateway_test",
+        "reply_framing_test",
+        "rerun_test",
+        "scorer_test",
+    ],
     "review_test": [
         "page_data_test",
         "review_unseen_test",
@@ -36,7 +46,8 @@ _PYTHON_SOURCES = glob(
         size = "small",
         src = "//bazel/sh:python-unittest.sh",
         args = ["tools/instruction-analysis"] + modules,
-        data = _PYTHON_SOURCES + [module + ".py" for module in modules] + ["//:bazel_pins"],
+        data = _PYTHON_SOURCES + [module + ".py" for module in modules] + ["//:bazel_pins"] +
+               (["native_replay.ts"] if name == "replay_unittest_test" else []),
     )
     for name, modules in _TEST_MODULES.items()
 ]
