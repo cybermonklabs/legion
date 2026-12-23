@@ -248,7 +248,7 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
     ).toBe(409);
   });
 
-  test("refuses each registration the broker refuses, in its order", async () => {
+  test("refuses each registration the broker refuses, in its order: any body outside the route's shape is INVALID_REQUEST, and only another caller's own name SESSION_INVALID", async () => {
     const bearer = machineToken();
     const { jkt } = await paneKey();
     const cases: [string, string, string, unknown, number, string][] = [
@@ -293,28 +293,100 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
         "INVALID_REQUEST",
       ],
       [
+        "no session",
+        bearer,
+        machineTokenType,
+        { thumbprint: jkt, generation: 1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
+        "a null session",
+        bearer,
+        machineTokenType,
+        { session: null, thumbprint: jkt, generation: 1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
+        "an empty session",
+        bearer,
+        machineTokenType,
+        { session: "", thumbprint: jkt, generation: 1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
+        "a name with white space",
+        bearer,
+        machineTokenType,
+        { session: "has space", thumbprint: jkt, generation: 1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
+        "a name with a wildcard",
+        bearer,
+        machineTokenType,
+        { session: "pane-*", thumbprint: jkt, generation: 1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
+        "a name of 201 bytes",
+        bearer,
+        machineTokenType,
+        { session: "p".repeat(201), thumbprint: jkt, generation: 1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
+        "a person's pod's prefix with no pod after it",
+        bearer,
+        machineTokenType,
+        { session: "pod/", thumbprint: jkt, generation: 1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
         "no thumbprint",
         bearer,
         machineTokenType,
         { session: "pane-ref-1", generation: 1 },
         400,
-        "THUMBPRINT_INVALID",
+        "INVALID_REQUEST",
       ],
       [
-        "a malformed thumbprint, before a negative generation",
+        "a null thumbprint",
         bearer,
         machineTokenType,
-        { session: "pane-ref-1", thumbprint: "short", generation: -1 },
+        { session: "pane-ref-1", thumbprint: null, generation: 1 },
         400,
-        "THUMBPRINT_INVALID",
+        "INVALID_REQUEST",
       ],
       [
-        "a negative generation, before a bad name",
+        "a malformed thumbprint",
         bearer,
         machineTokenType,
-        { session: "has space", thumbprint: jkt, generation: -1 },
+        { session: "pane-ref-1", thumbprint: "short", generation: 1 },
         400,
-        "GENERATION_INVALID",
+        "INVALID_REQUEST",
+      ],
+      [
+        "a negative generation",
+        bearer,
+        machineTokenType,
+        { session: "pane-ref-1", thumbprint: jkt, generation: -1 },
+        400,
+        "INVALID_REQUEST",
+      ],
+      [
+        "a Legion daemon's session beside a malformed thumbprint, the body refused first",
+        bearer,
+        machineTokenType,
+        { session: "legion-daemon:ACME", thumbprint: "short", generation: 1 },
+        400,
+        "INVALID_REQUEST",
       ],
       [
         "a Legion daemon's session",
@@ -332,30 +404,6 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
         400,
         "SESSION_INVALID",
       ],
-      [
-        "a name with white space",
-        bearer,
-        machineTokenType,
-        { session: "has space", thumbprint: jkt, generation: 1 },
-        400,
-        "SESSION_INVALID",
-      ],
-      [
-        "a name with a wildcard",
-        bearer,
-        machineTokenType,
-        { session: "pane-*", thumbprint: jkt, generation: 1 },
-        400,
-        "SESSION_INVALID",
-      ],
-      [
-        "no name",
-        bearer,
-        machineTokenType,
-        { thumbprint: jkt, generation: 1 },
-        400,
-        "SESSION_INVALID",
-      ],
     ];
     for (const [name, sent, tokenType, body, status, code] of cases) {
       const answer = await register(sent, body, tokenType);
@@ -364,14 +412,28 @@ describe("POST /v1/oauth/exchange/pane-sessions", () => {
         status,
         code,
       });
+      // Each refusal is the broker's {code, error}; a body outside the shape is refused in
+      // readJSON's words.
+      expect({ name, keys: Object.keys(answer.body).sort() }).toEqual({
+        name,
+        keys: ["code", "error"],
+      });
+      expect({
+        name,
+        readJSON: String(answer.body.error).startsWith("body must be one valid JSON object: "),
+      }).toEqual({ name, readJSON: code === "INVALID_REQUEST" });
     }
-    // Control: the same bearer, key and name register once the body is the route's.
+    // Control: the same bearer, key and name register once the body is the route's, and a body
+    // with no generation is generation 0.
     const machine = await registered(bearer, {
       session: "pane-ref-1",
       thumbprint: jkt,
       generation: 1,
     });
     expect(machine).not.toBe("");
+    const unnumbered = await register(bearer, { session: "pane-ref-2", thumbprint: jkt });
+    expect(unnumbered.status).toBe(200);
+    expect(unnumbered.body).toMatchObject({ machine, session: "pane-ref-2", generation: 0 });
   });
 });
 
@@ -448,31 +510,34 @@ describe("a pane's trade at POST /v1/oauth/token", () => {
     expect(fakeBrokerAnswer(access_token).scope).toBe("legion-status");
   });
 
-  test("refuses a pane's trade that carries an actor token or asks for the read scope", async () => {
+  test("holds a pane's trade that asks for read or carries an actor token to the registrations alone, as a pod's", async () => {
     const key = await paneKey();
+    const other = await paneKey();
     const machine = await registered(machineToken(), {
       session: "pane-actor-1",
       thumbprint: key.jkt,
       generation: 1,
     });
-    const refusedExtras: Record<string, string>[] = [
+    const extras: Record<string, string>[] = [
+      { scope: "read" },
       {
         actor_token: "an-actor",
         actor_token_type: "urn:ietf:params:oauth:token-type:access_token",
       },
-      { scope: "read" },
     ];
-    for (const extra of refusedExtras) {
-      const refused = await paneTrade(machine, "pane-actor-1", key.dpop, extra);
-      expect({ extra, status: refused.status, error: refused.body.error }).toEqual({
-        extra,
-        status: 400,
-        error: "invalid_request",
+    for (const extra of extras) {
+      const admitted = await paneTrade(machine, "pane-actor-1", key.dpop, extra);
+      expect({ extra, status: admitted.status }).toEqual({ extra, status: 200 });
+      expect(fakeBrokerAnswer(String(admitted.body.access_token))).toMatchObject({
+        active: true,
+        jkt: key.jkt,
+        session: "pane-actor-1",
       });
-      expect(refused.body.access_token).toBeUndefined();
+      // Control: the registrations still decide the trade: another key, and a session the
+      // machine never registered, are each refused.
+      expectRefused(await paneTrade(machine, "pane-actor-1", other.dpop, extra));
+      expectRefused(await paneTrade(machine, "pane-actor-2", key.dpop, extra));
     }
-    // Control: the same trade with neither is admitted.
-    expect((await paneTrade(machine, "pane-actor-1", key.dpop)).status).toBe(200);
   });
 });
 
@@ -529,7 +594,7 @@ describe("POST /v1/oauth/exchange/pane-sessions/release", () => {
         bearer,
         { session: "pane-rel-2", generation: -1 },
         400,
-        "GENERATION_INVALID",
+        "INVALID_REQUEST",
       ],
     ];
     for (const [name, sent, body, status, code] of cases) {
@@ -539,12 +604,27 @@ describe("POST /v1/oauth/exchange/pane-sessions/release", () => {
         status,
         code,
       });
+      expect({ name, keys: Object.keys(answer.body).sort() }).toEqual({
+        name,
+        keys: ["code", "error"],
+      });
+      expect({
+        name,
+        readJSON: String(answer.body.error).startsWith("body must be one valid JSON object: "),
+      }).toEqual({ name, readJSON: code === "INVALID_REQUEST" });
     }
-    // Control: a name nobody registered is released with nothing to release.
-    expect(await release(bearer, { session: "pane-rel-2", generation: 1 })).toEqual({
-      status: 200,
-      body: { session: "pane-rel-2", released: 0 },
-    });
+    // Control: a name nobody registered is released with nothing to release, and so is one no
+    // registration could take and a body with no generation, which is generation 0.
+    for (const body of [
+      { session: "pane-rel-2", generation: 1 },
+      { session: "has space", generation: 1 },
+      { session: "pane-rel-2" },
+    ]) {
+      expect(await release(bearer, body)).toEqual({
+        status: 200,
+        body: { session: body.session, released: 0 },
+      });
+    }
   });
 });
 
