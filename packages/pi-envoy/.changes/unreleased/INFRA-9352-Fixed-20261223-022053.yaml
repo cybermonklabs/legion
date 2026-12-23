@@ -22,11 +22,17 @@ body: |-
   more once one is accepted, and it says the session is registered only then, never after a pass
   the host's switch refused. A tool's subscription names as refused a topic the edge refused on a
   registration that went before its own, through one collection of pending subscriptions.
+  The tool keeps its topics and answer in its own visit, never a later session's registration.
+  New tool topics join followed state only after that visit's own accepted registration; a
+  refused or failed tool reports no ungranted addition. An initial startup
+  task refused after a departure and return keeps the startup cadence until the current visit
+  accepts a registration; a completed pass with no role decision still completes startup.
   The pane's note and the session's card use the lane's retry wording: within 15 s until an
   acceptance, or the extra tick when one is owed. A heartbeat that fails (a timeout, a 5xx, or a
   later step) is still followed by one extra tick 20 to 40 s later, and so is a retry that ends
-  so. That failure drops an owed or queued short retry; until the extra tick fires, no short
-  retry is owed or sent. Each heartbeat settles only the extra-tick debt owed when it began.
+  so. That failure drops an owed or queued short retry, including one waiting for a child's
+  unsubscribe; until the extra tick fires, no short retry is owed or sent. An independent caller
+  still registers. Each heartbeat settles only the extra-tick debt owed when it began.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

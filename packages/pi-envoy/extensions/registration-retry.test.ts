@@ -13,6 +13,7 @@ import {
 } from "@legion/envoy-client/test/registration-outage";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -57,7 +58,7 @@ interface OutageHost {
   readonly sent: readonly Sent[];
   readonly deleted: readonly Deleted[];
   readonly notes: readonly { readonly atMs: number; readonly message: string }[];
-  readonly switchTo: (id: string) => Promise<unknown>;
+  readonly switchTo: (id: string, reason?: "resume" | "new") => Promise<unknown>;
   readonly subscribe: (topics: readonly string[]) => Promise<unknown>;
   readonly start: () => Promise<unknown>;
   readonly run: (endsAt: () => number) => Promise<void>;
@@ -67,6 +68,8 @@ async function withOutageHost<T>(
   options: {
     readonly query: string;
     readonly firstID: string;
+    readonly sessionFile?: string;
+    readonly branch?: readonly unknown[];
     readonly startMs: number;
     readonly answer: (
       registration: Registration,
@@ -126,7 +129,12 @@ async function withOutageHost<T>(
     const base = sessionContext(options.firstID);
     const context: SessionContext = {
       ...base,
-      sessionManager: { ...base.sessionManager, getSessionId: () => hostID },
+      sessionManager: {
+        ...base.sessionManager,
+        getSessionId: () => hostID,
+        getSessionFile: () => options.sessionFile,
+        getBranch: () => options.branch ?? [],
+      },
       setInterval: (run, everyMs) => timeline.every(everyMs, run),
       setTimeout: (run, delayMs) => {
         timeline.after(delayMs, () => void run());
@@ -141,10 +149,10 @@ async function withOutageHost<T>(
       sent,
       deleted,
       notes,
-      switchTo: (id) => {
+      switchTo: (id, reason) => {
         hostID = id;
         failedAttempts.delete(id);
-        return Promise.resolve(fixture.handlers.get("session_switch")?.({}, context));
+        return Promise.resolve(fixture.handlers.get("session_switch")?.({ reason }, context));
       },
       subscribe: (topics) =>
         Promise.resolve(
@@ -444,6 +452,82 @@ describe("envoy OMP extension", () => {
     );
 
     test(
+      "a completed initial pass with no role decision needs no startup recovery cadence",
+      inRow(() =>
+        withOutageHost(
+          {
+            query: "start-completed-false",
+            firstID: "ses_start_completed_false",
+            branch: [{}],
+            startMs: 0,
+            answer: () => "accept",
+            other: (url) =>
+              url.pathname.startsWith("/v1/interests/")
+                ? Response.json({ error: "listener overloaded" }, { status: 503 })
+                : undefined,
+          },
+          async (host) => {
+            await host.start();
+            await host.run(() => START_CADENCE_MS * 2);
+            expect(host.sent).toEqual([
+              { atMs: 0, sessionID: "ses_start_completed_false", accepted: true },
+            ]);
+            expect(host.notes).toEqual([]);
+          }
+        )
+      )
+    );
+
+    test(
+      "a start abandoned at its role move keeps its completed-pass recovery, not ending on an independent acceptance",
+      inRow(async () => {
+        const id = "ses_start_role_move";
+        const role = "legion-controller";
+        const released = Promise.withResolvers<void>();
+        process.env.ENVOY_SESSION_ROLE = role;
+        process.env.ENVOY_SESSION_ROLE_SESSION = id;
+        try {
+          await withEnvoyTimings({ heartbeatMs: 1_000, passDeadlineMs: 1_000 }, () =>
+            withOutageHost(
+              {
+                query: "start-role-move",
+                firstID: id,
+                startMs: 0,
+                answer: (_registration, timeline) =>
+                  timeline.now < 1_000
+                    ? "accept"
+                    : Response.json({ error: "refused" }, { status: 400 }),
+                other: async (url) => {
+                  if (url.pathname !== "/v1/roles/set") return undefined;
+                  await released.promise;
+                  return claimGranted(id, role);
+                },
+              },
+              async (host) => {
+                await host.start();
+                released.resolve();
+                await settle();
+                host.timeline.at(500, () => pushNatsStatus("reconnect"));
+                await host.run(() => START_CADENCE_MS);
+                expect(host.sent).toContainEqual({ atMs: 500, sessionID: id, accepted: true });
+                expect(
+                  host.sent.filter((registration) => registration.atMs === START_CADENCE_MS)
+                ).toEqual([
+                  { atMs: START_CADENCE_MS, sessionID: id, accepted: false },
+                  { atMs: START_CADENCE_MS, sessionID: id, accepted: false },
+                ]);
+              }
+            )
+          );
+        } finally {
+          released.resolve();
+          delete process.env.ENVOY_SESSION_ROLE;
+          delete process.env.ENVOY_SESSION_ROLE_SESSION;
+        }
+      })
+    );
+
+    test(
       "a start's pass that the host's switch refused says nothing about being registered, and the start ends at the first pass that registers",
       inRow(async () => {
         const ACCEPT_FROM_MS = 40_000;
@@ -572,49 +656,158 @@ describe("envoy OMP extension", () => {
       })
     );
 
-    test(
-      "a tool's registration on the wire when the host leaves its session sends no resend after its project refusal, since that session's DELETE has begun",
-      inRow(async () => {
-        const SLOW = "notifications.team.slow";
-        const A = "ses_fenced_resend_a";
-        const release = Promise.withResolvers<void>();
-        let held = false;
-        await withOutageHost(
-          {
-            query: "fenced-resend",
-            firstID: A,
-            startMs: 0,
-            answer: async (registration) => {
-              if (registration.sessionID === A && registration.topics.includes(SLOW) && !held) {
-                held = true;
-                await release.promise;
-                return Response.json(projectRefusal([SLOW], "topic_not_in_project"), {
-                  status: 403,
-                });
-              }
-              return "accept";
+    test.each(["resume", "new"] as const)(
+      "a tool's in-flight registration keeps its topics and result in its visit after a %s switch, with no project-refusal resend after DELETE",
+      (reason) =>
+        inRow(async () => {
+          const SLOW = "notifications.team.slow";
+          const A = "ses_fenced_resend_a";
+          const B = "ses_fenced_resend_b";
+          const release = Promise.withResolvers<void>();
+          const received: Registration[] = [];
+          let held = false;
+          let subscribed: Promise<unknown> | undefined;
+          await withOutageHost(
+            {
+              query: `fenced-resend-${reason}`,
+              firstID: A,
+              startMs: 0,
+              answer: async (registration) => {
+                received.push(registration);
+                if (registration.sessionID === A && registration.topics.includes(SLOW) && !held) {
+                  held = true;
+                  await release.promise;
+                  return Response.json(projectRefusal([SLOW], "topic_not_in_project"), {
+                    status: 403,
+                  });
+                }
+                return "accept";
+              },
             },
-          },
-          async (host) => {
-            await host.start();
-            host.timeline.at(1_000, () => {
-              void host.subscribe([SLOW]);
-            });
-            host.timeline.at(2_000, async () => {
-              const switched = host.switchTo("ses_fenced_resend_b");
-              await settle();
-              release.resolve();
-              await switched;
-            });
-            await host.run(() => 10_000);
-            expect(
-              host.sent
-                .filter((each) => each.sessionID === A && each.atMs >= 1_000)
-                .map(({ atMs, accepted }) => ({ atMs, accepted }))
-            ).toEqual([{ atMs: 2_000, accepted: false }]);
-          }
-        );
-      })
+            async (host) => {
+              await host.start();
+              host.timeline.at(1_000, () => {
+                subscribed = host.subscribe([SLOW]);
+              });
+              host.timeline.at(2_000, async () => {
+                const switched = host.switchTo(B, reason);
+                await settle();
+                release.resolve();
+                await switched;
+              });
+              await host.run(() => 10_000);
+              expect(
+                host.sent
+                  .filter((each) => each.sessionID === A && each.atMs >= 1_000)
+                  .map(({ atMs, accepted }) => ({ atMs, accepted }))
+              ).toEqual([{ atMs: 2_000, accepted: false }]);
+              expect(await subscribed).toMatchObject({
+                details: { added: [], registrationError: expect.any(String) },
+              });
+              const next = received.filter(({ sessionID }) => sessionID === B);
+              expect(next.length).toBeGreaterThan(0);
+              expect(next.every(({ topics }) => !topics.includes(SLOW))).toBe(true);
+            }
+          );
+        })()
+    );
+
+    test.each(["resume", "new", "stay"] as const)(
+      "a tool queued behind a heartbeat keeps its topic out of the next visit after %s",
+      (reason) =>
+        inRow(async () => {
+          const topic = "notifications.team.queued";
+          const A = "ses_queued_tool_a";
+          const B = "ses_queued_tool_b";
+          const release = Promise.withResolvers<void>();
+          const received: Registration[] = [];
+          let held = false;
+          let subscribed: Promise<unknown> | undefined;
+          await withOutageHost(
+            {
+              query: `queued-tool-${reason}`,
+              firstID: A,
+              startMs: 1_000 - SESSION_HEARTBEAT_MS,
+              answer: async (registration, timeline) => {
+                received.push(registration);
+                if (timeline.now === 1_000 && !held) {
+                  held = true;
+                  await release.promise;
+                }
+                if (registration.sessionID === A && registration.topics.includes(topic)) {
+                  return Response.json(projectRefusal([topic], "topic_not_in_project"), {
+                    status: 403,
+                  });
+                }
+                return "accept";
+              },
+            },
+            async (host) => {
+              await host.start();
+              host.timeline.at(1_100, () => {
+                subscribed = host.subscribe([topic]);
+              });
+              host.timeline.at(1_200, () => {
+                if (reason !== "stay") void host.switchTo(B, reason);
+              });
+              host.timeline.at(1_300, () => release.resolve());
+              await host.run(() => 10_000);
+              expect(await subscribed).toMatchObject({
+                details:
+                  reason === "stay"
+                    ? { added: [], refused: [topic] }
+                    : { added: [], registrationError: expect.any(String) },
+              });
+              if (reason !== "stay") {
+                const next = received.filter(({ sessionID }) => sessionID === B);
+                expect(next.length).toBeGreaterThan(0);
+                expect(next.every(({ topics }) => !topics.includes(topic))).toBe(true);
+              }
+            }
+          );
+        })()
+    );
+
+    test.each(["accept", "unavailable"] as const)(
+      "a tool adds its topic to followed state only after its own registration is accepted: %s",
+      (answer) =>
+        inRow(async () => {
+          const topic = "notifications.team.staged";
+          const received: { readonly atMs: number; readonly topics: readonly string[] }[] = [];
+          let subscribed: Promise<unknown> | undefined;
+          await withOutageHost(
+            {
+              query: `staged-tool-${answer}`,
+              firstID: "ses_staged_tool",
+              startMs: 0,
+              answer: (registration, timeline) => {
+                received.push({ atMs: timeline.now, topics: registration.topics });
+                return registration.topics.includes(topic) && timeline.now === 1_000
+                  ? answer
+                  : "accept";
+              },
+            },
+            async (host) => {
+              await host.start();
+              host.timeline.at(1_000, () => {
+                subscribed = host.subscribe([topic]);
+              });
+              host.timeline.at(2_000, () => pushNatsStatus("reconnect"));
+              await host.run(() => 3_000);
+              expect(await subscribed).toMatchObject({
+                details:
+                  answer === "accept"
+                    ? { added: [topic] }
+                    : { added: [], registrationError: expect.any(String) },
+              });
+              const later = received.filter(({ atMs }) => atMs >= 2_000);
+              expect(later.length).toBeGreaterThan(0);
+              expect(
+                later.every(({ topics }) => topics.includes(topic) === (answer === "accept"))
+              ).toBe(true);
+            }
+          );
+        })()
     );
 
     test(
@@ -657,55 +850,63 @@ describe("envoy OMP extension", () => {
       })
     );
 
-    test(
-      "a start whose registration is held while the host goes to another session and back does not end on that answer: the session opens its relay again and registers after its DELETE",
-      inRow(async () => {
-        const A = "ses_held_start_a";
-        const release = Promise.withResolvers<void>();
-        let holding = true;
-        await withOutageHost(
-          {
-            query: "held-start-return",
-            firstID: A,
-            startMs: 0,
-            answer: async (registration) => {
-              if (holding && registration.sessionID === A) {
-                holding = false;
-                await release.promise;
-              }
-              return "accept";
+    test.each(["accept", "unavailable"] as const)(
+      "a start whose initial %s answer waits across a departure and return registers the new visit after its DELETE, keeping startup recovery until acceptance",
+      (initialAnswer) =>
+        inRow(async () => {
+          const A = "ses_held_start_a";
+          const release = Promise.withResolvers<void>();
+          let holding = true;
+          let attempts = 0;
+          await withOutageHost(
+            {
+              query: `held-start-return-${initialAnswer}`,
+              firstID: A,
+              startMs: 0,
+              answer: async (registration, timeline) => {
+                if (holding && registration.sessionID === A) {
+                  attempts += 1;
+                  if (attempts === (initialAnswer === "accept" ? 1 : LISTENER_CALL_ATTEMPTS)) {
+                    holding = false;
+                    await release.promise;
+                    if (initialAnswer === "unavailable") {
+                      return Response.json({ error: "listener overloaded" }, { status: 503 });
+                    }
+                  }
+                  return initialAnswer;
+                }
+                return initialAnswer === "unavailable" && timeline.now < 20_000
+                  ? "unavailable"
+                  : "accept";
+              },
             },
-          },
-          async (host) => {
-            const started = host.start();
-            await until(
-              "the start's registration to reach the listener",
-              rowProbe(() => !holding)
-            );
-            void host.switchTo("ses_held_start_b");
-            await settle();
-            void host.switchTo(A);
-            await settle();
-            release.resolve();
-            await started;
-            await host.run(() => START_CADENCE_MS);
-            await settle();
-            const deleted = host.deleted.filter((each) => each.sessionID === A).at(-1);
-            expect(deleted).toBeDefined();
-            expect(
-              host.sent
-                .slice(deleted?.afterSent)
-                .filter((each) => each.sessionID === A && each.accepted)
-            ).not.toEqual([]);
-            expect(
-              host.notes.filter(({ message }) => message.includes("holds no relay subject"))
-            ).toEqual([]);
-            expect(
-              host.notes.filter(({ message }) => message === "envoy: this session is registered")
-            ).toEqual([]);
-          }
-        );
-      })
+            async (host) => {
+              const started = host.start();
+              await until(
+                "the start's registration to reach the listener",
+                rowProbe(() => !holding)
+              );
+              const left = host.switchTo("ses_held_start_b");
+              await settle();
+              const returned = host.switchTo(A);
+              await settle();
+              release.resolve();
+              await Promise.all([started, left, returned]);
+              await host.run(() => START_CADENCE_MS * 2);
+              await settle();
+              const deleted = host.deleted.filter((each) => each.sessionID === A).at(-1);
+              expect(deleted).toBeDefined();
+              expect(
+                host.sent
+                  .slice(deleted?.afterSent)
+                  .filter((each) => each.sessionID === A && each.accepted)
+              ).not.toEqual([]);
+              expect(
+                host.notes.filter(({ message }) => message.includes("holds no relay subject"))
+              ).toEqual([]);
+            }
+          );
+        })()
     );
 
     test(
@@ -826,6 +1027,86 @@ describe("envoy OMP extension", () => {
           { atMs: 21_200, accepted: true },
         ]);
       })
+    );
+
+    test.each([false, true])(
+      "after a retry waits for a child's removal, a tick's failure cancels only that retry, keeping an independent caller when present: %p",
+      (independent) =>
+        inRow(async () => {
+          const id = `ses_child_removal_retry_${independent}`;
+          const role = "legion-controller";
+          const childTopic = "notifications.team.child";
+          const removed = Promise.withResolvers<void>();
+          const roleRead = Promise.withResolvers<void>();
+          let removalStarted = false;
+          let subscribed: Promise<unknown> | undefined;
+          await withOutageHost(
+            {
+              query: `child-removal-retry-${independent}`,
+              firstID: id,
+              sessionFile: `/tmp/${id}.jsonl`,
+              startMs: 1_000 - SESSION_HEARTBEAT_MS,
+              answer: (_registration, timeline) =>
+                timeline.now >= 1_100 && timeline.now < 2_000 ? "unreached" : "accept",
+              other: async (url, timeline) => {
+                if (url.pathname === "/v1/interests/unsubscribe") {
+                  removalStarted = true;
+                  await removed.promise;
+                  return response({});
+                }
+                if (url.pathname === "/v1/roles/set") return claimGranted(id, role);
+                if (url.pathname !== `/v1/roles/${role}`) return undefined;
+                if (timeline.now >= 1_000 && timeline.now < 2_000) {
+                  await roleRead.promise;
+                  return Response.json({ error: "listener overloaded" }, { status: 503 });
+                }
+                return response({ role, holder: id, last_seen: 1 });
+              },
+            },
+            async (host) => {
+              await host.start();
+              await host.fixture.tools
+                .find((tool) => tool.name === "envoy_role_set")
+                ?.execute("", { role });
+              const relay = resolveSubagentTopicRelay(`/tmp/${id}/Scout.jsonl`, "ses_child");
+              if (relay === undefined) throw new Error("the parent has no child topic relay");
+              const target: SubagentTopicTarget = {
+                topics: new Map(),
+                open: () => true,
+                deliver: () => undefined,
+              };
+              await relay.subscribe(target, [childTopic]);
+              host.timeline.at(1_100, () => pushNatsStatus("reconnect"));
+              host.timeline.at(1_200, async () => {
+                void relay.unsubscribe(target, [childTopic]);
+                await until(
+                  "the child's removal to reach the listener",
+                  rowProbe(() => removalStarted)
+                );
+              });
+              host.timeline.at(1_700, () => {
+                if (independent) subscribed = host.subscribe(["notifications.team.independent"]);
+              });
+              host.timeline.at(1_800, async () => {
+                roleRead.resolve();
+                await tickFailed(host);
+              });
+              host.timeline.at(2_000, () => removed.resolve());
+              await host.run(() => 22_000);
+              expect(host.sent.filter((each) => each.atMs >= 1_000)).toEqual([
+                { atMs: 1_000, sessionID: id, accepted: true },
+                { atMs: 1_100, sessionID: id, accepted: false },
+                ...(independent ? [{ atMs: 2_000, sessionID: id, accepted: true }] : []),
+                { atMs: 21_800, sessionID: id, accepted: true },
+              ]);
+              if (independent) {
+                expect(await subscribed).toMatchObject({
+                  details: { added: ["notifications.team.independent"] },
+                });
+              }
+            }
+          );
+        })()
     );
 
     test(

@@ -1089,6 +1089,44 @@ describe("registrationLane", () => {
       expect([fourth.session, fourth === third]).toEqual([A, false]);
     });
 
+    test.each(["retry", "own", "rider"] as const)(
+      "a host wait rechecks lane demand after retry ownership ends, preserving an independent %s",
+      async (demand) => {
+        const release = Promise.withResolvers<void>();
+        const sent: string[] = [];
+        let waiting = false;
+        const send = async (registration: RegistrationSend): Promise<string> => {
+          if (!waiting) throw unreached();
+          await release.promise;
+          registration.check();
+          sent.push(demand);
+          return demand;
+        };
+        const lane = registrationLane<string>({
+          session: () => A,
+          register: send,
+          schedule: (run, delayMs) => {
+            const timer = setTimeout(run, delayMs);
+            return () => clearTimeout(timer);
+          },
+          extraTick: () => undefined,
+        });
+        await lane.register().catch(() => undefined);
+        waiting = true;
+        const caller =
+          demand === "retry"
+            ? undefined
+            : watch(demand === "own" ? lane.register({ send }) : lane.register());
+        await advance(1_000);
+        lane.heartbeatFailed();
+        release.resolve();
+        await flush();
+        expect(sent).toEqual(demand === "retry" ? [] : [demand]);
+        if (caller !== undefined) expect(caller.value).toBe(demand);
+        lane.stop();
+      }
+    );
+
     test("a short retry queued behind a chain step sends nothing once an interval tick's failure owes the extra tick, while a tool's registration queued behind it still goes", async () => {
       const chain = chainOfWrites();
       const lane = laneOnHand({ serialize: chain.serialize });

@@ -32,6 +32,8 @@ body: |-
   drops an owed or queued short retry; until the extra tick fires a registration that reaches
   nothing owes none. Each heartbeat's settle function (`heartbeatBegan`) drops only the debt
   owed when the heartbeat began, not one created later by a send that had already started.
+  Each send exposes a lane-owned check of its visit, DELETE fence and remaining demand, so a
+  host waiting before HTTP can stop a revoked retry without dropping an independent caller.
   `registerWithRelay` requires `counts`: an ended visit tells the outage report nothing.
   The outage report's `unreached` notice and the hosts' lines use the lane's retry wording:
   within 15 s until an acceptance (`UNREACHED_RETRY_TEXT`), or the extra tick when it is owed.

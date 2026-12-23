@@ -782,9 +782,9 @@ retry, claude-envoy's heartbeat) rides on the next registration the lane sends, 
 and gets that registration's answer, the topics its edge refused included. When only such requests
 wait, the lane sends them as one registration through the host's own register function, which
 reads the session, its topics, its roles and its delivery modes as it is sent. A request with
-inputs of its own (`register({ send, fence })`: a pass's registration) is sent by itself and gets
-its own answer. A tool's pending subscription collects project refusals from every registration
-that runs while it waits.
+inputs of its own (`register({ send, fence })`: a pass's or subscribe tool's registration) is sent
+by itself and gets its own visit's answer. A tool's pending subscription collects project refusals
+from every registration that runs while it waits.
 The lane mints a visit token at each change of session and at a DELETE of the current session,
 even before the host changes its id. Queued own-input requests of the ended visit reject with
 `RegistrationSessionChangedError`; state-only riders move to the new visit. An ended visit's
@@ -800,9 +800,11 @@ transport bounds each listener call in it (`LISTENER_CALL_ATTEMPTS` ×
 request waits for at most the registration in flight, and an own-input request for that one and
 each own-input request ahead of it; a host's chain adds its preceding steps. A state-only rider
 whose carrying visit ends waits again for a registration of the new visit. Each registration hands
-the host a `RegistrationSend`: `counts` says whether its visit is still current, and one that is
-not tells the outage report nothing; `fenced` says whether the DELETE of its session has begun,
-and the host passes it to `subscribe` and to `registerWithRelay`'s
+the host a `RegistrationSend`: `check` rechecks its visit, DELETE fence and remaining send demand,
+so a host calls it again after a wait before sending; a revoked retry-only send stops, while an
+own caller or state rider still needing the send continues. `counts` says whether its visit is
+still current, and one that is not tells the outage report nothing; `fenced` says whether the
+DELETE of its session has begun, and the host passes it to `subscribe` and to `registerWithRelay`'s
 `stopping`, so no attempt and no resend of that registration follows the DELETE. A host that orders
 every registry write in a chain of its own gives it as `serialize`, and the lane sends inside it.
 

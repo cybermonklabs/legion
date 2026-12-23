@@ -149,7 +149,11 @@ import {
   natsDialBudget,
 } from "@legion/envoy-client/nats-connection";
 import { followNatsCredential, keepNatsCredential } from "@legion/envoy-client/nats-credential";
-import { type RegistrationSend, registrationLane } from "@legion/envoy-client/registration-lane";
+import {
+  type RegistrationSend,
+  RegistrationSessionChangedError,
+  registrationLane,
+} from "@legion/envoy-client/registration-lane";
 import {
   NoRelaySubjectError,
   RegistrationStoppingError,
@@ -4903,7 +4907,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistrationNow = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
-    relayMissing?: string
+    relayMissing?: string,
+    follows: () => Iterable<string> = registrationFollows
   ): Promise<SubscribeResult> => {
     if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
     const place = tmuxPlaces.place();
@@ -4923,7 +4928,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               ? passFailure.text
               : undefined),
       ownAgentSubject: legacyAgentSubject(registeringFor),
-      followed: registrationFollows,
+      followed: follows,
       subagentTopics: () => directSubagents.keys(),
       roles: role === undefined ? [] : [role],
       outage: inboundOutage,
@@ -4983,14 +4988,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistration = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     sent: RegistrationSend,
-    relayMissing?: string
+    relayMissing?: string,
+    follows: () => Iterable<string> = registrationFollows
   ): Promise<SubscribeResult> => {
     const id = sessionID;
     const removing = childRemovalsOnWire.get(id);
-    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing);
+    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing, follows);
     return removing.then(() => {
       if (shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
-      return sendRegistrationNow(send, sent, relayMissing);
+      sent.check();
+      return sendRegistrationNow(send, sent, relayMissing, follows);
     });
   };
 
@@ -6172,9 +6179,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
     if (!inbound) return;
     const began = registrations.sent();
+    let failedAtRegistration = false;
     try {
-      await reconcile(context);
-      return;
+      const completed = await registrationState.passes.run((handle) =>
+        reconcileNow(context, {}, handle)
+      );
+      if (completed !== undefined || registrations.acceptedAfter(began)) return;
+      failedAtRegistration = true;
     } catch (error) {
       if (shuttingDown) return;
       notify(
@@ -6182,36 +6193,37 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         `envoy: this session is not registered (${messageFor(error)}); retrying in the background`,
         "warning"
       );
-      const failedAtRegistration = error instanceof RegistrationError;
-      let established = false;
-      let attempting = false;
-      const accepted = (): boolean => failedAtRegistration && registrations.acceptedAfter(began);
-      const registered = (): void => {
-        established = true;
-        notify(context, "envoy: this session is registered", "warning");
-      };
-      context.setInterval(() => {
-        if (established || attempting || shuttingDown) return;
-        if (accepted()) {
-          registered();
-          return;
-        }
-        attempting = true;
-        void registrationState.passes
-          .run((handle) =>
-            reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
-          )
-          .then((completed) => {
-            if (failedAtRegistration ? accepted() : completed !== undefined) {
-              registered();
-            }
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            attempting = false;
-          });
-      }, NATS_RETRY_INTERVAL_MS);
+      failedAtRegistration = error instanceof RegistrationError;
     }
+    if (shuttingDown) return;
+    let established = false;
+    let attempting = false;
+    const accepted = (): boolean => failedAtRegistration && registrations.acceptedAfter(began);
+    const registered = (): void => {
+      established = true;
+      notify(context, "envoy: this session is registered", "warning");
+    };
+    context.setInterval(() => {
+      if (established || attempting || shuttingDown) return;
+      if (accepted()) {
+        registered();
+        return;
+      }
+      attempting = true;
+      void registrationState.passes
+        .run((handle) =>
+          reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
+        )
+        .then((completed) => {
+          if (failedAtRegistration ? accepted() : completed !== undefined) {
+            registered();
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          attempting = false;
+        });
+    }, NATS_RETRY_INTERVAL_MS);
   });
 
   const carriesSession = (reason: SessionSwitchReason | undefined): boolean =>
@@ -6843,30 +6855,51 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             );
             return subscribedTopics(added, already, refused, warningsForNamedTopics(answer, named));
           }
+          const visit = registrations.visit();
           const subscribe = async () => {
             const added: string[] = [];
             const already: string[] = [];
-            let claimed = false;
             for (const topic of requested) {
-              (follow(topic) ? added : already).push(topic);
-              if (roleTopicFollows.claimOwn(topic)) claimed = true;
+              (followed.has(topic) ? already : added).push(topic);
             }
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
             const dropped: string[] = [];
             pendingSubscriptions.add(dropped);
+            let granted: readonly string[] = [];
+            function* topics(): Iterable<string> {
+              yield* registrationFollows();
+              for (const topic of added) {
+                if (!dropped.includes(topic)) yield topic;
+              }
+            }
             try {
-              warnings = warningsForNamedTopics(await registerSession(), named);
+              if (registrations.visit() !== visit) throw new RegistrationSessionChangedError();
+              const answer = await registrations.register({
+                send: (sent) =>
+                  sendRegistration(registrationState.refreshRegistration, sent, undefined, topics),
+              });
+              if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
+              granted = answer.topics;
+              warnings = warningsForNamedTopics(answer, named);
             } catch (error) {
               registrationError = messageFor(error);
             } finally {
               pendingSubscriptions.delete(dropped);
             }
-            if (added.length > 0 || claimed) await ledgerFollowedChanged();
             const refused = added.filter((topic) =>
               expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
             );
-            const kept = added.filter((topic) => !refused.includes(topic));
+            const kept = added.filter(
+              (topic) => granted.includes(topic) && !refused.includes(topic)
+            );
+            let changed = false;
+            for (const topic of requested) {
+              if (!granted.includes(topic) || refused.includes(topic)) continue;
+              if (kept.includes(topic) && follow(topic)) changed = true;
+              if (roleTopicFollows.claimOwn(topic)) changed = true;
+            }
+            if (changed) await ledgerFollowedChanged();
             return subscribedTopics(kept, already, refused, warnings, registrationError);
           };
           return await inTopicTurns(requested, subscribe);

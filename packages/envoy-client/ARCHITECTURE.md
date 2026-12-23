@@ -43,6 +43,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A DELETE ends the current visit before the host changes its id, and a new registration of that id waits for every earlier DELETE.
   Once a session's DELETE begins, its registration on the wire sends no further attempt and no resend.
   A heartbeat's settlement drops only the extra-tick debt it began with, not a debt created later by a send already in flight.
+  A host that waits before sending checks the lane's visit, DELETE fence and remaining send demand again after that wait.
+  Revoking a retry stops a retry-only send, not an independent caller or state rider that still needs it.
 
 ## Decisions
 

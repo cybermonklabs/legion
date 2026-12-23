@@ -24,6 +24,7 @@ export interface RegistrationVisit {
 }
 
 export interface RegistrationSend {
+  readonly check: () => void;
   readonly counts: () => boolean;
   readonly fenced: () => boolean;
 }
@@ -231,6 +232,15 @@ export function registrationLane<Result>(
     };
     inFlight = sending;
     const sent: RegistrationSend = {
+      check: () => {
+        if (stopped || sending.fenced) throw new RegistrationStoppingError();
+        if (
+          visitNow() !== sending.visit ||
+          (sending.own === undefined && sending.carried.length === 0 && !sending.retry)
+        ) {
+          throw new SkippedRegistration();
+        }
+      },
       counts: () => visitNow() === sending.visit,
       fenced: () => sending.fenced,
     };
@@ -244,9 +254,7 @@ export function registrationLane<Result>(
         sending.own?.reject(error);
         sending.own = undefined;
       }
-      if (sending.own === undefined && sending.carried.length === 0 && !sending.retry) {
-        throw new SkippedRegistration();
-      }
+      sent.check();
       sending.wired = true;
       return sending.own === undefined ? options.register(sent) : sending.own.own.send(sent);
     };
