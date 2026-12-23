@@ -2228,8 +2228,8 @@ The script exports each build's runfiles path and runs the inner Go test binary 
 When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, each listed test
 runs on its own shard, and the remaining shards exclude those tests.
 With `tools`, names of `bazel/tools/defs.bzl`'s tools, `with-tools.sh` readies each tool before the
-runner and puts its directory first on `PATH`, as `postgresql` gives the read-back test the
-`pg_dump` and `pg_restore` of the test server's PostgreSQL.
+runner and puts its directory first on `PATH`, as `postgresql` gives the read-back test in
+`dispatch_twobuild_same_test` the `pg_dump` and `pg_restore` of the test server's PostgreSQL.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
@@ -2246,6 +2246,9 @@ the lowest build a rollback can go to once the pass has written a delta row) as
 one while the pass writes delta rows, and the reading build alone after a rollback) read with that
 build where it is set, and with the previous build where it is not, as in
 `dispatch_twobuild_same_test`, where that is this tree's own build.
+`dispatch_twobuild_previous_test` also sets `DISPATCH_TWOBUILD_READ_BACK_RESTORE=off`, so beside the
+previous release the read-back test skips its restore subtest and that subtest's control, which
+`dispatch_twobuild_same_test` and `version-pass-beside.sh` run.
 
 `version-pass-beside.sh <commit> <test pattern>` runs the named tests of `twobuild_versions_test.go`
 outside Bazel beside a build of `<commit>`, which `dispatch-build-prepare.sh prepare previous`

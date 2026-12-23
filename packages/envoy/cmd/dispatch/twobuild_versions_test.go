@@ -601,8 +601,14 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
-	dispatchSlots.reserve(t, 3)
-	tools := storetest.RequireDumpTools(t, builds.database)
+	restore := readBackRestores(t)
+	var tools storetest.DumpTools
+	if restore {
+		dispatchSlots.reserve(t, 3)
+		tools = storetest.RequireDumpTools(t, builds.database)
+	} else {
+		dispatchSlots.reserve(t, 2)
+	}
 	env := map[string]string{blockIndexWakeSetting: "1"}
 	previous := builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
@@ -733,42 +739,11 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			len(problems), builds.build.commit, strings.Join(problems, "\n"))
 	}
 
-	deltas := deltasOf(t, builds, world.documents)
-	began := time.Now()
-	restored, restoredProcess := startOnARestore(t, builds, tools, "read-back")
-	t.Run("restore", func(t *testing.T) {
-		awaitNothingOwed(t, restored)
-		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
-		lines, additions := manifest.differences(readEvery(reads, readThrough(t, restoredProcess)), acrossBuilds)
-		for _, line := range lines {
-			t.Errorf("the %s on the restored database: %s", builds.currentName(), line)
-		}
-		for _, addition := range additions {
-			t.Logf("the %s on the restored database: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
-		}
-		t.Logf("the dump, the restore, the boot and the %d reads of the restored database took %s", len(reads), time.Since(began).Round(time.Millisecond))
-	})
-	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
-		if len(deltas) == 0 {
-			t.Fatal("the pass stored no version of the read-back as a delta, so the control holds nothing")
-		}
-		if _, err := restored.Pool.Exec(context.Background(), `truncate artifact_version_forms`); err != nil {
-			t.Fatalf("empty the restored database's version forms: %v", err)
-		}
-		reads := make([]versionRead, len(deltas))
-		for index, delta := range deltas {
-			reads[index] = delta.document.downloadRead(delta.number)
-		}
-		reading := readEvery(reads, readThrough(t, restoredProcess))
-		for _, read := range reads {
-			if line, _ := manifest.difference(read, reading, acrossBuilds); line != "" {
-				t.Logf("as the control needs: %s", line)
-				continue
-			}
-			t.Errorf("%s, %s: the restored database without its version forms' rows answers it as the manifest holds it, so the restore's comparison would pass a restore that loses its deltas' forms", read.subject, read)
-		}
-	})
-	stop(t, restoredProcess)
+	if restore {
+		checkTheRestore(t, builds, tools, world, reads, manifest)
+	} else {
+		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test and version-pass-beside.sh run them", readBackRestoreSetting)
+	}
 
 	formerFiles := 0
 	for _, document := range world.documents {
@@ -1457,6 +1432,68 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 		t.Fatalf("the storage rule makes no version of the %d documents a delta, so the comparison of their forms holds nothing", len(documents))
 	}
 	t.Logf("every version of %d documents is stored in the form the storage rule gives it, %d of them as deltas", len(documents), deltas)
+}
+
+// readBackRestoreSetting, set to off, skips the read-back test's restore subtest and its control.
+// dispatch_twobuild_previous_test alone sets it: beside the previous release the rest of the test
+// leaves its 120 s shard too little time for them.
+const readBackRestoreSetting = "DISPATCH_TWOBUILD_READ_BACK_RESTORE"
+
+func readBackRestores(t *testing.T) bool {
+	t.Helper()
+	switch value := os.Getenv(readBackRestoreSetting); value {
+	case "":
+		return true
+	case "off":
+		return false
+	default:
+		t.Fatalf("%s=%q: the setting is off or unset", readBackRestoreSetting, value)
+		return false
+	}
+}
+
+// checkTheRestore dumps the pair's database, restores it and starts this build alone on the
+// restore, and holds every read of reads there to manifest; its control then empties the restored
+// database's artifact_version_forms and reads each version the pass made a delta again through the
+// same server, which must answer each otherwise.
+func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.DumpTools, world *previousWorld, reads []versionRead, manifest versionManifest) {
+	t.Helper()
+	deltas := deltasOf(t, builds, world.documents)
+	began := time.Now()
+	restored, process := startOnARestore(t, builds, tools, "read-back")
+	t.Run("restore", func(t *testing.T) {
+		awaitNothingOwed(t, restored)
+		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
+		lines, additions := manifest.differences(readEvery(reads, readThrough(t, process)), acrossBuilds)
+		for _, line := range lines {
+			t.Errorf("the %s on the restored database: %s", builds.currentName(), line)
+		}
+		for _, addition := range additions {
+			t.Logf("the %s on the restored database: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
+		}
+		t.Logf("the dump, the restore, the boot and the %d reads of the restored database took %s", len(reads), time.Since(began).Round(time.Millisecond))
+	})
+	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
+		if len(deltas) == 0 {
+			t.Fatal("the pass stored no version of the read-back as a delta, so the control holds nothing")
+		}
+		if _, err := restored.Pool.Exec(context.Background(), `truncate artifact_version_forms`); err != nil {
+			t.Fatalf("empty the restored database's version forms: %v", err)
+		}
+		deltaReads := make([]versionRead, len(deltas))
+		for index, delta := range deltas {
+			deltaReads[index] = delta.document.downloadRead(delta.number)
+		}
+		reading := readEvery(deltaReads, readThrough(t, process))
+		for _, read := range deltaReads {
+			if line, _ := manifest.difference(read, reading, acrossBuilds); line != "" {
+				t.Logf("as the control needs: %s", line)
+				continue
+			}
+			t.Errorf("%s, %s: the restored database without its version forms' rows answers it as the manifest holds it, so the restore's comparison would pass a restore that loses its deltas' forms", read.subject, read)
+		}
+	})
+	stop(t, process)
 }
 
 // readBackDelta is a version of the read-back's documents that the pass stored as a delta.
