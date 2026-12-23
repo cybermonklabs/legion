@@ -181,7 +181,9 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 	largeSpec := "# Large Specification\n\n" + strings.Repeat("stored text payload line for ranking candidate verification.\n", 200)
 	smallSpec := "# Spec\n\nShort body.\n"
 	decoyMsg := strings.Repeat("message body counted in stored text only.\n", 100)
-	longQuestion := strings.Repeat("Stored question detail for large issue answer verification. ", 45)
+	// The server holds a question to 1,000 UTF-16 units, so the stored-text group carries its ask
+	// text as six questions of about 905 units each.
+	longQuestion := strings.Repeat("Stored question detail for large issue answer verification. ", 15)
 	longOptDesc := strings.Repeat("Option rationale detail for talk-heavy issue answer size. ", 45)
 	rk := ""
 	allKeys := make([]string, 0, totalIssues)
@@ -266,7 +268,7 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 	apiClient := &probeAPIClient{base: srv.URL, client: srv.Client(), header: http.Header{"X-Dispatch-User": {"alice"}}}
 	for n := 1; n <= 10; n++ {
 		key := "RANK-" + strconv.Itoa(n)
-		for k := 1; k <= 2; k++ {
+		for k := 1; k <= 6; k++ {
 			if err := apiClient.doJSON(ctx, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 				"question": fmt.Sprintf("Q%d: %s?", k, longQuestion),
 				"urgency":  "low",

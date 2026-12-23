@@ -470,11 +470,13 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	if strings.Contains(err.Error(), "compaction sweep (") || strings.Contains(err.Error(), "edit notices (") {
 		t.Errorf("step 1 names a loop it drained, or one that owed nothing: %v", err)
 	}
-	// With no unpublished event, every loop drains and step 1 answers no error, though the deleted
-	// document, the id with no row and the two documents set apart by their reads are still owed.
+	// With no unpublished event and no issue owed its task count, which no server here counts, every
+	// loop drains and step 1 answers no error, though the deleted document, the id with no row and
+	// the two documents set apart by their reads are still owed.
 	c.exec(t, `update events set published_at = now()`)
 	c.exec(t, `insert into issue_facts_cursor (name, position) values ('events', (select max(id) from events))
 		on conflict (name) do update set position = excluded.position`)
+	c.exec(t, `delete from task_progress_owed`)
 	read = nil
 	drained, err = drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, seen, wait)
 	if err != nil {
@@ -711,8 +713,11 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
+	// settle leaves no loop owing: the events published and the facts read, and no issue owed its
+	// task count, which no server here counts.
 	settle := func(ctx context.Context) error {
-		_, err := c.database.Pool.Exec(ctx, `with published as (update events set published_at = now() where published_at is null)
+		_, err := c.database.Pool.Exec(ctx, `with published as (update events set published_at = now() where published_at is null),
+			counted as (delete from task_progress_owed)
 			insert into issue_facts_cursor (name, position) values ('events', (select coalesce(max(id), 0) from events))
 			on conflict (name) do update set position = excluded.position`)
 		return err
@@ -765,7 +770,8 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 
 	// The compaction sweep begins 100 s in, as a read document waits compactTail, then drains a
 	// document every 5 s; the outbox and the facts consumer take both of two events at once, 100 s
-	// in, as a loop at a longer period's pass does.
+	// in, as a loop at a longer period's pass does, and the task progress loop the two issues the
+	// two set-apart documents owe their counts.
 	owe(10)
 	c.oweApart(t)
 	hidden, gone := c.documents(t, "HID", 1)[0], c.documents(t, "CMP", 1)[0]
@@ -794,6 +800,7 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		{Loop: "compaction sweep", Unit: "documents", OwedAtStart: 12, Read: 12, OwedDeleted: &one, OwedNoRow: &one, SetApartCount: 2,
 			SetApart:          sortedSetApart([]setApartRead{{ID: hidden, Answer: http.StatusNotFound, Project: "HID"}, {ID: gone, Answer: http.StatusGone, Project: "CMP"}}),
 			DrainStartSeconds: 100, AfterMinute: 0, RatePerSecond: 0.2, BoundSeconds: 200, WaitedSeconds: 150},
+		{Loop: "task progress reconciliation", Unit: "issues", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 		{Loop: "Legion facts", Unit: "input debts", OwedAtStart: 2, DrainStartSeconds: 95, AfterMinute: 0, RatePerSecond: 0.4, BoundSeconds: 120, WaitedSeconds: 100},
 	}
 	if debts = sortSetApart(debts); !reflect.DeepEqual(debts, want) || reads.Load() != 12 || listed.Load() != 1 {
