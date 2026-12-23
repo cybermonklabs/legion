@@ -80,9 +80,7 @@ func (s *session) callModel(e core.CallModel) error {
 	if err != nil {
 		return s.failReply(e, fmt.Errorf("build the request: %w", err))
 	}
-	// The active call owns projection builds until modelFinished. The session may
-	// append events or replace its window meanwhile; this snapshot keeps its own
-	// event and body slice lengths and the projections of the original window.
+	// The active call owns projection builds until modelFinished.
 	window := s.window
 	firstReq = configure(firstReq)
 	ctx, cancel := context.WithCancel(s.ctx())

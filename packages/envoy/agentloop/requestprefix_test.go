@@ -8,6 +8,7 @@ import (
 )
 
 func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		kind      Kind
 		recording string
@@ -62,6 +63,7 @@ func TestRequestPrefixSendsTheSDKBody(t *testing.T) {
 }
 
 func TestRequestPrefixKeepsToolResultValidation(t *testing.T) {
+	t.Parallel()
 	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
 	req := callRequest(t, s, AnthropicMessages)
 	req.NoCache = true
@@ -85,6 +87,7 @@ func TestRequestPrefixKeepsToolResultValidation(t *testing.T) {
 }
 
 func TestRequestPrefixLeavesUnencodableTailToTheSDK(t *testing.T) {
+	t.Parallel()
 	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
 	req := callRequest(t, s, AnthropicMessages)
 	req.NoCache = true
@@ -109,6 +112,7 @@ func TestRequestPrefixLeavesUnencodableTailToTheSDK(t *testing.T) {
 }
 
 func TestRequestPrefixDoesNotHideAnInvalidMessage(t *testing.T) {
+	t.Parallel()
 	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
 	req := callRequest(t, s, AnthropicMessages)
 	req.Input = []Message{{}}
@@ -122,6 +126,7 @@ func TestRequestPrefixDoesNotHideAnInvalidMessage(t *testing.T) {
 }
 
 func TestRequestPrefixKeepsOnlyTheEncodedGroup(t *testing.T) {
+	t.Parallel()
 	const held = `{"role":"user","content":"opening question"}`
 	body := []byte(`{"system":"` + strings.Repeat("large head ", 10000) + `","messages":[` + held + `,{"role":"assistant","content":"answer"}]}`)
 	cache := &RequestPrefix{}

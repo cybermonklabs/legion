@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -4,7 +4,8 @@
+@@ -4,6 +4,7 @@
  	"context"
  	"errors"
  	"fmt"
@@ -9,9 +9,8 @@ diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/da
  	"slices"
  	"strings"
  	"sync/atomic"
- 	"time"
-@@ -60,11 +61,28 @@
- 	current := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+@@ -64,7 +65,24 @@
+ 	}
  	sid, turn, step := s.id, int(e.Turn), int(e.Step)
  	live := s.d.live
 +	var rootNotes string
@@ -28,11 +27,7 @@ diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/da
 +			}
 +		}
 +	}
- 	build := func(route modelcall.Route) (modelcall.Request, error) {
- 		req, err := reqctx.Build(current, window, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
- 		if err != nil {
- 			return req, err
- 		}
+ 	configure := func(req modelcall.Request) modelcall.Request {
 +		if rootNotes != "" {
 +			req.System += "\n\nYour notes document:\n" + rootNotes
 +		}

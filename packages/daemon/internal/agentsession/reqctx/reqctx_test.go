@@ -335,6 +335,7 @@ func TestAnAppendedWindowBuildsWhatAWholeOneDoes(t *testing.T) {
 }
 
 func TestRequestProjectionResetsAtEveryWindowBoundary(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		method event.Method
