@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -61,14 +62,13 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 		listener.Start()
 		testcleanup.Add(t, listener.Close)
 
-		s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
-		response := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
-		rows, ok := s.subscribersOf(response, request, issueSubscriberBases("TEST", "TEST-1")...)
-		if !ok {
-			t.Fatalf("subscribersOf: status %d: %s", response.Code, response.Body.String())
+		database := storetest.Open(t)
+		key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "one subscription topic")
+		response := dispatchRequest(t, newSubscribersHandler(t, database, listener.URL), http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("subscribers: status %d: %s", response.Code, response.Body.String())
 		}
-		return rows
+		return decodeBody[[]subscriber](t, response)
 	}
 
 	whole, filtered := read(false), read(true)

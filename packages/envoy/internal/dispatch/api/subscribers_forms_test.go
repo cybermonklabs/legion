@@ -2,10 +2,9 @@ package api
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A session that follows an issue in the form naming the issue's project
@@ -37,10 +36,10 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 		{"session_id": "old-form", "last_seen": 1800000000000},
 		{"session_id": "new-form", "last_seen": 1800000000001},
 	})
-	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
-
-	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	database := storetest.Open(t)
+	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "issue followed under both forms")
+	handler := newSubscribersHandler(t, database, envoyURL)
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
