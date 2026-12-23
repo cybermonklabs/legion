@@ -449,7 +449,7 @@ private theorem noReplacement (merge : OpaqueMerge.State) (n : Nat) (later : 11 
     rcases cut with rfl | rfl | rfl | rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, _, rfl, rfl, rfl, rfl⟩
   · have same : world (tape merge n) = world (switched merge) := by
       unfold tape
-      rw [if_neg early, clockWorld]
+      rw [ite_eq_right early, clockWorld]
     change (∃ d, (world (tape merge n)).dispatch.obligations 4 = some d ∧ d.key = key ∧
       (world (tape merge n)).dispatch.decided 4 = none) ∧ _
     rw [same]
@@ -462,7 +462,7 @@ private theorem readerEndsOnce (merge : OpaqueMerge.State) (n : Nat) (later : 12
     · have cut : n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 := by omega
       rcases cut with rfl | rfl | rfl | rfl <;> rfl
     · unfold tape
-      rw [if_neg early, clockWorld]
+      rw [ite_eq_right early, clockWorld]
       rfl
   intro active
   cases same.symm.trans active.2
