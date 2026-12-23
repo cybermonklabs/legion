@@ -46,6 +46,8 @@ The `PostgresSnapshot` action builds the template from the embedded migrations a
 Every shard unpacks the same archive into its own writable directory, and `storetest` refuses an absent or stale template instead of migrating a replacement.
 The Dispatch autovacuum and `pg_stat_statements` variants use the same archive with their own startup settings.
 Tests of an empty cluster and native Go runs do not require the archive; a test that clones `template1` still gets an empty database.
+The daemon's main and sandbox suites select `postgres_daemon` to restore their own migrated schema and claim indexes.
+Each test process still reads the SQL catalog from that server before cloning the template.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
 Without that variable, its own-server helper keeps the host `pg_config`/`PATH` lookup.

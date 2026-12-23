@@ -104,6 +104,17 @@ postgres_server(
 )
 
 postgres_snapshot(
+    name = "daemon_snapshot",
+    builder = "//packages/daemon/internal/testpg/cmd/buildtemplate",
+)
+
+postgres_server(
+    name = "server_daemon",
+    snapshot = ":daemon_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_snapshot(
     name = "dispatch_snapshot",
     builder = "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
 )

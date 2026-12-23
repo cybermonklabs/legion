@@ -3,6 +3,8 @@ package testpg
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os"
 	"sync"
 	"testing"
 
@@ -102,19 +104,68 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 	return ctx
 }
 
+const bazelTemplate = "legion_daemon_test_template"
+
 func Main(prefix string, run func() int) int {
-	return shared.Main(prefix, func(ctx context.Context, dsn string) error {
-		st, err := store.Open(ctx, dsn)
-		if err != nil {
-			return fmt.Errorf("open the template database: %w", err)
-		}
-		defer st.Close()
-		if _, err := st.Migrate(ctx); err != nil {
-			return err
-		}
-		if err := st.BuildClaimIndexes(ctx); err != nil {
-			return err
-		}
-		return sqlcheck.Load(ctx, st.Pool())
-	}, func() int { return sqlcheck.Check(run) })
+	check := func() int { return sqlcheck.Check(run) }
+	if os.Getenv("LEGION_TEST_PG_SNAPSHOT") == "1" {
+		return shared.MainPrepared(prefix, bazelTemplate, loadCatalog, check)
+	}
+	return shared.Main(prefix, migrateAndLoadCatalog, check)
+}
+
+func BuildBazelTemplate(socketDir string) error {
+	ctx := context.Background()
+	server := url.URL{
+		Scheme:   "postgres",
+		User:     url.User("postgres"),
+		Path:     "/postgres",
+		RawQuery: url.Values{"host": {socketDir}, "sslmode": {"disable"}}.Encode(),
+	}
+	admin, err := pgx.Connect(ctx, server.String())
+	if err != nil {
+		return fmt.Errorf("open snapshot PostgreSQL server: %w", err)
+	}
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, "create database "+bazelTemplate+" strategy file_copy"); err != nil {
+		return fmt.Errorf("create daemon template: %w", err)
+	}
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(bazelTemplate)); err != nil {
+		return fmt.Errorf("turn JIT off on daemon template: %w", err)
+	}
+	server.Path = "/" + bazelTemplate
+	st, err := store.Open(ctx, server.String())
+	if err != nil {
+		return fmt.Errorf("open daemon template: %w", err)
+	}
+	defer st.Close()
+	return migrateAndIndex(ctx, st)
+}
+
+func migrateAndIndex(ctx context.Context, st *store.Store) error {
+	if _, err := st.Migrate(ctx); err != nil {
+		return err
+	}
+	return st.BuildClaimIndexes(ctx)
+}
+
+func migrateAndLoadCatalog(ctx context.Context, dsn string) error {
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := migrateAndIndex(ctx, st); err != nil {
+		return err
+	}
+	return sqlcheck.Load(ctx, st.Pool())
+}
+
+func loadCatalog(ctx context.Context, dsn string) error {
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return sqlcheck.Load(ctx, st.Pool())
 }
