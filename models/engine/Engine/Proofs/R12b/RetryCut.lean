@@ -145,9 +145,9 @@ theorem configuredLostReplyFork (s : RuleRunner.State)
       .daemon (.lose 5) RequestTransport.lost := accepted.symm ▸ bad
   have exactRetry : RequestTransport.Step .original lost.fleet RequestTransport.lost
       .daemon (.retry 5) RequestTransport.retried := accepted.symm ▸ retry
-  refine ⟨rawReplyStepComposes mounted unbuffered exactOriginal sender,
-    rawReplyStepComposes mounted unbuffered exactBad sender,
-    rawReplyStepComposes rfl unbuffered exactRetry sender, ?_⟩
+  refine ⟨rawReplyStepComposes (rules := Original) mounted unbuffered exactOriginal sender,
+    rawReplyStepComposes (rules := { request := .dropsTimedOutRetry }) mounted unbuffered exactBad sender,
+    rawReplyStepComposes (rules := Original) (s := lost) rfl unbuffered exactRetry sender, ?_⟩
   intro owner event t step
   have requestStep {before after : RuleRunner.State} {part action}
       (move : RuleRunner.Step { request := .dropsTimedOutRetry } before part (.request action) after) :
