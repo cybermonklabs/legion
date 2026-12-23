@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// JudgedTables is judgedTables for the external test package, which runs an admission judgement
-// (internal/blockers imports this package, so only record_test can call one) and holds its reads to
-// the list (TestAnAdmissionJudgementReadsOnlyTheJudgedTables).
 var JudgedTables = judgedTables
 
 // StepRoleSQL is stepRoleSQL for the external test package, whose test of a run's role reads the
@@ -18,9 +15,6 @@ var JudgedTables = judgedTables
 // (TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace).
 var StepRoleSQL = stepRoleSQL
 
-// The scaffold and the fixtures this package's tests share, for the tests of the external test
-// package (record_test), which seed through recordtest.SeedAt and take the one body of each of
-// these rather than a copy (record_test's external_test.go names each under its own name again):
 // the scaffold of scaffold_test.go and the fixture declarations below.
 var (
 	EmptyStore          = emptyStore
@@ -80,7 +74,6 @@ type PhaseRowsStore = phaseRowsStore
 
 func PhaseRowsStoreOf(runs []Run) PhaseRowsStore { return phaseRowsStore{runs: runs} }
 
-// WithoutReadBy removes only the read provenance, preserving every other pull request field.
 func WithoutReadBy(pr PullRequest) PullRequest {
 	pr.readBy = ""
 	return pr

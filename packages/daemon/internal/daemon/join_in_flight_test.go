@@ -1,6 +1,3 @@
-// A staged release keeps both the serial steps written by the release before and the serial
-// default of an issue admitted after its boot. The fixture leaves the join migrations pending:
-// the whole daemon applies them at boot over the real scratch services.
 package daemon
 
 import (
@@ -20,16 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
-// that release left on its default steps (inFlightRig's walks, the first in testing and the second
-// in implementing), and later, the issue the admission pass admits after the boot.
 type oldDefaultStepsRig struct {
 	*inFlightRig
 	later walkIssue
 }
 
-// The two old-store runs and the post-boot admission all keep the reviewer behind the tester.
-// Reading the old reviewer rows as joined must fail at testerBeforeReviewer, not during setup.
 func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
@@ -84,23 +76,6 @@ func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *te
 	}
 }
 
-// testerBeforeReviewer says whether the walk's issue, standing in testing with its tester at work,
-// keeps its tester before its reviewer: its reviewer's phases row stands at no entry and the
-// engine has counted no start of its reviewer's step. The engine's start of a step is its row of
-// step_starts, which the implementer's pass writes for each step it starts in the transaction that
-// moves the issue to testing (record.Postgres.RaiseStepStarts), so the read sees it once the issue
-// stands in testing. No launch is read: the launch of a started step's agent follows that
-// transaction, at a wake of its claim, so a launch read when the issue reaches testing can come
-// before it whatever the engine started. The read keys on the walk's issue (step_starts has no
-// generation), task default and kind step, at place 3, the tester's, and place 4, the reviewer's,
-// on the release before's default steps and on this release's serial default alike. Place 3 is the
-// read's own control: the tester's run stands open there at one start, where a read with wrong keys
-// finds no row, as it would find none at place 4. The implementer's pass counts that start on a
-// walk it moves to testing. On the walk that stood in testing at the boot, the boot opened the
-// release before's run there at the count 0 (workflow.Engine.OpenUncountedRuns), and the boot's
-// relaunch of its tester on another role profile ended that run and started the step again at the
-// count 1 (workflow's splitAtProfile). The error names the entry, the starts of the reviewer's step
-// and what the tester's step reads.
 func (r *stepRecordsRig) testerBeforeReviewer() error {
 	r.t.Helper()
 	if got := string(r.d.state().Issues[r.key].Phase); got != string(phase.Testing) {
@@ -127,10 +102,6 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 	return nil
 }
 
-// newOldDefaultStepsRig is the store the release before leaves (storeOfRelease at
-// releaseBeforeTheStepRuns), seeded with an issue in testing and an issue in implementing, each on
-// that release's default steps (seedInFlight, seedOldDefaultSteps), with this release's
-// migrations still pending: the boot applies them.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -155,8 +126,6 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	r.cfg.DispatchURL = r.dispatch.base
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Old default steps"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
-	// Two titles of the in-flight run, each the title of the issue that run leaves in that phase,
-	// which seedInFlight reads the issue's slot from.
 	for place, stood := range []phase.Phase{phase.Testing, phase.Implementing} {
 		title := inFlightTitles[slices.Index(phase.Order, stood)]
 		status := workflow.PhaseStatus(stood)
@@ -200,16 +169,6 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	return r
 }
 
-// seedOldDefaultSteps writes, with plain SQL in the columns of the release before, what that
-// release's first step stored for an issue seedInFlight left in implementing or in testing whose
-// owner gave no plan: version 0 of the source default, its one task default running at the place
-// of the step the issue stands in, on the issue's own branch, with that release's default steps,
-// planner, implementer, tester, reviewer and acceptance:owner, each with the type of its role and
-// its agent's name, none of them joined, since that release has no such mark; the step each phases
-// row ran; the claims' plugin contract, the owner's plan's; and the run's row of run_retros, which
-// that release's start of the run writes (record.Postgres.MarkRunStarted), on the line of the retro
-// beside the merge (retro_beside_merge true), so the owner's sign-off starts the merger and the retro
-// together (stepRecordsRig.accept).
 func (r *inFlightRig) seedOldDefaultSteps(issue *inFlightIssue) {
 	r.t.Helper()
 	key := issue.key

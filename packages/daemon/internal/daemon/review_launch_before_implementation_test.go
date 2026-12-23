@@ -25,16 +25,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// launchWant is what one launch of a review-role test is due: refused for the missing pull request,
-// or launched told the recorded head and base or neither, with its spec's commit policy.
 type launchWant struct {
 	refused, head, commits bool
 }
 
-// Before the implementer opens a pull request there is no recorded head to give a review role the
-// issue's plan defines. After that step, a missing pull request is an error rather than a headless
-// review. The built-in reviewer is refused a launch with no pull request in every state, and a role
-// of any other type launches told no head and commits in its phase.
 func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
@@ -50,9 +44,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 		planned, next        planwords.Type
 		after, prepared      bool
 		reviewer, failedRead bool
-		// first is what the first launch is due, and then what the launch after the plan's next
-		// version is due, where next names one.
-		first, then launchWant
+		first, then          launchWant
 	}{
 		{name: "a plan critic before the implementer", planned: planwords.TypeReview, first: headless},
 		{name: "a plan critic after the implementer without a pull request", planned: planwords.TypeReview, after: true, first: refused},
@@ -86,9 +78,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The owner's plan names the critic beside the implementer and defines it, of its planned
-			// type, of type review for the built-in reviewer's cases; the project's default steps
-			// name Legion's roles alone, so the run starts on this plan.
 			critic := tc.planned
 			if critic == "" {
 				critic = planwords.TypeReview
@@ -140,9 +129,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if tc.after {
 					task := storedTaskID(t, tx, records, key, 1, "default")
-					// The implementer's step passed at the pull request's head: a run that takes task
-					// attestations records that pass on the way to the critic's step
-					// (record.Store.PassStep), as the daemon's pass of the step does.
 					stored, err := records.Plan(ctx, tx, key, 1)
 					if err != nil {
 						return err
@@ -169,7 +155,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					}
 				}
 				if tc.prepared {
-					// The open review run takes the pull request of its branch on this write.
 					return records.PutPullRequest(ctx, tx, openOn(86, claim.IssueBranch(key), head))
 				}
 				return nil
@@ -255,7 +240,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				}
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, Source: record.PlanSourceOwner,
 					ArtifactID: "plan-artifact", GivenBy: owner, GivenAt: time.Now().UTC()}
-				// A new version gives the task again; the writer keeps its stopped state.
 				taskRow := record.PlanTask{Issue: key, Generation: 1, Task: "default", PlanVersion: version.Version,
 					BlockText: "Critique and implement the widget.", State: record.TaskWaiting}
 				planned[position-1].Type = tc.next

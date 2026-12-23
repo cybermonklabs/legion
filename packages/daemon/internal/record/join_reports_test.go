@@ -15,21 +15,8 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A task that stands at a join runs each step of it: an issue in testing at `tester+reviewer`
-// reads two running steps, the tester's and the reviewer's, each at the join's place and phase
-// with its own role, agent and place (RunningStep.At: 2 for the tester and 3 for the reviewer).
-// ReportJoinedStep takes the report of one of them, so that step runs no longer and the other
-// still does, keeps a place taken twice once, and keeps the earliest step a
-// failed report named as the one the task returns to. RetractJoinedReport takes a report back,
-// after which that step runs again with the caller's retained return target. A carry that carries
-// its run copies what the task kept, and one that does not copies none of it. A move and a stop of
-// the task each clear it. A place below 1, a step to return to below 0, a task that does not run
-// and a task the plan does not hold are refused by each writer.
-//
-// The fault it catches is a read of an issue's running steps that gives a task one step whatever
-// its plan joins, under which the reviewer of a stored tester+reviewer join is no running step in
-// testing, and a report that is not kept, under which the join moves on its first report.
 func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -136,11 +123,8 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 	})
 }
 
-// Each claim's open run at a join stands at the lead step's phase until its own report is taken.
-// The reviewer runs at its own place 3 but stands at testing beside the tester at place 2, even
-// when the plan is edited after the lead run started or that reported run ends. A serial reviewer
-// still stands at reviewing, and holding the task stops either kind of run.
 func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -211,10 +195,8 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 	})
 }
 
-// Admission and the backstop read the same fence for starts that wait for a slot. A queued task
-// for a reported join step is stale, while the other step's task still stands. A work-free start
-// cannot be a slot-waiting row: the outbox validates that every NeedsSlot start carries a task.
 func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

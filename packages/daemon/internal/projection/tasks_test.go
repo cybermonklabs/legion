@@ -43,8 +43,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		Key: key, Tree: key, Project: "LEGION", Title: "Serve each task", Generation: 1,
 		Status: "in_progress", Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 	}
-	// putPlan gives each task an implementer's step and a reviewer's; x's and y's implementer is the
-	// one keyed agent k, so x's step can wait for y's.
 	putPlan := func(t *testing.T, ctx context.Context, tx pgx.Tx, tasks []record.PlanTask) {
 		t.Helper()
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "artifact-plan-208", Source: record.PlanSourceOwner,
@@ -64,9 +62,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		}
 		mustTaskWrite(t, recordtest.PutPlan(ctx, tx, records, version, tasks, steps))
 	}
-	// reviewed writes the reviewer's decision on task's pull request and the run of task's review
-	// step at entry: the state finds the decision of a task's latest review round through that run
-	// (reviewerOfTask).
 	reviewed := func(t *testing.T, ctx context.Context, tx pgx.Tx, task, decision, body, head string, entry int64, ended bool) {
 		t.Helper()
 		reviewer := claim.Token("legion-legion-legion-208-reviewer-" + task)
@@ -108,9 +103,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	t.Run("each task where it stands", func(t *testing.T) {
 		t.Parallel()
 		branches := map[string]string{}
-		// kept is what the engine's first start of a task waiting at no act keeps for after the wait
-		// of its step, for its join or its agent (workflow's startReady): the phase the task left,
-		// admitted, and the mark of a first start.
 		kept := record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
 		view := served(t, func(ctx context.Context, tx pgx.Tx) {
 			tasks := []record.PlanTask{
@@ -135,8 +127,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 				branches[task.Task] = task.Branch
 			}
 			mustTaskWrite(t, records.HoldTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "h"), record.HoldEscalated))
-			// x's step waits for its agent k, which works y's: the engine writes that wait and keeps
-			// the start it waited to deliver beside it (Engine.startWith).
 			mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
 			mustTaskWrite(t, records.KeepWaitedStart(ctx, tx, key, 1, "x", kept))
 			mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
@@ -170,9 +160,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		}
 	})
 
-	// b's review round and then m's ran, so the newer decision, m's request for changes, belongs to
-	// m's pull request alone: b's keeps b's approval. The issue serves m's as its merge, with no
-	// wait, since a request for changes waits on no merge state.
 	t.Run("the merge pull request", func(t *testing.T) {
 		t.Parallel()
 		view := served(t, func(ctx context.Context, tx pgx.Tx) {
@@ -212,11 +199,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		}
 	})
 
-	// m, the plan's one task, reached its review step on the issue's own branch, which its first
-	// start gave it; its reviewer asked for changes on its pull request, which took it back to its
-	// implementer's step; and its owner stopped it there. The state serves m stopped at that step,
-	// with its branch, the claim of that step, the owner's reason and its pull request, which the
-	// issue serves as its merge.
 	t.Run("a task stopped at a step", func(t *testing.T) {
 		t.Parallel()
 		view := served(t, func(ctx context.Context, tx pgx.Tx) {
@@ -245,9 +227,6 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 	})
 }
 
-// A passed task whose rejoin the verifying of the merging task holds is served with that reason:
-// its wait is the verifying and waitsFor names the merging task m, so a read of the state shows what
-// holds it. The fault it catches is a view that serves a passed task's wait as none.
 func TestTheStateNamesTheVerifyingAPassedTaskWaitsFor(t *testing.T) {
 	t.Parallel()
 	const key, repo = "LEGION-209", "acme/widgets"
@@ -307,15 +286,6 @@ func TestTheStateNamesTheVerifyingAPassedTaskWaitsFor(t *testing.T) {
 	t.Fatalf("%s serves no task t: %+v", key, state.Issues[key].Tasks)
 }
 
-// Each task names the claim that works its current step (api.TaskView.Claim). Key q's agent,
-// builder, first works task d's implementer step, so its tester steps of tasks e, f and g are of
-// another role and start on the tester's own claim (record.PlaceAgents). e's run is open on that
-// claim; f is held with no run open, and names the claim its start takes; g's run is open on the
-// claim of builder's own name, as a release before started such a step, and names that claim.
-//
-// The fault it catches is the plan's name served as the claim (e and f would name builder's), the
-// claim a start takes read over an open run (g would name the tester's), or a claim read from open
-// runs alone (f would name none).
 func TestEachTaskNamesTheClaimThatWorksItsStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-214"
@@ -388,21 +358,15 @@ func mustTaskWrite(t *testing.T, err error) {
 	}
 }
 
-// stepAt is the place of a task's step at position, from 1 (record.PlaceStep).
 func stepAt(position int) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 }
 
-// taskIssue is the record of the issue key of the project LEGION at generation, in tree, on
-// acme/widgets.
 func taskIssue(key, tree string, generation uint64) record.Issue {
 	return record.Issue{Key: key, Tree: tree, Project: "LEGION", Title: "Serve the task's own facts", Generation: generation,
 		Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// putTaskPlan writes version 1 of the plan of issue at its generation, given by its architect at
-// at: tasks, each with the steps of line, the role of each step in order, and standing where it
-// names (recordtest.PutPlan).
 func putTaskPlan(t *testing.T, tx pgx.Tx, records record.Store, issue record.Issue, at time.Time, line []claim.Role, tasks ...record.PlanTask) {
 	t.Helper()
 	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-" + issue.Key,
@@ -419,9 +383,6 @@ func putTaskPlan(t *testing.T, tx pgx.Tx, records record.Store, issue record.Iss
 	mustTaskWrite(t, recordtest.PutPlan(t.Context(), tx, records, version, tasks, steps))
 }
 
-// startStepRun starts the run of step position of task of the plan of key at generation under
-// token, raising entry on it as a phase worker's start raises its entry (record.RunEntry,
-// workflow's enter), and answers the run as the store wrote it (record.Store.StartRun).
 func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, generation uint64, task string, position int,
 	token claim.Token, entry int64, at time.Time,
 ) record.Run {
@@ -437,27 +398,15 @@ func startStepRun(t *testing.T, tx pgx.Tx, records record.Store, key string, gen
 	return run
 }
 
-// noForget is the forget a clear of a generation is handed (record.KeptForget) for issues that keep
-// no decision and queue no changes request: it has nothing to delete.
 func noForget(context.Context, pgx.Tx, string, record.KeptDecisions, []record.QueuedChanges) error {
 	return nil
 }
 
-// openTaskPullRequest is the open pull request number of key from branch onto base at head, whose
-// merge state GitHub answered state.
 func openTaskPullRequest(key, branch, base string, number int, head string, state record.MergeState) record.PullRequest {
 	return record.PullRequest{Issue: key, Repo: "acme/widgets", Number: number, Branch: branch, Base: base, HeadSHA: head,
 		State: record.PullRequestOpen, MergeState: state, Generation: 1}
 }
 
-// seedRunOwnedAndRanked writes, for task of key at generation 1, which stands at its reviewer's
-// step 2, the premise of record's TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames: #41,
-// onto a base of its own, is the one pull request of the task's branch when the reviewer's run of
-// that step starts, so that run names it (record.Run.PullRequest); the run ends; then #42 opens
-// from the branch onto the default branch, which the ranking of the task's own pull request
-// prefers (record.Store.PullRequestOfTask), so the record ranks it as the merge where the task
-// merges. Both stand at head, which the reviewer's row of that step approved. runOwned and ranked
-// are the merge states GitHub answered for #41 and #42.
 func seedRunOwnedAndRanked(t *testing.T, tx pgx.Tx, records record.Store, key, task, head string, runOwned, ranked record.MergeState, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
@@ -478,9 +427,6 @@ func seedRunOwnedAndRanked(t *testing.T, tx pgx.Tx, records record.Store, key, t
 		Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: head}, StepTask: task, StepPlace: 2}))
 }
 
-// requireRankedAndRunOwned fails t unless the store's read for the state ranks #42 as key's merge,
-// task's own, and serves #41 as task's own pull request (record.Store.ProjectionPullRequests): the
-// premise that the two part.
 func requireRankedAndRunOwned(t *testing.T, tx pgx.Tx, records record.Store, key, task string) {
 	t.Helper()
 	projected, err := records.ProjectionPullRequests(t.Context(), tx, []string{key})
@@ -492,18 +438,6 @@ func requireRankedAndRunOwned(t *testing.T, tx pgx.Tx, records record.Store, key
 	}
 }
 
-// An issue whose plan holds one task serves that task's merge wait (api.Issue.MergeWait): the wait
-// its task's view reads where the task stands, on the pull request the task's run names (taskView),
-// and none where that view holds none. The task's own pull request and the issue's merge part here
-// as record's TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames parts them
-// (seedRunOwnedAndRanked): task a's own is #41, and the issue's merge, and the newest open pull
-// request of its set, is #42. One approval stands on the head both carry. The first case's #41 is
-// clean, which ends its task's round, and its #42 is blocked: it serves no wait. The second case's are
-// the other way round: it serves the wait on #41.
-//
-// The fault it catches is an issue of one task served the wait of the phase it stands in, on the
-// newest open pull request of its set, as the plan's count of tasks chose before: the first case would
-// serve #42's blocked wait, and the second none.
 func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -518,7 +452,6 @@ func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 		t.Run(tc.key, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			// Each case owns its database because pull requests are keyed by repository and number.
 			st := testpg.CloneStore(t, "legion_projection_test")
 			records := record.NewStore()
 			now := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
@@ -556,15 +489,6 @@ func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 	}
 }
 
-// An issue whose plan holds several tasks serves the merge wait of its merging task, the one task
-// no task needs (record.StoredPlan.MergingTask), found by its id. The issue's task m merges and
-// stands at its reviewer's step once task a's work is done. Its own pull request and the issue's
-// merge part (seedRunOwnedAndRanked): m's reviewer's run named #41, which is blocked under the
-// approval of its head, and the record ranks #42, which is clean, as the merge. The issue serves
-// m's wait on #41.
-//
-// The fault it catches is the merging task found by the number of its own pull request, compared
-// with the issue's ranked merge: #41 is not #42, so the issue would serve no wait.
 func TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-403"
@@ -604,8 +528,6 @@ func TestAnIssueOfSeveralTasksServesItsMergingTasksMergeWait(t *testing.T) {
 	}
 }
 
-// shownCounts is what the implementer's view of an issue counts (api.PhaseView's Pass and
-// BackwardMoves), as a row or a task holds those counts.
 type shownCounts struct {
 	pass  int
 	moves map[string]int
@@ -619,10 +541,6 @@ func taskCounts(counts record.ReturnCounts) shownCounts {
 	return shownCounts{pass: counts.Pass, moves: counts.BackwardMoves}
 }
 
-// implementerRead is what one read of the store holds of the implementer of an issue: what the
-// state's view of it counts (Project, with the implementer's claim live), the implementer's
-// phases rows, its runs whose starts raised an entry (record.Store.EntryRuns), and the counts the
-// plan in force keeps on one task (record.Store.ReturnCounts).
 type implementerRead struct {
 	shown shownCounts
 	rows  []record.PhaseRow
@@ -630,9 +548,6 @@ type implementerRead struct {
 	task  record.ReturnCounts
 }
 
-// readImplementer reads, in one transaction of st, what implementerRead holds of key's
-// implementer, the counts being those of task of key's plan at generation, and the state projected
-// at now.
 func readImplementer(t *testing.T, st *store.Store, records record.Store, key string, generation uint64, task string, now time.Time) implementerRead {
 	t.Helper()
 	ctx := t.Context()
@@ -678,15 +593,6 @@ func readImplementer(t *testing.T, st *store.Store, records record.Store, key st
 	return read
 }
 
-// A tree's new generation folds the rows of each role of each member into one row of no step and
-// resets their counts (record.Store.ClearTreeGeneration), and a member keeps its generation, its
-// plan with each task's counts, and the runs that raised its entries. Until the implementer's next
-// entry moves that row to its step, the run of task a, which raised the implementer's highest
-// entry, chooses the folded row as the role's row now (record.RoleRowNowRun, record.StepRowOf), so
-// the implementer's view of the child counts task a, one task of a plan of two.
-//
-// The fault it catches is a row of no step counted with no task the row-now selection proves: the
-// view would serve the counts the fold left on the row.
 func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-310", "LEGION-311"
@@ -732,14 +638,6 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 	}
 }
 
-// A row of no step that holds an entry a release before this one raised on it (record.PhaseRowsEntry)
-// above every entry its role's runs raised is the role's row now by that entry, and no run chose it
-// (record.RoleRowNowRun). The issue's implementer row of no step holds entry 3 and the counts that
-// release kept there, and the implementer's run of task a, the one task of its plan, raised entry
-// 2: the view keeps the row's own counts.
-//
-// The fault it catches is the task read off the role's highest run whatever chose the row
-// (record.RoleEntryRun taken alone), or off the plan's one task: either would serve task a's counts.
 func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-320"
@@ -757,8 +655,6 @@ func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 		startStepRun(t, tx, records, key, 1, "a", 1, implementer, 2, now)
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer,
 			Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}))
-		// The entry a release before this one raised on a worker's row, which no write of this
-		// release makes (record.Store.PutPhase).
 		if _, err := tx.Exec(ctx, `update phases set entry = 3 where issue = $1 and role = $2`, key, string(claim.RoleImplementer)); err != nil {
 			return err
 		}
@@ -784,16 +680,10 @@ func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 	}
 }
 
-// A run of an earlier generation is a run of that generation's task, whatever id it shares with a
-// task of the plan in force. The issue's implementer ran task a at generation 1, raising entry 2;
-// the issue's next generation folded the implementer's rows into one of no step
 // (record.Store.ClearGeneration) and was given a plan whose one task is named a again, which
 // started, was stopped before any run of it, and waits at no act again with the counts it holds,
 // as a start again that waits leaves it. The run of generation 1 still chooses the folded row
 // (record.RoleRowNowRun), and the view keeps the row's own counts.
-//
-// The fault it catches is a run matched to the plan in force by its task's id alone, or the plan's
-// one task read into a row of no step: either would serve generation 2's task a's counts.
 func TestARunOfAnEarlierGenerationCountsNoTaskOfThePlanInForce(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-330"

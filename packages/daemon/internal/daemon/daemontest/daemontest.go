@@ -59,13 +59,10 @@ func WriteIssue(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	return engineOf(records, issue).WriteIssue(ctx, tx, issue)
 }
 
-// engineOf is the workflow of issue's project over records, logging nowhere: the one writer of an
-// issue a seed writes through.
 func engineOf(records record.Store, issue record.Issue) *workflow.Engine {
 	return workflow.New(records, workflow.Config{Project: issue.Project}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 }
 
-// readBack is the issue keyed key as records reads it in tx.
 func readBack(ctx context.Context, tx pgx.Tx, records record.Store, key string) (record.Issue, error) {
 	written, err := records.Issue(ctx, tx, key)
 	if err != nil || written == nil {

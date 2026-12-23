@@ -9,19 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// keyedPullRequest is an open pull request of LEGION-208 in repo, numbered number, on the issue's
-// own branch, onto base.
 func keyedPullRequest(repo string, number int, base string) PullRequest {
 	return PullRequest{Issue: planIssue, Repo: repo, Number: number, Branch: "legion/" + planIssue, Base: base,
 		HeadSHA: fmt.Sprintf("head-%d", number), Failing: []string{}, State: PullRequestOpen}
 }
 
-// A row of each kind that names a pull request by its number, as the release before this one
-// wrote it, carries no repository: that release read each in its issue's repository. Such a row
-// still decodes, and it names the issue's repository (D8 of dispatch://INFRA-5910): a merge-queue
-// read, a merge-queue removal, a conflict's second read and a merge forward's message. A row of
-// this release names the repository it carries, in another repository than the issue's too.
 func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
+	t.Parallel()
 	const issueRepo, otherRepo = "acme/widgets", "acme/gadgets"
 	firstRead := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
@@ -57,7 +51,6 @@ func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
 	}
 }
 
-// GitHub's draft clock, not a handler's copy or the run's generation, owns the flag.
 func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -94,8 +87,6 @@ func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T
 			{"same flag newer clock", false, at.Add(2 * time.Minute), false, false, at.Add(2 * time.Minute)},
 			{"zero keeps clock", true, time.Time{}, true, true, at.Add(2 * time.Minute)},
 		} {
-			// The daemon's own clock, a different instant per row: only a row that changes the flag
-			// stamps it.
 			recordedAt := at.Add(time.Hour + time.Duration(i)*time.Second)
 			before, err := records.PullRequestByNumber(ctx, tx, "ACME/Widgets", 41)
 			must(t, err)

@@ -12,32 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The owner's sign-off of a task that implements nothing passes, in order, the head the step it
-// accepts names (its commit, or the reviewer's approved head), else the head of the task's own pull
-// request, else, last, the head the task's join recorded (engine_transition.go's head block; LEGION,
-// 2026-12-20 04:37:26Z). A implements; B, the task that merges, needs A, implements nothing, and its
-// last step is the owner's acceptance. Every step up to the sign-off goes through the engine: A's
-// implementation, B's start and join, whose end writes B's joined head and its input A
-// (taskJoined), the step before B's acceptance, and the sign_off route's fact. The sign-off's pass
-// writes one head, first as B's passed head (SetPassedHead), then as its joined head beside the
-// inputs B's join wrote (SetJoinedHeads).
-//
-//   - The tester before the acceptance attests A at B's joined head, and names it; it does so also
-//     where the engine merged B's base forward into B's own pull request after the join, and the
-//     sign-off then passes the tester's commit, not the pull request's head.
-//   - The planner names no commit, and the engine merged B's base forward into B's own pull request
-//     after the join, so the pull request stands at another head than the joined one: the sign-off
-//     passes the pull request's head.
-//   - The reviewer approves B's pull request at that merged-forward head, the ancestry read of it
-//     finding A there (seeded as the read's evidence): the sign-off passes the approved head, not
-//     the joined one (S4OnMain's case). It does so also where the pull request moved on past the
-//     approved head after the approval: the approval comes before the pull request's head.
-//   - The planner names no commit and B has no pull request: a person merged A's pull request into
-//     main before B's join, so B's branch holds nothing main lacks and the outbox opens none
-//     (daemon/outbox_task_branch.go's openTaskPullRequest), so the fixture records none. No step
-//     and no pull request names a head, and the sign-off passes B's joined head.
-//
-// In every case B keeps no joined inputs beside an empty joined head.
+// (daemon/outbox_task_branch.go's openTaskPullRequest), so the fixture records none. No step
+// and no pull request names a head, and the sign-off passes B's joined head.
 func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t *testing.T) {
 	t.Parallel()
 	const forward = "head-b-forward"
@@ -45,13 +21,8 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 		name  string
 		first claim.Role
 		agent claim.Agent
-		// pull is B's own pull request: "joined" at the head B's join read, "forward" moved to
-		// forward by a merge of its base, "" none.
-		pull string
-		// named is the head the sign-off passes where that is not B's joined head; "" where it is,
-		// named by the step (the tester's commit) or, with nothing named, as the last fallback.
+		pull  string
 		named string
-		// later moves B's pull request on past the approved head after the approval.
 		later bool
 	}{
 		{name: "the tester attests at the joined head", first: claim.RoleTester, agent: "tester-b", pull: "joined"},
@@ -72,8 +43,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
 					needs: []string{"a"}, state: record.TaskWaiting})
 			const pullNumber = 45
-			// A's pass starts B and gives it a branch. Record B's pull request only where the
-			// join would open one, before delivering the join result.
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 			if tc.pull == "" {
 				pullA := f.pulls["a"]
@@ -143,10 +112,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 	}
 }
 
-// approvedAt approves task's review at head as the engine takes a reviewer's approval: the
-// decision on the reviewer's row, the ancestry read of head finding input at its passed head
-// (the read's evidence at this entry and join attempt), the approval's attestation, and the move
-// to the next step.
 func approvedAt(t *testing.T, f *attestationFixture, task, input, head string) {
 	t.Helper()
 	records := record.NewStore()

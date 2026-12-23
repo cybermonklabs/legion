@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A read of GitHub's answer for a pull request at its conflicting head weighs the reviewer of the
-// pull request's own task (ConflictReviewer, which the daemon's conflictReadsHeadChecks reads): where
-// claims go by task, the reviewer's row where the task whose branch the pull request is on stands,
-// gated on the phase that task stands in; never the reviewer's row now, which is the row of
-// whichever task's reviewer entered last, nor the phase the issue stands in, which is the phase of
-// whichever running task comes first in today's order. On roundKey's plan (roundIssue), b's
-// reviewer-2 handed off at the conflicting head at entry 1, and a's reviewer at another head at
 // entry 2. Each pull request is on the branch its task's start gave it. With both tasks at their
 // reviewer's step, b's pull request needs the whole answer and a's does not. With a back at its
 // tester's step, the issue stands in testing, and b's pull request still needs it, while a's is of
@@ -25,12 +18,6 @@ import (
 // not the reviewer's row now, which is the row of a step a later version took off a's line and
 // holds the conflicting head. A run with no plan rows weighs the reviewer's row now at the issue's
 // phase, as before.
-//
-// The fault it catches is the head weighed against another task's or removed step's report.
-// The control is taskReviewer selecting the reviewer row with the highest Entry in rows instead
-// of phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer), leaving s.at() unchanged.
-// b's pull request then needs no whole answer while a's reviewer entered last, and a's one task
-// needs it when the removed step's row holds the higher entry.
 func TestAConflictingHeadIsWeighedAgainstTheReviewerOfItsOwnTask(t *testing.T) {
 	t.Parallel()
 	reviewed := func(task string, place int, entry int64, head string) record.PhaseRow {

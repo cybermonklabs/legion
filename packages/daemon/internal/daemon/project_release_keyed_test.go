@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The release's workspace read gathers session names from every stored claim of the issue, not
-// only Legion's six built-in roles: a plan-defined role's claim (checker) and two keyed
-// agents of one role (implementer-1, implementer-2) each have their sessions carried in
-// UnpushedRead.Sessions, while another issue's claim is left out.
 func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -87,18 +83,10 @@ func TestTheReleaseReadCountsTheSessionsOfEveryClaimOfTheIssue(t *testing.T) {
 	}
 }
 
-// The release's read of an issue's workspace carries whether the issue's merge merged
-// (runtime.UnpushedRead.Merged), which decides the trailer term the shim counts the issue's commits
-// by, and the issue's merge is the pull request of the task that merges, the one task of its plan
-// that no task needs (releasingStore.PullRequestMerged, record.Store.MergePullRequestRow).
-// LEGION-208's plan holds task a, done at its one step, and task b, which needs a and so merges,
 // at its merge. Task a starts first and takes the issue's branch; task b starts after a and
 // takes legion/LEGION-208.b. Their pull requests are #43 and #45. Only #43 merged leaves the
 // issue's merge open; only #45 merged closes it. Each case starts with fresh pull-request rows
 // because a merged pull request cannot reopen.
-//
-// The fault it catches is another task's pull request read as the issue's merge (its control: the
-// read of the issue's own pull request, the row of its branch, which is a's #43).
 func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -146,7 +134,6 @@ func TestTheReleaseReadsAnIssuesMergeFromTheTaskThatMerges(t *testing.T) {
 		{name: "the merging task's pull request merged", merged: 45, want: true},
 	} {
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			// These are two independent snapshots. A merged pull request cannot reopen.
 			for _, number := range []int{43, 45} {
 				if err := records.DeletePullRequest(ctx, tx, "acme/widgets", number); err != nil {
 					return err
@@ -309,7 +296,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 			}
 			pair.m.Wait()
 		}
-		// Neither agent is in a turn now, yet impl2 has not answered, so the release keeps waiting.
 		select {
 		case raw := <-records.finished:
 			t.Fatalf("the release finished after only %s answered, while %s had not: %s", impl1, impl2, raw)
@@ -403,8 +389,6 @@ func TestTheReleaseAsksAndWaitsForEachAgentOfOneRole(t *testing.T) {
 	})
 }
 
-// heldBy names a keyed claim beside its role ("role (agent)") when its agent name differs from its
-// role, so two suspended agents of one role are distinct rather than reading "implementer, implementer".
 func TestProjectReleaseHeldByNamesKeyedAgents(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -462,9 +446,6 @@ func TestProjectReleaseHeldByNamesKeyedAgents(t *testing.T) {
 	}
 }
 
-// The update_ask executor publishes a running project release's ask to the Envoy topic of the
-// claim named on the row (payload.ClaimOf) and reports that same token to the release's reached
-// hook; an ask without Claim still goes to the role's own token.
 func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -513,8 +494,6 @@ func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 	}
 }
 
-// A dry run lists every running keyed agent of a pod it would ask with each entry's own claim
-// token, and reads the pod through the picked keyed claim.
 func TestProjectReleaseDryRunNamesEachKeyedAgentAsked(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())

@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// givenFields are the fields of a record.PlanTask a plan's version gives, with its identity; every
-// other field is where the task stands or what its walk keeps, which the task's writes leave.
 var givenFields = []string{"ID", "Issue", "Generation", "Task", "PlanVersion", "BlockText", "Needs", "Merges", "StepsByDefault"}
 
 // PutPlan writes version v of a plan in tx, through records, with each of tasks standing where it
@@ -73,8 +71,6 @@ func PutTasks(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time
 	return nil
 }
 
-// putTask takes the stored task want names where want has it (PutTasks), a start's wait beginning at
-// at, and answers it as stored.
 func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time, want record.PlanTask) (record.PlanTask, error) {
 	got, err := storedTask(ctx, tx, records, want)
 	if err != nil || unlike(got, want) == "" {
@@ -109,8 +105,6 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 	}
 	joinHead := want.JoinedHead
 	if joinHead == "" || laterPass && newPass {
-		// The fixture names the final head. Use the implementation head when it also has
-		// to construct the earlier join, before that final pass happened.
 		joinHead = want.PassedHead
 	}
 	switch {
@@ -177,8 +171,6 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 		}
 	case want.State == record.TaskWaiting || want.State == record.TaskStopped:
 		if got.State == record.TaskRunning || got.State == record.TaskHeld {
-			// A task goes back to waiting at no act as the daemon's wait at no act moves it
-			// (workflow's waitAtNoAct), and a stop at no act stops it there.
 			err = records.MoveTask(ctx, tx, id, want.Place, record.TaskWaiting)
 		}
 		if err == nil && want.State == record.TaskStopped {
@@ -207,10 +199,6 @@ func putTask(ctx context.Context, tx pgx.Tx, records record.Store, at time.Time,
 	return got, nil
 }
 
-// pastItsPass says whether task, whose steps are steps, stands past the pass the daemon records the
-// head of in a run that takes task attestations (workflow's pass of a step): its own steps passed,
-// at a place after its steps, or at a step after its last of the type implementation
-// (record.StepOfPlace of the retro).
 func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
 	if task.State.StepsPassed() || task.Place.Started() && task.Place.Kind != record.PlaceStep {
 		return true
@@ -219,8 +207,6 @@ func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
 	return implements && task.Place.Kind == record.PlaceStep && task.Place.Position > last.Position
 }
 
-// passedALaterStep says whether the task has passed its final step after an earlier implementation
-// step passed. That final pass can change the joined head without advancing the passed head.
 func passedALaterStep(task record.PlanTask, steps []record.PlanStep) bool {
 	if task.Place.Kind == record.PlaceStep {
 		if !task.State.StepsPassed() || len(steps) == 0 || task.Place.Position != steps[len(steps)-1].Position {
@@ -233,13 +219,6 @@ func passedALaterStep(task record.PlanTask, steps []record.PlanStep) bool {
 	return implements && last.Position < steps[len(steps)-1].Position
 }
 
-// endJoin ends the join of the task want names as the daemon's join end does (record.Store.EndJoin):
-// with the conflicts and the unmerged branch want names and, in a run that takes task attestations,
-// with head and the passed heads of the needs it read (record.StoredPlan.JoinInputs). Want may name
-// only as they are, or, where GitHub refused a merge or a branch did not merge, as the ones the
-// join's head contains (the outbox's join drops each input the head does not hold). Such a run's
-// join ends only once each need has passed, as the daemon's join end waits for (workflow's
-// taskJoined, which joins again where a need has not).
 func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask, head string) error {
 	stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
 	if err != nil {
@@ -265,7 +244,6 @@ func endJoin(ctx context.Context, tx pgx.Tx, records record.Store, want record.P
 	return records.EndJoin(ctx, tx, want.Issue, want.Generation, want.Task, end)
 }
 
-// within says whether each input of part stands in whole with the same head.
 func within(part, whole map[string]string) bool {
 	for id, head := range part {
 		if known, ok := whole[id]; !ok || known != head {
@@ -275,7 +253,6 @@ func within(part, whole map[string]string) bool {
 	return true
 }
 
-// storedTask is the task want names as records reads it in tx.
 func storedTask(ctx context.Context, tx pgx.Tx, records record.Store, want record.PlanTask) (record.PlanTask, error) {
 	stored, err := records.Plan(ctx, tx, want.Issue, want.Generation)
 	if err != nil {
@@ -288,9 +265,6 @@ func storedTask(ctx context.Context, tx pgx.Tx, records record.Store, want recor
 	return got, nil
 }
 
-// unlike names the first field of where a task stands in which got is not where want has it, and
-// "" where none is: its state and its place always, waiting at no act where want names none, and
-// each other field want sets. An empty list or map is unset except for an explicit JoinedInputs map.
 func unlike(got, want record.PlanTask) string {
 	if want.State == "" {
 		want.State = record.TaskWaiting
@@ -327,7 +301,6 @@ func unlike(got, want record.PlanTask) string {
 	return ""
 }
 
-// unset says whether v is its zero value, an empty list or map counted as one.
 func unset(v reflect.Value) bool {
 	switch v.Kind() {
 	case reflect.Slice, reflect.Map:
@@ -343,7 +316,6 @@ func unset(v reflect.Value) bool {
 	return v.IsZero()
 }
 
-// fieldOf is the field of task named name.
 func fieldOf(task record.PlanTask, name string) any {
 	return reflect.ValueOf(task).FieldByName(name).Interface()
 }

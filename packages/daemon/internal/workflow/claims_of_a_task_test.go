@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step, a
-// on the issue's branch, which it took as the first to start, with stepRoot's #42, and b on its own
-// branch with its own #45, and c, which needs both, waiting: a's step runs on the reviewer's own
-// claim and b's on its second agent's, reviewer-2 (record.PlaceAgents), and b stands in state b.
-// Each step's open run is on its claim (seedRunAt), a's at the higher entry, so the reviewer's
-// entry now across the issue (record.RoleEntryRun) is a's run's, the role's own token, while b's
-// own run is reviewer-2's. It answers the pool, the engine, the reviewer's own claim and
-// reviewer-2's.
 func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine, claim.Token, claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -45,20 +37,6 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 	return pool, engine, first, second
 }
 
-// A failure or a retry that names a claim is of the task whose step that claim runs, and is held to
-// the worker of that task's step. Tasks a and b of LEGION-208 each stand at a reviewer step, a's on
-// the reviewer's own claim and b's on reviewer-2's, and a's run stands at the higher entry
-// (twoReviewerClaims). The failure of reviewer-2 is b's (Engine.claimFailed: claimWorksOn holds the
-// claim to the worker of b's step, the claim of b's open run, taskWorker): the workflow core owes
-// b's entry, 3, again to reviewer-2 (worker_lost), and neither task is held. The owner's retry
-// of b's stored hold succeeds when it names reviewer-2. Naming the reviewer's own claim for b
-// is refused with PHASE_NOT_RESTARTED because reviewer-2 works b's step (stepMovedRefusal).
-//
-// The faults it catches are a failure read on the role's entry now across the issue (its control:
-// the workflow core's lostRun reading the role's run of the highest entry whatever its claim, under
-// which a's entry, 5, is owed to reviewer-2), and a retry held to the same (its control:
-// stepMovedRefusal reading that claim, under which the retry of reviewer-2 is refused and the retry
-// naming the reviewer's own claim is taken).
 func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the failure of the second claim", func(t *testing.T) {
@@ -103,33 +81,11 @@ func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 	})
 }
 
-// The worker of a task's step is one claim before that step's own run starts, for each reader of
-// it: the step-worker fence of a completion and a move back (entryWorker over entryRunOn), the
-// start (placeClaim, the start's own rule, record.StepRunClaim) and the holder of the step's
-// design news (record.PhaseHolder) each name the claim the step's run will open on
-// (record.PlaceAgents). Task
-// a of the first issue, `implementer reviewer implementer` with the last step's agent implementer-2,
-// stands at that third step before its entry, its first two steps' runs ended; in a second issue
-// at its retro, which the agent of its last step of the type implementation runs, before the
-// retro's entry, its three steps' runs ended, the third on implementer-2; and in a third at that
-// third step after a new generation, whose role raised no entry yet, so the entry it stands on is
-// the earlier generation's run of the first step, on the implementer's own claim
-// (record.EntryRunAt). All three name `…-implementer-2`.
-//
-// The faults it catches are a reader of the worker that takes the role's run now across the issue
-// before the step's run starts (its control: the start's or PhaseHolder's fallback to the claim of
-// the role's last run of any task, under which the third step's start or news holder names
-// the implementer's own claim off the first step's run), a fence that reads the role's own token at
-// the retro (its control: placeClaim reading only the plan step at a step's place, under which the
-// retro's fence and news holder name the implementer's own claim), and an earlier generation's run
-// taken as the step's own run (its control: entryWorker naming the claim of an entry run of
-// another generation, under which the new generation's fence names the implementer's own claim).
 func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	steps := []string{"implementer", "reviewer", "implementer"}
 	agents := []claim.Agent{"implementer", "reviewer", "implementer-2"}
-	// endedRun is a run of task a's step at place, ended, on agent's claim, whose start raised entry.
 	type endedRun struct {
 		place int
 		agent claim.Agent
@@ -137,10 +93,9 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 	}
 	before := []endedRun{{1, "implementer", 1}, {2, "reviewer", 2}}
 	for _, tc := range []struct {
-		name  string
-		at    phase.Phase
-		place record.TaskPlace
-		// ran are the runs of generation 1; generation is the one the task stands at.
+		name       string
+		at         phase.Phase
+		place      record.TaskPlace
 		ran        []endedRun
 		generation uint64
 	}{
@@ -156,7 +111,6 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 			root := stepRoot(t, pool, tc.at)
 			first := planTask{id: "a", steps: steps, agents: agents, state: record.TaskRunning, place: tc.place}
 			if tc.generation > 1 {
-				// The earlier generation ended at a's second step, the runs it left kept.
 				first.place = stepPlace(2)
 			}
 			seedTasks(t, pool, root.Key, root.Generation, first)
@@ -175,8 +129,6 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				// The premise: no run of the step raised the entry the role stands on there; after a
-				// new generation the earlier generation's run stands for it (record.EntryRunAt).
 				earlier := entry.Entry.Entry != 0 && entry.Ref.Generation() < s.issue.Generation
 				if entry.Entry.Entry != 0 && !earlier || earlier != (tc.generation > 1) {
 					return fmt.Errorf("the implementer's entry where a stands = %+v, want none of generation %d: the case's premise", entry, s.issue.Generation)

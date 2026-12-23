@@ -1,12 +1,5 @@
 package workflow
 
-// A merge forward is asked on one pull request of an issue, and each message of it names that pull
-// request's repository and number (record.MergeForwardMessage.Repo, PullRequest). Two tasks of an
-// issue can stand at one head, and each can hold an ask of it, so the reads and writes of a message
-// find its row by that repository and number, never by the head: the judgement of a queued message
-// (MergeForwardAt), the end of a delivered ask (recordAskEnd), and the release of a first
-// conflicting read the fact of whose number names it (conflictConfirmDone).
-
 import (
 	"context"
 	"reflect"
@@ -25,23 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// taskRowsHead is the commit both tasks of taskRowsIssue stand at in the rows that give them one
-// head: the head of their need, where neither has an implementation step of its own.
 const taskRowsHead = "head-of-c"
 
-// taskRowsAskedAt is when the asks of taskRowsIssue were made, and taskRowsFirstRead when the
-// first read found their head conflicting.
 var (
 	taskRowsAskedAt   = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 	taskRowsFirstRead = time.Date(2026, 10, 16, 11, 59, 0, 0, time.UTC)
 )
 
-// taskRowsIssue seeds a child under openTree's root, whose plan at generation 1 holds task c,
-// `implementer`; task b, `tester`, which needs c; and task a, `tester`, which needs b, so a is the
-// task that merges and b is not. Each took its branch at its start, in that order
-// (recordtest.PutPlan): c the issue's own, b the b branch, a the a branch; c and b are done, and a
-// stands at its merge, so the issue stands in merging (standAsRows). a's pull request is #41 and
-// b's #42, each open with the merge forward and the first conflicting read given (none for nil).
 func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 	t.Helper()
 	ctx := t.Context()
@@ -78,22 +61,17 @@ func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {
 	}
 }
 
-// taskRow is what taskRowsIssue seeds on one task's pull request: its head, its merge forward and
-// its first conflicting read.
 type taskRow struct {
 	head     string
 	forward  *record.MergeForward
 	conflict *record.ConflictRead
 }
 
-// askOf is a merge forward of head asked of the implementer while the issue stands in merging,
-// where the merger is held for it, landed at landed ("" for not landed).
 func askOf(head, landed string) *record.MergeForward {
 	return &record.MergeForward{Head: head, Base: "main", Phase: phase.Merging, Why: record.ConflictCheckNotGreen, AskedAt: taskRowsAskedAt,
 		Landed: landed}
 }
 
-// taskPullRequestOf is the pull request of task of LEGION-209 as the record holds it.
 func taskPullRequestOf(t *testing.T, pool *pgxpool.Pool, task string) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -108,16 +86,6 @@ func taskPullRequestOf(t *testing.T, pool *pgxpool.Pool, task string) record.Pul
 	return *pr
 }
 
-// A merge-forward message is judged against the row of the pull request number it carries
-// (MergeForwardAt), never the row of another task that holds an ask of the same head. LEGION-209's
-// task a merges and b does not, each with its pull request. In the first row only b's #42 holds an
-// ask, and the implementer's ask of b's head names #42: it is judged on #42 and delivered. In the
-// second, a and b have no implementation step and stand at their need's head, and both were asked
-// to merge that head: a's ask landed, b's did not, and the implementer's ask that names #42 is
-// judged on b's #42 and delivered, not on a's landed ask.
-//
-// The fault it catches is the lookup of the row by head (its control: the second row judges a's
-// #41, which landed, and the ask to b is not delivered).
 func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -153,10 +121,6 @@ func TestAMergeForwardMessageIsJudgedAgainstTheRowItsNumberNames(t *testing.T) {
 	}
 }
 
-// A queued merge-forward message keeps its repository through the delivery fence and ask end.
-// Both repositories hold #42 at one head: the selected ask is owed and its peer already landed.
-// The queued message names the selected repository, including the issue's own.
-// The end credits only the selected row, and the same message under another issue credits none.
 func TestAMergeForwardMessageKeepsItsRepositoryThroughItsFenceAndEnd(t *testing.T) {
 	t.Parallel()
 	for _, repo := range []string{"acme/widgets", "acme/gadgets"} {
@@ -225,16 +189,6 @@ func TestAMergeForwardMessageKeepsItsRepositoryThroughItsFenceAndEnd(t *testing.
 	}
 }
 
-// The end of a delivered ask and the release of a first conflicting read each write the row of the
-// pull request their message or fact names, and leave the other task's row as it was. LEGION-209's
-// tasks a and b stand at one head, each with an ask of it told no launch and a first conflicting
-// read of it. The implementer's ask that names b's #42 is delivered to launch 3: b's ask names
-// launch 3, and a's still names none (recordAskEnd). The second read of #42 ends unconfirmed: b's
-// first read is released, and a's stands (conflictConfirmDone).
-//
-// The fault it catches is a write of the row found by head, or of the issue's own row (its control:
-// recordAskEnd on the first row whose ask is of the message's head, so a's ask names launch 3 and
-// b's none).
 func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -268,24 +222,8 @@ func TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow(t *testing.T) {
 	}
 }
 
-// linkedAskHead is the head that b's own pull request of taskRowsIssue and the pull request
-// LEGION-209 links in acme/gadgets both stand at, each asked to merge it forward.
 const linkedAskHead = "head-of-the-link"
 
-// The end of a delivered ask of a pull request the issue links in another repository records the
-// launch the ask reached on that pull request's row, which no task holds, and writes no other row.
-// LEGION-209's tasks a and b have their own pull requests in the issue's repository, acme/widgets
-// #41 and #42, and the issue links acme/gadgets#42, a pull request of the same number in another
-// repository. b's #42 and the linked acme/gadgets#42 stand at one head, each with an ask to the
-// implementer to merge it forward, told no launch, so only the repository tells the two rows apart.
-// The implementer's ask of the linked pull request, as the workflow queues it
-// (mergeForwardMessageOf), is delivered to launch 3: the linked row's ask names launch 3, and a's
-// and b's rows are as they were.
-//
-// The fault it catches is the lookup of the row by number among each task's rows alone, which no
-// linked pull request and no pull request of another repository is among (its control:
-// recordAskEnd reading the row numbered 42 among each task's rows (record.Store.TaskPullRequests)
-// for every message, so b's #42 names launch 3 and the linked row none).
 func TestADeliveredAskOfALinkedPullRequestOfAnotherRepositoryRecordsItsLaunchOnThatRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -11,20 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A later version of the plan that makes a task whose own steps passed the task that merges is
-// refused, naming that task, and changes nothing. Of a, `implementer:a`, and c, `implementer:c`,
-// which needs a and so is the task that merges, version 2 removes c, which leaves a the one task
-// no task needs:
-//   - a passed its steps and waits for its attestation, and c was stopped by its owner: refused,
-//     naming a, and c stays;
-//   - a is done and c was stopped: refused the same way;
-//   - a runs at its step and c waits: taken, since a's walk reads the plan in force and goes on to
-//     its merge after its step.
-//
-// The fault: the version was taken, a stayed passed or done, which no move takes to a merge and
-// the issue's phase passes over, so the issue could reach done with a's work never merged (its
-// control: compareVersion appending no reason of mergeMovedToPassed, under which the first two
-// cases are taken).
 func TestAVersionThatGivesTheMergeToAPassedTaskIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,8 +24,6 @@ func TestAVersionThatGivesTheMergeToAPassedTaskIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// A task passes only in a run that takes task attestations, which a dependant starts
-			// on, so that run starts before the tasks do.
 			passed := tc.a == record.TaskPassed
 			var pool *pgxpool.Pool
 			if passed {

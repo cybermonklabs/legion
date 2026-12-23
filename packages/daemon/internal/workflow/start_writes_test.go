@@ -85,7 +85,6 @@ func TestTheRowsTheHelperPutsAreTheRowsTheEngineLeaves(t *testing.T) {
 	}
 }
 
-// modePool is a store whose runs take task attestations where attestations says so.
 func modePool(t *testing.T, attestations bool) *pgxpool.Pool {
 	t.Helper()
 	if attestations {
@@ -94,8 +93,6 @@ func modePool(t *testing.T, attestations bool) *pgxpool.Pool {
 	return migratedPool(t)
 }
 
-// markRun writes root's run as one its first phase starts, which takes pool's default for whether it
-// takes task attestations (record.Store.MarkRunStarted).
 func markRun(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -103,7 +100,6 @@ func markRun(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	})
 }
 
-// runPlanOf is the plan of root's run in pool.
 func runPlanOf(t *testing.T, pool *pgxpool.Pool, root record.Issue) *record.StoredPlan {
 	t.Helper()
 	var stored *record.StoredPlan
@@ -115,11 +111,6 @@ func runPlanOf(t *testing.T, pool *pgxpool.Pool, root record.Issue) *record.Stor
 	return stored
 }
 
-// helperPutsTheRowsOf puts engine's plan, as the engine left it in enginePool, in a store of its own
-// through recordtest.PutPlan, its run taking task attestations where attestations says, each task
-// named only where engine's row stands, with the heads its row holds and, where waits says the steps
-// that wait keep their waits, with each wait and what its start kept, and fails t where any column of
-// a task's row differs from the engine's.
 func helperPutsTheRowsOf(t *testing.T, enginePool *pgxpool.Pool, root record.Issue, engine *record.StoredPlan, attestations, waits bool) {
 	t.Helper()
 	pool := modePool(t, attestations)
@@ -151,7 +142,6 @@ func helperPutsTheRowsOf(t *testing.T, enginePool *pgxpool.Pool, root record.Iss
 	}
 }
 
-// taskColumns is every column of each task's row of root's run in pool, by task, as JSON.
 func taskColumns(t *testing.T, pool *pgxpool.Pool, root record.Issue) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select task, to_jsonb(p)::text from plan_tasks p where issue = $1 and generation = $2`,

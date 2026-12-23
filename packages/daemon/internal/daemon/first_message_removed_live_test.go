@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestARemovedRoleCannotTakeAFirstMessage changes a live plan before or after its wake is queued.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 	for _, afterQueue := range []bool{false, true} {
@@ -76,7 +74,6 @@ func TestARemovedRoleCannotTakeAFirstMessage(t *testing.T) {
 				}
 			}
 			assertNoFirstMessageClaim(t, r, tester)
-			// The remaining role is the reviewer, which reviews only a recorded pull request.
 			recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
 			text := "REMAINING-ROLE-" + issue
 			if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(reviewer), text, nil, "remaining-"+issue, rigLaunchSession); err != nil {
@@ -104,8 +101,6 @@ func removeFirstMessageTester(t *testing.T, r *rig, issue string) {
 		version.Version++
 		version.ArtifactID = "plan-without-tester"
 		version.GivenAt = time.Now()
-		// A version gives each task waiting with its given fields alone; the store keeps where a task
-		// an earlier version gave stands (record.Store.PutPlan).
 		given := plan.Tasks[0]
 		tasks := []record.PlanTask{{Issue: given.Issue, Generation: given.Generation, Task: given.Task, PlanVersion: version.Version,
 			BlockText: given.BlockText, Needs: given.Needs, Merges: given.Merges, StepsByDefault: given.StepsByDefault, State: record.TaskWaiting}}

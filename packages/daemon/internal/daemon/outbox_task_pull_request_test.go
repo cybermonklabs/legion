@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// legionPullRequest says what is wrong with pull, the one pull request the fake holds, as the one
-// Legion opens for task of taskBranchIssue against base: "" where it is that one, on the task's
-// branch head, against base, titled `<issue>: <task>`, its body holding the line
-// `Dispatch: <issue>`, opened with the implement App's token.
 func legionPullRequest(pull githubtest.PullRequest, task, head, base string) string {
 	switch {
 	case pull.Head != head || pull.Base != base:
@@ -37,21 +33,6 @@ func legionPullRequest(pull githubtest.PullRequest, task, head, base string) str
 	return ""
 }
 
-// Each shape of task gets the pull request R2 of the spec names, once the row of its join ran. A
-// task with no implementation step whose branch holds work ahead of its base gets one from Legion
-// against the base record.StoredPlan.BaseOf gives: e, a reviewer's, needs a and c and merges, so
-// its branch holds their join, against main; d, a reviewer's, needs a and does not merge (z needs
-// it), so its branch holds a's work, against main too, since a task with no implementation step
-// has the default branch for its base. A task with no implementation step and no needs, b, whose
-// branch holds nothing main lacks, gets no pull request, no error and no commit, and the end of
-// its join is applied, so it goes on to its step. A task with an implementation step, f, which
-// needs a, gets none from Legion: its implementer opens it.
-//
-// The fault it catches is a pull request Legion opens for every task with no implementation step
-// (its control: openTaskPullRequest without its compare's AheadBy, under which b's row fails on
-// GitHub's 422 No commits between main and b's branch), and one for a task its implementer
-// serves (its control: taskBranch without its read of record.StoredPlan.Implements, under which f
-// gets one).
 func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -104,18 +85,6 @@ func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
 	}
 }
 
-// A task none of whose steps implements gets its pull request from Legion, as the implement App,
-// once its join leaves its branch with a commit its base lacks: e, a reviewer's alone, needs d and
-// is the task that merges, so its pull request is against the default branch. The default branch
-// moves after d's work, so GitHub's compare of e's branch reads diverged, with ahead_by above 0,
-// and the pull request is opened all the same: head e's branch, base main, the title
-// naming the issue and the task and the body holding the issue's `Dispatch:` line. A row that
-// runs again opens none. A task with no implementation step whose branch holds no commit its base
-// lacks gets none.
-//
-// The fault it catches is the sink of a plan with no implementation step left with no pull request
-// once main moved, so the issue never merges (its controls: the open only where the compare's
-// status is ahead, and the executor without the open).
 func TestASinkWithNoImplementationStepGetsItsPullRequestFromLegion(t *testing.T) {
 	t.Parallel()
 	tasks := []plannedTask{{id: "d"}, {id: "e", needs: []string{"d"}, stepType: stepplan.TypeReview}}
@@ -239,7 +208,6 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 					return err
 				}
 				if tc.lateOwn {
-					// Recording a pull request binds open runs but leaves the selection of an ended run intact.
 					if _, _, err := rig.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
 						return err
 					}
@@ -317,15 +285,6 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 	}
 }
 
-// The opener acts for the current attempt of a task's join alone, since it runs after the
-// executor's check of that attempt: task e has no implementation step and needs d, whose branch
-// holds work main lacks. The row of e's join attempt 1, run after the owner stopped e, opens no
-// pull request on the fake GitHub; the row of attempt 2, after a start again of e, on the same
-// refs, opens one.
-//
-// The fault it catches is a stale row that opens the pull request of a task its owner stopped (its
-// control: taskBranch without its check of the task's state, its wait and its attempt, under which
-// attempt 1's row opens the pull request).
 func TestAnObsoleteJoinRowOpensNoPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "d"}, plannedTask{id: "e", needs: []string{"d"}, stepType: stepplan.TypeReview})

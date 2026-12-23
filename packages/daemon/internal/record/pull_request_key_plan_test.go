@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// repoNumbers is each of prs as owner/name#number, the repository lowered, in order.
 func repoNumbers(prs []PullRequest) []string {
 	named := make([]string, len(prs))
 	for i, pr := range prs {
@@ -44,6 +43,7 @@ func repoNumbers(prs []PullRequest) []string {
 // The fault it catches is the key (issue, branch): the second row of the branch replaces the first,
 // and acme/gadgets' rows take acme/widgets' place.
 func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -104,7 +104,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			}
 		}
 
-		// A pull request of another repository on the task's branch name is no task's (D7).
 		for _, want := range []struct {
 			pr   PullRequest
 			task string
@@ -125,8 +124,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("the task of %s in acme/gadgets = %q, %t; want none", branch, task, ok)
 		}
 
-		// The task's own pull request is the first whose base is the issue's default branch, and so is
-		// the own pull request of the branch task a holds, the issue's own.
 		a := taskOf(t, tx, planIssue, issue.Generation, "a").ID
 		ofTask, err := records.PullRequestOfTask(ctx, tx, a)
 		must(t, err)
@@ -145,8 +142,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		}
 	})
 
-	// A link of acme/gadgets#41: the task reads leave it out, the issue's set holds it, and
-	// LeftPullRequests answers the unlinked acme/gadgets#46 alone.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "Acme/Gadgets", Number: 41}}))
 	})
@@ -181,7 +176,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		}
 	})
 
-	// The same pull request written under another spelling of its repository is the same row.
 	again := own
 	again.Repo, again.HeadSHA = "ACME/WIDGETS", "head-41-again"
 	closed := gadgetsSecond
@@ -208,7 +202,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		if got, want := repoNumbers(open), []string{"acme/gadgets#41"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the open pull requests of acme/gadgets on %s after #46 closed = %v, want %v", branch, got, want)
 		}
-		// MovePullRequest and DeletePullRequest key on (lower(repo), number).
 		must(t, records.MovePullRequest(ctx, tx, "acme/gadgets", 46, "acme/moved"))
 		moved, err := records.PullRequestRowByNumber(ctx, tx, "ACME/MOVED", 46)
 		must(t, err)
@@ -245,6 +238,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 // branch now (which answers #44 for the ended run of #41), and a rename or a move that leaves a run
 // naming the repository its pull request left.
 func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -256,9 +250,6 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 		name string
 		read func(context.Context, pgx.Tx, StepRef) (*PullRequest, error)
 	}{{"PullRequestOfRun", records.PullRequestOfRun}, {"PullRequestRowOfRun", records.PullRequestRowOfRun}}
-	// named is the pull request the run ref names, owner/name#number, "" for none, as its stored run
-	// names it (Run.PullRequest); the test fails unless each read of a run's pull request reads that
-	// same row.
 	named := func(tx pgx.Tx, ref StepRef) string {
 		t.Helper()
 		run, found, err := records.Run(ctx, tx, ref)

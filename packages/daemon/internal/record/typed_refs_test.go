@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A task operation changes only the task its identity names. Task a stands in three plans: of
-// one issue at its generation 3, of another issue at generation 3, and of the first at generation 2,
-// each running at its step 1, and each identity is read from its stored plan. Each operation, a
-// move to step 2, a hold, a release and a stop, is made on each identity in turn while the other
-// two rows stand running or held, so a write that dropped the issue or the generation from its key
-// would change one of them. After each, the named row reads what the operation writes, and every
-// other field of it and both other rows read as before.
-//
-// The fault it catches is a task write keyed by the task's name alone, or by its issue and name
-// (its control: HoldTask's key taking generation <= $2, which holds generation 2 beside 3).
 func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -84,18 +74,6 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 	})
 }
 
-// A run's reference names that run, whatever runs after it. Task a's place, step 1, has no run when
-// the boot opens one (OpenUncountedStep): attempt 0, a non-zero reference that the run, pull
-// request, task-delivery and end operations take. The next start of the place opens attempt 1,
-// whose owner-step notice is told and ended. A late end of attempt 0 and a late tell, end and forget
-// of its owner-step leave attempt 1 open with its notice marks as they were, and Run of attempt 0
-// still reads attempt 0, ended. Task b works on a branch of its own, whose pull request is not a's:
-// each run reads the pull request it names (Run.PullRequest), whole and row-only, and b's run keeps
-// its pull request after b is given another branch with a pull request of its own.
-//
-// The fault it catches is a run write or read that reaches the latest run of a place or the task's
-// branch now rather than the run its reference names (its control: EndRun keyed by starts >= $6,
-// which ends attempt 1 for the late end of attempt 0).
 func TestRunReferencesKeepTheirRun(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -206,9 +184,6 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 		ofB := start(b, "b-run")
 		readsPullRequest("attempt 1 of a", newer, prA)
 		readsPullRequest("b's run", ofB, prB)
-		// b's next branch comes as the daemon gives one: its owner stops b, a later version removes
-		// it, and the version after gives it again, whose start takes the next give of its slug,
-		// since GitHub keeps the branch the removed b held.
 		if _, _, err := records.EndRun(ctx, tx, ofB, ""); err != nil {
 			t.Fatalf("end b's run: %v", err)
 		}
@@ -245,7 +220,6 @@ func TestRunReferencesKeepTheirRun(t *testing.T) {
 // The store's task operations take a task with no run: a task its start moved to its first step
 // before that step's run starts, and one stopped before it ever started. Requiring a StepRef for a
 // task operation would refuse these tasks before their first run. The first counted start must issue
-// attempt 1, not a pre-run sentinel or attempt 0. The workflow's TestTaskOperationsBeforeTheFirstRun
 // holds the same rule on the engine's path.
 func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 	t.Parallel()
@@ -285,9 +259,6 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 			released.HoldReason != "" || released.HoldOriginUnknown {
 			t.Fatalf("the pre-run release reads %+v, want running at its first step with no hold reason", released)
 		}
-		// A task held at no act is a row an older release left, with no origin of its hold the record
-		// knows: no write of this release holds a task there, since none runs there. A release of it
-		// leaves it waiting there for its first act, as a task never held waits.
 		if _, err := tx.Exec(ctx, `update plan_tasks set state = 'held', running_kind = '', position = 0, hold_origin_unknown = true
 			where issue = $1 and generation = $2 and task = 'a'`, issue.Key, int64(issue.Generation)); err != nil {
 			t.Fatal(err)

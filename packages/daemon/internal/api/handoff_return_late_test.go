@@ -18,14 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A tester's fail can reach the route after a later version of the plan took the tester's step
-// off its task's line: LEGION-208 stands in implementing at step 1 of task a, whose steps are now
-// `implementer reviewer`, and its tester, whose run the daemon ended without its report, sends its
-// fail naming returnTo 1. The fail names no step the task can return from, so the route answers
-// 409 RETURN_REFUSED with what to send instead, and the fail moves nothing; the same fail with no
-// returnTo, a new key, is then taken (200), on the tester's own row. A 500 would answer every
-// retry of the same fail the same way, since its key names the step.
 func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
 	written := tester.report("test", 1)
@@ -48,19 +42,12 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	}
 }
 
-// lateFailOffItsLine stands LEGION-208 in implementing at step 1 of task a, whose steps are now
-// `implementer reviewer`, with its architect live and its tester's run of step 3 under version 2 of
-// the plan, which stores the tester as its role, ended when version 3 took that step off the line.
-// It answers the harness and the tester's live claim, whose late fail is of that run
-// (record.Store.RunOfClaim).
 func lateFailOffItsLine(t *testing.T) (*harness, liveClaim) {
 	t.Helper()
 	const root = "LEGION-208"
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})
 	roles := plan.BuiltinRoles()
-	// give writes a version of the plan whose one task a stands running at its step 1: the first
-	// version's write starts it there, and a later one finds it there and writes it nothing.
 	give := func(version int, named ...string) {
 		t.Helper()
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -78,8 +65,6 @@ func lateFailOffItsLine(t *testing.T) (*harness, liveClaim) {
 		}
 	}
 	give(2, "implementer", "reviewer", "tester")
-	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt), and its
-	// architect, the plan's giver, is live.
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 		Project: testProject, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,
 		LastDispatchSeq: 3})

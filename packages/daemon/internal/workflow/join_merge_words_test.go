@@ -16,19 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A merge into a join branch puts the change on no base of the issue, whose join branch it is or
-// not, so its ending is noEndJoin (mergeEndingOf), and its notice tells the architect not to end
-// the issue for it (joinMergeWords) and carries neither the words that end a child (endChildWords)
-// nor those that end a root (endRootWords). The join branches are the issue's own
-// (legion/ACME-1.join), its task's (legion/ACME-1.b.join) and another issue's
-// (legion/ACME-0.join). A carried root's task in merging after such a merge ends by the same
-// choice (writeCarriedPhase), so the root cases check mergeEndingOf's answer for each base. The
-// controls are a merge onto another issue's branch that is no join branch (legion/ACME-0 for a
-// child, legion/ACME-9 for a root), whose ending is endChild or endRoot and whose notice carries
-// the words that end the issue.
-//
-// The fault it catches is a join merge that tells the architect to end the issue with done, as if
-// another issue carried its change, while the change is on no base.
 func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	t.Parallel()
 	const child, repo = "ACME-1", "acme/widgets"
@@ -92,10 +79,6 @@ func TestAMergeIntoAJoinBranchTellsTheArchitectNotToEndTheIssue(t *testing.T) {
 	}
 }
 
-// The notice of a merge into the head's own join names the other join a later merge of that head
-// stranded the change on, with and without production checks, and still tells the architect not to
-// end the issue. The fault it catches is a notice that says no check opens without saying where the
-// change is.
 func TestAnOwnJoinMergeNoticeNamesTheJoinALaterMergeStrandedTheChangeOn(t *testing.T) {
 	t.Parallel()
 	const head = "legion/ACME-0.b"
@@ -114,20 +97,6 @@ func TestAnOwnJoinMergeNoticeNamesTheJoinALaterMergeStrandedTheChangeOn(t *testi
 	}
 }
 
-// A task's own pull request merged into the join branch record.StoredPlan.BaseOf gives it, as a
-// task with two needs that is not the task that merges, re-asks the task's review round as any
-// merge of its own pull request does (reaskRound): an approval at the merged head settles the
-// round, and the task moves on from its review. LEGION-208's task b needs a and c, which are done,
-// and z, the task that merges, needs b. b stands at its review with an approval of head-b, its
-// reviewer's completion in, and its pull request #45 on legion/LEGION-208.b, based on
-// legion/LEGION-208.b.join, holds a merge state that alone settles nothing (blocked). #45 merges
-// into legion/LEGION-208.b.join: b leaves its reviewer's step, #45 is recorded as a merge into a
-// branch that holds no merge of the issue (record.PullRequest.MergedIntoIssueBase), nothing closes,
-// and the one notice of the merge tells the architect not to end the issue.
-//
-// The fault it catches is a merge into a join branch that re-asks the round only for a pull
-// request the issue links, under which b's approval holds it in reviewing, as no read of a merged
-// pull request's merge state ever comes.
 func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.T) {
 	t.Parallel()
 	const repo = "sjawhar/legion"
@@ -174,18 +143,6 @@ func TestANonMergingTasksMergeIntoItsJoinBranchSettlesItsReviewRound(t *testing.
 	}
 }
 
-// A merge into the join branch of the pull request's own head leaves the change on that head, so
-// a production check waiting for the head keeps waiting, and a later merge of the head carries the
-// change (stackedMergePath). ACME-1, a child of ACME-0, merges #43 into legion/ACME-0 and closes,
-// so its production check waits for legion/ACME-0. ACME-0's own #42, whose head is legion/ACME-0,
-// merges into ACME-0's own join branch legion/ACME-0.join: ACME-1's wait stands on legion/ACME-0
-// as it was, after #43's merge (carryWait leaves a wait a join made of its branch reaches), and a
-// later pull request #45 of legion/ACME-0 merges into main, which opens ACME-1's check on #45.
-// The control is #42's merge into main, which opens the check on #42.
-//
-// The fault it catches is a join merge read as stranded although the join was made of the pull
-// request's own head, under which the child's wait is spent at #42's merge and #45's merge into
-// main opens no check.
 func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
@@ -219,25 +176,11 @@ func TestAChildsCheckWaitsThroughItsParentsMergeIntoItsOwnJoinBranch(t *testing.
 	}
 }
 
-// The merge of the task that merges into the issue's default branch carries a production check
-// that waits for the branch of another task of the issue where GitHub shows that merge holding the
-// change (openStackedChecks, readStackedCarry, stackedCarryRead; LEGION 2026-12-21 00:27Z). ACME-0
 // runs a plan of four tasks. a takes the issue's branch. z, the task that merges, works on
 // legion/ACME-0.z and needs b. b works on legion/ACME-0.b and needs a and c, so its pull request
 // #44 is based on its join branch legion/ACME-0.b.join (record.StoredPlan.BaseOf). ACME-1, a child
 // of ACME-0, merges #43 into legion/ACME-0.b and closes, so its check waits there. #44 merges into
-// legion/ACME-0.b.join, which leaves the wait on legion/ACME-0.b as it was, after #43's merge,
-// since the join was made of #44's own head (carryWait). z then joins b, after #43's merge, so z's
 // branch holds merge-43, and z's own #45, at head-45, merges legion/ACME-0.z into main at merge-45.
-// #45's merge asks GitHub whether head-45 holds merge-43, the waiting change's own merge
-// (waitingMergeCommit), and the answer ahead opens ACME-1's check on #45, whether #44 merged
-// before #45 or a minute after it with its event first (own_head_join_applied_before_the_merge):
-// the join leaves the wait's time at #43's merge, before #45's. The control: a wait on another
-// issue's branch (legion/ACME-7) is not carried: no read is asked for, no check opens and the
-// wait stands.
-//
-// The fault it catches is a merge of the task that merges that carries a needed task's wait
-// unread, or none.
 func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -301,10 +244,6 @@ func TestTheMergeOfTheTaskThatMergesCarriesAWaitOnANeededTasksBranch(t *testing.
 	}
 }
 
-// stackedJoinTree seeds ACME-0, a root, and its child ACME-1 in merging, with their architects, on
-// an engine that checks production, and answers the pool and the apply of a fact. With no tasks
-// ACME-0 stands implementing on no plan rows (seedAt); with tasks it stands where their plan puts
-// it (seedTasks).
 func stackedJoinTree(t *testing.T, tasks ...planTask) (*pgxpool.Pool, func(string, intake.Fact)) {
 	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -334,15 +273,11 @@ func stackedJoinTree(t *testing.T, tasks ...planTask) (*pgxpool.Pool, func(strin
 	return pool, apply
 }
 
-// mergeChildAndClose merges ACME-1's own #43 into base at childAt, at merge-43, and closes ACME-1,
-// whose production check then waits for base.
 func mergeChildAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), base string, childAt time.Time) {
 	t.Helper()
 	mergeChildAtAndClose(t, pool, apply, base, "merge-43", childAt)
 }
 
-// mergeChildAtAndClose is mergeChildAndClose with the merge commit GitHub's event names, "" for
-// none.
 func mergeChildAtAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact), base, mergeSHA string, childAt time.Time) {
 	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
@@ -350,7 +285,6 @@ func mergeChildAtAndClose(t *testing.T, pool *pgxpool.Pool, apply func(string, i
 	apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
 		Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root})
 	closed := storedIssue(t, pool, child)
-	// The admission stub does not record the Dispatch observation.
 	closed.Status, closed.DispatchStatus, closed.LastDispatchSeq = record.DoneStatus, record.DoneStatus, 2
 	seedIssue(t, pool, closed)
 	assertWaitOf(t, pool, child, base, childAt)

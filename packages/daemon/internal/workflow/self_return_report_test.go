@@ -16,18 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A step that fails with no step of the type implementation before it runs again itself (the core's
-// returnPlace), and its entry clears that step's row (enteredRow) in the same step that completed
-// it, while the owe_task the entry emits carries that row's report. The start the runner composes
-// for that owe tells that report, the one this apply's step applied (the runner's appliedRow): the
-// checker of plan `checker implementer` fails at step 1, as the completion route applies it (the
-// workflow core's runner, then the engine), and is started again at step 1 with its own report,
-// one pass counted. The control is plan
-// `implementer checker`: the checker at step 2 fails back to the implementer at step 1, another
-// place, whose entry clears no row of the checker's.
-//
-// The fault it catches: a runner that reads the owed start's report back from the row, which finds
-// the cleared row, fails the apply and answers every retry 500 FACT_APPLY_FAILED.
 func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -80,11 +68,6 @@ func TestAFailedStepWithNoImplementationBeforeItRunsAgainWithItsReport(t *testin
 	}
 }
 
-// A fail whose returnTo names an earlier step of its own role enters that step again, while the
-// reporting step's row, at another place, still holds the report: the start keeps that row and its
-// own place (step 2), since the record holds the exact report there (the runner's handoffOf), and
-// tells no carried report at step 1. Plan `checker checker`: the checker passes step 1, then fails
-// step 2 naming returnTo 1. The control of the restart above, whose row the entry cleared.
 func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -105,7 +88,6 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 	}
 	mustTake(t, "the checker's pass", result)
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-	// The second step of a role runs on its own numbered claim (record.PlaceAgents): its run names it.
 	second := roleEntryOf(t, pool, engine, root.Key, "checker")
 	fail := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: "checker", Claim: second.Claim, Summary: "checks fail",
 		Commit: stepHead, Verdict: "fail", ReturnTo: 1, Entry: second.Entry.Entry}
@@ -128,18 +110,6 @@ func TestAFailReturningToAnEarlierStepOfItsRoleKeepsItsReportsPlace(t *testing.T
 	}
 }
 
-// A step that runs again itself and finds its agent busy keeps the start its apply composed, with
-// the report that apply's step applied, and starts it whole once the agent is free, reading no row
-// (the runner's owedStart skips its report read for an owe the core made from its wait for an agent,
-// Owe.FromAgentWait). Tasks y `tester:k` and x `tester:k` share agent k, each with its own pull
-// request, and y's tester runs on k while x waits for it. y's tester fails at its one step, with no
-// implementation step before it, so y runs that step again; the failure frees k, x has waited
-// longer and takes it, and y's start waits for k. x's tester passes, k is free, and y's tester
-// starts again, told its own failure.
-//
-// The fault it catches: a start after the wait for an agent that is composed again from the
-// record, which finds the row the entry cleared and a report the freeing apply did not apply, so
-// the freeing completion fails on "the record holds no completed row of that report".
 func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -186,8 +156,6 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	}
 }
 
-// newestTaskStart is the newest start of the tester in key's outbox of task's step, which fails the
-// test where it holds none.
 func newestTaskStart(t *testing.T, pool *pgxpool.Pool, key, task string) record.SuperviseRequest {
 	t.Helper()
 	starts := startsOfTaskStep(t, pool, key, claim.RoleTester, task)
@@ -197,9 +165,6 @@ func newestTaskStart(t *testing.T, pool *pgxpool.Pool, key, task string) record.
 	return starts[len(starts)-1]
 }
 
-// testerReportOf is the tester's completion of task's run on root, with verdict and summary, at
-// the head of task's own pull request (seedTaskPRs): the claim and entry of the run the tester
-// works or worked last on task (record.Store.LastRunOfRole).
 func testerReportOf(t *testing.T, pool *pgxpool.Pool, root record.Issue, task, verdict, summary string) intake.HandoffComplete {
 	t.Helper()
 	var run record.Run
@@ -215,9 +180,6 @@ func testerReportOf(t *testing.T, pool *pgxpool.Pool, root record.Issue, task, v
 		Summary: summary, Commit: "head-" + task, Verdict: verdict, Entry: run.Entry.Entry, HandoffRecord: "test-" + task, HandoffVersion: 1}
 }
 
-// selfReturnApply applies fact under id as the completion route applies a completion (the workflow
-// core's runner over engine, then engine and admission, in one fact), and answers the apply's error,
-// which the route answers 500 FACT_APPLY_FAILED, instead of failing on it.
 func selfReturnApply(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) (intake.Result, error) {
 	t.Helper()
 	bootBefore(t, pool, engine)

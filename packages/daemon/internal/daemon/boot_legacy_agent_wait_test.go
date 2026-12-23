@@ -21,29 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// legacyAgentWaitsMigration is the migration that gives each wait for an agent an earlier release
-// kept the workflow core's held start (store migration 20261218200127_legacy_agent_waits).
 const legacyAgentWaitsMigration = 20261218200127
 
-// A wait for an agent that an earlier release wrote on a step's row, with no start obligation of
-// the workflow core's behind it (plan_tasks.agent_wait_effect 0, as 20261217084907 left every
-// wait), starts its step once the agent is free after the deploy: tasks x and y each test on agent
-// k, x runs, y's step waits for k on such a row, and z, a reviewer's, needs both. The deploy's
-// migration gives y's wait the held start the core's busy entry writes: its mark e, and the open
-// start obligation LEGION-208/y/1/tester/agent-wait of episode e, at or below the subject's minted.
-// The daemon boots, with no conversion of its own; y still waits; x's tester passes, which frees
-// k, and y's step starts once. It holds on a first deploy, where the core has no state of the issue
-// yet, and where the core already keeps one.
-//
-// A wait at a retro its line holds is migrated as a step's is: tasks x and r each have agent k
-// implement, x implements, and r, at its retro (run by its last implementation step, k), waits for
-// k. The migration gives r the held start of its retro place (LEGION-209/r/2/implementer/agent-wait),
-// and once x's implementer passes, which frees k, r's retro starts once. A wait at a retro its line
-// holds no place for (the run walks the retro beside the merge) is one the release before never
-// writes and the core cannot hold, so the migration refuses it, naming the row, and changes nothing.
-//
-// The fault it catches is a wait nobody holds after the deploy: without the migration the loader
-// skips the row, whose mark names no open obligation, and y waits for ever.
 func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -189,10 +168,6 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	}
 }
 
-// seedLegacyRetroWait seeds key with tasks x and r, each of whose implementation steps agent k
-// works: x implements at its step 1 with its pull request open at head-x, and r, which needs x and
-// so is the plan's one task no task needs, stands at its retro waiting for k, as the release before
-// wrote that wait. r's line holds its retro (record.StoredPlan.MergingTask, linesOf).
 func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgres, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -222,7 +197,6 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 			return err
 		}
-		// R reached its retro before X returned to implementation.
 		if err := records.MoveTask(ctx, tx, tasks[0].ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
@@ -310,9 +284,6 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 	}
 }
 
-// legacyBesideMergeRetroWaitIsRefused seeds the retro wait of seedLegacyRetroWait on a run that walks
-// the retro beside the merge, whose line holds no retro place: the migration fails naming the row,
-// and its transaction leaves the wait as it was.
 func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -323,7 +294,6 @@ func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
 		on conflict (issue, generation) do update set retro_beside_merge = true`, key); err != nil {
 		t.Fatalf("make %s's run walk the retro beside the merge: %v", key, err)
 	}
-	// One query string runs as one implicit transaction, so a refusal leaves nothing of it.
 	_, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration))
 	want := "legacy agent wait at a retro its line holds no place for: issue LEGION-210, task r, generation 1"
 	if err == nil || !strings.Contains(err.Error(), want) {

@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// givenTaskFields are the fields of a PlanTask a plan's version gives, and its ID, the identity a
-// read of the store gives, which PutPlan keys no row by. Every other field is where the task stands
-// or what its walk keeps, which the task's moves write and PutPlan never does.
 var givenTaskFields = []string{"ID", "Issue", "Generation", "Task", "BlockID", "PlanVersion", "BlockText", "Needs", "Merges", "StepsByDefault"}
 
 // A plan's version gives at least one task: PutPlan refuses one that gives none, naming the tasks,
@@ -96,8 +93,6 @@ func TestPutPlanWritesAndKeepsTheTaskBlockIdentity(t *testing.T) {
 	})
 }
 
-// setNonZero sets v, the field named name, to a value other than its zero value, and to a state
-// other than waiting for a TaskState.
 func setNonZero(t *testing.T, v reflect.Value, name string) {
 	t.Helper()
 	switch {
@@ -256,9 +251,6 @@ func TestMoveTaskRefusesAStartAndARunningTaskAtNoAct(t *testing.T) {
 	})
 }
 
-// startPlan is version version of the plan of planIssue at generation 1 with tasks a, b and c, each
-// waiting, a needing nothing and c needing a, and b and c each with an implementer's step and a
-// reviewer's.
 func startPlan(version int) (PlanVersion, []PlanTask, []PlanStep) {
 	v, tasks, steps := ownersPlan(planIssue, 1, version, planOwner, planGivenAt)
 	tasks[0].Needs = nil

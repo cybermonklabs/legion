@@ -22,6 +22,7 @@ import (
 // a's merged row, which stays, saves no snapshot. Control: the delete of every row of the issue on
 // the old name, which takes a's row with b's.
 func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

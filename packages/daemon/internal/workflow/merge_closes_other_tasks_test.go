@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// pullRequestCloses is each row of the outbox that closes pull requests (record.TaskPullRequestsClose),
-// in the order it was queued.
 func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullRequestsClose {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 order by id`, string(record.OutboxKindTaskPullRequestsClose))
@@ -38,13 +36,6 @@ func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullReques
 	return closes
 }
 
-// mergesAfterTwo is the root standing in merging on a plan of three tasks: a needs b and c, so a
-// is the task that merges, and stands at its merge, its pull request #42 on the issue's branch; b
-// and c are done, b's pull request #45 open on b's own branch and c's #46 open on c's. The store's
-// writes reach that as the daemon does: version 1 holds a alone, which starts on the issue's own
-// branch and its owner stops; version 2 adds b and c and a's needs on them, so a's start again
-// waits at no act with its pass raised; b and c start on branches of their own and are done; and a
-// starts again and reaches its merge.
 func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -94,14 +85,11 @@ func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) inta
 	return pool, applyFacts(t, pool, noCheckEngine())
 }
 
-// closeOf is GitHub's close of pull request number of sjawhar/legion, minutes after linkedAt.
 func closeOf(number, minutes int) intake.PullRequestClosed {
 	return intake.PullRequestClosed{Repo: "sjawhar/legion", Number: number, HeadSHA: "head-" + map[int]string{45: "b", 46: "c"}[number],
 		UpdatedAt: linkedAt.Add(time.Duration(minutes) * time.Minute)}
 }
 
-// toldNoClose fails the test where key's architect holds a notice of a close without a merge, or
-// the outbox holds a read of the branches of key's tasks, which decides such a close.
 func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
 	for _, kind := range []record.NoticeKind{"pr-closed-others-open", "pr-closed-unmerged"} {
@@ -114,17 +102,6 @@ func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	}
 }
 
-// The merge of the pull request of the task that merges queues the close of each other task's open
-// pull request, and Legion closes them itself (closeOtherTaskPullRequests). The close GitHub then
-// reports for each is no close without a merge: the work it holds merged in #42. So neither the
-// close of #45, while #46 is still open, nor the close of #46, the last one, tells the architect
-// anything, and neither queues the read of the task branches that decides a close without a merge.
-// A person's close of #45 before the merge is a close without a merge, and the architect is told as
-// before, in pr-closed-others-open, naming #45 closed and #42 and #46 still open.
-//
-// The fault it catches is the close of a pull request that the merge queued, told to the owner as
-// a close without a merge, and the last one decided as one (its control is the person's close,
-// which a closed handler that told nobody of any close would also leave untold).
 func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *testing.T) {
 	t.Parallel()
 

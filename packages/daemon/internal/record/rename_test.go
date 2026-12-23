@@ -10,9 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// renameFixture records issue key of project on repo, with pull request number on prRepo and
-// branch, a production check on repo and a repository note resolved to repo: one row in each table
-// whose columns hold a repository name.
 func renameFixture(t *testing.T, ctx context.Context, tx pgx.Tx, key, project, repo, prRepo, branch string, number int) {
 	t.Helper()
 	records := NewStore()
@@ -27,7 +24,6 @@ func renameFixture(t *testing.T, ctx context.Context, tx pgx.Tx, key, project, r
 	must(t, records.PutRepoNote(ctx, tx, RepoNote{Issue: key, ResolvedRepo: repo, Note: "kept", PostedAt: opened}))
 }
 
-// storedNames is each column of key's rows that holds a repository name, by table and column.
 func storedNames(t *testing.T, ctx context.Context, tx pgx.Tx, key string) map[string]string {
 	t.Helper()
 	names := map[string]string{}
@@ -51,9 +47,6 @@ func storedNames(t *testing.T, ctx context.Context, tx pgx.Tx, key string) map[s
 	return names
 }
 
-// renameLeft is how many rows of each table of project's issues still name from, as the rename
-// pass counts them once it has run: the rows of the whole project's candidates
-// (RenameCandidates with no keys), summed by table, every table named.
 func renameLeft(t *testing.T, ctx context.Context, tx pgx.Tx, project, from string) map[RenameTable]int {
 	t.Helper()
 	candidates, err := RenameCandidates(ctx, tx, project, from, nil)
@@ -70,20 +63,8 @@ func renameLeft(t *testing.T, ctx context.Context, tx pgx.Tx, project, from stri
 	return left
 }
 
-// The writer writes a pair's new name, as its caller hands it, on every stored column of an
-// issue that holds the old name in any spelling — the record's repository and GitHub's spelling,
-// the pull request, the production check, the repository note, the pull request a new generation
-// cleared, the merge snapshot and the repository of the merge a next change follows, which a
-// linked pull request's merge can put on the old name for an issue of another repository
-// (LEGION-3) — and on nothing else: an issue on another repository and an issue of another
-// project on the old name are left as they are.
-// The candidates are the issues of the project whose rows name the old name, the note of an issue
-// the project never recorded among them, and a write of rows already on the new name writes
-// nothing, so the pass that runs it twice writes once. Control: compared exactly in place of
-// without case, the spellings SJAWHAR/Legion and Sjawhar/legion are neither read nor written; and
-// with the merge a next change follows left out of the pass, LEGION-3 is no candidate and its
-// change follows a merge on a name no configured pair names once the pair is gone.
 func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -99,8 +80,6 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 				cleared.repo, cleared.issue)
 			must(t, err)
 		}
-		// LEGION-1's merge of #7 is its snapshot and the merge its next change follows; LEGION-3's
-		// next change follows the merge of a linked pull request on the old name.
 		written, err := NewStore().PutMergeSnapshot(ctx, tx, "LEGION-1", Merge{Number: 7, SHA: "merge-7", Repo: "Sjawhar/legion"})
 		if err != nil || !written {
 			t.Fatalf("record LEGION-1's merge = %t, %v; want it written", written, err)
@@ -182,6 +161,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 }
 
 func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	const from, to = "acme/old", "acme/new"
@@ -212,14 +192,8 @@ func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {
 	})
 }
 
-// Where the new name would give pull_requests_repo_branch one repository and branch twice — another
-// issue's pull request already holds the branch under the new name, in any spelling — the issue's
-// row under the old name is deleted and the other's stays, and the deletion names both issues; the
-// issue's other rows are written as ever. The deletion is a clear's (clearPullRequests), so the
-// deleted row's clock stands under the new name, beside the merge it saved
-// (TestARenameKeepsTheDeletedIssuesMerge). Control: with the collision read removed, the update of
-// the row fails on the unique index and the issue's whole write with it.
 func TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -252,14 +226,8 @@ func TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice(t *tes
 	})
 }
 
-// The rename's deletion of a row the new name would hold twice keeps what the row shows of the
-// merge (clearPullRequests). LEGION-1's merged row collides with LEGION-2's row on the new name and
-// the same branch: the rename saves its merge as LEGION-1's snapshot, under the new name, and
-// LEGION-1 derives ANSWERED. LEGION-3's closed row collides with LEGION-4's: the rename keeps its
-// clock, moved to the new name with LEGION-3's other clocks, and LEGION-3 derives PARTIAL. Neither
-// issue holds any other row that bears on the merge. A write of each record, and each clear of a
-// generation, keep both. A second rename changes nothing.
 func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -365,23 +333,13 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 	held(t, "a second rename")
 }
 
-// A new generation's clear keeps the issue whose pull request row it deleted beside its clock
-// (clearGeneration), so the pass reads and writes a cleared pull request by its issue, as it does
-// every other row. cleared_pull_requests is keyed on the repository and the number, so where the
-// new name already holds a row of the same number, the issue's row under the old name is merged
-// into it: the merged row keeps the later clock and the later clear of the two, and names the
-// issue whose row moved. So the clock under the new name is the later of the two
-// (ClearedPullRequestClock), none is left under the old name, and a second write writes nothing.
-// Control: with the row's repository written in place rather than merged, the write fails on the
-// table's key, and the issue's whole write with it.
 func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
 	applied := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	records := NewStore()
-	// LEGION-1's #42 is cleared under the old name with the later clock and the earlier clear, and
-	// LEGION-2's under the new name with the earlier clock and the later clear.
 	for _, seed := range []struct {
 		key, repo        string
 		clock, clearedAt time.Time
@@ -397,8 +355,6 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 			must(t, err)
-			// The clear stamps its row with its transaction's moment; the seed places each clear
-			// at its own moment, the later of the two being LEGION-2's.
 			_, err = tx.Exec(ctx, `update cleared_pull_requests set cleared_at = $3 where repo = $1 and number = $2`, seed.repo, 42, seed.clearedAt)
 			must(t, err)
 		})
@@ -464,14 +420,8 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 	})
 }
 
-// A rename merges only the colliding pull request, by its repository and number: LEGION-1 holds
-// #7 and #8 under the old name, and LEGION-2 holds #7 under the new one in another spelling, so
-// #7 of LEGION-1 is deleted with what it remembers, and #8 takes the new name and keeps its
-// settled head, which follows its row (on update cascade). LEGION-1's link to acme/gadgets#3 is
-// not on the old name and stays; its link under the old name takes the new one; and the outbox rows
-// that name the old name in their `repo` take the new one, where a row of the release before,
-// which names none, stays as it is.
 func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLinksAndPayloads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -528,8 +478,6 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 	})
 }
 
-// settledPullRequest is key's open pull request number of repo on branch, remembering one settled
-// head.
 func settledPullRequest(key, repo string, number int, branch string) PullRequest {
 	return PullRequest{Issue: key, Repo: repo, Number: number, Branch: branch, HeadSHA: "h1", Failing: []string{}, State: PullRequestOpen,
 		SettledHeads: []Settlement{settledEntry("h1", 1)}}

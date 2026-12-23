@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// An owner's plan of one task starts with no branch of its own: at its first step the one task
-// holds the issue's own branch, legion/<KEY>, which the issue_branch row makes, its step is told
-// the working copy of the issue, and no task_branch row is queued for it. Each of the three is its
-// own assertion, so a start that gave the task a branch of its own fails all three.
 func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -45,36 +41,25 @@ func TestTheOneTaskOfAPlanTakesTheIssuesBranchAndQueuesNoRow(t *testing.T) {
 	}
 }
 
-// Each task that starts takes its branch (startTaskCopy), and each that does not hold the issue's
-// own branch, or that needs other tasks, waits for its join (moveTask) and queues one task_branch
-// row that names it (start): the row makes its branch on GitHub, at the work of its needs.
-// Each case writes the plan's rows through the record and starts each task on its scope itself, as
 // startReady does, so each task starts where the case puts it, and a task starts only after each of
 // its needs is done (record.Store.StartTask). The third case's task holds the issue's branch and
 // needs another, which a later version reaches (see the case).
 func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// needs is the needs of each task of the plan, by id.
+		name  string
 		needs map[string][]string
 		// first is the tasks of a version 1 before the case's version, each started and then stopped
 		// by its owner; the case's version is then version 2, after which each waits at no act again
 		// with its pass raised, as the engine leaves a stopped task a version changes.
-		first []string
-		// starts is the tasks that start, in order.
+		first  []string
 		starts []string
 		// done is the tasks moved to done after their start, before the next start.
-		done map[string]bool
-		// branches is the branch each task holds after the starts.
+		done     map[string]bool
 		branches map[string]string
-		// rows is the task each task_branch row names, in the order they were queued.
-		rows []string
+		rows     []string
 	}{
 		{
-			// Task z, needing a and b and never started, is the plan's one task that no task needs,
-			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
-			// the workflow core refuses the start of a (Events.Start answers the hold).
 			name:     "the second task takes the first give of its slug and queues its row",
 			needs:    map[string][]string{"a": nil, "b": nil, "z": {"a", "b"}},
 			starts:   []string{"a", "b"},
@@ -90,11 +75,6 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 			rows:     []string{"b"},
 		},
 		{
-			// Once plans with needs run, a task starts after the tasks it needs, so the issue's
-			// branch, which the generation's first task to start takes, is given already, save to
-			// a task that started on it before a later version gave it a need. The case holds
-			// record.PlanTask.JoinsNeeds's rule: a task that needs others queues its row whatever
-			// branch it holds, so its branch joins the work of its needs.
 			name:     "the task that holds the issue's branch and needs another queues its row, for the join",
 			needs:    map[string][]string{"a": {"b"}, "b": nil},
 			first:    []string{"a"},
@@ -172,8 +152,6 @@ func TestASecondTaskQueuesItsBranchRow(t *testing.T) {
 				return nil
 			})
 
-			// The plan is read in a fact's transaction (factTx), with no boot pass before it, as the
-			// starts above left it.
 			var stored *record.StoredPlan
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				var err error

@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// A new start uses its stored plan name, however it is spelled, where the step is of its agent's
-// own role, for one task and several tasks alike; a keyed agent's step of another role
-// (PlanStep.OfAnotherRole, RunningRow.OfAnotherRole) and a row whose name is empty start on the
-// role's own claim. Existing runs keep the full claim their start recorded, including a release
-// before's run on the role's own claim and a run of a keyed agent's step of another role on its
-// own name's claim: a later start's choice cannot change a stored run's worker.
 func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
@@ -75,7 +69,7 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 				must(t, err)
 				run := start(t, tx, key, step.Place.StepPlace(step.Task), token, planGivenAt)
 				end(t, tx, run.Ref)
-				run.Role = role // The stored reference supplies the identity for this pure reader.
+				run.Role = role
 				selected, held := RunOfStep([]Run{run}, key, step)
 				worker, ours := selected.ClaimOf(project)
 				if !held || !ours || worker != token || selected.Ref != run.Ref {
@@ -86,8 +80,6 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	}
 }
 
-// Empty claims are refused before a row is written. A recorded foreign claim is never replaced
-// with a role's own claim. These cases include numbered workers, owner steps, retros and merges.
 func TestStepWorkerOfRunningKeepsItsOwnRowsClaim(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
@@ -118,8 +110,6 @@ func TestStepWorkerOfRunningKeepsItsOwnRowsClaim(t *testing.T) {
 	}
 }
 
-// Once a run exists, removing plan rows or changing their names cannot change its worker.
-// A role with no stored open run has no worker, rather than a claim inferred from its role.
 func TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows(t *testing.T) {
 	t.Parallel()
 	tx := runFixtureTx(t)

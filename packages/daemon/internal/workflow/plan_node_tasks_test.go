@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// nodeTask is the task of a plan node: id, its steps as the plan writes them, the ids of the
-// tasks it needs, [] for none, and no attesters, not recorded, the attesters of every task of a run
-// of legacy mode, whose completions attest nothing (migratedPool).
 func nodeTask(id string, steps []string, needs ...string) record.PlanRecordTask {
 	if needs == nil {
 		needs = []string{}
@@ -26,25 +23,11 @@ func nodeTask(id string, steps []string, needs ...string) record.PlanRecordTask 
 	return record.PlanRecordTask{ID: id, Steps: steps, Needs: &needs}
 }
 
-// seededNode is the plan node of the run of key at generation on version of the owner's plan that
-// seedTasks and laterVersion write ("plan-artifact"), holding tasks.
 func seededNode(key string, generation uint64, version int, tasks ...record.PlanRecordTask) record.PlanRecord {
 	return record.PlanRecord{ID: PlanID(key, generation), Generation: generation, Source: record.PlanSourceOwner,
 		PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: version}, Tasks: tasks}
 }
 
-// The plan node of a run of several tasks holds each task of the plan, in task id order, with its
-// steps and the tasks it needs: Dispatch refuses a need that names a task its node does not hold,
-// and the daemon takes that refusal as final for the node's row. At the gate's opening of a plan
-// of two tasks, b needing a, the one node written holds a and b, b needing a. A later version taken
-// after the work started, which adds c needing b, writes the node again, whole, holding a, b and c.
-// At the gate's opening of the plan of tasks a to e, which starts a and b, the one node holds each
-// of the five with its needs. The node a hand-over's carry writes (WritePlan) of a run of two tasks
-// holds both.
-//
-// The fault it catches is a node that names one task of a plan of several, so a need of another
-// task names a task the node does not hold (its control: planNode filling in the first walk alone,
-// `for i, w := range walks[:1]`, under which each node holds a alone and empty tasks after it).
 func TestThePlanNodeHoldsEachTask(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks, b needing a, and a later version", func(t *testing.T) {
@@ -90,8 +73,6 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		}
 	})
 
-	// A hand-over's carry re-admits an orphan at a new generation in the phase it ran in, so its
-	// run never leaves admitted and its node is written at the carry (WritePlan).
 	t.Run("a carried run of two tasks", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)
@@ -112,20 +93,6 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 	})
 }
 
-// A task the owner removes and recreates under the same slug starts over: its join attempt starts
-// below the old incarnation's, it inherits none of the old verdicts, its new verdict is stored under
-// its new block, and its first run is recorded under that block. That holds whether the daemon took
-// the version that removed it or only the later version that recreated it (plan.Task.Replaces). A
-// task Legion refuses to remove is never freed: a running or a done one, or one whose step ran,
-// which is implementation work (removalRefusal), here a stopped task the text edit set waiting
-// again. When the owner restores its block after the refused removal, Dispatch dates the block from
-// the restore, and the daemon takes the restored version with the task, its block ID, its attempt
-// and its pass unchanged (plan.CompareTasks), and keeps them at a later version once the task is
-// stopped. A text edit of the attested task before any of this keeps its block, its pass and its
-// attempt.
-//
-// So a recreated task never shares a generation with a run of the task it replaces, and StepID,
-// which hashes the generation, gives its runs records no earlier run holds.
 func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]recreation{
@@ -144,13 +111,6 @@ func TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver(t *testing.T) 
 	}
 }
 
-// recreation is one case of TestRegisteringARecreatedTaskStartsItsAttestationAttemptOver: the state
-// the attesting task c stands in when the owner removes it, whether a stopped c keeps its run of
-// this generation, whether the daemon is given the version that removes it before the version that
-// adds its block back, and whether c, kept on its held block, is then stopped before a later version
-// that changes only another task: the block Dispatch dates from the restore began at or before the
-// version Legion then holds, so c stays the task Legion holds. refusalCode is the code of the
-// refused removal, "" where Legion may remove c.
 type recreation struct {
 	state        record.TaskState
 	ran          bool
@@ -163,8 +123,6 @@ func recreateTask(t *testing.T, c recreation) {
 	t.Helper()
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
-	// Task e reviews a and d, so every version attests both whether c stands or not: a version that
-	// leaves a task's work unattested is refused (plan.UnattestedSince).
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -186,8 +144,6 @@ func recreateTask(t *testing.T, c recreation) {
 		if !hasInput || !hasAttester || attester.JoinAttempt != 1 {
 			t.Fatalf("the fixture did not finish a and start c's first join: a=%+v, c=%+v", input, attester)
 		}
-		// Return a to implementation after c starts, so neither a restored nor a
-		// recreated c can start again until a finishes.
 		if err := records.MoveTask(ctx, tx, input.ID, stepPlace(1), record.TaskRunning); err != nil {
 			return err
 		}
@@ -208,14 +164,9 @@ func recreateTask(t *testing.T, c recreation) {
 	switch c.state {
 	case record.TaskStopped:
 		stopTasks(t, pool, root.Key, root.Generation, "c")
-		// These stopped rows come from before a start wrote its branch. A
-		// retained run, not a branch, distinguishes the case with prior work.
 		execSQL(t, pool, `update plan_tasks set branch = '' where issue = $1 and generation = $2 and task = 'c'`, root.Key, int64(root.Generation))
 		execSQL(t, pool, `update step_starts set run = 'ended' where issue = $1 and task = 'c' and run = 'open'`, root.Key)
 		if !c.ran {
-			// c's verdict then stands without a run of this generation, as one carried from an
-			// earlier generation does (record's CarryPlan). A run here is implementation work, which
-			// no version may remove (removalRefusal): the cases where c ran keep it.
 			execSQL(t, pool, `delete from step_starts where issue = $1 and task = 'c'`, root.Key)
 		}
 	case record.TaskDone:
@@ -279,8 +230,6 @@ func recreateTask(t *testing.T, c recreation) {
 	restored.BlockID = root.Key + "/plan-md#c@4"
 	mustTake(t, "the version that adds c's block back", give(4, a, restored, d, e))
 	if !removable {
-		// A stopped c whose text the edit changed stands waiting again, with its run: a waiting task
-		// with implementation work. The restore keeps c as the plan in force held it.
 		if restoredTask := held("after the restore"); restoredTask.State != task.State {
 			t.Fatalf("the restore moved task c to %s, want it %s", restoredTask.State, task.State)
 		}
@@ -320,11 +269,6 @@ func recreateTask(t *testing.T, c recreation) {
 	})
 }
 
-// The daemon's default plan gives its one task, default, a block ID of its own (defaultRows). An
-// owner's version that keeps the task default, here with new text while it runs, keeps that ID, so
-// the pass given on it stays its own, and so does a later version, whose run of `default` Dispatch
-// dates from the owner's first version. Its control: givenRows writing the owner's block ID over a
-// default plan's, under which the pass reads as another task's.
 func TestAnOwnersPlanKeepsTheDefaultTasksBlock(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), returnEngine()
@@ -358,11 +302,8 @@ func TestAnOwnersPlanKeepsTheDefaultTasksBlock(t *testing.T) {
 	}
 }
 
-// taskRun is one run of a task as step_starts keeps it: the id of the record its start kept and the
-// block of the task it started on.
 type taskRun struct{ id, block string }
 
-// taskRunsOf is every run of task on key, in the order of their starts.
 func taskRunsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []taskRun {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select record->>'id', block_id from step_starts where issue = $1 and task = $2 order by starts`, key, task)

@@ -25,7 +25,6 @@ import (
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// openChild writes key as a Dispatch child of the issue that Dispatch shows open, in status.
 func (r *rig) openChild(key, status string) {
 	r.t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -34,8 +33,6 @@ func (r *rig) openChild(key, status string) {
 	})
 }
 
-// The tree's facts of the issue are the record's: each open Dispatch child under it and the work
-// beneath it still to happen.
 func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -53,10 +50,6 @@ func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	}
 }
 
-// A move whose start an open Dispatch child holds puts the task in the issue's wait on its children
-// through the engine's wait: the issue waits on the child, holding the implementer's start with
-// the task it would have given, starts no implementer, and tells the owner the awaiting-children
-// notice once.
 func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -123,8 +116,6 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 					ArtifactID: "retry-plan", GivenBy: "legion-l-l-7-architect", GivenAt: now}
 				rows := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1,
 					BlockText: "Test the work.", State: record.TaskRunning, Place: contractStep(1)}}
-				// A retained agent name reserved for another role runs on the tester's claim: only
-				// a built-in role's name is reserved (pods.ClaimNameReserved).
 				steps := []record.PlanStep{
 					{Issue: key, Generation: generation, Task: task, Position: 1, Role: "tester", Type: plan.TypeTesting, AgentKey: "x", Agent: "implementer"},
 					{Issue: key, Generation: generation, Task: task, Position: 2, Role: "reviewer", Type: plan.TypeReview, AgentKey: "y", Agent: "y"},
@@ -211,7 +202,6 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 				}
 				storedWait = issue.ChildrenWait
 				storedPhase = issue.Phase
-				// Read at the same testing place so only the wait's filter differs.
 				stands := record.PhaseCopy{Phase: phase.Testing}
 				if stored, err = records.RunningSteps(ctx, tx, *issue, stands); err != nil {
 					return err
@@ -240,8 +230,6 @@ func TestAnOperatorRetryWaitingForChildrenDropsItsRunningAgent(t *testing.T) {
 	}
 }
 
-// A task held for its children before its retro loads back held at its retro, with the holds its
-// owner was told for the retro's latest run.
 func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)
@@ -257,10 +245,6 @@ func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
 	}
 }
 
-// A retro held after a move back from merging records retro-held-moved-back for its run
-// (workflow/retro_hold.go). Loading the task restores Task.RetroHeldMovedBack so later notices
-// can say "moved back from merging". A retro held after passing the last step records no such
-// mark and loads without the flag.
 func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
 	t.Parallel()
 	for _, movedBack := range []bool{true, false} {
@@ -279,10 +263,6 @@ func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
 	}
 }
 
-// The merger's completion in verifying keeps its receipt, ends the owed completion and has the
-// issue's close judged; sent again from a claim that serves no run, the receipt has the step refuse
-// it 409 HANDOFF_ALREADY_RECORDED, unspent: the same repeat once more is refused again, not answered
-// as a spent key's repeat.
 func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Verifying, nil)
@@ -321,9 +301,6 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 	}
 }
 
-// A completion GitHub could not be read for, at another head than the pull request's, is held and
-// the owner told the pull request is missing; the engine's pull request event at the completion's
-// commit, through the events door, moves the task on and starts the tester.
 func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
@@ -364,11 +341,6 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	}
 }
 
-// The pull request event carries the row the record holds, not the handler's own record: where the
-// two disagree (a handler's write onto a merged row writes nothing, record.PutPullRequest), the core
-// judges the stored row. The record holds the pull request at h-old while the handler's record says
-// it moved to the held completion's commit c2, so the event moves nothing and starts no tester. The
-// event built from the handler's record would move the task on.
 func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing, nil)
@@ -393,8 +365,6 @@ func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) 
 	}
 }
 
-// A linked pull request the issue's roles work loads with its own decision, and the step's change
-// of that decision is written onto its row.
 func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
@@ -419,8 +389,6 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	}
 }
 
-// The core reads each task's needs, join, owner's retro and pull request from the record.
-// An issue with a status outside the workflow is marked out of the workflow.
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)

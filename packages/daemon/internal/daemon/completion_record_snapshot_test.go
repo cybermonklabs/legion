@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// completionHeldSource pauses once after the real source reads the record (StateSource.Record).
-// A second transaction commits while that read transaction is still open. The route
-// must read its claim, issue, phase rows, plan and retro from the original snapshot afterwards.
 type completionHeldSource struct {
 	api.StateSource
 	once    sync.Once
@@ -58,14 +55,11 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-300", Issue: key,
 		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateRetired}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		// The run's first phase writes its row before any task starts, and the run takes task
-		// attestations, the column's default, from then on.
 		if err := records.MarkRunStarted(ctx, tx, key, 1, "LEGION-300", observedAt, true); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-completion-snapshot",
 			Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: observedAt}
-		// A's implementer step passed at head-a before its tester started.
 		tasks := []record.PlanTask{
 			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Test the widget.", State: record.TaskRunning,
 				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, PassedHead: "head-a"},
@@ -111,9 +105,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	go func() { answered <- request() }()
 	testwait.Receive(t, "the real state source to read its claims and issue", held.read)
 
-	// The issue, retained claim entry, latest phases row, task places and stored run change in one
-	// transaction, without changing the claim's immutable primary role. The retained snapshot must
-	// still name the testing run; a retro read outside it also changes false to true.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		c.ServingGeneration, c.ServedEntry = 1, 2
 		if err := r.claims.PutClaimTx(ctx, tx, c); err != nil {
@@ -129,14 +120,10 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 		if _, _, err := records.EndRun(ctx, tx, prior.Ref, ""); err != nil {
 			return err
 		}
-		// A's tester reports a pass of A's work at head-a, which its completion keeps as the
-		// attestation that lets A finish done (workflow's keepCompletionAttestations).
 		if err := records.PutAttestation(ctx, tx, record.Attestation{Issue: key, Generation: 1, Task: "a", Attester: "a", Position: 2,
 			Entry: 1, SourceHead: "head-a", ReadHead: "head-a", Verdict: "pass"}); err != nil {
 			return err
 		}
-		// B starts once A is done, its join reads A's passed head, and its implementer step passes
-		// at head-b, the head its pass writes as its joined head too.
 		if err := recordtest.PutTasks(ctx, tx, records, observedAt.Add(time.Second), []record.PlanTask{
 			{Issue: key, Generation: 1, Task: "a", State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 			{Issue: key, Generation: 1, Task: "b", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge},
@@ -190,8 +177,6 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	}
 	assertRecord(testwait.Receive(t, "the claimed record from the retained snapshot", answered), "testing", "testing", false)
 	assertRecord(request(), "merging", "retro", true)
-	// No ServingRetro marker backs this retained phase turn. Its generation/entry fallback
-	// identifies only an open retro, so closing the row changes the descriptor back to false.
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		_, _, err := records.EndRetroAfterClose(ctx, tx, key, 1, observedAt.Add(2*time.Minute),
 			record.RetroOutcomePassed, record.RetroEndReport)

@@ -29,23 +29,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// baseGitHub is GitHub's REST API for acme/widgets as an implementer's completion reads it: the
-// list of the open pull requests on the branch the read asks for, which lists the pull request
-// open holds for that branch, its head and its base branches of acme/widgets itself, and none for
-// any other branch. A test changes open between calls.
 type baseGitHub struct {
 	mu   sync.Mutex
 	open map[string]openPull
 }
 
-// openPull is one open pull request of baseGitHub. An empty head uses headSHA.
 type openPull struct {
 	number int
 	base   string
 	head   string
 }
 
-// newBaseGitHub serves a baseGitHub that lists nothing, and answers the harness's view of it.
 func newBaseGitHub(t *testing.T) (*baseGitHub, *handoffGitHub) {
 	t.Helper()
 	g := &baseGitHub{open: map[string]openPull{}}
@@ -74,22 +68,12 @@ func newBaseGitHub(t *testing.T) (*baseGitHub, *handoffGitHub) {
 	return g, &handoffGitHub{url: url}
 }
 
-// opens makes pull the open pull request on branch.
 func (g *baseGitHub) opens(branch string, pull openPull) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.open[branch] = pull
 }
 
-// seedTasksOfBases gives key, at generation 1, an owner's plan of five tasks, each of one
-// implementer's step: a and b need nothing, c needs b, d needs a and c, and z, the task that
-// merges, needs d. Each task before completing in that order is done at its implementer's step,
-// completing runs there, and every task after it waits, since a task starts only once its needs are
-// done (record.Store.StartTask). The tasks started in that order, so a took the issue's own branch
-// and each later one legion/<KEY>.<id>. The completing task's open run names the implementer's own
-// claim; each done task's ended run names its step's agent. So the base of c's pull request is b's
-// branch, legion/<KEY>.b, d's is its join branch legion/<KEY>.d.join, and a's and b's are the
-// default branch (record.StoredPlan.BaseOf).
 func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -131,8 +115,6 @@ func seedTasksOfBases(t *testing.T, h *harness, key, completing string) {
 	}
 }
 
-// completeImplementing is the completion of implementing of key's implementer, live on the
-// issue, with a handoff record of its own.
 func completeImplementing(t *testing.T, h *harness, key string) func() *httptest.ResponseRecorder {
 	t.Helper()
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
@@ -143,18 +125,6 @@ func completeImplementing(t *testing.T, h *harness, key string) func() *httptest
 	}
 }
 
-// An implementer's completion of a task whose base is a need's branch or its join branch is held to
-// that base (record.StoredPlan.BaseOf): c needs b, so its base is b's branch, and d needs a and c,
-// so its base is its join branch. With GitHub's open pull request on the task's branch against the
-// default branch, the completion is refused 409 HANDOFF_PULL_REQUEST_BASE, naming the task's base
-// and the command that sets it, and nothing is applied. After correcting the base, an open pull
-// request at the wrong head is still refused without applying a fact. The same completion is
-// accepted as a completion of that task only once the pull request has the right base and head.
-//
-// The fault it catches is a task's work in a pull request against a base the plan does not give,
-// which its review reads with work that is not the task's (its control: the completion read with
-// no base check, `if position.base != "" && pull.Base.Ref != position.base {` made `if false {`,
-// under which the first completion is applied).
 func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -202,18 +172,6 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 	}
 }
 
-// The one task of a plan, and a task that needs none, may open its pull request against the
-// branch of another issue, as a stacked change does: neither has a need's branch or a join branch
-// for its base, so its implementer's completion reads no base.
-// The one task a of a plan of one, with its open pull request on
-// its issue's branch against another issue's branch, completes, a completion of task a; task b of a plan
-// of several, which needs nothing, with its open pull request on its task's branch against
-// that same other issue's branch, completes too, a completion of task b.
-//
-// The fault it catches is a task that needs none held to the default branch as its base, so its
-// stacked pull request is refused HANDOFF_PULL_REQUEST_BASE (its control: the position's base read
-// for every task, `if base != issue.DefaultBranch {` made `if true {`, under which the one task of
-// a plan is refused, its base being the default branch).
 func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) {
 	t.Parallel()
 	t.Run("the one task of a plan", func(t *testing.T) {
@@ -221,8 +179,6 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 		github, served := newBaseGitHub(t)
 		h, facts := newHandoffHarness(t, served, nil, nil)
 		const key = "LEGION-214"
-		// The plan's rows first and the issue seeded over them (recordtest.SeedAt), which starts task
-		// a's implementer step: seeded first, the issue would run the default plan's task instead.
 		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskWaiting})
 		seedIssueAt(t, h, key, phase.Implementing)
 		github.opens("legion/LEGION-214", openPull{number: 9, base: "legion/LEGION-300"})
@@ -249,17 +205,6 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 	})
 }
 
-// The HANDOFF_NO_PULL_REQUEST remedy of a completion whose pull request stands at another head
-// runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
-// workflow's Engine.WorkingCopyArg): for task c, on its own branch, the
-// directory the working copy line of c's task text names (Config.WorkspaceDir of c's working copy
-// key), and for task a, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
-// Each refusal applies nothing.
-//
-// The fault it catches is the implementer of a task on its own branch told to fetch and move `@`
-// in the issue's working copy, which the task on the issue's own branch works in (its control:
-// handoff's `working := s.workingCopyArg(*issue, branch)` made
-// `working := "\"$LEGION_WORKSPACE\""`, under which c's refusal names "$LEGION_WORKSPACE").
 func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -319,7 +264,6 @@ func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
 			want := heads[branch]
 			var origin string
 			if tc.conflicted {
-				// In a colocated checkout, `jj new` would import the last fetch's Git ref.
 				origin = run.Run(clone, "git", "remote", "get-url", "origin")
 				clone = filepath.Join(t.TempDir(), "race")
 				run.Run(filepath.Dir(clone), "jj", "git", "clone", "--no-colocate", origin, clone)

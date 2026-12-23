@@ -24,6 +24,7 @@ import (
 // the token's agent), under which the implementer's claim reads the tester's open run, of
 // testing, and its entry 1 the tester's later one.
 func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const implementer, tester claim.Token = "legion-legion-legion-1-implementer", "legion-legion-legion-1-tester"
@@ -99,8 +100,6 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 			worker := claim.Token("legion-legion-legion-1-" + string(tc.role))
 			place2 := StepPlace{Task: "a", Kind: PlaceStep, Place: 2}
 			at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
-			// give writes version of the issue's plan at generation 1: its one task a, running at
-			// step 2, with a step of each of roles in order.
 			give := func(tx pgx.Tx, version int, roles ...string) {
 				t.Helper()
 				v := PlanVersion{Issue: "LEGION-1", Generation: 1, Version: version, ArtifactID: "doc", Source: PlanSourceOwner,

@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An idle review role that the issue's plan defines can be relaunched before there is a pull
 // request. The built-in reviewer still requires one, even without a plan or an issue record.
 func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
@@ -109,10 +108,6 @@ func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	}
 }
 
-// issueWithNoPlanRows is the pool of a store holding issue key at admitted, where an issue waits on
-// no plan rows until its first step writes its plan. No later phase stands on none: the store's
-// writer refuses one, and the upgrade from a release before plans were stored gives an issue the
-// release left there its default plan (20261207052831_step_runs).
 func issueWithNoPlanRows(t *testing.T, key string) *store.Pool {
 	t.Helper()
 	ctx := context.Background()
@@ -134,8 +129,6 @@ func issueWithNoPlanRows(t *testing.T, key string) *store.Pool {
 	return pool
 }
 
-// standAtTheImplementer writes the owner's plan and starts its task, then advances to the
-// implementer if the plan starts with the critic. No pull request exists during either start.
 func standAtTheImplementer(t *testing.T, pool *store.Pool, records *record.Postgres, key, words string, moved bool, critic planwords.Type) {
 	t.Helper()
 	ctx := context.Background()

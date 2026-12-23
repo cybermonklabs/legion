@@ -18,14 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// planTask is one task of a plan these tests write through the store: its id, each of its steps
-// as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, where it stands,
-// whether its first step still waits for the join its start queued, and, in a run that takes task
-// attestations, the head its steps passed at and the head its join left, where the test names them.
-// The agents are named as given, not by record.NameAgents: seedTasks writes each step's Agent
-// exactly as the test gives it (recordtest.PutPlan), so a plan of several tasks of one role names
-// each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
@@ -38,14 +30,6 @@ type planTask struct {
 	joined string
 }
 
-// seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
-// block is "Do <id>." Each step takes the type of its Legion role or the type this plan defines
-// for it (planRolesOf). The store's own writes put each task at the case's state and place
-// (recordtest.PutPlan), a stopped task stopped by its owner, each after the tasks it needs
-// (needsFirst). A task that joins can keep its first start's wait (record.StepWaitJoin) and what
-// the start keeps for after the wait (firstStartKept). A run that takes task attestations also
-// keeps the heads those writes leave (nameHeads). The issue must already be recorded; seedTasks
-// updates its standing from the plan rows (standAsRows).
 func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, tasks ...planTask) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -87,15 +71,6 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	standAsRows(t, pool, key)
 }
 
-// nameHeads names on each of rows, in the order recordtest.PutPlan takes them, the heads a run that
-// takes task attestations leaves where the row names none: head-<id> as the passed head of a task
-// past the pass of its last implementation step, whose own steps passed or that stands after that
-// step (record.Store.PassStep, which the daemon writes on the way past it), and head-<id> as the
-// joined head of a task whose start's join ended and that names no passed head (record.Store.EndJoin,
-// which reads that join's inputs from the passed heads of the task's needs; where the task names a
-// passed head, its join's end and its pass write that head as the joined one). A start joins where
-// the task needs others or works on a branch of its own, which each task to start takes but the
-// first, which takes the issue's own branch (record.Store.StartTask). steps are the plan's steps.
 func nameHeads(rows []record.PlanTask, steps []record.PlanStep) {
 	first := true
 	for i := range rows {
@@ -114,9 +89,6 @@ func nameHeads(rows []record.PlanTask, steps []record.PlanStep) {
 	}
 }
 
-// pastItsPass says whether task, of a plan whose steps are steps, stands past the pass of its last
-// step of the type implementation (record.StepOfPlace of the retro): its own steps passed, at a
-// place after its steps, or at a step after that one.
 func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
 	if task.State.StepsPassed() || task.Place.Started() && task.Place.Kind != record.PlaceStep {
 		return true
@@ -131,15 +103,8 @@ func pastItsPass(task record.PlanTask, steps []record.PlanStep) bool {
 	return implements && task.Place.Kind == record.PlaceStep && task.Place.Position > last.Position
 }
 
-// firstStartKept is what the engine's first start of a task waiting at no act keeps for after the
-// wait of its step (startReady): the phase the task left, admitted, and the mark of a first start,
-// with no reason, pull request or re-admission of its own.
 var firstStartKept = record.WaitedStart{StepWaitFrom: phase.Admitted, StartFirst: true}
 
-// needsFirst is rows with each task after every task of rows it needs, and otherwise in rows'
-// order: the order in which recordtest.PutPlan takes them where they stand, since a start is refused
-// before its needs finished, and the first task to start takes the issue's branch. Tasks that need
-// each other are left in rows' order for the plan's write to refuse.
 func needsFirst(rows []record.PlanTask) []record.PlanTask {
 	placed := map[string]bool{}
 	unplaced := func(need string) bool {
@@ -164,16 +129,12 @@ func needsFirst(rows []record.PlanTask) []record.PlanTask {
 	return ordered
 }
 
-// stepWord is one step word of a planTask or a keyedTask: its role, its agent key ("" for none),
-// and whether a leading plan.JoinMark runs it together with the step before it.
 func stepWord(word string) (role, key string, together bool) {
 	together = strings.HasPrefix(word, plan.JoinMark)
 	role, key, _ = strings.Cut(strings.TrimPrefix(word, plan.JoinMark), ":")
 	return role, key, together
 }
 
-// seedTypeOf is the type of a step of role: the one Legion's roles give it, else the one these
-// tests' plans define it with (testRoleTypes).
 func seedTypeOf(roles map[string]plan.RoleDef, role string) plan.Type {
 	if def, ok := roles[role]; ok {
 		return def.Type
@@ -181,8 +142,6 @@ func seedTypeOf(roles map[string]plan.RoleDef, role string) plan.Type {
 	return testRoleTypes[role]
 }
 
-// onTask runs act in one transaction, as a fact applies it (applyInTx), on the scope of task of key
-// (Engine.scopeOf).
 func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, act func(ctx context.Context, tx pgx.Tx, s TaskScope) error) {
 	t.Helper()
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -201,8 +160,6 @@ func onTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, 
 	})
 }
 
-// taskMovesRaw runs one task's transition without settling its GitHub join. It reads the task's
-// own report row and pull request, not those of another task that determines the issue's phase.
 func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
@@ -218,17 +175,12 @@ func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task st
 	})
 }
 
-// taskMoves is taskMovesRaw, then the end of the join of each task whose step waits for one. A
-// move to done starts each task whose needs it made done, and a task that starts on a branch of
-// its own waits for the join of its needs, so the join of each such task ends after the move
-// (joinsEnd), as the outbox's row of it would end it: the test reads the plan as the start left it.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
 	joinsEnd(t, pool, engine, key)
 }
 
-// tasksOf is each task of the plan of key at its generation as the store holds it now, by id.
 func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[string]record.PlanTask {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -244,7 +196,6 @@ func tasksOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) map[s
 	return tasksIn(stored)
 }
 
-// assertTask fails unless task of tasks stands in state at place.
 func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, state record.TaskState, place record.TaskPlace) {
 	t.Helper()
 	got, ok := tasks[task]
@@ -253,15 +204,8 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// A's last-step pass queues C's join in the same transaction, before A is attested. C starts
-// testing only when its join ends. Even a verified head and A's own approved review leave A
-// passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger. Done, A cannot return: a later
-// failing attestation of A by C, through the return of an attestation failure (returnAttested),
-// leaves A done and starts nothing of it.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
-	// A's implementer already passed at the head its reviewer now reads.
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2),
 			passed: "head-a"},
@@ -294,7 +238,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if !moved {
 			t.Fatal("A's approved last step did not pass")
 		}
-		// Read before this transaction settles or commits, and before any TaskJoined fact.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {
 			return err
@@ -325,7 +268,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "c"); len(starts) != 0 {
 		t.Fatalf("C's tester started before its join ended: %+v", starts)
 	}
-	// Supply the verified ancestry fact first: it cannot replace C's missing attestation.
 	proveTaskHead(t, pool, engine, root.Key, "a")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskPassed, stepPlace(2))
 
@@ -395,17 +337,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	}
 }
 
-// A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch
-// status: with task a at its implementer's step, with its own pull request, and task b at its
-// review, which holds the issue's branch and #42, b's review that requests changes takes b back to
-// its implementer and writes the issue in implementing with the status in_progress, over the
-// needs_review it showed; and a's implementation that passes takes a to its review and leaves the
-// issue in implementing, where b now stands, writing no needs_review.
-//
-// The fault it catches is the issue that takes one task's phase as its own (its control:
-// Engine.arrive writing the issue at the moving task's own standing, TaskScope.standing, in place
-// of where its tasks put it, tasksStanding, at its putScopeAt call, under which the issue reads
-// reviewing, a's phase, after a's move).
 func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -445,15 +376,6 @@ func TestAWriteOfAViewWritesTheIssuesDerivedPhase(t *testing.T) {
 	}
 }
 
-// A move of the one task of a plan of one writes the issue in the phase its task puts it in, with
-// that phase's Dispatch status, as a move of one task of several does: with task a, `implementer
-// reviewer`, at its review with the issue's pull request #42, a's review that requests changes
-// takes a back to its implementer and writes the issue in implementing with the status in_progress,
-// over the needs_review it showed, in one row; and a's implementation that passes takes a to its
-// review and writes the issue in reviewing with needs_review, in one row more.
-//
-// It is the twin of TestAWriteOfAViewWritesTheIssuesDerivedPhase on a plan of one task: the same
-// move, the same derived phase and one status row for each move.
 func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -485,10 +407,6 @@ func TestAMoveOfThePlansOneTaskWritesTheIssueInItsTasksPhase(t *testing.T) {
 	}
 }
 
-// A conflict of task b is classified at b's testing step, including a hold from that step, even
-// while task a keeps the aggregate issue in implementing. The daemon's head-check read uses that
-// same standing. No task-view issue copy is needed for either decision.
-// Tasks a and b run independently; task c needs both and waits to merge their work.
 func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {

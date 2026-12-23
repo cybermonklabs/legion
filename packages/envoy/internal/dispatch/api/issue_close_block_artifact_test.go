@@ -6,10 +6,6 @@ import (
 	"testing"
 )
 
-// Every ask event an issue's close and reopen write for one of its block asks names the document
-// that holds the block (block_artifact), as the ask's own reads name it, so an open page refreshes
-// that document's question map alone (questionMapTargets in the web app's api/event-refresh.ts),
-// where an ask event naming a block and no document refreshes every map the page shows.
 func TestTheCloseAndReopenOfAnIssueNameEachBlockAsksDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)

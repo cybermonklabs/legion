@@ -15,21 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// mergingIssue is the record mergingTasks seeds and the engine a test drives over it.
 type mergingIssue struct {
 	pool   *pgxpool.Pool
 	engine *Engine
-	// b is task b's pull request #45 as seeded.
-	b record.PullRequest
+	b      record.PullRequest
 }
 
-// mergingTasks seeds LEGION-208 at implementing and its child LEGION-209 in merging at generation
-// 3, whose plan holds task a, done at its one step, and task b, which needs a and so is the task
-// that merges, at its merge. a, the first task to start, took the child's own branch
-// legion/LEGION-209, and b, which started once a was done, legion/LEGION-209.b
-// (record.Store.StartTask). a's pull request #43 is merged, with its merge commit, and b's
-// own pull request #45 is open. b's step names its own agent, implementer-2, and the engine is
-// returnEngine.
 func mergingTasks(t *testing.T) mergingIssue {
 	t.Helper()
 	pool := migratedPool(t)
@@ -50,15 +41,12 @@ func mergingTasks(t *testing.T) mergingIssue {
 	return mergingIssue{pool: pool, engine: returnEngine(), b: b}
 }
 
-// merge records b's pull request #45 merged, at merge-45.
 func (m *mergingIssue) merge(t *testing.T) {
 	t.Helper()
 	m.b.State, m.b.MergeSHA = record.PullRequestMerged, "merge-45"
 	seedPR(t, m.pool, m.b)
 }
 
-// on runs act in one transaction, as a fact applies it (applyInTx), on LEGION-208 and LEGION-209
-// as the store holds them.
 func (m mergingIssue) on(t *testing.T, act func(ctx context.Context, tx pgx.Tx, root, child record.Issue) error) {
 	t.Helper()
 	applyInTx(t, m.pool, m.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -74,8 +62,6 @@ func (m mergingIssue) on(t *testing.T, act func(ctx context.Context, tx pgx.Tx, 
 	})
 }
 
-// assertMerging fails unless LEGION-209 still stands in merging, b at its merge, with no production
-// check.
 func (m mergingIssue) assertMerging(t *testing.T) {
 	t.Helper()
 	if got := issueAt(t, m.pool, "LEGION-209"); got != phase.Merging {
@@ -87,9 +73,6 @@ func (m mergingIssue) assertMerging(t *testing.T) {
 	}
 }
 
-// assertVerifyingOnB fails unless LEGION-209 took b's merge as its own: it stands in verifying, b
-// is done at its merge, its merge snapshot names #45 at merge-45, and no production check is open
-// yet, since the check opens at a read of the checks after the entry (openCheckAtRead).
 func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	t.Helper()
 	if got := issueAt(t, m.pool, "LEGION-209"); got != phase.Verifying {
@@ -104,45 +87,11 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	}
 }
 
-// The merge of an issue is the pull request of the task that merges, the one task of its plan that
-// no task needs (record.Store.MergePullRequestRow), and no other task's. LEGION-209 stands in
-// merging with task a done on the issue's branch, where its pull request #43 merged, and task b,
-// which needs a, at its merge, with its own pull request #45 still open (mergingTasks). Each row
-// reads the issue's merge through one reader, while #45 is open and, where the first read leaves
-// the record as it was, again once #45 merges:
-//   - PhaseFinished: the phase is not finished, and is once #45 merges.
-//   - sweepMerged, the boot's sweep of merged issues: it takes no merge, and the issue stands in
-//     merging, b at its merge, with no production check; once #45 merges it takes b's merge as the
-//     issue's: the issue waits in verifying, b is done at its merge, and the merge snapshot names
-//     #45 and its merge commit.
-//   - cutoverStoppedMerger: the released merger of the issue, whose row holds a READY head, is one
-//     the cutover left stopped on its open pull request, and is not once #45 merges.
-//   - leave: a person's done closes the issue with no production check, and the architect is told
-//     its pull request #45 is open.
-//   - openChecksIfMerged, on the merges a leave reads for it (openCheckOfMerge): no production
-//     check opens, and once #45 merges one opens on #45.
-//   - closeAwaitingMerge, the take of a merge in hand whose wait on the issue's set is judged again
-//     (judgeMergeWait): it takes no merge while #45 is open, and once #45 merges it takes b's merge
-//     as the issue's, as the boot's sweep does.
-//   - unfinishedHandOvers: under a root a person parked, the issue is handed over as one holding an
-//     open pull request, and is not once #45 merges.
-//   - mergeCanLand: after its tree's linger closed, the merge can still land, and cannot once #45
-//     merges.
-//   - MergingAt: the workflow works merging at #45's head, and does not once #45 merges.
-//   - closeCheckOfARunThatLeft: a done with no merge closes the open check of an earlier run as not
-//     run.
-//
-// The fault it catches is the work of a task that does not merge read as the issue's merge, which
-// ends the issue before its merge (its control: each reader reads the issue's first pull request
-// in task order, a's merged #43, so the phase reads finished while #45 is open, and each other row
-// answers as for a's merge).
 func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 
 	for _, row := range []struct {
-		reader string
-		// open holds the reader's answer while #45 is open, and merged its answer once #45 merged:
-		// nil where the read while #45 is open moves the issue out of merging.
+		reader       string
 		open, merged func(t *testing.T, m mergingIssue)
 	}{
 		{
@@ -304,10 +253,6 @@ func TestTheMergeOfAnIssueIsItsMergingTasksPullRequest(t *testing.T) {
 	}
 }
 
-// openCheckOfMerge opens child's production checks as the leave of a child does (Engine.leave): on
-// each merge of its run (mergesOfRun), whose own pull request is the one of its task that merges,
-// read as its row alone (record.Store.MergePullRequestRow), and the path each merge takes to the
-// default branch (checkPathsAtClose).
 func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Issue) error {
 	merges, _, err := e.mergesOfRun(ctx, tx, child, "the leave")
 	if err != nil {
@@ -320,7 +265,6 @@ func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Is
 	return e.openChecksIfMerged(ctx, tx, child, merges, paths, false)
 }
 
-// mergingFinished is whether LEGION-209's merging is finished (PhaseFinished).
 func mergingFinished(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var finished bool
@@ -331,8 +275,6 @@ func mergingFinished(t *testing.T, m mergingIssue) bool {
 	return finished
 }
 
-// cutoverStopped is whether LEGION-209's merger, the claim of b's merge suspended by the idle
-// release, is one the cutover left stopped (cutoverStoppedMerger).
 func cutoverStopped(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var stopped bool
@@ -349,8 +291,6 @@ func cutoverStopped(t *testing.T, m mergingIssue) bool {
 	return stopped
 }
 
-// handedOver is the keys of the members of LEGION-208's tree that the close of its linger hands
-// over (unfinishedHandOvers) under the root parked in the backlog.
 func handedOver(t *testing.T, m mergingIssue) []string {
 	t.Helper()
 	var keys []string
@@ -365,8 +305,6 @@ func handedOver(t *testing.T, m mergingIssue) []string {
 	return keys
 }
 
-// mergeLands is whether LEGION-209's merge can still land in LEGION-208's tree once a fact closed
-// its linger (mergeCanLand).
 func mergeLands(t *testing.T, m mergingIssue) bool {
 	t.Helper()
 	var lands bool
@@ -377,8 +315,6 @@ func mergeLands(t *testing.T, m mergingIssue) bool {
 	return lands
 }
 
-// mergingAt is the pull request MergingAt reads for LEGION-209 at #45's head, and why the workflow
-// no longer works its merging there.
 func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
 	t.Helper()
 	var pr *record.PullRequest

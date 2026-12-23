@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedTaskPRs records for each of tasks of key, each of which started, its own open pull request
-// (seedTaskPR), numbered 44 and up in the order given.
 func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) {
 	t.Helper()
 	for i, task := range tasks {
@@ -21,24 +19,18 @@ func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) 
 	}
 }
 
-// seedTaskPR records task of key's own open pull request number, on the branch its start gave it
-// (taskBranch), at the head head-<task>.
 func seedTaskPR(t *testing.T, pool *pgxpool.Pool, key, task string, number int) {
 	t.Helper()
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number,
 		Branch: taskBranch(t, pool, key, task), HeadSHA: "head-" + task, Failing: []string{}})
 }
 
-// completedBy is the completion of the step agent runs on key, of role, naming task as the route
-// reads it from the claim's agent (intake.HandoffComplete.Task): with a handoff record of its own,
-// the commit head-<task> and verdict, and at no phase entry, which no entry fence judges.
 func completedBy(t *testing.T, key string, role claim.Role, agent claim.Agent, task, verdict string) intake.HandoffComplete {
 	t.Helper()
 	return intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: agentClaim(t, key, agent), Task: task,
 		Summary: "done", Verdict: verdict, Commit: "head-" + task, HandoffRecord: string(agent) + "-" + task, HandoffVersion: 1}
 }
 
-// mustRefuse fails unless result is a spent refusal with code and message.
 func mustRefuse(t *testing.T, what string, result intake.Result, code, message string) {
 	t.Helper()
 	if result.Duplicate || result.Unspent || result.Refusal == nil || result.Refusal.Code != code || result.Refusal.Message != message {
@@ -46,20 +38,6 @@ func mustRefuse(t *testing.T, what string, result intake.Result, code, message s
 	}
 }
 
-// A completion moves the task of its claim's agent's step and no other, whichever task comes first
-// in the issue's order. Two tasks of one role: a and b each stand at their implementer's step, of
-// the agents implementer and implementer-2, each with its own pull request. With GitHub unread,
-// implementer-2's completion waits for b's pull request to reach its commit. That synchronize
-// moves b to its review and leaves a implementing, and implementer's completion then moves a.
-// Two tasks of two roles: a implements and b tests, of the agents implementer and tester. The
-// tester's pass makes b done (it does not merge), and the implementer's completion moves a to its
-// review. A completion of an agent that runs no step of the issue, implementer-3, is refused
-// HANDOFF_NOT_CURRENT_PHASE in words that say so (intake.NoStepOfPlan) and moves nothing.
-//
-// Each completion is at no phase entry, so this tests task selection rather than the entry fence.
-//
-// The fault it catches is a completion that moves the other task (its control: the completion
-// moves the plan's first running task in task id order, so implementer-2's completion moves a).
 func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks of one role", func(t *testing.T) {

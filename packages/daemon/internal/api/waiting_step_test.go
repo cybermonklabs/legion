@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedAWaitsForTheTester records key, at generation 1, in testing under an owner's plan where the
-// agent tester runs the step of one task and the step of another waits for it: task a, `tester`,
-// which needs x and comes before m in task id order, stands at its step, which waits for the agent
-// tester and never started, so it has no run; task m, `implementer tester`, stands at its tester's
-// step, which the agent tester runs, whose start wrote its run under the tester's claim; x,
-// `implementer`, is done; and z, `reviewer`, needs a and m and waits. Each task is taken where the
-// case puts it by the daemon's own writes (recordtest.PutPlan), x first, since a starts only once x
-// is done.
 func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -58,7 +50,6 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	seedIssueAt(t, h, key, phase.Testing)
 	token, err := claim.NewToken(testProject, key, claim.RoleTester)
 	if err != nil {
@@ -67,7 +58,6 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	ranStep(t, h, key, "m", 2, token, true)
 }
 
-// plannedTasks is each task of the plan key runs at generation 1, by its id.
 func plannedTasks(t *testing.T, h *harness, key string) map[string]record.PlanTask {
 	t.Helper()
 	ctx := context.Background()
@@ -87,7 +77,6 @@ func plannedTasks(t *testing.T, h *harness, key string) map[string]record.PlanTa
 	return tasks
 }
 
-// assertStands fails unless task of tasks is in state at its step position.
 func assertStands(t *testing.T, tasks map[string]record.PlanTask, task string, state record.TaskState, position int) {
 	t.Helper()
 	if got := tasks[task]; got.State != state || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: position}) {
@@ -95,17 +84,8 @@ func assertStands(t *testing.T, tasks map[string]record.PlanTask, task string, s
 	}
 }
 
-// A step that waits for its agent is no running step, so each call of that agent's worker is of
-// the step the agent runs, as the route reads it from the claim, and never of the step that waits:
-// task a's step waits for the agent tester, which runs m's tester's step, and a comes before m in
-// task id order. The tester's move back to implementing returns m to its implementer's step and
-// leaves a at its step; the tester's pass makes m done, and a is not done.
-//
-// The fault it catches is a worker's call taken as the work of a step whose start waits for its
-// agent (its control: the issue's read of its running steps without the filter of the wait, so the
-// route reads the tester's step as a's, and the move back is refused, a's task having no
-// implementer's step, and the pass makes a done, whose step never started).
 func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-212"
 	t.Run("the move back", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
