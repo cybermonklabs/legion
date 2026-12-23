@@ -265,7 +265,7 @@ jobs:
               fi
               train_history='[]'
               train_ci_ok='[]'
-              bridge_member=''
+              member_evidence=null
               # train_parents <n>: the run's head and the n - 1 commits under it, first parents
               # only, each with its parents, as JSON.
               train_parents() {
@@ -283,18 +283,14 @@ jobs:
                     [$main[0][].sha] as $on_main | first(.[] | .sha | select(IN($on_main[]))) // empty
                   ' <<<"$train_history")
                   if [[ -n "$train_base" ]]; then
-                    if [[ -z "$train_member_head" || $(jq -r .conclusion <<<"$train_run") != success ]] ||
-                      jq -e --arg base "$train_base" --arg member "$train_member_head" '
-                        (map(.sha) | index($base)) as $k | any(.[0:$k][]; any(.parents[1:][]; . == $member))
-                      ' <<<"$train_history" >/dev/null; then
+                    if [[ -z "$train_member_head" || $(jq -r .conclusion <<<"$train_run") != success ]]; then
                       break
                     fi
-                    # A staging bridge puts the tested merges on a side of the first-parent chain.
                     if git log --merges --format=%P "$train_head" "^$train_base" |
                       jq -nRe --arg member "$train_member_head" '
                         reduce inputs as $parents (false; . or ($parents | split(" ") | any(.[1:][]; . == $member)))
                       ' >/dev/null; then
-                      bridge_member=$train_member_head
+                      member_evidence=$(jq -nc --arg base "$train_base" --arg member "$train_member_head" '{base: $base, member: $member}')
                       break
                     fi
                   fi
@@ -311,8 +307,8 @@ jobs:
               # the 128 KiB Linux takes for one argument.
               printf '%s\n' "$train_history" > "$RUNNER_TEMP/main-bypass-train-history.json"
               jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --argjson reads "$train_reads" \
-                --arg bridge_member "$bridge_member" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
-                '$run + {ciOk: $ci_ok} + $reads + {history: $history[0], bridgeMember: $bridge_member} | del(.checkSuiteId, .runAttempt)' > "$TRAIN_RUN_FILE"
+                --argjson member_evidence "$member_evidence" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
+                '$run + {ciOk: $ci_ok} + $reads + {history: $history[0], memberEvidence: $member_evidence} | del(.checkSuiteId, .runAttempt)' > "$TRAIN_RUN_FILE"
             elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/train-run-read"; then
               cat "$RUNNER_TEMP/train-run-read" >&2
             else

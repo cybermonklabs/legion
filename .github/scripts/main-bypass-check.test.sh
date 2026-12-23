@@ -222,7 +222,17 @@ run_bypass() {
   printf '%s\n' "${6-[]}" > "$work/tree-runs.json"
   printf '%s\n' "$main" > "$work/head-history.json"
   printf '%s\n' "${9-[]}" > "$work/head-pulls.json"
-  printf '%s\n' "${10-null}" > "$work/train-run.json"
+  jq -c --slurpfile main "$work/head-history.json" --arg message "$2" '
+    if type == "object" and (.history | type) == "array" and (has("memberEvidence") | not) then
+      ([$main[0][].sha]) as $main_shas |
+      (.history | map(.sha)) as $history_shas |
+      (first($history_shas[] | select(IN($main_shas[]))) // "") as $base |
+      ($history_shas | index($base)) as $i |
+      ([$message | split("\n")[] | capture("^Train-Member: #[0-9]+ (?<member>[0-9a-f]{40})$") | .member] | first) as $member |
+      .memberEvidence = (if $i != null and any(.history[0:$i][]; any(.parents[1:][]; . == $member))
+        then {base: $base, member: $member} else null end)
+    else . end
+  ' <<<"${10-null}" > "$work/train-run.json"
   set +e
   out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 HEAD_TREE=$tree \
     TREE_RUNS_FILE="$work/tree-runs.json" BASE_SHA=${7-$untested_base} HEAD_HISTORY_FILE="$work/head-history.json" \
@@ -951,6 +961,12 @@ check "says what it read of the head, of its pull request and of the run its tra
 check "names the rule, the pull request, its head and the run" \
   "$(contains "$err" "^this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
 
+echo "case: a member proof above a different main base does not suppress CI"
+member_push "$(member_message "$(trailers 49311924628)")" \
+  "$(jq -c --arg base "$member_before" --arg member "$member_head" \
+    '.memberEvidence = {base: $base, member: $member}' <<<"$gm77_train")"
+check "the proof must name the common base" "$(is "$out" "dispatch $member_landed")"
+
 echo "case: the squash of a member that a passing staging push merged starts nothing"
 member_push "$(member_message "$(trailers 49673787694)")" "$staging_train"
 check "starts nothing" "$(is "$out" "")"
@@ -1389,9 +1405,12 @@ case "$*" in
   "log --first-parent -n "*" --format=%H %P $(cat "$dir/train-head")") deep "$(cat "$dir/train-head")" train-parents ;;
   "log --first-parent -n "*" --format=%H %T $(cat "$dir/train-head")") deep "$(cat "$dir/train-head")" train-history ;;
   "log --merges --format=%P $(cat "$dir/train-head") ^"*)
-    if [[ -f "$dir/train-merge-parents" ]] &&
-      [[ $(cat "$dir/depth-$(cat "$dir/train-head")") -ge 200 ]]; then
-      cat "$dir/train-merge-parents"
+    if [[ -f "$dir/train-merge-parents" ]]; then
+      if [[ $(cat "$dir/depth-$(cat "$dir/train-head")") -ge 200 ]]; then
+        cat "$dir/train-merge-parents"
+      fi
+    else
+      awk -v base="${args##* ^}" '$1 == base { exit } NF > 2 { $1 = ""; sub(/^ /, ""); print }' "$dir/train-parents"
     fi ;;
   # A pull request's head's parents, as the case's pull-parents file names them.
   "log -1 --format=%P $(cat "$dir/pull-head")") cat "$dir/pull-parents" ;;

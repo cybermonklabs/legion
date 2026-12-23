@@ -1,7 +1,6 @@
 package release_test
 
 import (
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -47,7 +46,6 @@ var (
 	prefixPush        = recordedRun{50700736581, "Release Envoy Listener", listenerFile, "push", "main", prefixSHA, "success"}
 	bypassPush        = recordedRun{50568622432, "CI (main bypass check)", "main-bypass-check.yaml", "push", "main", bypassHead, "success"}
 	bypassCI          = recordedRun{50568649894, "CI", ciFile, "workflow_dispatch", "main", bypassHead, "success"}
-	bypassCancelled   = recordedRun{50568654781, "CI", ciFile, "workflow_dispatch", "main", bypassHead, "cancelled"}
 	candidateBuild    = recordedRun{50752719042, "Release Envoy Listener · 6b2d01490e963327", listenerFile, "workflow_dispatch", "legion/INFRA-7159.reach", "6428ea7f0a32da1d56f36b5bf06ce59cab7d1da0", "success"}
 	candidateReceiver = recordedRun{50753867730, "Image Candidate", candidateFile, "workflow_run", "main", "b1ddce75e431fa459907f78c64122907951dd86b", "success"}
 	overlapPush       = recordedRun{50458772296, prefixPush.name, listenerFile, "push", "main", overlapHead, "success"}
@@ -689,5 +687,3 @@ func wantPromoted(t *testing.T, q *queue, s slot, expected int64) {
 		t.Fatalf("promoted run: got %d (present: %v), want %d", id, ok, expected)
 	}
 }
-
-func (r recordedRun) input() object { return object{"ci_run_id": fmt.Sprint(r.id)} }

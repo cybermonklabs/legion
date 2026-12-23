@@ -331,7 +331,7 @@
 #                 "success|failure|…|null", "triggeringActor": "…", "ciOk": [{"name": "…",
 #                 "conclusion": "…"}, …], "inputs": {…} or null, "attempts": […], "latestJobs": […]
 #                 or null, "history": [{"sha": "…", "parents": ["…", …]}, …],
-#                 "bridgeMember": "<member head or empty>"}, or null for a message with no
+#                 "memberEvidence": {"base": "…", "member": "…"} or null}, or null for a message with no
 #                 trailer `Train-Run: <digits>` or more than one, and for a run GitHub answers 404
 #                 for. From:
 #                   git interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE"
@@ -342,8 +342,8 @@
 #                   git log --first-parent -n <n> --format='%H %P' <headSha>
 #                 n is 100, doubled, with HEAD_HISTORY_FILE read again as deep, until the two
 #                 histories hold a commit in common and the member is found, or until
-#                 TRAIN_HISTORY_LIMIT. bridgeMember names a proven non-first merge parent
-#                 above the base when the run's first-parent history alone cannot prove it.
+#                 TRAIN_HISTORY_LIMIT. memberEvidence records a non-first merge parent
+#                 found in the Git range from the run head excluding the base.
 #                 It also reads the ci-ok check runs of its own check suite, at its head, by the name ci-ok
 #                 takes on its event (`ci-ok` on a push, `ci-ok (dispatch)` on a dispatch):
 #                   gh api "repos/$GITHUB_REPOSITORY/commits/<headSha>/check-runs?check_name=<name>&filter=all&per_page=100" \
@@ -739,7 +739,7 @@ def train_miss($claim; $run; $sha; $before; $main; $pulls):
       "names \($named), whose head's first-parent history, read to its limit of \($limit) commits, holds none of the \($main | length) read from this push's head"
     elif $k == null then
       "names \($named), whose head's first-parent history, \($history | length) commit(s) read, holds none of the \($main | length) read from this push's head"
-    elif $run.bridgeMember != $member.sha and (any($history[0:$k][]; any(.parents[1:][]; . == $member.sha)) | not) then
+    elif $run.memberEvidence != {base: $history[$k].sha, member: $member.sha} then
       "names \($named) and member #\($member.number) \($member.sha), which no merge in that run's history above \($history[$k].sha), its first commit on main, has as a parent other than its first"
     elif (any($main[1:][]; .sha == $before) | not) then
       "names \($named) and member #\($member.number) \($member.sha), which that run merged, but this push did not move main forward to it: it moved main from \($before), which the head's first-parent history does not hold below it"

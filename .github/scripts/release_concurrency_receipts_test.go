@@ -322,18 +322,12 @@ func (r gitReceipts) records(t *testing.T, commit string, evidence gateEvidence)
 	for sha, runs := range checks {
 		records["checks:"+sha] = object{"check_runs": runs}
 	}
-	for _, source := range []recordedRun{bypassCI, bypassCancelled} {
-		run := source.at(r.older).payload()
-		run["status"], run["run_attempt"] = "completed", 1
-		run["repository"], run["actor"] = object{"full_name": repository}, object{"login": "github-actions[bot]"}
-		run["check_suite_id"] = 1001
-		if source.id == bypassCancelled.id {
-			run["check_suite_id"] = 1004
-		} else {
-			maps.Copy(run, evidence.mainCIRun)
-		}
-		records[fmt.Sprintf("run:%d", source.id)] = run
-	}
+	run := bypassCI.at(r.older).payload()
+	run["status"], run["run_attempt"] = "completed", 1
+	run["repository"], run["actor"] = object{"full_name": repository}, object{"login": "github-actions[bot]"}
+	run["check_suite_id"] = 1001
+	maps.Copy(run, evidence.mainCIRun)
+	records[fmt.Sprintf("run:%d", bypassCI.id)] = run
 	finished := []object{}
 	if evidence.finished != nil {
 		finished = append(finished, evidence.finished)

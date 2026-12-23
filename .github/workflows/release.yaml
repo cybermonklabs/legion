@@ -43,10 +43,6 @@ on:
         description: The id `legion gh` gives a dispatch; leave empty for a manual run
         type: string
         default: ""
-      ci_run_id:
-        description: Actions run id of the full CI run relaying completion; leave empty otherwise
-        type: string
-        default: ""
       expected_sha:
         description: Exact tested SHA from release-admission.yaml; leave empty for manual runs
         type: string
@@ -174,7 +170,6 @@ jobs:
       relevant: >-
         ${{ inputs.expected_sha == '' ||
             (github.actor == 'github-actions[bot]' && inputs.expected_sha == github.sha) }}
-      ci_run_id: ${{ inputs.ci_run_id }}
       main_ci_run_id: ${{ inputs.main_ci_run_id }}
       main_ci_attempt: ${{ inputs.main_ci_attempt }}
     permissions:

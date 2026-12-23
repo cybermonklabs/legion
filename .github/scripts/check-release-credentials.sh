@@ -1084,7 +1084,7 @@ def check_production() -> None:
             problem(RELEASE, doc.lines.get("concurrency", 1),
                     "production concurrency must use release-production with cancel-in-progress: false and the default pending slot")
         intake(RELEASE, automatic, {
-            field: f"${{{{ inputs.{field} }}}}" for field in ("ci_run_id", "main_ci_run_id", "main_ci_attempt")
+            field: f"${{{{ inputs.{field} }}}}" for field in ("main_ci_run_id", "main_ci_attempt")
         })
         for name, file, cap, keys in (
             ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},

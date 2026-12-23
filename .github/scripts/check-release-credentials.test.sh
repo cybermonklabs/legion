@@ -288,7 +288,6 @@ jobs:
       relevant: >-
         ${{ inputs.expected_sha == '' ||
             (github.actor == 'github-actions[bot]' && inputs.expected_sha == github.sha) }}
-      ci_run_id: ${{ inputs.ci_run_id }}
       main_ci_run_id: ${{ inputs.main_ci_run_id }}
       main_ci_attempt: ${{ inputs.main_ci_attempt }}
     permissions:
