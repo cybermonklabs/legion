@@ -365,6 +365,9 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	moved := false
 	for ti := range st.s.Tasks {
+		if e.Cause == CauseHeadMove {
+			continue
+		}
 		t := st.s.Tasks[ti]
 		row, entry, ok := StandingTester(st.s, t)
 		if !ok {
