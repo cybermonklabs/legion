@@ -221,15 +221,15 @@ private theorem intentCapture : grantedDrain.permitsFleet grantCommitted (.start
   · rintro i ⟨kind, id⟩ received
     cases kind <;> cases received
 
-private theorem grantPrefix (merge : OpaqueMerge.State) :
-    ∃ pending : State, Path {} (drainRunner merge {} grantBoot) pending ∧
-      pending.fleet = grantPending ∧ pending.native.drain = beforeSameIdSend ∧
-      pending.native.limits = some {} ∧ pending.native.pendingInput = none ∧
-      pending.modeIssue = none ∧ pending.gap = none := by
+def grantLaunchVerdict : EligibilityVerdict :=
+  { issue := 0, eligibility := ⟨⟨1, 0⟩, true⟩, source := .other, ordinal := 1 }
+
+/-- The configured launch prefix, from empty boot through the first send.
+The final snapshot is at index 6. -/
+def grantLaunchState (merge : OpaqueMerge.State) (n : Nat) : State :=
   let boot := drainRunner merge {} grantBoot
   let created := nextCaptured boot (.base (.engine (.engine (.create 0)))) grantCreated
-  let verdict : EligibilityVerdict :=
-    { issue := 0, eligibility := ⟨⟨1, 0⟩, true⟩, source := .other, ordinal := 1 }
+  let verdict := grantLaunchVerdict
   let eligible : State := { created with
     fleet := grantEligible
     native := { created.native.captureFleet created.fleet verdict.event grantEligible with
@@ -237,6 +237,40 @@ private theorem grantPrefix (merge : OpaqueMerge.State) :
       lastVerdict := put created.native.lastVerdict 0 (some 1) } }
   let reserved := nextCaptured eligible reserveEdge grantReserved
   let granted := nextCaptured reserved grantEdge grantCommitted
+  let pending := nextCaptured granted (.start grantKey 3) grantPending
+  match n with
+  | 0 => boot
+  | 1 => created
+  | 2 => eligible
+  | 3 => reserved
+  | 4 => granted
+  | 5 => pending
+  | _ => nextCaptured pending (.send 3) grantSent
+
+def grantLaunchOwner (n : Nat) : Part :=
+  match n with
+  | 0 | 1 | 3 => .dispatch
+  | _ => .daemon
+
+def grantLaunchEvent (n : Nat) : Event :=
+  match n with
+  | 0 => .fleet (.base (.engine (.engine (.create 0))))
+  | 1 => .eligibility grantLaunchVerdict
+  | 2 => .fleet reserveEdge
+  | 3 => .fleet grantEdge
+  | 4 => .fleet (.start grantKey 3)
+  | _ => .fleet (.send 3)
+
+theorem grantLaunchStep (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
+    Step {} (grantLaunchState merge n) (grantLaunchOwner n) (grantLaunchEvent n)
+      (grantLaunchState merge (n + 1)) := by
+  let boot := grantLaunchState merge 0
+  let created := grantLaunchState merge 1
+  let verdict := grantLaunchVerdict
+  let eligible := grantLaunchState merge 2
+  let reserved := grantLaunchState merge 3
+  let granted := grantLaunchState merge 4
+  let pending := grantLaunchState merge 5
   have create : TimedFleet.Step grantBoot .dispatch (.base (.engine (.engine (.create 0)))) grantCreated :=
     .base _ _ _ _ createStep trivial trivial
   have announce : TimedFleet.Step grantCreated .dispatch (.base (.admission (.eligibility 0))) grantEligible :=
@@ -269,8 +303,28 @@ private theorem grantPrefix (merge : OpaqueMerge.State) :
   have p3 := liftCapture (s := eligible) reserve rfl rfl trivial ⟨trivial, trivial⟩ reserveCapture
   have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
   have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial ⟨trivial, trivial⟩ intentCapture
-  exact ⟨_, .next (.next (.next (.next (.next .initial p1) p2) p3) p4) p5,
-    rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have p6 := liftCapture (s := pending) sameIdSend rfl rfl (Or.inl rfl) ⟨trivial, trivial⟩ sendCapture
+  rcases n with _ | _ | _ | _ | _ | _ | n
+  · exact p1
+  · exact p2
+  · exact p3
+  · exact p4
+  · exact p5
+  · exact p6
+  · omega
+
+private theorem grantPrefix (merge : OpaqueMerge.State) :
+    ∃ pending : State, Path {} (drainRunner merge {} grantBoot) pending ∧
+      pending.fleet = grantPending ∧ pending.native.drain = beforeSameIdSend ∧
+      pending.native.limits = some {} ∧ pending.native.pendingInput = none ∧
+      pending.modeIssue = none ∧ pending.gap = none := by
+  refine ⟨grantLaunchState merge 5, ?_, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact .next (.next (.next (.next (.next .initial
+    (grantLaunchStep merge 0 (by decide))) (grantLaunchStep merge 1 (by decide)))
+    (grantLaunchStep merge 2 (by decide))) (grantLaunchStep merge 3 (by decide)))
+    (grantLaunchStep merge 4 (by decide))
+
+#print axioms grantLaunchStep
 
 /-- Reservation 3 was acknowledged by Dispatch; session 3 is still free to
 send. The ordinary daemon step writes the outbox and the first-turn queue
