@@ -16,7 +16,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/credential-grants"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
-		// GET /v1/grants (cipher.Client.Grants).
 		Status: http.StatusOK, Response: wire.ApproverGrantsResponse{}, Params: credentialApproverQuery{},
 	},
 })

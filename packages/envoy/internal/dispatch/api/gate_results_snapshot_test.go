@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// gateHeadOf is the head of pull request number of acme/widgets in the twelve-head rig: #70's is
-// headCommit, the head newGateRig stores, and each other's a commit of its own.
 func gateHeadOf(number int) string {
 	if number == 70 {
 		return headCommit
@@ -27,12 +25,8 @@ func gateHeadOf(number int) string {
 	return fmt.Sprintf("7%039d", number)
 }
 
-// gateTwelveHeads are the open pull requests of the twelve-head rig, #70 to #81.
 var gateTwelveHeads = []int{70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81}
 
-// newTwelveHeadGateRig is newGateRig with c1, a check CI proves (ciEachHeadVerification), on an
-// issue whose twelve pull requests are open, each at a head of its own whose go-checks run GitHub
-// lists as a success: a listing read of the check lists all twelve.
 func newTwelveHeadGateRig(t *testing.T) gateRig {
 	t.Helper()
 	r := newGateRig(t, ciEachHeadVerification)
@@ -45,8 +39,6 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 	return r
 }
 
-// listed is how many times the rig's GitHub listed the check runs of each of numbers' heads in
-// acme/widgets, by number.
 func (r gateRig) listed(numbers ...int) map[int]int {
 	counts := make(map[int]int, len(numbers))
 	for _, number := range numbers {
@@ -55,7 +47,6 @@ func (r gateRig) listed(numbers ...int) map[int]int {
 	return counts
 }
 
-// listings is how many listings of the twelve heads the rig's GitHub answered in all.
 func (r gateRig) listings() int {
 	total := 0
 	for _, count := range r.listed(gateTwelveHeads...) {

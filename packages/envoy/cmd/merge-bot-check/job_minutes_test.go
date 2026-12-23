@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// jobMinutesBQ writes a stand-in for bq into a new directory and returns it, to go first on PATH: it
-// logs its arguments and answers the load query with loads and the job query with jobs (bq's own
-// JSON, every value a string). With exit set it fails as bq does: an error on stderr, nothing on
-// stdout, exit 1.
 func jobMinutesBQ(t *testing.T, loads, jobs string, exit int) (dir, log string) {
 	t.Helper()
 	dir = t.TempDir()
@@ -39,7 +35,6 @@ func jobMinutesBQ(t *testing.T, loads, jobs string, exit int) (dir, log string) 
 	return dir, log
 }
 
-// runJobMinutes runs job-minutes.sh with args, the stand-in bq in bin first on PATH.
 func runJobMinutes(t *testing.T, bin string, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
 	if _, err := exec.LookPath("jq"); err != nil {
@@ -112,7 +107,6 @@ func TestJobMinutesScriptWritesGoalsFile(t *testing.T) {
 			t.Errorf("bq was not called with %q:\n%s", want, logged)
 		}
 	}
-	// goal reads the file's two windows as its own.
 	r := &goalRecord{Repo: "cybermonklabs/legion", From: time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), Days: 7, JobMinutes: json.RawMessage(stdout)}
 	if got := goalJobMinutes(r, "the window", r.From, r.end()); got != "41000 over 1500 runs" {
 		t.Errorf("goal reads the window's job-minutes as %q", got)

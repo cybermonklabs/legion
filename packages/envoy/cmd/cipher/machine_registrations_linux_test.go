@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/machine_registrations_linux_test.go
 //go:build linux && (amd64 || arm64)
 
 // Use commands that each find the machine cache empty at once, run as the built binary in a rig
@@ -33,15 +32,8 @@ func TestMachineRegistrationsAtOnceKeepOneSession(t *testing.T) {
 	broker := newChainBroker(t, storeSettings("gcp", "agent-secrets-vm"))
 	r := newChainRig(t, binary, broker)
 	r.withMetadata()
-	// The processes run side by side, each on one P: one left to size GOMAXPROCS to the host starts
-	// a thread for each P its collector's idle mark workers take, about 80 on a 288-CPU host.
 	r.env["GOMAXPROCS"] = "1"
 
-	// The test holds the cache's exclusive lock, which a registration takes before it reads the
-	// cache again (registerMachine), until every process holds the lock file open. A process
-	// opens it only after it found the cache empty (readMachineCache takes no lock while key.pem
-	// is absent), and then waits at its flock, so all of them found the cache empty before any
-	// registered: with nothing between them, each would register a session of its own.
 	if err := ensureMachineCacheDir(r.machineCache()); err != nil {
 		t.Fatal(err)
 	}
@@ -61,10 +53,6 @@ func TestMachineRegistrationsAtOnceKeepOneSession(t *testing.T) {
 	for i := range started {
 		started[i] = startCall(t, r.command(useArgs...))
 	}
-	// held is whether each process has been seen holding the lock file, read from /proc/<pid>/fd
-	// once its comm is the built binary's: one that has holds it until the release, waiting at its
-	// blocking flock, so holdsOpen does not read it again. comm is the binary's file name, which
-	// fits in the 15 bytes of a name the kernel keeps as a process's comm.
 	held := make([]bool, processes)
 	comm := filepath.Base(binary)
 	testwait.Until(t, fmt.Sprintf("all %d use commands to hold the machine cache's lock file open before the test releases the lock (the count that held it)", processes), func() (int, bool) {
@@ -135,8 +123,6 @@ func holdsOpen(t *testing.T, c *call, comm string, file os.FileInfo, processes i
 	if got != comm {
 		return false
 	}
-	// failIfEnded fails the test as the poll does on an ended call when c, whose descriptors
-	// refused the test with refusal, has ended or begun to, and returns while c is live.
 	failIfEnded := func(refusal error) {
 		t.Helper()
 		stat, err := readProcStat(pid)

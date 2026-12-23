@@ -225,7 +225,6 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 	}
 }
 
-// lastNumber is the number of an issue key such as DEMO-14.
 func lastNumber(key string) int {
 	var number int
 	fmt.Sscanf(key[strings.LastIndex(key, "-")+1:], "%d", &number)

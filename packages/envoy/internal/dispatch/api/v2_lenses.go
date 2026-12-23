@@ -16,7 +16,6 @@ func (s *server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
 
 type lensKindsQuery struct{ pageQuery }
 
-// lensKindsRead is the catalogue page, with the same item shape as the v1 schema's lens_kinds.
 type lensKindsRead struct{ page[lensKindRead] }
 
 func (s *server) listLensKindsV2(w http.ResponseWriter, r *http.Request) {

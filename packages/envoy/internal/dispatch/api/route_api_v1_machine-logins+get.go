@@ -16,7 +16,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/machine-logins"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
-		// GET /v1/launcher-credentials (cipher.Client.MachineLogins).
 		Status: http.StatusOK, Response: wire.LauncherCredentialsResponse{},
 	},
 })

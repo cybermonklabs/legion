@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// pressedAs sends body to target as caller - a person by X-Dispatch-User, or the shared agent
-// token for "agent-token", or nobody for "" - naming pressed in Dispatch-Login when it is not nil,
-// under key when it is not empty.
 func pressedAs(t *testing.T, handler http.Handler, method, target string, body any, caller string, pressed *string, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	data, err := json.Marshal(body)

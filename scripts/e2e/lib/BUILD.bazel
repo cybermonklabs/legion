@@ -4,6 +4,19 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
 bun_test(
+    name = "bun_test_github_relay",
+    size = "small",
+    srcs = ["github-relay.test.ts"],
+    bun_args = ["scripts/e2e/lib/github-relay.test.ts"],
+    data = [
+        "github-relay.ts",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],
@@ -23,7 +36,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
         "-p",
         "scripts/e2e/lib",
@@ -126,6 +140,23 @@ filegroup(
     name = "reads_scripts_search_measure",
     srcs = ["held-port.py"],
     visibility = ["//scripts/search-measure:__pkg__"],
+)
+
+# What lib/live-daemon-proof.sh reads in a live proof's Bazel target (proofs.bzl): the lib, the
+# helpers it sources, the loopback guard's parser, and Envoy's nats-host.sh and pg-url.sh.
+filegroup(
+    name = "reads_live_daemon_proof",
+    srcs = [
+        "go-tests-passed.sh",
+        "live-daemon-proof.sh",
+        "loopback-dsn.py",
+        "loopback-dsn.sh",
+        "nats-server.sh",
+        "run-verdict.sh",
+        "transcript.sh",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 exports_files(

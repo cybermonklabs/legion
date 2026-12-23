@@ -84,12 +84,17 @@ import (
 //     callerPerson and callerPersonApprove do, and the cookie and the person's tokens with their
 //     code: the walk's server lists no administrator. The admission of an administrator's own
 //     sign-in is the router test's to show, whose worlds list alice.
+//   - callerSettings and callerSettingsOrController admit the cookie and a token holding person,
+//     approve and settings, and refuse 403 OAUTH_SCOPE_REQUIRED the shared token and the tokens
+//     that hold person, approve and p0 but not settings: no probe proves a session, so none is a
+//     project's controller, whose admission the settings-scope tests show.
 //
 // A token holding `person`, `approve` and `p0`, the widest set a person's token may hold, keeps
-// every route the others reach: it is admitted on every row that admits the token holding
-// `person` and `approve`, and on every callerSignedIn row that names no scope, where the shared
-// token is admitted. No probe body names a priority (routeProbeBody), so no probe meets the check a
-// priority of 0 makes.
+// every route the others reach but a setting's write, which needs `settings`: it is admitted on
+// every row that admits the token holding `person` and `approve`, and on every callerSignedIn row
+// that names no scope, where the shared token is admitted. No probe body names a priority
+// (routeProbeBody), so no probe meets the check a priority of 0 makes.
+// If this test fails because it is brittle, delete it.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -108,6 +113,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personal := token("token holding person and approve", model.ScopePerson, model.ScopeApprove)
 	personOnly := token("token holding person alone", model.ScopePerson)
 	withP0 := token("token holding person, approve and p0", model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+	withSettings := token("token holding person, approve and settings", model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
 	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
 	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
 	// loaded machine held past it, and the route then answered 5xx where it would have refused.
@@ -258,6 +264,12 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectAdmitted(t, route, caller)
 				}
+			case callerSettings, callerSettingsOrController:
+				expectAdmitted(t, route, cookie)
+				for _, caller := range []authProbe{bearer, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, apicode.OAuthScopeRequired)
+				}
+				expectAdmitted(t, route, withSettings)
 			case callerAdmin, callerAdminApprove:
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, apicode.OAuthScopeRequired)
 				if rule.Kind == callerAdminApprove {

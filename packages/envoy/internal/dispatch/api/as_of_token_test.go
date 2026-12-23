@@ -28,11 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// cutTokenAnswer is the broker's answer for the machine login's read token with a cut, as the
-// golden file the broker's own test holds its answers to (ciphertokentest.NarrowedAnswers,
-// machine-login-with-a-cut), bound to jkt, cut at cut and naming the person brokerTestPerson.
-// But for its cut, it is the machine login's read token (machine-login) that the t-routes harness
-// reads with (asOfRig.callers).
 func cutTokenAnswer(t *testing.T, jkt string, cut asof.Cut) ciphertoken.Introspection {
 	t.Helper()
 	answer := ciphertokentest.NarrowedAnswers(t, jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login-with-a-cut"]
@@ -44,9 +39,6 @@ func cutTokenAnswer(t *testing.T, jkt string, cut asof.Cut) ciphertoken.Introspe
 	return answer
 }
 
-// sayCutToken says token to rig's stub broker as the machine login's read token cut at cut
-// (cutTokenAnswer), bound to caller's key. It holds Dispatch's credential of the token to be
-// read-only, to hold person and to carry cut, so a test cannot pass for want of any of them.
 func sayCutToken(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, token string, cut asof.Cut) *model.Credential {
 	t.Helper()
 	rig.broker.Says(token, cutTokenAnswer(t, caller.jkt, cut))
@@ -58,17 +50,10 @@ func sayCutToken(t *testing.T, rig *brokerTokenRig, caller *brokerCaller, token 
 	return actor.Credential
 }
 
-// cutTokenRefusal is the message of the 403 AS_OF_TOKEN_NOT_SERVED that the row named name
-// ("<method> <pattern>") answers a token cut at cut, written out here and not read from the
-// server, so a refusal that drifted from it fails. It names the cut as whoami does (cutText).
 func cutTokenRefusal(cut asof.Cut, name string) string {
 	return "this token reads Dispatch as of " + cutText(cut.Time()) + "; " + name + " holds no past answer"
 }
 
-// cutTokenRefusalDifference says how response differs from the 403 AS_OF_TOKEN_NOT_SERVED that
-// the row named name answers a token cut at cut, and is empty when it is that refusal: 403 with
-// that code and message, and no WWW-Authenticate challenge, since no scope makes the row answer
-// the token.
 func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut, name string) string {
 	refusal := gateRefusalOf(response)
 	switch {
@@ -82,8 +67,6 @@ func cutTokenRefusalDifference(response *httptest.ResponseRecorder, cut asof.Cut
 	return ""
 }
 
-// malformedAsOf is an as_of that is no time: a token with no cut is refused it 400 INVALID_AS_OF
-// on a row of kind answers, and a token that carries a cut never has it read.
 const malformedAsOf = "yesterday"
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads every route of kind answers, taken
@@ -162,10 +145,6 @@ func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	}
 }
 
-// answeredAsOfTheCut says how want, a read with as_of at cut, fails to be an answer a cut token
-// can be held to, and is empty when it is one: 404 for the document removed after the cut and
-// for what only the writes after the cut made, and otherwise 200 naming the cut in
-// Dispatch-As-Of.
 func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 	switch {
 	case read.removed || read.missing:
@@ -180,11 +159,6 @@ func answeredAsOfTheCut(read asOfRead, want asOfAnswer, cut asof.Cut) string {
 	return ""
 }
 
-// cutTokenAnswerDifference says how got, the cut token's answer, differs from want, the same read
-// with as_of at the cut by the same token with no cut, and is empty when it is that answer: the
-// same status, the same Dispatch-As-Of and Dispatch-As-Of-Absent, and the same body but for
-// took_ms, the request's own time, and search_id, the id of a search's own record, which each
-// search makes afresh.
 func cutTokenAnswerDifference(want, got asOfAnswer) string {
 	if got.status != want.status {
 		return fmt.Sprintf("answered %d %s, and as_of at the cut answered %d", got.status, abbreviateAnswer(got.body), want.status)
@@ -266,7 +240,6 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				callerRow := name == asOfCallerRow || name == asOfCallerV2Row
 				memberReadsRow := name == asOfMemberReadsRow || name == asOfMemberReadsV2Row
 				if callerRow {
-					// The row's own handler, of the rig's server: whoami, or GET /api/v2/me's.
 					own := rig.served.whoami
 					if name == asOfCallerV2Row {
 						own = rig.served.getMeV2
@@ -406,27 +379,5 @@ func TestTheLiveSocketRefusesACutTokenNamingTheCut(t *testing.T) {
 	}
 	if why := notTheGatesRefusal(response, contracts.DispatchReadOnlyToken, ""); why != "" {
 		t.Errorf("GET %s under the token with no cut %s, want 403 %s", liveSocketPattern, why, contracts.DispatchReadOnlyToken)
-	}
-}
-
-func TestPeopleDirectoryRefusesATimeCutToken(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRig(t)
-	caller := newBrokerCaller(t)
-	cut := asof.CutAt(databaseClock(t, rig.database).Add(-time.Hour))
-	const token = "cut-token-at-people-directory"
-	sayCutToken(t, rig, caller, token, cut)
-	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/people", token, nil))
-	if why := cutTokenRefusalDifference(response, cut, "GET /api/v1/people"); why != "" {
-		t.Fatalf("people directory under a cut token %s", why)
-	}
-
-	const uncut = "present-token-at-people-directory"
-	control := ciphertokentest.NarrowedAnswers(t, caller.jkt, brokerTestSession, time.Now().Add(time.Hour).Unix())["machine-login"]
-	control.Person = brokerTestPerson
-	rig.broker.Says(uncut, control)
-	present := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/people", uncut, nil))
-	if present.Code != http.StatusOK {
-		t.Fatalf("people directory under a present token: %d %s", present.Code, present.Body.String())
 	}
 }

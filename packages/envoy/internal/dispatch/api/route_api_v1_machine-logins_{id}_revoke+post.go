@@ -18,8 +18,6 @@ var _ = declareRoute(routeDecl{
 	ID:          &idRoute{Reason: "a machine login id"},
 	ApproveOnly: true,
 	Shape: routeShape{
-		// POST /v1/launcher-credentials/{id}/revoke-by-approver
-		// (cipher.Client.RevokeMachineLogin).
 		Status: http.StatusOK, Response: wire.StateResponse{},
 	},
 })

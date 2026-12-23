@@ -23,8 +23,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape: routeShape{Status: http.StatusOK, Response: docs.RebuildReport{}},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs: v2DocumentIDs(),
-		// A rebuild replaces a history that does not load, so it answers no DOCUMENT_UNLOADABLE,
-		// and it parses its source afresh, so no stored tree outside the schema is its refusal.
 		Refusals: markdownWriteRefusals(
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			documentServiceDownRefusal, documentNewerContentRefusal,

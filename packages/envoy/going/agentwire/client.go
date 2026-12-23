@@ -10,8 +10,7 @@ import (
 
 // Client calls agent/v1 on the Dispatch server's Unix socket.
 type Client struct {
-	Path string
-	// Secret is what the server wrote to the agent's standard input, SecretSize bytes.
+	Path   string
 	Secret []byte
 }
 
@@ -101,8 +100,6 @@ func (c Client) do(ctx context.Context, call string, request, answer any) error 
 	return nil
 }
 
-// cut is the error of a call whose frame could not be sent or read: the context's own error where
-// it ended the call, so a caller that gave up reads its own cancellation.
 func (c Client) cut(ctx context.Context, call, what string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return errors.Join(ctxErr, fmt.Errorf("%s %s: %w", what, call, err))

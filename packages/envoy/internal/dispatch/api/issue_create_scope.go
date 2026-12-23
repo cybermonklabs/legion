@@ -1,22 +1,27 @@
 package api
 
-// issue_create_scope.go keeps the issue-creation permission common to both API versions and
-// external imports. The request's authenticated credential decides permission; a body's actor,
-// role or session grants nothing. With enforcement off, it changes no create behavior. Existing
-// access, P0 and parent checks still judge an allowed create.
+// issue_create_scope.go keeps the issue-creation permission common to every route that creates
+// an issue: both API versions, external imports and the Legion daemon's outage route. The
+// request's authenticated credential, retained by requestWriter, decides permission; a body's
+// actor, role or session grants nothing. With enforcement off, this check changes no create
+// behavior. Existing access, P0 and parent checks still judge an allowed create.
 //
-// With enforcement on, a credential that holds person or issue-create may create, and the routes'
-// caller rule refuses every other before the request's body is read (callerIssueCreator,
-// refusesIssueCreator). A credential that holds issue-create and not person, and names one project
-// (callerProject), creates in that project alone: the broker grants issue-create to the pod
-// BROKER_EXCHANGE_ISSUE_CREATE_PODS names, such as a project's controller pod, for its one project,
-// so that token creates there and in no other project, though access.CredentialCovers lets it
-// write in another public project. The create checks that against the project its body names
-// (refuseIssueCreateWithoutScope). Both refuse 403 ISSUE_CREATE_SCOPE_REQUIRED, whose challenge
-// names issue-create (issueCreateScopeRefusal).
+// On an issue route the caller rule (callerIssueCreator) refuses a credential that holds neither
+// scope before the body is read; refuseIssueCreateWithoutScope is the rest of the check, and the
+// whole of it for the outage route and a command-bar run's plan. With enforcement on, a credential
+// that holds person always passes. A credential that holds issue-create passes only when it names no project
+// (callerProject is empty) or names the project the create names: the broker grants issue-create
+// to the pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names, such as a project's controller pod, for its
+// one project, so that token creates there and in no other project, though
+// access.CredentialCovers lets it write in another public project. A create the deployment grants
+// its route passes too (granted: outageIssueGranted for the outage route). Every other credential
+// is refused 403 ISSUE_CREATE_SCOPE_REQUIRED, whose challenge names issue-create: one that holds
+// neither scope, and one that holds issue-create and names another project. The refusal of the
+// outage route names the grant its project lacks, since the daemon never holds either scope.
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,18 +44,40 @@ func refusesIssueCreator(s *server, _ *http.Request, actor model.Actor, _ bool) 
 // refuseIssueCreateWithNeitherScope is callerIssueCreator's refusal of a caller its test refuses
 // (refusesIssueCreator).
 func refuseIssueCreateWithNeitherScope(s *server, w http.ResponseWriter, r *http.Request, _ callerRule) {
-	s.writeHandlerError(w, r, issueCreateScopeRefusal("issue creation needs a credential that holds the "+model.ScopePerson+
-		" scope or the "+model.ScopeIssueCreate+" scope, and this request's holds neither"))
+	s.writeHandlerError(w, r, issueCreateScopeRefusal(issueCreateNeitherScopeText))
 }
 
-// refuseIssueCreateWithoutScope is the create's check of the project its body names: with
-// enforcement on, a credential that holds issue-create and not person, which is every credential
-// that holds no person the caller rule admits, and names one project creates in that project
-// alone.
-func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) error {
-	if !on || writer.credential.Holds(model.ScopePerson) || writer.callerProject == "" || writer.callerProject == project {
+const issueCreateNeitherScopeText = "issue creation needs a credential that holds the " + model.ScopePerson +
+	" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
+
+// refuseIssueCreateWithoutScope is the check of a create no caller rule decides whole: with
+// enforcement on, a credential that holds issue-create and not person and names one project
+// creates in that project alone; the outage route's daemon, whose rule is callerProjectDaemon,
+// opens its project's outage issue only where the deployment grants that project (granted); and a
+// command-bar run's plan, which no route's gate runs, is held to the scopes as an issue route's
+// rule holds a caller (callerIssueCreator).
+func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, outage, granted bool) error {
+	if !on || granted || writer.credential.Holds(model.ScopePerson) {
 		return nil
 	}
-	return issueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
-		writer.callerProject + " and cannot create issues in another project")
+	switch {
+	case outage && !writer.credential.Holds(model.ScopeIssueCreate):
+		return issueCreateScopeRefusal("the Legion daemon's credential holds no " + model.ScopeIssueCreate + " scope, so it opens project " +
+			project + "'s outage issue only where DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS names " + project + ", and it does not")
+	case !writer.credential.Holds(model.ScopeIssueCreate):
+		return issueCreateScopeRefusal(issueCreateNeitherScopeText)
+	case writer.callerProject != "" && writer.callerProject != project:
+		return issueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
+			writer.callerProject + " and cannot create issues in another project")
+	}
+	return nil
+}
+
+// outageIssueGranted reports whether the deployment grants project's proven daemon the opening of
+// that project's outage issue (DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS). The daemon's broker token
+// never holds issue-create, and the controller that holds it runs on the providers whose outage
+// the issue records, so the grant belongs to the outage route alone: the same daemon's create on
+// either issue API holds no grant.
+func (s *server) outageIssueGranted(project string) bool {
+	return slices.Contains(s.deps.OutageIssueProjects, project)
 }

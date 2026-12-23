@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// recordedPullRequestOf is the pull request of task of key as the record reads it whole, nil for
-// none.
 func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest
@@ -35,21 +33,11 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 	return pr
 }
 
-// heldChild is the wait rig's tree, in a project that runs no production check, with its child
-// LEGION-209 held with its task stopped, holding tasks, and its pull request #43 open
-// (heldChildIn).
 func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 	t.Helper()
 	return heldChildIn(newWaitRig(t, ""), tasks...)
 }
 
-// heldChildIn is heldChild on rig: the root stands in implementing, and the root's architect holds
-// its claim as session-architect. tasks are given in the order they started, and each task that
-// started holds the branch its start gave it: the child's own for the first, which no task stopped
-// before its first step held then, and legion/LEGION-209.<id> for each after it. A task that never
-// ran holds none. Task a is the plan's task that merges, and #43 is its own pull request: on the
-// branch its start gave it, or, where a never ran, on the child's own branch, which a takes at its
-// first start where it needs no other task (record.StoredPlan.TaskOfBranch).
 func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
 	t := rig.t
 	t.Helper()
@@ -80,8 +68,6 @@ func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
 	return rig
 }
 
-// heldMergedChild is heldChild once #43 merged. The merge comes while the child stands held, which
-// does not await its merge (awaitsMerge), so the merge moves it nowhere.
 func heldMergedChild(t *testing.T, tasks ...planTask) *waitRig {
 	t.Helper()
 	rig := heldChild(t, tasks...)
@@ -89,15 +75,6 @@ func heldMergedChild(t *testing.T, tasks ...planTask) *waitRig {
 	return rig
 }
 
-// heldChildAfterReplan is the wait rig's tree with its child LEGION-209 where the daemon's own facts
-// leave a child whose one task ran on its own branch, was stopped, and was then made to need a new
-// task: the root stands in implementing, and the root's architect holds its claim as
-// session-architect. The owner's version 1 gives the child one task, a, which the child's first step
-// starts on the child's own branch (startReady), where #43 opens as a's own pull request. The owner
-// stops a, and version 2 makes a need a new task, b: a waits at no act and keeps its branch, which no
-// write of a stop, a move or a version clears, and b starts on legion/LEGION-209.b. leaveB then
-// leaves b at its step, not done, and the owner stops a where it waits. The child stands held from
-// admitted with its task stopped, at in_progress, the status a's start wrote.
 func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -127,33 +104,25 @@ func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 	return rig
 }
 
-// mergeInRun is GitHub's merge of #43 at the rig's clock. The child's run started at its first step,
-// on that clock, after waitMergedAt, and a merge GitHub made before the run started is no merge of
-// that run (madeInRun), so mergeChild's merge at waitMergedAt would leave the child's work unmerged.
 func mergeInRun(rig *waitRig) {
 	rig.t.Helper()
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo, MergedAt: rig.now})
 }
 
-// stoppedBeforeItsFirstStep is the child's one task, a, stopped before its first step went out.
 var stoppedBeforeItsFirstStep = planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
 	state: record.TaskStopped}
 
-// doneBy is session's done on the child in Dispatch, which resolves the child to its own repository.
 func doneBy(rig *waitRig, session string) {
 	rig.t.Helper()
 	rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
 		Parent: waitRoot, Rank: "V", ActorSession: session})
 }
 
-// architectsDone is the root's architect writing done on the child, as its owning architect.
 func architectsDone(rig *waitRig) {
 	rig.t.Helper()
 	doneBy(rig, "session-architect")
 }
 
-// setBack is the one close-waits notice told on told: the set-back of a done, told on the issue of
-// the architect claim its writer holds, or on the child where its writer holds none.
 func setBack(rig *waitRig, told string) record.Notice {
 	rig.t.Helper()
 	notices := noticesOfKind(rig.t, rig.pool, told, "close-waits")
@@ -163,8 +132,6 @@ func setBack(rig *waitRig, told string) record.Notice {
 	return notices[0]
 }
 
-// heldDoneSetBack is what the set-back of a done that tried no move on a held merged child says
-// after naming the done: the done of a writer that is not the child's owning architect.
 const heldDoneSetBack = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
 
 // The owning architect's done on a child held with its task stopped, whose own pull request merged
@@ -354,12 +321,6 @@ func TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVeri
 	}
 }
 
-// echoStatusWrites runs the child's queued Dispatch status writes, oldest first, on a Dispatch that
-// shows shown at sequence seq, as the outbox runs them: a write lands only while Dispatch shows the
-// status it observed and not already its own (the outbox's statusMoved), and each one that lands
-// comes back as an issue event of the daemon's own session, carrying the child's legion label,
-// which the rig applies before the next write runs. A write an echo queues runs too. It answers
-// the status Dispatch shows at the end.
 func echoStatusWrites(rig *waitRig, shown string, seq int64) string {
 	rig.t.Helper()
 	var ran int64
@@ -390,9 +351,6 @@ func echoStatusWrites(rig *waitRig, shown string, seq int64) string {
 	return shown
 }
 
-// staysHeld fails the test unless the child still stands held from from for its stopped task, at
-// status, the one it showed before, with no row for close-wait.md, no read of its checks and no
-// testing written: nothing after stood it in verifying.
 func staysHeld(rig *waitRig, from phase.Phase, status, after string) {
 	rig.t.Helper()
 	rig.stands(waitChild, phase.Held, status)
@@ -476,7 +434,6 @@ func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
-	// seedArchitectClaimIn records the claim under the session ses.
 	seedArchitectClaimIn(t, rig.pool, waitRoot, waitChild, waitGeneration, supervise.StateWorking, "")
 	doneBy(rig, "ses")
 	staysHeld(rig, phase.Admitted, "todo", "its own architect's done")
@@ -585,17 +542,9 @@ func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskAwaitsItsAtte
 	}
 }
 
-// heldChildAwaitingAttestation is the held child whose run takes task attestations: task b's own
-// step passed, so b stands passed on the child's own branch, waiting for the run's final
-// attestation, its run naming #45, its own pull request there, open, where bOpened says so. Task a,
-// which merges and needs b, started after it on a branch of its own, its join ended on b's passed
-// head, its implementer's step ran with #43 as its own pull request, and its owner stopped it there.
-// Its rows are written through the store in the daemon's order.
 func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 	t.Helper()
 	pool := attestationPool(t)
-	// The child's run started at its first phase, before either step ran, as a run of this release
-	// starts (record.Store.MarkRunStarted), so it takes task attestations.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().MarkRunStarted(t.Context(), tx, waitChild, waitGeneration, waitRoot, waitMergedAt.Add(-time.Hour), true)
 	})
@@ -607,7 +556,6 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 	ran := waitMergedAt.Add(-time.Hour)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx, records := t.Context(), record.NewStore()
-		// a's start waited for the join of b, which ended on b's passed head (the workflow's taskJoined).
 		if _, err := records.WaitForJoin(ctx, tx, waitChild, waitGeneration, "a", ran); err != nil {
 			return err
 		}
@@ -619,17 +567,12 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 		}
 		return records.SetStepWait(ctx, tx, waitChild, waitGeneration, "a", record.StepWaitNone, nil)
 	})
-	// a's arrival at its implementer's step showed the child in implementing's status, which its stop
-	// leaves as it was.
 	child := rig.issue(waitChild)
 	child.Status, child.DispatchStatus = PhaseStatus(phase.Implementing), PhaseStatus(phase.Implementing)
 	seedIssue(t, pool, child)
 	if bOpened {
-		// A run names the own pull request its branch holds at its start (record.Store.StartRun).
 		seedPR(t, pool, ownPullRequestOfB(record.PullRequestOpen))
 	}
-	// The ended run of a's step names #43, by which the done reads the child's merge
-	// (record.Store.MergeRunPullRequestRow), and b's ended run is the entry its attestation read takes.
 	for _, task := range []planTask{needed, merges} {
 		seedRunAt(t, pool, waitChild, waitGeneration, record.StepPlace{Task: task.id, Kind: record.PlaceStep, Place: 1},
 			agentClaim(t, waitChild, task.agents[0]), record.RunEntry{Entry: 1}, ran, false)
@@ -642,8 +585,6 @@ func heldChildAwaitingAttestation(t *testing.T, bOpened bool) *waitRig {
 	return rig
 }
 
-// ownPullRequestOfB is #45, task b's own pull request on the child's own branch, which b's start
-// gave it (heldChildAwaitingAttestation), at head-b, in state.
 func ownPullRequestOfB(state record.PullRequestState) record.PullRequest {
 	return record.PullRequest{State: state, Issue: waitChild, Repo: waitRepo, Number: 45, Branch: claim.IssueBranch(waitChild), Base: "main",
 		HeadSHA: "head-b", Failing: []string{}}

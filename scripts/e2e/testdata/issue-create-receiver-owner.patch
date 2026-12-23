@@ -1,16 +1,20 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -33,5 +33,5 @@
+@@ -38,7 +38,7 @@
+ // refusesIssueCreator is callerIssueCreator's test of the caller the scope part admitted: with
  // enforcement on, a credential that holds neither person nor issue-create.
  func refusesIssueCreator(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
 -	return s.deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 +	return s.deps.IssueCreateScope && actor.Kind != "user" && (actor.Owner == nil || *actor.Owner == "") && !actor.Credential.Holds(model.ScopeIssueCreate)
  }
  
-@@ -48,5 +48,5 @@
- // alone.
- func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) error {
--	if !on || writer.credential.Holds(model.ScopePerson) || writer.callerProject == "" || writer.callerProject == project {
-+	if !on || writer.actor.Kind == "user" || (writer.actor.Owner != nil && *writer.actor.Owner != "") || writer.callerProject == "" || writer.callerProject == project {
+ // refuseIssueCreateWithNeitherScope is callerIssueCreator's refusal of a caller its test refuses
+@@ -57,7 +57,7 @@
+ // command-bar run's plan, which no route's gate runs, is held to the scopes as an issue route's
+ // rule holds a caller (callerIssueCreator).
+ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string, outage, granted bool) error {
+-	if !on || granted || writer.credential.Holds(model.ScopePerson) {
++	if !on || granted || writer.actor.Kind == "user" || (writer.actor.Owner != nil && *writer.actor.Owner != "") {
  		return nil
  	}
+ 	switch {

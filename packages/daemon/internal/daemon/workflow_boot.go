@@ -387,18 +387,13 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 
 // workflowCore is the workflow core as the daemon runs it over engine, which workflow.New builds it
 // with (workflow.CoreDoor): the adapter over the runtime's records and engine's writes, the core's
-// runner over the runtime's pool on the daemon's clock, the engine's, under the runtime's limits
-// (coreLimits, the default ones where it holds none) (w.runner, which the outbox's doors and the
-// boot apply through too), and the engine's door to that runner. The runtime's records are the
-// store openWorkflow gives the engine (composeWorkflow), so the store New passes is not read
-// again.
+// runner over the runtime's pool on the daemon's clock, the engine's, under the default limits
+// (w.runner, which the outbox's doors and the boot apply through too), and the engine's door to
+// that runner. The runtime's records are the store openWorkflow gives the engine
+// (composeWorkflow), so the store New passes is not read again.
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {
 	adapter := workflowcore.New(w.records, engine)
-	limits := w.coreLimits
-	if limits == (coredaemon.Limits{}) {
-		limits = coredaemon.DefaultLimits()
-	}
-	w.runner = workflowcore.RunnerUnder(w.pool, adapter, limits).WithClock(engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
 	return workflowcore.NewEvents(w.runner, adapter)
 }
 
@@ -454,9 +449,9 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // once its transaction has committed. It logs too, at every boot and zero included, how many
 // issues stand on a sign-off the backfill could not prove (record.Store.UnprovedSignOffs); the
 // start each owes is named when it is written with no mark. In the same transaction it queues the
-// write onto Dispatch of each attestation of an open run that no queued row writes
-// (record.Store.QueueOpenAttestations), so an attestation an earlier release wrote reaches
-// Dispatch without its step running again, and logs how many when it queued any.
+// write onto Dispatch of each attestation of an open run that names its step record and that no
+// queued row writes (record.Store.QueueOpenAttestations), so an attestation whose row left the
+// queue reaches Dispatch without its step running again, and logs how many when it queued any.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.TransactScoped(ctx, w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		opened, err := w.engine.OpenUncountedRuns(ctx, tx)

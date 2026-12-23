@@ -16,7 +16,6 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/me/signins"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
-		// GET /v1/person-signins (cipher.Client.SignIns).
 		Status: http.StatusOK, Response: wire.PersonSignInsResponse{},
 	},
 })

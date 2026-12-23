@@ -34,8 +34,6 @@ var _ = declareRoute(routeDecl{
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: artifactUploadResponse{},
 		Request: jsonArtifactUpload{}, Multipart: true,
-		// A project document has no issue state to report, so its write advice is the
-		// document half alone (artifacts.go, the withRawAdvice arm).
 		Advice: documentWriteAdvice{},
 	},
 })

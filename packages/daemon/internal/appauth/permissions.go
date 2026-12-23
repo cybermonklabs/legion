@@ -76,7 +76,7 @@ import (
 // 2026-11-08 stood, because this file named the permission in neither set and GitHub mints a
 // token carrying what the request names. A deployment in token mode asks its command for no
 // permissions at all (tokencommand.go): its profiles file decides them, and the profiles
-// docs/deployment.md gives name this set (deployment_doc_test.go holds them to it).
+// docs/deployment.md gives name this set.
 var writePermissions = map[AppRole]map[string]string{
 	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"},
 	Review:    {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"},
@@ -91,7 +91,7 @@ var writePermissions = map[AppRole]map[string]string{
 // installation granted less gets a lease that holds less. This package alone declares the set.
 // A daemon on token_command gets the release of the role's read profile in its place
 // (tokencommand.go), which the deployment's profiles file decides; the read profile
-// docs/deployment.md gives names this set (deployment_doc_test.go holds it to it).
+// docs/deployment.md gives names this set.
 //
 // The set is the most a read lease holds, and the only thing that holds it: the lease reaches
 // the repositories it names, as every token this package mints does, so what keeps a reading
@@ -250,8 +250,8 @@ type saidShortfall struct {
 //
 // A 422 from the exchange after this cut is a grant that changed between the two calls
 // (ErrNarrowingRefused): it stays the hard refusal it is.
-func (m *Manager) exchangeGranted(ctx context.Context, jwt, installation string, request mintRequest) (Lease, error) {
-	granted, err := m.grantedPermissions(ctx, jwt, installation)
+func (m *Manager) exchangeGranted(ctx context.Context, appID, jwt, installation string, request mintRequest) (Lease, error) {
+	granted, err := m.grantedPermissions(ctx, appID, jwt, installation)
 	if err != nil {
 		return Lease{}, err
 	}
@@ -261,7 +261,7 @@ func (m *Manager) exchangeGranted(ctx context.Context, jwt, installation string,
 		return Lease{}, fmt.Errorf("the %s App's installation on %s is granted none of the permissions its token asks for (%s), and a token request naming no permission holds every permission the installation has: %w",
 			request.role, request.owner, askedFor(request.permissions), errGrantedNone)
 	}
-	return m.exchange(ctx, jwt, installation, permissions)
+	return m.exchange(ctx, appID, jwt, installation, permissions)
 }
 
 // errGrantedNone is the refusal exchangeGranted makes of an installation granted none of what the
@@ -296,12 +296,11 @@ var errInstallationSuspended = errors.New("the installation is suspended")
 // per scope, so the read costs little, and an account that approves a grant has it asked for at
 // the next mint rather than at the next daemon restart, which a cache no approval invalidates
 // would make it wait for.
-func (m *Manager) grantedPermissions(ctx context.Context, jwt, installation string) (map[string]string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/app/installations/"+url.PathEscape(installation), nil)
+func (m *Manager) grantedPermissions(ctx context.Context, appID, jwt, installation string) (map[string]string, error) {
+	request, err := m.appRequest(ctx, appID, jwt, http.MethodGet, m.baseURL+"/app/installations/"+url.PathEscape(installation), nil)
 	if err != nil {
 		return nil, err
 	}
-	m.appHeaders(request, jwt)
 	response, err := m.client.Do(request)
 	if err != nil {
 		return nil, &TransientError{Err: fmt.Errorf("GitHub App installation permissions read: %w", err)}

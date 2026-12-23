@@ -1,11 +1,5 @@
 package api
 
-// covered_repositories.go is GET /api/v2/covered-repositories, which its one row serves at
-// /api/v1/covered-repositories too: the repositories whose CI evidence Envoy's intake keeps, which
-// it reads before its reconcile writes any. The set holds the repositories of private projects, so
-// only two credentials, each naming a service, no person and no project, read it: the route's
-// caller rule, callerServiceAlone, admits those alone (provesServiceAlone).
-
 import (
 	"context"
 	"fmt"
@@ -17,35 +11,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// coveredRepositoriesQuery is GET /api/v2/covered-repositories's query: one page, and no filter.
 type coveredRepositoriesQuery struct {
 	pageQuery
 }
 
-// coveredRepository is one covered repository.
 type coveredRepository struct {
 	Repo string `json:"repo" description:"The repository's owner/name in lower case."`
 }
 
-// coveredRepositoriesStatement is the route's one read: the distinct repositories of the stored
-// pull request heads, open, merged and closed alike (the CI reconcile's heads, and those whose CI
-// evidence still settles after a merge), and of the projects' default repositories (those
-// cireconcile.checkApp reads), each in lower case. A pull request of a fork's parent read through
-// the fork (read_via) is named by the parent, the repository its row is keyed under. A project
-// with no default holds null, which the comparison leaves out as it leaves out an empty one.
 const coveredRepositoriesStatement = `
 	select lower(repo) from pull_request_heads
 	union
 	select lower(default_repo) from projects where default_repo <> ''`
 
-// serviceCallerRefusal is the refusal of a caller that the route's caller rule,
-// callerServiceAlone, does not admit (provesServiceAlone).
 var serviceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
 
-// listCoveredRepositories answers GET /api/v2/covered-repositories and its /api/v1 path: the whole
-// set, one page of it. The route's caller rule (callerServiceAlone) has refused every caller but
-// the two provesServiceAlone admits before the request is read, 401 for one that does not resolve
-// and 403 SERVICE_CALLER_REQUIRED for every other, and neither refusal names a project.
 func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request) {
 	repos, err := s.coveredRepositories(r.Context())
 	if err != nil {
@@ -55,22 +35,6 @@ func (s *server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, pageOf(repos, v2Query[coveredRepositoriesQuery](r).pageQuery))
 }
 
-// provesServiceAlone is callerServiceAlone's check of the caller, the covered repositories' caller
-// rule (gateCallerRule): an allow-list of the two credentials that read the set, each naming a
-// service, no person and no project:
-//   - a verified service-account token, as serviceTokenActor resolves it: a Service, no Owner,
-//     and model.Credential.ServiceAccount set, which names no session and carries no project
-//     scope;
-//   - the broker token of an exchange account entry that names no person and no project, as
-//     brokerTokenActor resolves it: a Service, no Owner, the project scope named
-//     (model.Credential.ProjectScope, ciphertoken.ProjectScopeNamed, the base word a token
-//     narrowed to reading carries too) and no project.
-//
-// Every other caller is refused, whatever project scope its token carries: a person's sign-in, a
-// personal token, a session's broker token acting for its person and the shared agent token; a
-// job's broker token, named with its one project or public, and the read entry's under none, each
-// naming a service and no person; a machine's nobody signed in on, naming its fleet under person;
-// and a token of any project scope the broker adds later.
 func provesServiceAlone(caller model.Actor) bool {
 	if caller.Service == nil || *caller.Service == "" || caller.Owner != nil || caller.Credential == nil {
 		return false
@@ -81,9 +45,6 @@ func provesServiceAlone(caller model.Actor) bool {
 	return caller.Credential.ProjectScope == ciphertoken.ProjectScopeNamed && len(caller.Credential.Projects) == 0
 }
 
-// coveredRepositories is every covered repository once, in lower case, sorted by name. The set is
-// a repository for each project and each repository a pull request was seen in, so it is held
-// whole and paged in memory.
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {
 	names, err := specFormStrings(ctx, s.deps.Store.Pool, coveredRepositoriesStatement)
 	if err != nil {

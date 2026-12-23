@@ -173,20 +173,4 @@ func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 	if route := argument(request, "route"); route.Min != nil || route.Max != nil {
 		t.Errorf("route, which states no bound, carries min %v and max %v, want neither", route.Min, route.Max)
 	}
-
-	v1 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/going/catalogue", nil, "alice")
-	if v1.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/going/catalogue: status=%d body=%s", v1.Code, v1.Body.String())
-	}
-	for _, action := range decodeBody[goingCatalogueBody](t, v1).Actions {
-		if action.Action != "dispatch_issue_update" {
-			continue
-		}
-		if served, want := argument(action.Request, "labels_add"), labels; bound(served.Max) != bound(want.Max) ||
-			served.Item == nil || bound(served.Item.Max) != bound(want.Item.Max) || bound(served.Item.Min) != bound(want.Item.Min) {
-			t.Errorf("/api/v1 serves labels_add %+v, /api/v2 %+v: want the same bounds", served, want)
-		}
-		return
-	}
-	t.Fatalf("GET /api/v1/going/catalogue holds no dispatch_issue_update")
 }

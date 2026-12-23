@@ -11,9 +11,8 @@
  *   two-process mode, so its own dev OIDC issuer and this one never run together;
  * - a `playwright test` command line whose positional filters all miss the spec's path starts
  *   neither, such as a run of `e2e/rich-list-tab.e2e.ts` alone (`filesOnCommandLine`,
- *   `e2e/configurations.ts`), and so does a line whose every `--project` is a wall-clock,
- *   view-switch timing, bus, stub or nesting-layout project (`clockProjectNames`,
- *   `viewAckTimingProjectNames`, `busProjectNames`, `stubProjectNames`,
+ *   `e2e/configurations.ts`), and so does a line whose every `--project` is a wall-clock, bus,
+ *   stub or nesting-layout project (`clockProjectNames`, `busProjectNames`, `stubProjectNames`,
  *   `nestingLayoutProjectName`), since none of those selects the spec. A line that
  *   names no file, a filter that matches the spec's path (`broker-approval`, `approval`, `e2e/`,
  *   `e2e/broker-approval.e2e.ts:118`), a `*` project and a user-interface session, which offers
@@ -54,7 +53,6 @@ import {
   nestingLayoutProjectName,
   projectsOnCommandLine,
   stubProjectNames,
-  viewAckTimingProjectNames,
 } from "./configurations";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessProcessCount } from "./harness-processes";
@@ -70,7 +68,6 @@ const brokerSpec = fileURLToPath(new URL("./broker-approval.e2e.ts", import.meta
  *  the spec, as it can reach any project. */
 const projectsWithoutTheSpec: readonly string[] = [
   ...clockProjectNames,
-  ...viewAckTimingProjectNames,
   ...busProjectNames,
   ...stubProjectNames,
   nestingLayoutProjectName,

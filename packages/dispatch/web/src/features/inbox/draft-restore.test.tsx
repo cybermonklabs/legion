@@ -1,19 +1,3 @@
-/**
- * Every draft store's box takes back the draft the tab kept for a reload, putting each draft back
- * in its box.
- *
- * `DeploymentResilience.test.tsx`'s kept rows hold that a retired build leaves every draft entry
- * in the tab as it was, whichever way the page goes; that is the tab's storage alone. These rows
- * hold the other half: once the page that loads signs the same reader in, each store's entry comes
- * back in the field of the box that reads that store.
- *
- * Each row writes its draft through the store's own API, as the store's field would, and draws no
- * box on that page: the docked composer drawn there, its own field empty, would forget the draft
- * kept for its address as the page goes (`useKeptDrafts`). It then ends the page as a reload does
- * (`endAsAReload`): the stores modules hold forget what they hold (`DraftStore.reload`), and the
- * composers' stores go with the page's query client, so the tab's `sessionStorage` is all the next
- * load finds.
- */
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import {
   type MutationKey,
@@ -46,23 +30,16 @@ import { answeredAsk, installAskCardApiMocks, thread } from "./ask-card-fixture"
 import type { StoreName } from "./draft-store";
 import { setReplyDraft } from "./reply-drafts";
 
-// The ask cards draw through the shared renderer, whose Markdown engine loads lazily, and the
-// rows run in random order, so the file loads the engine before its first row, whichever it is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 installAskCardApiMocks();
 
-/** The issue both composers write on. */
 const OWNER: ComposerOwner = { issueKey: "CORE-1", kind: "issue" };
 
-/** Bob, whose posts the composers answer: a user, whom a reply's quote names as plain text, with
- *  no read of the registry. */
 const BOB = { id: "bob", kind: "user" } as const;
 
-/** The Inbox column's standing box on a thread (`MentionComposer`'s `standing`): what the reader
- *  types there is the thread's, kept whole under the box's send name, in `unsent`. */
 const STANDING_KEY: MutationKey = ["inbox-thread", "thread-1"];
 const STANDING_REPLY: ReplyTarget = {
   actor: BOB,
@@ -71,11 +48,8 @@ const STANDING_REPLY: ReplyTarget = {
   parentKind: "comment",
 };
 
-/** The Conversation's docked composer, which keeps a draft by the address it was written at, in
- *  `away`. */
 const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 
-/** The draft the docked composer keeps for its reply to Bob's message, holding `body`. */
 function awayDraft(body: string): AwayDraft {
   return {
     draft: { body, replacement: "" },
@@ -84,38 +58,25 @@ function awayDraft(body: string): AwayDraft {
   };
 }
 
-/** The open question an answer is kept for, and the answered one a reply is kept for. */
 const openAsk = answeredAsk({ answer: null, state: "open" });
 const settledAsk = answeredAsk();
 
-/** The session whose live view keeps a draft in `live` (`live-views.ts`). */
 const LIVE_SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 
-// A live draft belongs to an open view (`LiveViews.setDraft`), so the `live` row opens the
-// session's first (`LiveViews.keepOpen`). The list of open views is kept in the tab under the
-// reader's login, which the preload's reset of the draft stores leaves (`resetDraftStorage`).
 afterEach(() => {
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
 });
 
-/** `client`'s live views, signed in for the reader its sign-in check answered, as the shell signs
- *  them in on each load (`AuthGate`): `signedInAsReader` tells the other stores who is signed in
- *  (`draftStoresSignedIn`), and the live views take it apart (`liveViewsSignedIn`). */
 function readersLiveViews(client: QueryClient): LiveViews {
   liveViewsSignedIn(client, client.getQueryData(whoAmIQuery().queryKey)?.login);
   return liveViewsOf(client);
 }
 
-/** The session's live view, as the shell mounts it for the reader once their live views are
- *  signed in, so its box takes up the draft the tab kept (`AgentRuntimeThread`). */
 function ReadersLiveView(): ReactNode {
   readersLiveViews(useQueryClient());
   return <AgentConversationPage front sessionId={LIVE_SESSION} />;
 }
 
-/** A draft store's box, to this file: how a draft is written through the store's own API for the
- *  reader signed in over `client`, the box that reads it for the same key or address, and that
- *  box's field once it is drawn. */
 interface KeptDraftBox {
   readonly keep: (client: QueryClient, draft: string) => void;
   readonly draw: (draft: string) => ReactNode;
@@ -150,8 +111,6 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
   [
     "away",
     {
-      // The composer is drawn at the address the draft was kept for, as its host draws it when the
-      // reader presses that message's Reply again.
       draw: (draft) => {
         const { anchor, replyTo } = awayAddressOf(awayDraft(draft));
         return (
@@ -202,8 +161,6 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
   [
     "live",
     {
-      // The session list and the reader's agent states are the shell's reads, which the unit
-      // network answers empty (`network.ts`); the session's stored messages are the view's own.
       draw: () => {
         answerRequests(http.get("/api/v1/agents/:session/messages", () => Response.json([])));
         return <ReadersLiveView />;
@@ -223,7 +180,6 @@ const BOXES = new Map<StoreName, KeptDraftBox>([
 
 for (const [name, box] of BOXES) {
   test(`a kept draft of store \`${name}\` comes back in its box after a reload`, async () => {
-    // Each store's draft says which store it is, so a box that read another store's entry fails.
     const draft = `Alice's kept draft of the ${name} store`;
     box.keep(signedInAsReader(newQueryClient()), draft);
     endAsAReload(cleanup);

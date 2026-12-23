@@ -17,10 +17,6 @@ import (
 
 var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
 
-// requireSearchViewer rejects the zero or inconsistent viewer before a search reads the database.
-// Resolve sets Open to the inverse of Restricted, even for a reader who sees no projects, and the
-// server's own viewer has the same invariant. The zero value has neither flag and is not a viewer
-// resolved from a caller; accepting it silently turns every project result into an empty answer.
 func requireSearchViewer(viewer model.Viewer) error {
 	if viewer.Open == viewer.Restricted {
 		return errSearchWithoutViewer
@@ -28,15 +24,6 @@ func requireSearchViewer(viewer model.Viewer) error {
 	return nil
 }
 
-// actingReader is the credential a read of the graph answers for: the person at the browser,
-// the session a broker-issued token proved, or the person a personal token belongs to, as the
-// record stores an actor (model.Actor.Recorded). Every read that reaches the node and tuple
-// store takes one, and a node reserved for its author answers to that author alone - to a
-// reader who is anybody else, such a node is one the graph does not hold (refs' visibility
-// registry).
-//
-// The reader is the caller the route's caller gate admitted (admittedCaller): a request whose
-// credential does not resolve is refused there, before anything reads the graph.
 func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -45,12 +32,6 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor, true
 }
 
-// actingViewer is actingReader beside what the request's caller may read now: the viewer the
-// sight gate resolved and carried (viewerAt), else access.Resolve over the live credential of the
-// caller the caller gate admitted. It keeps the credential for command-bar runs' person-scope
-// check; the recorded actor is what a read compares an item's author with (refs' visibility
-// registry). The viewer holds the projects the credential may read now (access.ProjectClause), even
-// for a request with a past-time cut. A viewer that cannot be read is a failed read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
 	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
@@ -64,15 +45,6 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor, viewer, true
 }
 
-// readsProjectOf answers whether the object r's path names belongs to a project the caller of r
-// reads now, and where it does not, writes the refusal and answers false. A viewer that cannot be
-// read is refused as actingViewer refuses it, and a failed read of the object's project (resolve)
-// is a 500. An object that resolves to no project, one that does not exist among them, or to a
-// project the caller does not read writes missing, so an object of a project the caller does not
-// read answers exactly as one that does not exist. A viewer that sees every project reads it, and
-// so does one whose projects (access.Resolve's Sees) name it, as the read of a search record's hit
-// decides it (search_records_read.go). Both versions of a comment thread's followers ask it of the
-// comment (projectOfComment).
 func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve projectResolver, missing error) bool {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -90,8 +62,6 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	return true
 }
 
-// readsDocumentProjectOf holds the documents r's path names to the rule readsProjectOf holds a
-// comment to: where resolve answers the project they belong to and the caller of r does not read it
 // now, it hands the request to hidden, the answer of a hidden document (withinSeenDocument), and
 // answers false. The caller is the one the route's caller gate admitted (admittedCaller), whose
 // projects are the request's (requestViewer, read through access.Resolve where no layer outside
@@ -135,11 +105,6 @@ func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
 }
 
-// callerViewer is the projects the caller the route's caller gate admitted may read now
-// (viewerAt), for a helper that writes no refusal of its own and so holds no writer for
-// admittedCaller: the request's one read where the request carries it. It reads that caller as
-// callerHoldsScope does (admittedCallerOf), and answers a request that carries none the server's
-// own fault (errNoAdmittedCaller).
 func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, ok := admittedCallerOf(r)
 	if !ok {
@@ -159,37 +124,14 @@ func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
 	return access.CredentialArgument(caller)
 }
 
-// viewerOf resolves the caller's present access, and a request's one read of it (requestViewer)
-// is this read. WithoutCut keeps the pool from binding the resolution query to a past cut;
-// VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read
-// present projects even under a cut.
 func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return access.Resolve(asof.WithoutCut(ctx), s.deps.Store.Pool, caller)
 }
 
-// viewerAt is the projects caller reads now on ctx: the request's one read where ctx carries it
-// (withRequestViewer) - the sight gate's, for every route that reads the viewer - else a read of
-// its own, kept on no context, a socket's check among those (whileCallerResolves).
 func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return s.requestViewer(withRequestViewer(ctx, caller))
 }
 
-// snapshotViewerOf is what the caller ctx carries (withRequestViewer) sees, read on q, the
-// snapshot a handler reads its rows in, and ctx carrying that read for every read behind it on
-// the context (requestViewer, viewerAt, viewerFrom). The rows the snapshot reads are then held to
-// the grants of that same snapshot, so a project the caller lost after the sight gate's read, which
-// judged the request before its body was read, holds back every row of it, whenever written. It
-// reads on q, the snapshot's own connection, and never on a second one from the pool, which would
-// read outside the snapshot. It resolves exactly the caller the carried read is of
-// (requestViewerOf). The viewer it answers is that person's own read, as requestViewer answers it;
-// a project-scoped credential's write keeps on the context the project its token lists, as the
-// carried read did (holdListedProject, R-35), so a hold behind it (viewerFrom) reads that project
-// as before. A viewer held for no credential (withHeldViewer, held) is no caller's read: it is
-// answered as it stands. Every other carried caller, the anonymous one included, is read again.
-// It reads the present grants even at a cut: a cut's own transaction binds the read to its cut
-// whatever the context names (store's cutTx), and VisibleProjectsSQL names public.projects, which no
-// cut's shadow replaces, and access tables a cut does not shadow. A context that carries no read
-// fails closed (errNoRequestViewer), and so does a carried read that failed.
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {
@@ -212,20 +154,8 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	return withReadViewer(ctx, next), read, nil
 }
 
-// requestViewerKey is the request-context key of the projects the request's caller reads
-// (withRequestViewer). It is the one carrier of what a request's caller sees: the sight gate puts
-// it on the request and reads it (requestViewerOf), and every layer and handler behind reads that
-// read (requestViewer, viewerFrom).
 type requestViewerKey struct{}
 
-// lazyViewer is the projects caller reads now, read the first time a read asks for them
-// (requestViewer) and kept for every later one; read reports, once it has been, that viewer and
-// err hold that read (viewerFrom). hold, where the sight gate set it on a project-scoped
-// credential's write (holdListedProject), is that viewer seeing the project the token names as
-// well, which the handler's holds read in its place (viewerFrom); requestViewer answers viewer.
-// listed is the project that hold adds, set whether or not that read needed it, so a later read
-// of the same caller's grants in a snapshot holds it again (snapshotViewerOf). held marks a viewer
-// held for no credential (withHeldViewer), which no later read resolves again.
 type lazyViewer struct {
 	caller model.Actor
 	held   bool
@@ -237,24 +167,10 @@ type lazyViewer struct {
 	listed atomic.Pointer[string]
 }
 
-// errNoRequestViewer means the context lacks the viewer (requestViewer) or the authenticated
-// caller needed to resolve it (conversationVisibility). Return 500 rather than treating the
-// caller as someone who reads nothing.
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
-// errViewerCallerMismatch is the failure of a read of the caller's projects on a context that
-// carries another caller's (withRequestViewer): a request has one caller, so a second is a fault of
-// the code, answered 500 rather than with the first caller's projects.
 var errViewerCallerMismatch = errors.New("api: the caller's projects were read on a request that carries another caller's")
 
-// withRequestViewer is ctx carrying the projects caller reads now (viewerOf), read the first time
-// a read on ctx, or on a context made from it, asks for them (requestViewer) and kept for every
-// later read: so a request that needs them in more than one place reads them once, and never where
-// nothing asks. caller is the request's own credential as optionalActor resolves it; a request
-// has one caller (resolvedCallerKey), so a ctx that already carries the projects of a caller
-// access.Resolve reads alike (access.ResolvesAlike) is answered as it stands, and one that carries
-// another caller's is answered a context whose every read of the caller's projects fails
-// (errViewerCallerMismatch).
 func withRequestViewer(ctx context.Context, caller model.Actor) context.Context {
 	if carried, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok {
 		if access.ResolvesAlike(carried.caller, caller) {
@@ -265,22 +181,15 @@ func withRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 	return context.WithValue(ctx, requestViewerKey{}, &lazyViewer{caller: caller})
 }
 
-// withHeldViewer is ctx carrying viewer as read already, for a reader no credential resolves
-// to: the restricted reader a stored text every reader of an ask reads is held to
-// (heldToAskReaders), and a test's viewer. A later withRequestViewer on it for a credential is
-// a second caller, and fails (errViewerCallerMismatch).
 func withHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
 	return withReadViewer(ctx, &lazyViewer{viewer: viewer, held: true})
 }
 
-// withReadViewer is ctx carrying held, marked read without a read of its own.
 func withReadViewer(ctx context.Context, held *lazyViewer) context.Context {
 	held.once.Do(func() { held.read.Store(true) })
 	return context.WithValue(ctx, requestViewerKey{}, held)
 }
 
-// requestWithViewer is r whose context carries the projects caller reads (withRequestViewer), and
-// r itself where it already carries them.
 func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
 	if ctx := withRequestViewer(r.Context(), caller); ctx != r.Context() {
 		return r.WithContext(ctx)
@@ -288,8 +197,6 @@ func requestWithViewer(r *http.Request, caller model.Actor) *http.Request {
 	return r
 }
 
-// requestViewer is the projects the caller ctx carries reads now (withRequestViewer), read with no
-// cut (viewerOf) the first time any read asks, on the context of that read.
 func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !carried {
@@ -302,35 +209,9 @@ func (s *server) requestViewer(ctx context.Context) (model.Viewer, error) {
 	return lazy.viewer, lazy.err
 }
 
-// requestReader is the caller actingReader reads, for a helper that holds the request behind the
-// caller gate and writes no refusal of its own, and so holds no writer for admittedCaller. It reads
-// that caller as callerHoldsScope does (admittedCallerOf). A request that carries none reads as the
-// zero actor, which proves no author and so reads no author-private node.
 func (s *server) requestReader(r *http.Request) model.Actor {
 	actor, _, _ := admittedCallerOf(r)
 	return actor
 }
 
-// everyReader is who a read of the graph answers for when what it reads is kept or sent where
-// many readers read it rather than answered to the one person whose request made it. It proves
-// no author, so a node reserved for its author is never in what everyone reads, whoever's
-// request wrote it. Each path that reads as it does so on purpose, because no single acting
-// person is the reader there:
-//
-//   - an event's payload (commentEventPayload, and messageCorrectionEvent for a message's edit
-//     and delete) is appended once and read by every subscriber of the event's topics and every
-//     reader of the issue's event log;
-//   - a delivery's frame (finishPendingMessageDelivery) is sent to the session it targets and
-//     read again by every reader of the conversation, not by the person who wrote the message;
-//   - the record of a comment thread a document projects (ProjectMark, through
-//     projectThreadMark from reopenCommentAs, editCommentAs and deleteCommentAs, and from
-//     commentActionAs and writeComment, which both versions' comment writes run) is written
-//     into the document every reader of that document reads;
-//   - a comment list (answerCommentList, and the pages of it /api/v2 answers,
-//     listIssueCommentsV2 and listArtifactCommentsV2) is kept in listAnswers under its owner and
-//     its ETag and handed to the next reader whose request names the same pair, so an answer read
-//     for one person would be served to another;
-//   - the judgment of the form of The Spec (approvedSpecTexts) reads the approved documents under
-//     a root alike for each person whose request or approval it judges, and a reopen keeps its
-//     findings as the reason of a request that every reader of the issue reads.
 var everyReader = model.Actor{}

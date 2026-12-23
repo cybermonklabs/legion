@@ -20,8 +20,6 @@ var _ = declareRoute(routeDecl{
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a credential request id"},
 	Shape: routeShape{
-		// POST /v1/credential-requests/{record}/dismiss (cipher.Client.Dismiss). Dispatch
-		// reads no body: the one field the broker takes, the approver, is the caller.
 		Status: http.StatusOK, Response: wire.DismissResponse{},
 	},
 })

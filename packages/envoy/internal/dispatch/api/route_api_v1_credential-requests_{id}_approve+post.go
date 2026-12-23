@@ -20,7 +20,6 @@ var _ = declareRoute(routeDecl{
 	ApproveState:      "approved",
 	CreatesCredential: true,
 	Shape: routeShape{
-		// POST /v1/credential-requests/{record}/approve (cipher.Client.Approve).
 		Status: http.StatusOK, Response: wire.DecisionResponse{}, Request: credentialDecisionInput{}, OptionalRequest: true,
 	},
 })

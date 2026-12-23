@@ -23,7 +23,6 @@ import urllib.request
 SERVER_PATH = "usr/local/bin/nats-server"
 MODULE = "github.com/nats-io/nats-server/v2"
 GO_MODS = ["packages/envoy/go.mod", "packages/envoy/infra/go.mod", "packages/daemon/go.mod"]
-# The config fields that decide how a container of the image runs.
 RUN_FIELDS = ["Entrypoint", "Cmd", "User", "WorkingDir", "Env", "ExposedPorts", "Volumes", "StopSignal"]
 
 

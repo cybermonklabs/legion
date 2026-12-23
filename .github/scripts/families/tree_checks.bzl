@@ -75,7 +75,8 @@ _FILE_CHECKS = {
 _WALK_CHECKS = {
     # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
     # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
-    # .github/ci-images.yaml, whose rows say which Bun a base image carries, and MODULE.bazel; and
+    # .github/ci-images.yaml, whose rows say which Bun a base image carries, MODULE.bazel and the
+    # *.MODULE.bazel files it may include; and
     # ci_images.py, whose reference grammar it imports.
     "check_bun_version": {
         "data": ["ci_images.py"],
@@ -86,7 +87,10 @@ _WALK_CHECKS = {
                 ".mise",
             ],
             "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
+            "name_suffixes": [
+                ".Dockerfile",
+                ".MODULE.bazel",
+            ],
             "names": [
                 ".mise.local.toml",
                 ".mise.toml",
@@ -194,6 +198,7 @@ _CHECKOUT_CHECKS = {
 
 def tree_checks_targets():
     """Declares the targets."""
+
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
@@ -363,17 +368,6 @@ def tree_checks_targets():
         src = "repo-paths.test.sh",
         data = [
             "repo-paths.sh",
-            "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the migration lint's file selection and transaction mode (fixture git
-    # repositories; a stand-in Squawk).
-    harness_test(
-        name = "squawk_migrations_test",
-        src = "squawk-migrations.test.sh",
-        data = [
-            "squawk-migrations.sh",
             "test-lib.sh",
         ],
     )

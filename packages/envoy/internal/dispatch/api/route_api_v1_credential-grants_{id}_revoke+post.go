@@ -18,7 +18,6 @@ var _ = declareRoute(routeDecl{
 	ID:          &idRoute{Reason: "a credential grant id"},
 	ApproveOnly: true,
 	Shape: routeShape{
-		// POST /v1/grants/{id}/revoke-by-approver (cipher.Client.RevokeByApprover).
 		Status: http.StatusOK, Response: wire.StateResponse{},
 	},
 })

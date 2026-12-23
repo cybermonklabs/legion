@@ -1,8 +1,8 @@
 --- a/packages/envoy/internal/dispatch/api/route_callers.go
 +++ b/packages/envoy/internal/dispatch/api/route_callers.go
-@@ -549,7 +549,7 @@
+@@ -643,7 +643,7 @@
  		lacked := -1
- 		if err == nil {
+ 		if err == nil && !(alternative == controllerRule && provesControllerSession(actor)) {
  			lacked = slices.IndexFunc(scopes, func(scope string) bool {
 -				return !actor.Credential.Holds(scope)
 +				return !actor.Credential.Holds(scope) && !(actor.Credential.Holds(model.ScopeIssueCreate) && (scope == model.ScopePerson || scope == model.ScopeApprove) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens"))
@@ -11,7 +11,7 @@
  		timed.stop()
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2977,7 +2977,7 @@
+@@ -3127,7 +3127,7 @@
  	if !ok {
  		return model.Actor{}, false
  	}
@@ -20,3 +20,18 @@
  		// The route's caller gate, or the handler's own test of the scope, admits no other caller
  		// here: reaching here with one is the server's own mistake, answered 500, and never a
  		// refusal a caller could act on.
+@@ -3143,7 +3143,13 @@
+ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Actor, bool) {
+ 	// The caller holds the person scope, so the credential is not nil: Credential.Holds answers
+ 	// false for nothing at all.
+-	person, _ := personLogin(actor)
++	person, holds := personLogin(actor)
++	if !holds && actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens") {
++		person = model.CanonicalLogin(actor.ID)
++		if actor.Owner != nil {
++			person = model.CanonicalLogin(*actor.Owner)
++		}
++	}
+ 	credential := actor.Credential
+ 	var act *model.ActorAct
+ 	if credential.TokenID != "" || credential.Session != "" {

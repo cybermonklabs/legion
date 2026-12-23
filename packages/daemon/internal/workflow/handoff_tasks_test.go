@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedTaskPRs gives each of tasks of key its own branch (record.Store.AssignTaskBranch) and its own
-// open pull request on that branch, numbered 44 and up in the order given, at the head head-<task>.
 func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) {
 	t.Helper()
 	records := record.NewStore()
@@ -34,16 +32,12 @@ func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) 
 	}
 }
 
-// completedBy is the completion of the step agent runs on key, of role, naming task as the route
-// reads it from the claim's agent (intake.HandoffComplete.Task): with a handoff record of its own,
-// the commit head-<task> and verdict, and at no phase entry, which no entry fence judges.
 func completedBy(t *testing.T, key string, role claim.Role, agent claim.Agent, task, verdict string) intake.HandoffComplete {
 	t.Helper()
 	return intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: agentClaim(t, key, agent), Task: task,
 		Summary: "done", Verdict: verdict, Commit: "head-" + task, HandoffRecord: string(agent) + "-" + task, HandoffVersion: 1}
 }
 
-// mustRefuse fails unless result is a spent refusal with code and message.
 func mustRefuse(t *testing.T, what string, result intake.Result, code, message string) {
 	t.Helper()
 	if result.Duplicate || result.Unspent || result.Refusal == nil || result.Refusal.Code != code || result.Refusal.Message != message {

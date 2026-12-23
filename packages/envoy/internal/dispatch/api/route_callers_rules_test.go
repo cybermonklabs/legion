@@ -302,6 +302,13 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	},
 	callerAdmin:        callerAdminRule,
 	callerAdminApprove: callerAdminRule,
+	callerSettings:     func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
+	// A credential that holds settings. The controller gate refuses every other caller once the
+	// project check has answered, since no world registers a project's Legion controller
+	// (gateControllerRule); the scope part refuses before it each of them that proves no session.
+	callerSettingsOrController: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		return callerExpect(call.holds(model.ScopeSettings), true)
+	},
 }
 
 // callerAdminRule is the members' rule: an administrator every world names (callerAdmins) who is

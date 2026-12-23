@@ -14,7 +14,10 @@ body: |-
   person (a project's controller), the read-only broker service that
   `DISPATCH_EXCLUSION_ROSTER_READERS` names for the project (a project's exclusion roster), a
   person's own sign-in or personal token that a command-bar run's grant names (a run's create),
-  an administrator that `DISPATCH_ADMINS` lists on their own sign-in (the members), or, where
+  an administrator that `DISPATCH_ADMINS` lists on their own sign-in (the members), a credential
+  that holds `settings` (a setting's write), the same or the project's registered Legion
+  controller on a credential that proves its session (the settings a controller may write, which
+  the controller gate decides once the project check has named the project), or, where
   `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential
   that holds `person` or `issue-create` (an issue's create, which still holds a credential that
   holds `issue-create` alone and names one project to that project). The server refuses to start

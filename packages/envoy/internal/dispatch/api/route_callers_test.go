@@ -321,6 +321,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	personChallenge := insufficientScopeChallenge(model.ScopePerson)
 	issueCreateChallenge := insufficientScopeChallenge(model.ScopeIssueCreate)
 	approveChallenge := insufficientScopeChallenge(model.ScopeApprove)
+	settingsChallenge := insufficientScopeChallenge(model.ScopeSettings)
 	outsider := resolvedCaller{actor: model.Actor{Kind: "user", ID: "outsider@example.com", Credential: personCredential, Proven: true}, human: true}
 	alice, restricted, outside := &model.Viewer{Person: "alice@example.com"}, &model.Viewer{Person: "alice@example.com", Restricted: true},
 		&model.Viewer{Person: "outsider@example.com"}
@@ -521,6 +522,20 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "an administrator's personal token that holds person", caller: personToken, viewer: alice, refusal: apicode.AdminRequired},
 			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 		}},
+		{"PUT /api/v2/settings/delivery", []callerCase{
+			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
+			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+			{why: "a broker token that proves a session", caller: session("s-1"), dpop: true, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+		}},
+		// A credential that proves a session passes the scope part of the controller rule's route:
+		// the controller gate, once the project check has named the project, admits that project's
+		// controller or refuses it (gateControllerRule, TestASettingsWriteRefusesAControllerReplacedAfterAdmission).
+		{"PUT /api/v1/projects/{key}/proven-sessions", []callerCase{
+			{why: "a person at a browser, which holds settings", caller: person, admitted: true},
+			{why: "the shared token", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+			{why: "a personal token that holds person and approve", caller: approveToken, refusal: apicode.OAuthScopeRequired, challenge: settingsChallenge},
+			{why: "a broker token that proves a session, for the controller gate to judge", caller: session("s-1"), dpop: true, admitted: true},
+		}},
 		{"PUT /api/v2/members/{email}", []callerCase{
 			{why: "an administrator at a browser", caller: person, viewer: alice, path: email, body: memberKind, admitted: true},
 			{why: "a full member at a browser whom the administrators do not list", caller: outsider, viewer: outside, path: email, body: memberKind,
@@ -711,15 +726,16 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 }
 
-// callerRuleAdmits is whether route's caller rule admits actor, a caller the scope part of the
-// gate admitted, and whether it is a person at a browser (human), on r, a request as the route's
-// mux hands it: its path values set and its body unread. It sends r through the rule's own early
-// and late parts (gateCallerRule, gateCallerRuleLate), each mounted from the facts of the rule's
-// kind, with the caller's viewer carried between them as the sight gate carries it, read where
-// the server has a store and r carries none (refusesAllButAnAdmin reads it); a socket's kind that
-// states a gate of its own (callerKindFacts.socketGate) is asked that gate alone, which reads r's
-// credential itself. Where the rule refuses the caller, late is whether its late part refused it.
-// It reads r's body, and a late part may read the server's store (requireSeenIssue,
+// callerRuleAdmits is whether route's caller rule admits actor, a caller the scope part of the gate
+// admitted, and whether it is a person at a browser (human), on r, a request as the route's mux
+// hands it: its path values set and its body unread. It sends r through the rule's own early and
+// late parts (gateCallerRule, gateCallerRuleLate), each mounted from the facts of the rule's kind,
+// the late part behind the controller gate of a rule whose alternative is the controller rule
+// (gateControllerRule), with the caller's viewer carried between them as the sight gate carries it,
+// read where the server has a store and r carries none (refusesAllButAnAdmin reads it); a socket's
+// kind that states a gate of its own (callerKindFacts.socketGate) is asked that gate alone, which
+// reads r's credential itself. Where the rule refuses the caller, late is whether its late part
+// refused it. It reads r's body, and a late part may read the server's store (requireSeenIssue,
 // isIssueDaemon's callers).
 func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.Actor, human bool) (admits, late bool) {
 	admitted := resolvedCaller{actor: actor, human: human}
@@ -729,7 +745,7 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 		return admits, false
 	}
 	early := false
-	lateParts := s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true })
+	lateParts := s.gateControllerRule(route, s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true }))
 	s.gateCallerRule(route, func(w http.ResponseWriter, r *http.Request) {
 		early = true
 		if _, read := viewerFrom(r.Context()); !read && s.deps.Store != nil {

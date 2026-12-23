@@ -1,0 +1,24 @@
+--- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
++++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
+@@ -37,8 +37,8 @@
+ 
+ // refusesIssueCreator is callerIssueCreator's test of the caller the scope part admitted: with
+ // enforcement on, a credential that holds neither person nor issue-create.
+-func refusesIssueCreator(s *server, _ *http.Request, actor model.Actor, _ bool) bool {
+-	return s.deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
++func refusesIssueCreator(s *server, r *http.Request, actor model.Actor, _ bool) bool {
++	return s.deps.IssueCreateScope && r.URL.Path != "/api/v1/issues" && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
+ }
+ 
+ // refuseIssueCreateWithNeitherScope is callerIssueCreator's refusal of a caller its test refuses
+--- a/packages/envoy/internal/dispatch/api/issue_create.go
++++ b/packages/envoy/internal/dispatch/api/issue_create.go
+@@ -111,7 +111,7 @@
+ 		return
+ 	}
+ 	input.Project = strings.TrimSpace(input.Project)
+-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope && r.URL.Path != "/api/v1/issues", caller, input.Project,
+ 		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return

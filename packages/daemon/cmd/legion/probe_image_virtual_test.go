@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// latticeWorkspaceAddHelp is the part of `jj workspace add --help` that lattice's jj, which
-// registers the vws working copy, prints and the fork release's jj does not: the --working-copy
-// option among the others.
 const latticeWorkspaceAddHelp = `Add a workspace
 
 Usage: jj workspace add [OPTIONS] <DESTINATION>
@@ -31,8 +28,6 @@ Options:
       --working-copy <WORKING_COPY>        The working-copy type of the new workspace
 `
 
-// forkWorkspaceAddHelp is the fork release's: no --working-copy, and a description that names the
-// working copy, which is not the option.
 const forkWorkspaceAddHelp = `Add a workspace
 
 Usage: jj workspace add [OPTIONS] <DESTINATION>
@@ -43,8 +38,6 @@ Options:
       --sparse-patterns <SPARSE_PATTERNS>  How to handle sparse patterns when creating a new workspace
 `
 
-// jjHelpRunner is a jj that answers `jj workspace add --help` with help and exit, and records each
-// command it is asked to run; it runs nothing else.
 type jjHelpRunner struct {
 	help string
 	exit int

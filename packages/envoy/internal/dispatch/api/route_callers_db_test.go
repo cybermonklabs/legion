@@ -169,6 +169,10 @@ func (mount callerMount) codeName(code apicode.Code) string {
 // marks the ask the path names as one the caller does not see (callerCall.hidden).
 type callerCredential struct {
 	resolves, person, hidden bool
+	// session is whether the credential proves a session, which the scope part of a rule whose
+	// alternative is the controller rule passes for its controller gate to judge
+	// (gateControllerRule).
+	session                  bool
 	admission, ruleAdmission callerAdmission
 	unasked                  error
 }
@@ -184,7 +188,7 @@ func (w *callerWorld) credentialOf(t *testing.T, mount callerMount, kind capture
 	if !resolves {
 		return callerCredential{}
 	}
-	credential := callerCredential{resolves: true, person: call.holds(model.ScopePerson), hidden: call.hidden}
+	credential := callerCredential{resolves: true, person: call.holds(model.ScopePerson), hidden: call.hidden, session: provesControllerSession(call.actor)}
 	credential.admission = call.admission(w, mount)
 	asked := kind.present(t, w, built.send.rekeyed(), built.target)
 	for name, value := range call.path {
@@ -276,6 +280,10 @@ func (mount callerMount) refusedByRule(reply callerReply, credential callerCrede
 		return "the caller rule, its own 403 " + reply.code, true
 	}
 	switch {
+	case reply.code == mount.codeName(apicode.OAuthScopeRequired) && rule.alternative() == controllerRule && credential.session:
+		// The controller gate refuses a credential that proves a session and is no controller of
+		// the project the route writes, once the project check has named it (gateControllerRule).
+		return "the caller rule's controller gate, 403 " + reply.code + " of a scope it needs", true
 	case reply.code == mount.codeName(apicode.OAuthScopeRequired):
 		for _, scope := range rule.scopes() {
 			if reply.challenge == insufficientScopeChallenge(scope) {

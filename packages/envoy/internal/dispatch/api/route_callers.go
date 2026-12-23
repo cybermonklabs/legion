@@ -183,6 +183,19 @@ const (
 	// callerAdminApprove is callerAdmin on a route that needs the scopes person and approve: the
 	// change of a person's member kind.
 	callerAdminApprove
+	// callerSettings admits a credential that holds the scope settings, which every write of a
+	// setting needs: a person's browser holds it, and a credential the deployment configured holds
+	// none.
+	callerSettings
+	// callerSettingsOrController admits what callerSettings admits and the registered Legion
+	// controller of the project the route writes, on a broker credential that proves the
+	// controller's session, for its own project alone (callerKindFacts.alternative): the scope
+	// part passes a credential that proves a session without the scope, and the controller gate,
+	// once the project check has named the project, admits that project's controller and refuses
+	// every other credential that lacks the scope 403 OAUTH_SCOPE_REQUIRED (gateControllerRule). A
+	// controller replaced or cleared before the write commits is refused the same way and nothing
+	// is written (recheckAdmittedController).
+	callerSettingsOrController
 )
 
 // callerKindFacts is everything this file states of one kind of caller rule, kept in one table
@@ -201,6 +214,12 @@ type callerKindFacts struct {
 	// scopes is the OAuth scopes every request to a route of the kind needs, which the scope part
 	// of the gate holds it to (callerRule.scopes).
 	scopes routeScopeSet
+	// alternative is the rule that admits a caller in place of scopes, which the OpenAPI documents
+	// name (x-oauth-alternative) and the route indexes do not: controllerRule, for which the scope
+	// part passes a credential that proves a session and the controller gate decides it, mounted
+	// just inside the project check, since it reads the project the route writes
+	// (gateControllerRule).
+	alternative scopeRule
 	// noCredential marks the kind that admits a request with no credential: no part of the gate is
 	// mounted on its routes, so nothing behind reads a caller the gate admitted.
 	noCredential bool
@@ -347,6 +366,10 @@ func (kind callerKind) facts() callerKindFacts {
 	case callerAdminApprove:
 		return callerKindFacts{name: "callerAdminApprove", auth: "any", scopes: v2SettlesScope, code: apicode.AdminRequired,
 			message: adminRequiredText, lateRefuses: refusesAllButAnAdmin}
+	case callerSettings:
+		return callerKindFacts{name: "callerSettings", auth: "any", scopes: settingsScope}
+	case callerSettingsOrController:
+		return callerKindFacts{name: "callerSettingsOrController", auth: "any", scopes: settingsScope, alternative: controllerRule}
 	case callerExclusionRosterReader:
 		return callerKindFacts{name: "callerExclusionRosterReader", auth: "any", code: apicode.ServiceCallerRequired, path: exclusionRosterPath,
 			message: "only the read-only broker service configured for this project reads its exclusion roster",
@@ -462,6 +485,12 @@ func (rule callerRule) auth() string {
 // reaches.
 func (rule callerRule) scopes() routeScopeSet {
 	return rule.Kind.facts().scopes
+}
+
+// alternative is the rule that admits a caller in place of the rule's scopes
+// (callerKindFacts.alternative), noScopeRule for a kind that states none.
+func (rule callerRule) alternative() scopeRule {
+	return rule.Kind.facts().alternative
 }
 
 // refusalCode is the code the rule answers a caller of a kind it refuses with (refuseCaller):
@@ -594,8 +623,9 @@ func declaredSocket(pattern string) routeDecl {
 //     not resolve (an unknown or revoked token, a broker token that names no session), and 503
 //     SIGNIN_UNAVAILABLE for a person whose confirmation could not be renewed.
 //   - A credential that does not hold a scope the rule implies (callerRule.scopes), the first in
-//     that order, is refused 403 OAUTH_SCOPE_REQUIRED
-//     under the challenge RFC 6750 section 3.1 gives it (refuseMissingScope).
+//     that order, is refused 403 OAUTH_SCOPE_REQUIRED under the challenge RFC 6750 section 3.1
+//     gives it (refuseMissingScope), but a credential that proves a session on a rule whose
+//     alternative is the controller rule, which the controller gate judges (gateControllerRule).
 //
 // The part's work, the resolution it makes included, is the request's time on authentication
 // (authTime), which ends before anything is answered or the layer behind it runs.
@@ -604,15 +634,15 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 	if facts.noCredential {
 		return next
 	}
-	// The closure keeps the scopes alone, not the route: apiRoute is large, and a closure that
-	// held it would copy it to the heap for every route the table mounts.
-	scopes := facts.scopes
+	// The closure keeps the scopes and their alternative alone, not the route: apiRoute is large,
+	// and a closure that held it would copy it to the heap for every route the table mounts.
+	scopes, alternative := facts.scopes, facts.alternative
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := authTimeOf(r.Context())
 		timed.start()
 		actor, human, err := s.optionalActor(r)
 		lacked := -1
-		if err == nil {
+		if err == nil && !(alternative == controllerRule && provesControllerSession(actor)) {
 			lacked = slices.IndexFunc(scopes, func(scope string) bool {
 				return !actor.Credential.Holds(scope)
 			})
