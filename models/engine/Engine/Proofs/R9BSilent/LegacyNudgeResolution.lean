@@ -25,7 +25,7 @@ theorem legacyFenceCapturesInstalledNudge (s : NativeDutyDrain.State) (f : Timed
   simp only [NativeDutyDrain.State.fence, eq_self, and_self, ite_true, noPrevious, Option.orElse_none, stored, Option.filter_some]
   change (if decide (entry.installed = some epoch) && (decide (entry.source.clock.key.issue = issue ∧
       NativeDutyDrain.source f (.work id) = some (debtOf entry) ∧ (NativeDuties.world f).dispatch.decided id = none) &&
-      ((NativeDuties.world f).dispatch.issues issue).any (fun x =>
+      ((NativeDuties.world f).dispatch.issues issue).any (fun (x : Issue) =>
         letI : Decidable x.active := by unfold Issue.active; infer_instance
         decide (x.key issue = entry.source.clock.key ∧ x.active)))
       then some entry else none) = some entry
@@ -62,13 +62,13 @@ theorem legacyConclusionCarriesExactNudgeDebt (s : NativeDutyDrain.State) (f : T
     change ((s.legacyWorkerCuts (issue, epoch, .work id)).bind fun record =>
       if s.workerNudges (issue, id) = some record then
         if ((NativeDuties.world f).dispatch.decided id).isSome then some (⟨debtOf record, .handled⟩ : Disposition)
-        else if ((NativeDuties.world f).dispatch.issues issue).any (fun x =>
+        else if ((NativeDuties.world f).dispatch.issues issue).any (fun (x : Issue) =>
           decide (x.key issue ≠ record.source.clock.key ∨ x.closed = some record.source.clock.key) ||
           x.stopped.any (fun stop => decide (stop.stopped = record.source.clock.key))) then some ⟨debtOf record, .cancelled⟩
         else if decide (record.source.clock.key.issue = issue ∧ NativeDutyDrain.source f (.work id) = some (debtOf record) ∧
           (NativeDuties.world f).dispatch.decided id = none) &&
           ((NativeDuties.world f).dispatch.issues issue).any
-            (fun x =>
+            (fun (x : Issue) =>
               letI : Decidable x.active := by unfold Issue.active; infer_instance
               decide (x.key issue = record.source.clock.key ∧ x.active)) then some ⟨debtOf record, .carry⟩
         else none

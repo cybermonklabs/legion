@@ -65,7 +65,7 @@ private theorem nativeWorkerNudgeFrame {s t : RuleRunner.State} {p e} (step : Ru
     cases successor with
     | none => rfl
     | some fresh =>
-      unfold RuleRunner.Rules.afterNativeDutyDrain
+      simp only [RuleRunner.Rules.afterNativeDutyDrain]
       split
       · rfl
       · cases noted : source.nudge with
