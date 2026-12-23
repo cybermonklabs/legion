@@ -247,13 +247,13 @@ func TestCommandReplyOutcomeAppearsAtItsSettlementCut(t *testing.T) {
 		{before, "not_known", "not_known"},
 		{after, "ran", "not_sent"},
 	} {
-		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour), true)
+		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), true)
 		if err != nil {
 			t.Fatalf("answers at %s: %v", tc.at, err)
 		}
 		requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), deferred, tc.deferred)
 		requireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), stopped, tc.stopped)
-		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, "s1", before.Add(-time.Hour), false)
+		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), false)
 		if err != nil {
 			t.Fatalf("legacy answers at %s: %v", tc.at, err)
 		}

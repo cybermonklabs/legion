@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -139,19 +138,6 @@ func init() {
 	programbound.Register(&bootTimeout)
 }
 
-// stalePluginReadBound bounds each read of a claim's plan the stale-plugin pass makes, at boot
-// and at each sweep (refreshStalePlugins): a store that takes a read and never answers ends
-// that one read, which the next sweep makes again. It bounds one read; the boot's pass as a
-// whole is bounded by stalePluginBootBound. Both are the boot's budget, read as every reader of
-// it reads it (programbound.Of).
-func stalePluginReadBound() time.Duration { return programbound.Of(&bootTimeout) }
-
-// stalePluginBootBound bounds the boot's stale-plugin pass as a whole (bootStalePlugins). The
-// API starts only once that pass returns, so a store that takes reads and never answers holds
-// the boot this long at most, whatever the number of stale claims, and the claims the pass has
-// not read by then are named in one line and left to the next sweep.
-func stalePluginBootBound() time.Duration { return programbound.Of(&bootTimeout) }
-
 // bootCallBound is the bound of each dependency call of the boot's claim steps
 // (supervision.start: each Postgres transaction, claim write, suspension and runtime call it
 // makes), each on a context of its own that a stop of the daemon ends (plan.claimCall). It is
@@ -259,7 +245,6 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
-	ctx = pods.WithClaimRoles(ctx, pods.ClaimRolesOf(cfg.Deployment()))
 	if log == nil {
 		log = slog.Default()
 	}
@@ -272,6 +257,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	plan, err := prepare(cfg, log, o)
 	if err != nil {
 		return err
+	}
+	environ := o.environment()
+	var quota *gitHubQuotaListener
+	if address, _ := envValue(environ, gitHubQuotaListenAddrVariable); address != "" {
+		if cfg.DispatchURL == "" || o.workflowTokens != nil {
+			return errors.New(gitHubQuotaListenAddrVariable + " needs the workflow's own GitHub counting transport")
+		}
+		quota, err = listenGitHubQuota(address)
+		if err != nil {
+			return err
+		}
+		defer quota.close()
 	}
 	logLeakCheck(log, cfg.LeakCheck)
 	if cfg.Runtime.Name == "kubernetes" {
@@ -298,8 +295,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// under runtime: kubernetes that same broker token. The first trade, Dispatch's reading of it
 	// and the listener's (listenerCredentialOf) wait out a broker, a Dispatch or a listener that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
-	environ := o.environment()
-	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
+	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, contractDeclarationEvery, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
 	}, log)
@@ -413,6 +409,21 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	// A project release lives in the process that started it, so a release no boot has ended is
+	// one an earlier process left: this boot ends it before anything of the workflow runs, and the
+	// claims it stopped, still suspended by `project_release`, are started again by the boot's
+	// own fact (workflow's booted). The line is logged after the end has committed: the end runs
+	// in a transaction of its own, which has committed once the call returns nil, so the line never
+	// tells of an end that rolled back.
+	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
+	if err != nil {
+		st.Close()
+		return err
+	}
+	if ended > 0 {
+		log.Info("legion daemon: the boot ended the project releases an earlier process left; it starts the claims they stopped",
+			"project", cfg.Project, "releases", ended)
+	}
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -468,12 +479,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines.
-	// The workflow and supervision share the reader of the issue's plan roles and their Apps, with
-	// the type of each role of the deployment, which names it to a token_command.
+	// The workflow and supervision share the reader of the issue's plan roles and their Apps, whose
+	// types name them to a token_command.
 	planRole := planRoleOf(st)
-	claimApps := roleApps(plan.deploymentApps, planRole)
-	claimApps.Types = appauth.TypesOf(cfg.Roles)
-	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits)
+	claimApps := roleApps(planRole)
+	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits, quota)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -528,6 +538,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
+		plan.repositoryRoles = workflow.roleFiles.definedRoles
 		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
 		plan.owner = workflow.owningArchitect
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
@@ -678,11 +689,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		o.bootSupervisor(s.supervisor)
 	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
-	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
-	// the supervision, which exists only now; the runtime was built inside openSupervision before
-	// it (launchRounds). No machine exists yet, so no launch has asked.
+	// a launch's own replacement of an issue pod is about to take, tell what it took, read whether
+	// a stop of a project's pause covers a pod they would end for a reason of their own, and record
+	// a keep of such a pod, through the supervision, which exists only now; the runtime was built
+	// inside openSupervision before it (launchRounds). No machine exists yet, so no launch has
+	// asked.
 	if plan.launchRounds != nil {
-		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
+		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook, s.pauseStopCovers, s.recordPauseStopKept)
 	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
@@ -982,7 +995,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if workflow != nil {
 				log.Info("legion workflow boot stage", "stage", "api")
 			}
-			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow)
+			err = serve(ctx, cfg, st, startedAt, bootID, listener, s, plan, workflow, quota)
+			if err != nil {
+				s.halt(err)
+			}
 		default:
 			failed <- err
 			s.halt(err)
