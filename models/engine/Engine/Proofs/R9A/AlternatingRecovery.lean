@@ -2388,26 +2388,6 @@ private theorem delayedBackoffNeverClears (merge : OpaqueMerge.State) (n : Nat) 
   · rw [stable] at intent
     cases intent
 
-/-- The real delayed prefix and legal no-overlap cycle falsify the raw gap
-predicate. This does not by itself refute the theorem under Temporal and
-CausalInputs: those hypotheses must be checked on this same run. -/
-theorem delayedBackoffFailsRawReleaseGap (merge : OpaqueMerge.State) (input : InputTrace) :
-    ¬ ReleaseGap (delayedBackoffAlternation merge) (project (delayedBackoffAlternation merge) input) := by
-  obtain ⟨seen, ready, owed, laterDue, _⟩ := delayedBackoffAlternationCore merge
-  intro claimed
-  have due := ((claimed.2 14 1 seen ready).1 root owed).2 laterDue
-  rcases due with ⟨m, later, cleared, _⟩ | ⟨begin, later, _, eligible, _, m, after, _, cleared | started⟩
-  · exact delayedBackoffNeverClears merge m later cleared
-  · exact delayedBackoffNeverClears merge m (Nat.le_trans later after) cleared
-  · have afterOpen : 16 ≤ begin := by
-      by_cases first : begin = 15
-      · subst begin
-        exact (Nat.not_le_of_lt laterDue eligible.1).elim
-      · omega
-    obtain ⟨_, id, _, _, _, _, _, _, sent⟩ := started
-    exact delayedBackoffHasNoSend merge m id (Nat.le_trans afterOpen after) sent.1
-
-#print axioms delayedBackoffFailsRawReleaseGap
 
 private inductive DelayedExtraLabel : RuleRunner.Event → Prop where
   | start (id : SessionId) : DelayedExtraLabel (.gap (.fleet (.start root id)))
@@ -3487,6 +3467,21 @@ theorem authoredRetryViolatesDelayedContinuation (merge : OpaqueMerge.State) (b 
 
 #print axioms authoredRetryViolatesDelayedContinuation
 
+theorem authoredRetryFailsReleaseGap (merge : OpaqueMerge.State) (b : Boundary) :
+    ¬ ReleaseGap (authoredRetryRun merge) b := by
+  obtain ⟨seen, ready, owed, late, available, noClear, noSend⟩ :=
+    authoredRetryViolatesDelayedContinuation merge b
+  intro claimed
+  rcases ((claimed.2 14 1 seen ready).1 root owed).2 late with
+    ⟨m, later, cleared, _⟩ | ⟨begin, later, _, _, _, continuation⟩
+  · exact noClear m later cleared
+  · obtain ⟨m, after, _, cleared | started⟩ := continuation available
+    · exact noClear m (Nat.le_trans later after) cleared
+    · obtain ⟨_, id, _, _, _, _, _, _, sent⟩ := started
+      exact noSend m (Nat.le_trans later after) id sent
+
+#print axioms authoredRetryFailsReleaseGap
+
 theorem retryTailNoRunning (merge : OpaqueMerge.State) (n id : Nat) (attempt : Attempt)
     (known : (world ((retryTail merge).state n)).daemon.attempts id = some attempt) :
     attempt.key = root ∧ attempt.phase ≠ .running := by
@@ -3532,49 +3527,406 @@ theorem retryTailHasGap (merge : OpaqueMerge.State) (n : Nat) :
     ∃ c, ((retryTail merge).state n).gap = some c :=
   phaseGap (retryWindows merge (n/5)) (n%5)
 
-theorem retryTailNoExactSend (merge : OpaqueMerge.State) (n : Nat) {p e t}
-    (actual : RuleRunner.Step Original ((retryTail merge).state n) p e t)
-    (seen : timedEvent e = some (.send 4)) : False := by
-  obtain ⟨c, tracked⟩ := retryTailHasGap merge n
-  cases e <;> try cases seen
-  case fleet event =>
-    cases seen
-    cases actual <;> exact Option.noConfusion (tracked.symm.trans (by assumption : _ = none))
-  case gap event =>
-    cases event <;> try cases seen
-    case fleet event =>
-      cases seen
-      have daemon : p = .daemon := by
-        cases actual
-        cases ‹GapControls.Step _ _ _ _ _›
-        cases ‹TimedFleet.Step _ _ _ _›
-        rfl
-      subst p
-      let w := retryWindows merge (n/5)
-      let phase := n%5
-      have cfg : (phaseState w phase).native.limits = some ({} : Limits) := by
-        have windows (k : Nat) : (retryWindows merge k).state.native.limits = some ({} : Limits) := by
-          induction k with
-          | zero => rfl
-          | succ k ih =>
-            change ((tickState (retryWindows merge k)).native.captureGap _ _ _).limits = _
-            rw [RuleRunner.NativeState.captureGapKeepsLimits]
-            change (onlineState (retryWindows merge k)).native.limits = _
-            rw [onlineLimits]
-            exact ih
-        have core := windows (n/5)
-        rcases phase with _ | _ | _ | _ | _
-        · exact core
-        · exact core
-        · exact (onlineLimits w).trans core
-        · exact (onlineLimits w).trans core
-        · exact (RuleRunner.NativeState.captureGapKeepsLimits _ _ _ _).trans ((onlineLimits w).trans core)
-      exact offlineRetryPhaseBlocksSend w phase (retryTailPendingExact merge n).1 cfg t actual
+theorem retryTailConfigured (merge : OpaqueMerge.State) (n : Nat) :
+    ((retryTail merge).state n).native.limits = some ({} : Limits) := by
+  let w := retryWindows merge (n/5)
+  let phase := n%5
+  change (phaseState w phase).native.limits = _
+  have windows (k : Nat) : (retryWindows merge k).state.native.limits = some ({} : Limits) := by
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      change ((tickState (retryWindows merge k)).native.captureGap _ _ _).limits = _
+      rw [RuleRunner.NativeState.captureGapKeepsLimits]
+      change (onlineState (retryWindows merge k)).native.limits = _
+      rw [onlineLimits]
+      exact ih
+  have core := windows (n/5)
+  rcases phase with _ | _ | _ | _ | _
+  · exact core
+  · exact core
+  · exact (onlineLimits w).trans core
+  · exact (onlineLimits w).trans core
+  · exact (RuleRunner.NativeState.captureGapKeepsLimits _ _ _ _).trans ((onlineLimits w).trans core)
+
+theorem retryTailNoExactSend (merge : OpaqueMerge.State) (n : Nat) {p t}
+    (actual : RuleRunner.Step Original ((retryTail merge).state n) p (.gap (.fleet (.send 4))) t) : False := by
+  have daemon : p = .daemon := by
+    cases actual
+    cases ‹GapControls.Step _ _ _ _ _›
+    cases ‹TimedFleet.Step _ _ _ _›
+    rfl
+  subst p
+  exact offlineRetryPhaseBlocksSend (retryWindows merge (n/5)) (n%5)
+    (retryTailPendingExact merge n).1 (retryTailConfigured merge n) t actual
+
+#print axioms retryTailConfigured
 
 #print axioms retryTailNoRunning
 #print axioms retryTailPendingId
 #print axioms retryTailProtected
 #print axioms retryTailNoExactSend
+
+private theorem retryTailFiles (merge : OpaqueMerge.State) (n : Nat) :
+    quietFiles ((retryTail merge).state n) = quietFiles (retryIntentCut merge) := by
+  have window (k : Nat) : quietFiles (retryWindows merge k).state = quietFiles (retryIntentCut merge) := by
+    induction k with
+    | zero => exact quietGapFiles (retryIntentCut merge) .disconnect _ (Or.inl rfl) rfl
+    | succ k ih => exact (phaseFiles (retryWindows merge k) 4).trans ih
+  exact (phaseFiles (retryWindows merge (n/5)) (n%5)).trans (window _)
+
+theorem authoredRetryFleetFrame (merge : OpaqueMerge.State) (n : Nat) :
+    fleet ((retryTail merge).state n) = fleet (retryIntentCut merge) := retryTailFleetFrame merge n
+
+def retryFleet (merge : OpaqueMerge.State) : Fleet.State := fleet (retryIntentCut merge)
+
+private theorem retryTailActive (merge : OpaqueMerge.State) (n i : Nat) :
+    ∃ mode, (((retryTail merge).state n).native.drain.ledger ((retryTail merge).state n).fleet i).phase = .active mode :=
+  phaseAlwaysActive (retryWindows merge (n/5)) (n%5) i
+
+theorem retryTailUnattached (merge : OpaqueMerge.State) (n : Nat) : ((retryTail merge).state n).modeIssue = none := by
+  let w := retryWindows merge (n/5)
+  let phase := n%5
+  change (phaseState w phase).modeIssue = none
+  rcases phase with _ | _ | _ | _ | _ <;> exact w.unattached
+
+private theorem retryTailNoDrain (merge : OpaqueMerge.State) (n i : Nat) :
+    ¬ NativeDrain.InDrain ((retryTail merge).state n).native.drain ((retryTail merge).state n).fleet i := by
+  obtain ⟨_, active⟩ := retryTailActive merge n i
+  rintro ⟨_, _, _, drain⟩
+  cases active.symm.trans drain
+
+theorem retryTailClockRuns (merge : OpaqueMerge.State) : ClockRuns (retryTail merge) := by
+  have atWindow (k : Nat) : (timed (retryWindows merge k).state).now = 2 + k := by
+    induction k with
+    | zero => rfl
+    | succ k ih =>
+      change (timed (retryWindows merge k).state).now + 1 = 2 + (k+1)
+      omega
+  intro n due
+  refine ⟨5 * (n + due), by omega, ?_⟩
+  change due ≤ (timed (phaseState (retryWindows merge (5 * (n+due) / 5)) ((5 * (n+due)) % 5))).now
+  rw [show 5 * (n+due) / 5 = n+due by omega, show (5 * (n+due)) % 5 = 0 by omega]
+  change due ≤ (timed (retryWindows merge (n+due)).state).now
+  rw [atWindow]
+  omega
+
+private theorem retryTailRecoveryCadence (merge : OpaqueMerge.State) :
+    (∀ n, ∃ m ≥ n, (retryTail merge).owner m = .daemon ∧
+      ∃ mark, (retryTail merge).event m = .gap (.reconnect mark)) ∧
+    (∀ n, ∃ m ≥ n, (retryTail merge).owner m = .dispatch ∧
+      (retryTail merge).event m = .drain (.boot 0)) := by
+  constructor
+  · intro n
+    refine ⟨5*n+1, by omega, ?_, (downCursor (retryWindows merge n)).published, ?_⟩
+    · change phaseOwner ((5*n+1)%5) = _
+      rw [show (5*n+1)%5 = 1 by omega]
+      rfl
+    · change phaseEvent (retryWindows merge ((5*n+1)/5)) ((5*n+1)%5) = _
+      rw [show (5*n+1)/5 = n by omega, show (5*n+1)%5 = 1 by omega]
+      rfl
+  · intro n
+    refine ⟨5*n+4, by omega, ?_, ?_⟩
+    · change phaseOwner ((5*n+4)%5) = _
+      rw [show (5*n+4)%5 = 4 by omega]
+      rfl
+    · change phaseEvent (retryWindows merge ((5*n+4)/5)) ((5*n+4)%5) = _
+      rw [show (5*n+4)/5 = n by omega, show (5*n+4)%5 = 4 by omega]
+      rfl
+
+theorem retryTailScopedServices (merge : OpaqueMerge.State) {selects}
+    (need : FairContinuation.ScopedNeed selects) : ServicesAt (retryTail merge) .dispatch selects := by
+  intro n recurring
+  obtain ⟨m, _, e, _, selected, move, _⟩ := recurring n (Nat.le_refl _)
+  let s := (retryTail merge).state m
+  have policy : (retryTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at move
+  exfalso
+  cases need with
+  | conclusion i ep =>
+    change (∃ target, e = .drain (.finishSwitch i ep target)) ∨ e = .drain (.abortSwitch i ep) ∨
+      (s.modeIssue = some i ∧ _) at selected
+    rcases selected with ⟨target, exactEvent⟩ | exactEvent | ⟨bound, _⟩
+    · exact noStepWithoutDrain (retryTailActive merge m i) (Or.inl ⟨target, exactEvent⟩) move
+    · exact noStepWithoutDrain (retryTailActive merge m i) (Or.inr exactEvent) move
+    · cases (retryTailUnattached merge m).symm.trans bound
+  | nativeDisposition i ep addr source =>
+    obtain ⟨⟨_, _, draining⟩, _⟩ := selected
+    obtain ⟨_, active⟩ := retryTailActive merge m i
+    cases active.symm.trans draining
+  | attachedDisposition i ep source =>
+    cases (retryTailUnattached merge m).symm.trans selected.1
+  | dutyDisposition i ep duty =>
+    obtain ⟨record, _, allowed⟩ := selected
+    obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    obtain ⟨_, active⟩ := retryTailActive merge m i
+    cases active.symm.trans draining
+  | rejectDecision obligation decision =>
+    obtain ⟨guard, _⟩ := selected
+    obtain ⟨owed, row, known, _⟩ := guard.1
+    change (fleet s).engine.world.dispatch.obligations obligation = some owed at known
+    rw [retryTailFleetFrame] at known
+    cases known
+
+theorem retryTailReleaseOperator (merge : OpaqueMerge.State) : ReleaseOperatorService (retryTail merge) := by
+  intro n ep active _
+  have ready : (fleet ((retryTail merge).state n)).release = .ready 1 := by rw [retryTailFleetFrame]; rfl
+  cases ready.symm.trans active
+
+theorem retryPrefixCarriesRelease (merge : OpaqueMerge.State) : (retryPrefix merge).ReleaseCarry := by
+  intro n within episode active waiting
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+  all_goals first
+    | solve | omega
+    | solve | cases active
+    | solve | cases active; cases waiting
+    | cases active; exact Or.inl ⟨13, by decide, by decide, rfl, rfl⟩
+
+#print axioms authoredRetryFleetFrame
+#print axioms retryFleet
+#print axioms retryTailClockRuns
+#print axioms retryTailScopedServices
+#print axioms retryTailReleaseOperator
+#print axioms retryPrefixCarriesRelease
+
+private theorem retryAbsentService {p selects} (merge : OpaqueMerge.State)
+    (unavailable : ∀ n e t, selects e → RuleRunner.Step Original ((retryTail merge).state n) p e t → False) :
+    Services (retryTail merge) p selects := by
+  intro n recurring
+  obtain ⟨m, _, e, t, selected, step, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (retryTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at step
+  exact (unavailable m e t selected step).elim
+
+private theorem retryRequestService (merge : OpaqueMerge.State) (p : Part) (e : RequestTransport.Event) :
+    Services (retryTail merge) p (· = .request e) := by
+  apply retryAbsentService merge
+  rintro n _ _ rfl step
+  have absent : ((retryTail merge).state n).request = none :=
+    congrArg QuietFiles.request (retryTailFiles merge n)
+  cases step
+  expose_names
+  cases absent.symm.trans tracked
+
+private theorem retryDrainBoot (merge : OpaqueMerge.State) (issue : Nat) :
+    Services (retryTail merge) .dispatch (· = .drain (.boot issue)) := by
+  intro n recurring
+  by_cases rootIssue : issue = 0
+  · subst issue
+    exact (retryTailRecoveryCadence merge).2 n
+  · obtain ⟨m, _, e, t, label, step, _⟩ := recurring n (Nat.le_refl _)
+    subst e
+    have running := phaseOtherProcess (retryWindows merge (m/5)) (m%5) issue rootIssue
+    have crashed : (((retryTail merge).state m).native.drain.ledger ((retryTail merge).state m).fleet issue).process = .crashed := by
+      cases step
+      cases ‹NativeDrain.Step _ _ _ _ _ _›
+      assumption
+    exact False.elim (by have bad := running.symm.trans crashed; cases bad)
+
+private theorem retryArchitectService (merge : OpaqueMerge.State) (key : EscalationKey) :
+    Services (retryTail merge) .daemon (fun label => ∃ id, timedEvent label = some (.start key id)) := by
+  apply retryAbsentService merge
+  rintro n e t ⟨id, seen⟩ step
+  obtain ⟨cursor, tracked⟩ := retryTailHasGap merge n
+  rcases architectStartRoute seen with rfl | rfl
+  · cases step <;> exact Option.noConfusion (tracked.symm.trans (by assumption : _ = none))
+  · cases step
+    cases ‹GapControls.Step _ _ _ _ _›
+    cases ‹TimedFleet.Step _ _ _ _›
+    expose_names
+    cases ‹Fleet.Step _ _ _ _›
+    cases ‹V7.Step _ _ (.retryArchitect _ _) _›
+    expose_names
+    change (fleet ((retryTail merge).state n)).engine.world.dispatch.issues key.issue = some x at found
+    have keyIssue : key.issue = 0 := by
+      rw [retryTailFleetFrame] at found
+      by_cases rootIssue : key.issue = 0
+      · exact rootIssue
+      · change (put (put (fun _ => none) 0 _) 0 _) key.issue = some x at found
+        simp [put, rootIssue] at found
+    rw [keyIssue, retryTailFleetFrame] at found
+    have eq : ({ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ } : Issue) = x := Option.some.inj found
+    subst x
+    have exactKey : key = root := by simpa only [keyIssue] using current
+    subst key
+    exact unique ⟨4, ⟨root, .architect, .pending⟩, (retryTailPendingExact merge n).2.2.2,
+      rfl, rfl, Or.inr rfl⟩
+
+theorem retryTailSenderServices (merge : OpaqueMerge.State) (p : Part) (action : RuleRunner.SenderAction) :
+    SenderService (retryTail merge) p action := by
+  intro n recurring
+  obtain ⟨m, _, next, step, _⟩ := recurring n (Nat.le_refl _)
+  let s := (retryTail merge).state m
+  change RuleRunner.SenderStep s grantRead p action next at step
+  have recordedGrant (req : RuleRunner.RequestRef) (known : RuleRunner.RequestRecorded s req) : req = grantRef := by
+    cases req with
+    | grant id =>
+      change (fleet s).grants id ≠ none at known
+      rw [show fleet s = fleet (retryIntentCut merge) from retryTailFleetFrame merge m] at known
+      by_cases exactId : id = 3
+      · subst id; rfl
+      · change put (fun _ => none) 3 _ id ≠ none at known
+        exact (known (by simp [put, exactId])).elim
+    | work id =>
+      change (fleet s).workRequests id ≠ none at known
+      rw [show fleet s = fleet (retryIntentCut merge) from retryTailFleetFrame merge m] at known
+      exact (known rfl).elim
+    | terminal id =>
+      change (fleet s).finalRequests id ≠ none at known
+      rw [show fleet s = fleet (retryIntentCut merge) from retryTailFleetFrame merge m] at known
+      exact (known rfl).elim
+    | parent id =>
+      change (fleet s).engine.pending id ≠ none at known
+      rw [show fleet s = fleet (retryIntentCut merge) from retryTailFleetFrame merge m] at known
+      exact (known rfl).elim
+  have blocked (req : RuleRunner.RequestRef) (known : RuleRunner.RequestRecorded s req)
+      (blank : grantRead.reply req = none) : False := by
+    have same := recordedGrant req known
+    subst req
+    cases blank
+  cases step <;> first
+  | exact (blocked _ (by assumption) (by assumption)).elim
+  | (have absent := settledAtGrant ‹RuleRunner.RequestRef›
+     have impossible : none = some () := absent.symm.trans ‹grantRead.offered _ = some ()›
+     cases impossible)
+
+theorem retryTailDutyServices (merge : OpaqueMerge.State) (duty : NativeDuties.Duty) (id : SessionId) :
+    DutyService (retryTail merge) duty id := by
+  intro n recurring
+  obtain ⟨m, _, ⟨_, _, _, step, _⟩, _⟩ := recurring n (Nat.le_refl _)
+  obtain ⟨_, _, key, _, _, reader, _, _, after, _⟩ := step.deliveryExactly
+  have worldAfter := (congrArg NativeDuties.world after).trans
+    (NativeDuties.deliver_current ((retryTail merge).state m).fleet duty id)
+  rw [worldAfter] at reader
+  exact ((retryTailNoRunning merge m id ⟨key, .architect, .running⟩ reader.2).2 rfl).elim
+
+private theorem retryTailCurrentEpoch (merge : OpaqueMerge.State) (n id : Nat) (attempt : Attempt) (row : Issue)
+    (known : (world ((retryTail merge).state n)).daemon.attempts id = some attempt)
+    (current : (world ((retryTail merge).state n)).dispatch.issues attempt.key.issue = some row) :
+    attempt.key.epoch = row.row.basis.epoch := by
+  have sameKey := (retryTailNoRunning merge n id attempt known).1
+  change (fleet ((retryTail merge).state n)).engine.world.dispatch.issues attempt.key.issue = _ at current
+  rw [sameKey, retryTailFleetFrame] at current
+  have exactRow : ({ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ } : Issue) = row := Option.some.inj current
+  subst row
+  rw [sameKey]
+  rfl
+
+theorem retryTailNativeServices (merge : OpaqueMerge.State)
+    (timedService : ∀ {p selects}, (∀ label, selects label →
+      ∃ e, timedEvent label = some e ∧
+        (DaemonHandler e ∨ DispatchHandler e ∨ (∃ id, e = .base (.engine (.engine (.commitAsk id)))) ∨
+          (∃ id duty, e = .base (.work (.enqueue id duty))))) →
+      Services (retryTail merge) p selects)
+    {p selects} (need : FairContinuation.NativeNeed p selects) : Services (retryTail merge) p selects := by
+  cases need with
+  | daemonTimed event tag => exact timedService (fun _ selected => ⟨event, selected, Or.inl tag⟩)
+  | dispatchTimed event tag => exact timedService (fun _ selected => ⟨event, selected, Or.inr (Or.inl tag)⟩)
+  | start key => exact retryArchitectService merge key
+  | enqueue duty => exact timedService (by rintro _ ⟨id, e⟩; exact ⟨_, e, Or.inr (Or.inr (Or.inr ⟨id, duty, rfl⟩))⟩)
+  | commitAsk id => exact timedService (fun _ e => ⟨_, e, Or.inr (Or.inr (Or.inl ⟨id, rfl⟩))⟩)
+  | reconnect => exact fun n _ => (retryTailRecoveryCadence merge).1 n
+  | drainBoot i => exact retryDrainBoot merge i
+  | retry id => exact retryRequestService merge .daemon (.retry id)
+  | receive id => exact retryRequestService merge .daemon (.receive id)
+  | publishReply id => exact retryRequestService merge .dispatch (.publish id)
+  | expire id =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    have same := retryTailPendingId merge n id _ (by assumption)
+    subst id
+    exact (‹((retryTail merge).state n).native.releasePending 4 = none ∧ ¬ _›).2 (retryTailProtected merge n)
+  | attachedBoot =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases (retryTailUnattached merge n).symm.trans (by assumption : _ = some _)
+  | recoverReady id | retireReady id =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    have absent : ((retryTail merge).state n).native.savedReady id = none :=
+      congrArg (fun f : QuietFiles => f.saved id) (retryTailFiles merge n)
+    cases move
+    cases absent.symm.trans (by assumption : _ = some _)
+  | cancel i id | authorizeCancel i id =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    exact retryTailNoDrain merge n i (by assumption)
+  | choice key =>
+    apply retryAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    have frame := congrArg QuietFiles.choice (retryTailFiles merge n)
+    change ((retryTail merge).state n).native.choice = (retryIntentCut merge).native.choice at frame
+    cases move
+    have found : ((retryTail merge).state n).native.choice.candidate key owed := by assumption
+    rw [frame] at found
+    exact releasedHasNoCandidate merge key owed found
+  | workerDue id since | workerExhaust id =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    exact (retryTailNoRunning merge n id _ (by assumption)).2 rfl
+  | workerSource id since =>
+    apply retryAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    cases move
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    exact (retryTailNoRunning merge n id _ (by assumption)).2 rfl
+  | retire id =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    obtain ⟨_, attempt, row, known, current, older, _, _⟩ := move.retireOlderEffect
+    rcases older with epoch | stale
+    · exact Nat.lt_irrefl _ (retryTailCurrentEpoch merge n id attempt row known current ▸ epoch)
+    · exact (retryTailNoRunning merge n id attempt known).2 stale.2.1
+  | endObsolete id =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    cases ‹GapControls.Step _ _ _ _ _›
+    obtain ⟨attempt, _, _, actual, _, running, _, _⟩ := ‹(GapControls.Cursor.withFleet _ _).olderAttempt _ id›
+    exact (retryTailNoRunning merge n id attempt actual).2 running
+  | silent owed id =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    cases move
+    obtain ⟨_, actual⟩ := ‹(world _).currentArchitect _ id›
+    exact (retryTailNoRunning merge n id _ actual).2 rfl
+  | finalized key outcome =>
+    apply retryAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    have absent : (((retryTail merge).state n).native.finalization.outcomes key) = none :=
+      congrArg (fun f : QuietFiles => f.finalization.outcomes key) (retryTailFiles merge n)
+    cases move
+    · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      cases ‹NativeFinalization.Step _ _ _ _ _ _›
+      cases absent.symm.trans (by assumption)
+    · simp [RuleRunner.Rules.creditsWrongDelivery] at *
+    · contradiction
+  | publishFinal key outcome =>
+    apply retryAbsentService merge
+    rintro n _ _ rfl move
+    have absent : (((retryTail merge).state n).native.finalization.recorded key) = none :=
+      congrArg (fun f : QuietFiles => f.finalization.recorded key) (retryTailFiles merge n)
+    cases move
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    cases absent.symm.trans (by assumption)
+  | session id sequence =>
+    apply retryAbsentService merge
+    rintro n _ _ ⟨owed, rfl⟩ move
+    have absent : (((retryTail merge).state n).native.duties.failures id) = none :=
+      congrArg (fun files : QuietFiles => files.duties.failures id) (retryTailFiles merge n)
+    cases move
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases absent.symm.trans (by assumption)
+
+#print axioms retryTailSenderServices
+#print axioms retryTailDutyServices
+#print axioms retryTailNativeServices
 
 
 

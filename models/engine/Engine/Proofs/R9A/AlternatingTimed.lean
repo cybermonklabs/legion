@@ -60,7 +60,6 @@ private abbrev grantSlot : Admission.Reservation := ⟨3, ⟨0, 0⟩, ⟨1, 0⟩
 private abbrev rootIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 
 private structure QuietFleet (f : TimedFleet.State) : Prop where
-  noPendingTicket : ∀ id ticket, ¬ f.pending id ticket
   release : f.fleet.release = .ready 1
   capacityFull : f.fleet.occupied.length = f.fleet.engine.capacity
   held : f.fleet.occupied = [grantSlot]
@@ -88,11 +87,7 @@ private theorem quietTail (merge : OpaqueMerge.State) (n : Nat) : QuietFleet (ti
     intro i
     change put (fun _ => none) 0 none i = none
     simp [put]
-  have vacantStart (id : Nat) {ticket : StartClock} (pending : f'.starts id = some ticket) : False := by
-    have blank := facts.noStart id
-    change f'.starts id = none at blank
-    cases blank.symm.trans pending
-  have quiet : QuietFleet f' := ⟨fun id _ pending => vacantStart id pending.1, rfl, rfl, rfl, rfl, rfl, rfl, noParents,
+  have quiet : QuietFleet f' := ⟨rfl, rfl, rfl, rfl, rfl, rfl, noParents,
     fun _ _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
     fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
   have same : f' = f := by
@@ -179,7 +174,8 @@ private theorem noWorkExchange {f : TimedFleet.State} {part : Part} {e : WorkAct
   all_goals exact vacant (quiet.noWorkRequest _) (by assumption)
 
 private theorem noTimedMove {s t : TimedFleet.State} {part : Part} {e : TimedFleet.Event}
-    (quiet : QuietFleet s) (service : ServiceTag e) (step : TimedFleet.Step s part e t) : False := by
+    (quiet : QuietFleet s) (service : ServiceTag e) (step : TimedFleet.Step s part e t)
+    (blocked : ∀ id ticket, s.pending id ticket → (e = .send id ∨ e = .timeout id ∨ e = .retire id) → False) : False := by
   cases step <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
   case base =>
     cases ‹Fleet.Step _ _ _ _› <;> try solve | simp [ServiceTag, DaemonHandler, DispatchHandler, CommitAskTag, EnqueueTag] at service
@@ -193,9 +189,9 @@ private theorem noTimedMove {s t : TimedFleet.State} {part : Part} {e : TimedFle
     cases ‹Fleet.Step _ _ _ _›
     cases ‹Engine.V7.Step _ _ (.workerIntent _ _) _›
     exact vacant (quiet.noWork _ _) (by assumption)
-  case send => expose_names; exact quiet.noPendingTicket id _ pending
-  case timeout => expose_names; exact quiet.noPendingTicket id _ pending
-  case retire => expose_names; exact quiet.noPendingTicket id _ pending
+  case send => expose_names; exact blocked id _ pending (Or.inl rfl)
+  case timeout => expose_names; exact blocked id _ pending (Or.inr (Or.inl rfl))
+  case retire => expose_names; exact blocked id _ pending (Or.inr (Or.inr rfl))
   case finishRelease =>
     cases ‹Fleet.Step _ _ _ _›
     cases quiet.release.symm.trans (by assumption : s.fleet.release = .active _)
@@ -207,6 +203,7 @@ theorem alternatingFleetServices (merge : OpaqueMerge.State) (n : Nat) {part lab
     (seen : timedEvent label = some event)
     (tag : DaemonHandler event ∨ DispatchHandler event ∨ CommitAskTag event ∨ EnqueueTag event) : False :=
   noTimedMove (quietTail merge n) tag (onlyTimedGap (alternatingCutFacts merge n).anyGap actual seen tag)
+    (fun id _ pending _ => vacant ((alternatingCutFacts merge n).noStart id) pending.1)
 
 #print axioms alternatingFleetServices
 
@@ -220,8 +217,7 @@ private theorem quietDelayedTail (merge : OpaqueMerge.State) (n : Nat) :
   have same : base = f := by
     change { f with fleet := delayedFleet merge } = f
     rw [← delayedTailFleet merge n]
-  have quiet : QuietFleet base := ⟨(by rw [same]; exact delayedTailHasNoPendingTicket merge n),
-    rfl, rfl, rfl, rfl, rfl, rfl, noParents, fun _ _ => rfl, fun _ => rfl, fun _ => rfl,
+  have quiet : QuietFleet base := ⟨rfl, rfl, rfl, rfl, rfl, rfl, noParents, fun _ _ => rfl, fun _ => rfl, fun _ => rfl,
     fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
   change QuietFleet f
   rw [← same]
@@ -236,7 +232,8 @@ private theorem delayedTimedFamily (merge : OpaqueMerge.State) {part : Part} {se
   rw [policy] at step
   obtain ⟨event, known, tag⟩ := matched label selected
   exact (noTimedMove (quietDelayedTail merge m) tag
-    (onlyTimedGap (delayedTailHasGap merge m) step known tag)).elim
+    (onlyTimedGap (delayedTailHasGap merge m) step known tag)
+    (fun id ticket pending _ => delayedTailHasNoPendingTicket merge m id ticket pending)).elim
 
 private theorem alternatingTimedFamily (merge : OpaqueMerge.State) {part : Part} {selects : RuleRunner.Event → Prop}
     (matched : ∀ label, selects label → ∃ e, timedEvent label = some e ∧ ServiceTag e) :
@@ -326,25 +323,105 @@ theorem delayedBackoffTemporal (merge : OpaqueMerge.State) : Temporal (delayedBa
   (backoffPrefix merge).temporalJoin (backoffTail merge) rfl rfl rfl
     (delayedPrefixCarriesRelease merge) (delayedBackoffTailTemporal merge)
 
-/-- A concrete booted run consumes its recorded inputs and meets every
-service premise, but its architect is still owed after the actual release
-end and never sends a new start. -/
-theorem delayedBackoffRefutesReleaseGap (merge : OpaqueMerge.State) :
-    ∃ (r : Runner Original) (input : InputTrace),
-      Boots r ∧ CausalInputs r input ∧ Temporal r ∧ ¬ ReleaseGap r (project r input) := by
-  exact ⟨delayedBackoffAlternation merge, delayedBackoffInputs merge,
-    delayedBackoffBoot merge, delayedBackoffCausal merge, delayedBackoffTemporal merge,
-    delayedBackoffFailsRawReleaseGap merge _⟩
+private theorem quietAuthoredRetryTail (merge : OpaqueMerge.State) (n : Nat) :
+    QuietFleet (timed ((retryTail merge).state n)) := by
+  let f := timed ((retryTail merge).state n)
+  let base : TimedFleet.State := { f with fleet := retryFleet merge }
+  have noParents (i : Nat) : base.fleet.engine.world.dispatch.parents i = none := by
+    change put (fun _ => none) 0 none i = none
+    simp [put]
+  have same : base = f := by
+    change { f with fleet := retryFleet merge } = f
+    have fleetSame : fleet ((retryTail merge).state n) = retryFleet merge :=
+      authoredRetryFleetFrame merge n
+    rw [← fleetSame]
+  have quiet : QuietFleet base := ⟨rfl, rfl, rfl, rfl, rfl, rfl, noParents,
+    fun _ _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl⟩
+  change QuietFleet f
+  rw [← same]
+  exact quiet
 
-theorem notCertifiedReleaseGap : ¬ CertifiedOriginal Temporal (fun r b => ReleaseGap r b) := by
+private theorem retryTailNoTimeout (merge : OpaqueMerge.State) (n : Nat) {p t}
+    (move : RuleRunner.Step Original ((retryTail merge).state n) p (.gap (.fleet (.timeout 4))) t) : False := by
+  have cfg := retryTailConfigured merge n
+  have pending := retryTailPendingExact merge n
+  cases move
+  expose_names
+  have guard : Original.permitsNativeGap ((retryTail merge).state n) (.fleet (.timeout 4)) _ := by assumption
+  have sent := (show ((retryTail merge).state n).fleet.sent 4 = some () ∧ _ from by
+    simpa only [RuleRunner.Rules.permitsNativeGap, cfg, RuleRunner.Rules.permitsNativeFleet] using guard.2).1
+  cases pending.2.1.symm.trans sent
+
+private theorem retryTailNoRetire (merge : OpaqueMerge.State) (n : Nat) (ticket : StartClock)
+    (pending : (timed ((retryTail merge).state n)).pending 4 ticket) {p t}
+    (move : TimedFleet.Step (timed ((retryTail merge).state n)) p (.retire 4) t) : False := by
+  have exactTicket := Option.some.inj (pending.1.symm.trans (retryTailPendingExact merge n).1)
+  subst ticket
+  cases move
+  expose_names
+  have ticketEq := Option.some.inj (pending_1.1.symm.trans (retryTailPendingExact merge n).1)
+  subst ticket
+  apply obsolete
+  refine ⟨rootIssue, ?_, rfl, Or.inl rfl⟩
+  change (fleet ((retryTail merge).state n)).engine.world.dispatch.issues 0 = _
+  rw [authoredRetryFleetFrame]
+  rfl
+
+private theorem retryTimedFamily (merge : OpaqueMerge.State) {part : Part} {selects : RuleRunner.Event → Prop}
+    (matched : ∀ label, selects label → ∃ e, timedEvent label = some e ∧ ServiceTag e) :
+    Services (retryTail merge) part selects := by
+  intro n recurring
+  obtain ⟨m, _, label, _, selected, step, _⟩ := recurring n (Nat.le_refl _)
+  have policy : (retryTail merge).policy m = Original := by simp [Runner.policy]
+  rw [policy] at step
+  obtain ⟨event, known, tag⟩ := matched label selected
+  have timed := onlyTimedGap (retryTailHasGap merge m) step known tag
+  have impossible : False := noTimedMove (quietAuthoredRetryTail merge m) tag timed (by
+    intro id ticket pending cause
+    have same := retryTailPendingId merge m id ticket pending
+    subst id
+    obtain ⟨cursor, tracked⟩ := retryTailHasGap merge m
+    rcases fleetServiceLabel known tag with rfl | rfl
+    · cases step <;> exact Option.noConfusion (tracked.symm.trans (by assumption : _ = none))
+    · rcases cause with rfl | rfl | rfl
+      · exact retryTailNoExactSend merge m step
+      · exact retryTailNoTimeout merge m step
+      · exact retryTailNoRetire merge m ticket pending timed)
+  exact impossible.elim
+
+private theorem authoredRetryTailTemporal (merge : OpaqueMerge.State) : Temporal (retryTail merge) := by
+  apply FairContinuation.temporalOfServices
+    (retryTailNativeServices merge (retryTimedFamily merge)) (retryTailScopedServices merge)
+  · intro p action _
+    exact retryTailSenderServices merge p action
+  · exact retryTailDutyServices merge
+  · intro n
+    exact (retryTailUnattached merge n).trans (retryTailUnattached merge 0).symm
+  · exact retryTailClockRuns merge
+  · exact retryTailReleaseOperator merge
+
+theorem authoredRetryTemporal (merge : OpaqueMerge.State) : Temporal (authoredRetryRun merge) :=
+  (retryPrefix merge).temporalJoin (retryTail merge) rfl rfl rfl
+    (retryPrefixCarriesRelease merge) (authoredRetryTailTemporal merge)
+
+#print axioms authoredRetryTemporal
+
+theorem authoredRetryRefutesReleaseGap (merge : OpaqueMerge.State) :
+    ∃ (r : Runner Original) (input : InputTrace),
+      Boots r ∧ CausalInputs r input ∧ Temporal r ∧ ¬ ReleaseGap r (project r input) :=
+  ⟨authoredRetryRun merge, authoredRetryInputs merge, authoredRetryBoot merge,
+    authoredRetryCausal merge, authoredRetryTemporal merge, authoredRetryFailsReleaseGap merge _⟩
+
+theorem notCertifiedAmendedReleaseGap : ¬ CertifiedOriginal Temporal (fun r b => ReleaseGap r b) := by
   intro certified
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-  obtain ⟨r, input, boot, causal, temporal, missing⟩ := delayedBackoffRefutesReleaseGap merge
+  obtain ⟨r, input, boot, causal, temporal, missing⟩ := authoredRetryRefutesReleaseGap merge
   exact missing (certified r input boot causal temporal)
 
-#print axioms notCertifiedReleaseGap
+#print axioms notCertifiedAmendedReleaseGap
+#print axioms authoredRetryRefutesReleaseGap
 #print axioms delayedBackoffTemporal
-#print axioms delayedBackoffRefutesReleaseGap
 
 /-- Separate fair reconnect and drain recovery do not imply joint launch
 availability, even from configured boot on an exact causal input tape. -/
