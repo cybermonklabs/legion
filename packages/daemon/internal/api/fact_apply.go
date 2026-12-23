@@ -53,8 +53,9 @@ func requesterOf(ctx context.Context) claim.Token {
 }
 
 // apply applies fact under source and eventID through the handlers (intake.ApplyFact), ahead first
-// where a route names one, in the fact's own transaction. It is the package's one call of
-// intake.ApplyFact, so every fact a route applies passes it.
+// where a route names one, in the fact's own transaction. It and applyThrough, which a route that
+// applies one fact twice calls after readOnce, hold the package's one call of intake.ApplyFact, so
+// every fact a route applies passes the wait below.
 //
 // An agent's answer and its request reach the daemon apart, and the record of a step names the
 // model of the answer the agent's machine has handled (workflow's endStep), so a fact of an
@@ -67,24 +68,46 @@ func requesterOf(ctx context.Context) claim.Token {
 // and waits for nothing. A read of the record that fails waits, as a run named would: the wait
 // costs at most its bound, and the fact applies either way.
 func (s *server) apply(ctx context.Context, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
-	if token := requesterOf(ctx); token != "" && s.awaitStream != nil && s.pool != nil {
-		var runs bool
-		err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			if issue, named := intake.IssueOf(fact); named {
-				runs, err = record.RunsAStepOn(ctx, tx, string(token), issue)
-			} else {
-				runs, err = record.RunsAStep(ctx, tx, string(token))
-			}
-			return err
-		})
-		if err != nil {
-			s.log.Warn("api: could not read whether the requester runs a step the fact may end; waiting for its stream", "claim", token, "error", err)
-		}
-		if runs || err != nil {
-			s.awaitStream(ctx, token)
-		}
+	s.waitForRequester(ctx, fact)
+	return s.applyThrough(ctx, source, eventID, fact, ahead...)
+}
+
+// waitForRequester is apply's wait for the requester's stream before fact applies.
+func (s *server) waitForRequester(ctx context.Context, fact intake.Fact) {
+	token := requesterOf(ctx)
+	if token == "" || s.awaitStream == nil || s.pool == nil {
+		return
 	}
+	var runs bool
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if issue, named := intake.IssueOf(fact); named {
+			runs, err = record.RunsAStepOn(ctx, tx, string(token), issue)
+		} else {
+			runs, err = record.RunsAStep(ctx, tx, string(token))
+		}
+		return err
+	})
+	if err != nil {
+		s.log.Warn("api: could not read whether the requester runs a step the fact may end; waiting for its stream", "claim", token, "error", err)
+	}
+	if runs || err != nil {
+		s.awaitStream(ctx, token)
+	}
+}
+
+// readOnce is apply's wait for the requester's stream, then the handlers' reads before fact's
+// transaction (intake.ReadFirst), made once for a route that applies fact twice: each applyThrough
+// on the ctx it answers waits for nothing and reads nothing again, so a read that waits out its
+// bound, an agent's that answers no read among them, waits once.
+func (s *server) readOnce(ctx context.Context, fact intake.Fact) context.Context {
+	s.waitForRequester(ctx, fact)
+	return intake.ReadFirst(ctx, s.pool, fact, s.handlers...)
+}
+
+// applyThrough is apply after its wait: fact through the handlers, ahead first where a route names
+// one, in the fact's own transaction.
+func (s *server) applyThrough(ctx context.Context, source, eventID string, fact intake.Fact, ahead ...intake.Handler) (intake.Result, error) {
 	if len(ahead) == 0 {
 		return intake.ApplyFact(ctx, s.pool, source, eventID, fact, s.handlers...)
 	}
