@@ -3021,7 +3021,9 @@ theorem delayedBackoffLacksArchitectAvailability (merge : OpaqueMerge.State) (b 
   have runnable (j : Nat) (positive : 0 < j) : LaunchRunnable r b (16+5*j) (.architect root) := by
     let w := backoffWindows merge j
     have same : r.state (16+5*j) = w.state := by
-      rw [(backoffPrefix merge).joinStateAtTail (backoffTail merge) rfl rfl rfl (5*j)]
+      have joined : r.state (16+5*j) = (backoffTail merge).state (5*j) :=
+        (backoffPrefix merge).joinStateAtTail (backoffTail merge) rfl rfl rfl (5*j)
+      rw [joined]
       change phaseState (backoffWindows merge (5*j/5)) (5*j%5) = _
       rw [show 5*j/5 = j by omega, show 5*j%5 = 0 by omega]
       rfl
@@ -3051,7 +3053,7 @@ theorem delayedBackoffLacksArchitectAvailability (merge : OpaqueMerge.State) (b 
     · rw [sameFleet]
       exact owed.1
     · rw [sameFleet]
-      trivial
+      exact ⟨1, rfl⟩
     · rw [sameFleet]
       change 2 ≤ (backoffWindows merge j).state.fleet.now
       rw [clock]
