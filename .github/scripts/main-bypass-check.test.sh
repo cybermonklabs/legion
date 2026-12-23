@@ -25,6 +25,13 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
+part=${1:-all}
+case "$part" in
+  --list-parts) printf '%s\n' recorded real-git; exit 0 ;;
+  all|recorded|real-git) ;;
+  *) printf 'unknown main bypass test part: %s\n' "$part" >&2; exit 2 ;;
+esac
+
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # shellcheck source=.github/scripts/test-lib.sh
@@ -263,6 +270,9 @@ bot_landing() {
 
 # What the reasoning says of the default tree, which no run names.
 no_tree_run="no ci[.]yaml run was read for its tree $untested_tree"
+bypass_workflow="$script_dir/../workflows/main-bypass-check.yaml"
+
+if [[ "$part" != real-git ]]; then
 
 echo "case: a head with no ci.yaml merge-group run at all starts a run"
 run_bypass "$bypassed" "fix(ci): an admin merge, pushed past the queue" '[]' '[]'
@@ -464,7 +474,6 @@ echo "case: the workflow step that gathers the head's readings runs under a shel
 # for GitHub Actions", the default shell table). A `gh` that answers 502 at the head of a
 # pipeline must end the step: the alternative is a decision handed an empty reading, going green
 # having started nothing — the one outcome this backstop exists to prevent.
-bypass_workflow="$script_dir/../workflows/main-bypass-check.yaml"
 bypass_default_shell=$(yq -r '.defaults.run.shell // ""' "$bypass_workflow" 2>/dev/null)
 # The names are filled in over the collected array (`.[] |=`), never as a `|` stage of the
 # selection itself: yq reads a literal as a node of its own, so `… | (.name // "x")` over a
@@ -1260,6 +1269,7 @@ member_push "$(member_message "$(trailers 49311924628)")" "$gm77_train" "$landed
 check "  starts a run" "$(is "$out" "dispatch $member_landed")"
 check "  and says the push did not move main forward to the squash" \
   "$(contains "$err" "; its message names run 49311924628 on force-march/gM77 and member #9490 $member_head, which that run merged, but this push did not move main forward to it: it moved main from $landed, which the head's first-parent history does not hold below it: not tested\$")"
+fi
 
 # The workflow's step itself, run as GitHub runs it (`bash --noprofile --norc -eo pipefail`), from a
 # checkout that holds this decision and gh-read.sh, with a stand-in gh and git first on PATH. The
@@ -1487,6 +1497,8 @@ step_run() {
   err=$(cat "$step_dir/err")
   dispatched=$(cat "$step_dir/dispatched" 2> /dev/null || true)
 }
+
+if [[ "$part" != real-git ]]; then
 
 echo "case: the workflow reads the head's merged pull request but a trailer-free squash starts CI"
 step_run
@@ -1954,10 +1966,10 @@ mv "$step_dir/train-run.next" "$step_dir/train-run.json"
 step_before=$bridge_base
 printf '%s %s\n' "$step_sha" "$(w 7ee5 150)" "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"
 printf '50600000001\t#11150 %s\n' "$(w b0b0 150)" > "$step_dir/landing-trailers"
-jq -n --arg sha "$step_sha" --arg member "$(w b0b0 150)" '
+jq -n --arg sha "$step_sha" --arg member "$(w b0b0 150)" --arg pending "$(w b0b0 151)" '
   {data:{repository:{
     p11150:{state:"MERGED",baseRefName:"main",mergedAt:"fixture",mergeCommit:{oid:$sha},headRefOid:$member},
-    p11151:{state:"OPEN",baseRefName:"main",mergedAt:null}
+    p11151:{state:"OPEN",baseRefName:"main",mergedAt:null,headRefOid:$pending}
   }}}' > "$step_dir/prior-pulls.json"
 step_run "$step_dir/window-pulls.json"
 check "the bridged member's push passes" "$(is "$status" 0)"
@@ -2002,7 +2014,7 @@ printf '%s %s\n' "$step_sha" "$(w 7ee5 151)" "$unrelated_head" "$untested_tree" 
   "$bridge_base" "$(w 7eeb 0)" > "$step_dir/history"
 printf '50600000001\t#11151 %s\n\t\n' "$(w b0b0 151)" > "$step_dir/landing-trailers"
 cp "$step_dir/prior-pulls.json" "$step_dir/merged-pulls"
-jq '.data.repository.p11150 = {state:"OPEN",baseRefName:"main",mergedAt:null}' \
+jq --arg head "$(w b0b0 150)" '.data.repository.p11150 = {state:"OPEN",baseRefName:"main",mergedAt:null,headRefOid:$head}' \
   "$step_dir/merged-pulls" > "$step_dir/prior-pulls.json"
 step_run "$step_dir/final-pulls.json"
 check "an incomplete verified group does not dispatch" "$(is "$dispatched" "")"
@@ -2110,7 +2122,7 @@ printf '50600000001\t#11151 %s\n50600000000\t#11100 %s\n' \
 jq --arg tree "$(w 7ee5 999)" '.head_commit.tree_id = $tree' "$step_dir/prior-run.json" > "$step_dir/prior-run.next"
 mv "$step_dir/prior-run.next" "$step_dir/prior-run.json"
 cp "$step_dir/prior-pulls.json" "$step_dir/merged-pulls"
-jq '.data.repository.p11150 = {state:"OPEN",baseRefName:"main",mergedAt:null}' \
+jq --arg head "$(w b0b0 150)" '.data.repository.p11150 = {state:"OPEN",baseRefName:"main",mergedAt:null,headRefOid:$head}' \
   "$step_dir/merged-pulls" > "$step_dir/prior-pulls.json"
 step_run "$step_dir/final-pulls.json"
 check "the new train's first member requests CI across an abandoned prefix" "$(is "$dispatched" \
@@ -2196,6 +2208,17 @@ printf '50600000001\t#11151 %s\n\t\n50600000001\t#11150 %s\n' "$(w b0b0 151)" "$
 step_run "$step_dir/final-pulls.json"
 check "the interrupted bot landing dispatches" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$unrelated_head")"
+fi
+
+if [[ "$part" != recorded ]]; then
+printf '%s\n' 50600000001 > "$step_dir/train-run-id"
+printf '\n' > "$step_dir/prior-head"
+cat > "$step_dir/train-run.json" <<'JSON'
+{"id":50600000001,"path":".github/workflows/ci.yaml","event":"push","head_branch":"automation/merge-bot/fixture/1","run_attempt":1,"check_suite_id":135070000001,"triggering_actor":{"login":"legion-implementer[bot]"}}
+JSON
+cat > "$step_dir/train-ci-ok.json" <<'JSON'
+{"total_count":1,"check_runs":[{"name":"ci-ok","conclusion":"success","check_suite":{"id":135070000001}}]}
+JSON
 
 # Run the actual workflow with real Git objects and a local remote. The preceding
 # decision fixtures do not stand in for Git's first-parent bridge traversal.
@@ -2337,12 +2360,13 @@ real_successor=$(real_commit "$real_tree_other" -p "$real_prefix" -m "$real_msg_
 printf '%s\n' "$real_other_head" > "$step_dir/train-head"
 jq --arg head "$real_other_head" '.head_sha = $head' "$step_dir/train-run.json" > "$step_dir/train-run.next"
 mv "$step_dir/train-run.next" "$step_dir/train-run.json"
-jq -n --arg a "$real_prefix" --arg c "$real_successor" --arg a_head "$real_a" --arg c_head "$real_c" '
+jq -n --arg a "$real_prefix" --arg c "$real_successor" --arg a_head "$real_a" --arg c_head "$real_c" \
+  --arg b_head "$real_b" --arg d_head "$real_d" '
   {data:{repository:{
     p301:{state:"MERGED",baseRefName:"main",mergedAt:"fixture",mergeCommit:{oid:$a},headRefOid:$a_head},
-    p302:{state:"OPEN",baseRefName:"main",mergedAt:null},
+    p302:{state:"OPEN",baseRefName:"main",mergedAt:null,headRefOid:$b_head},
     p303:{state:"MERGED",baseRefName:"main",mergedAt:"fixture",mergeCommit:{oid:$c},headRefOid:$c_head},
-    p304:{state:"OPEN",baseRefName:"main",mergedAt:null}
+    p304:{state:"OPEN",baseRefName:"main",mergedAt:null,headRefOid:$d_head}
   }}}' > "$step_dir/prior-pulls.json"
 real_step "$real_successor" "$real_prefix" "$real_msg_c" "$real_c" 303
 check "the successor over the stopped prefix starts main CI" "$(is "$dispatched" \
@@ -2407,12 +2431,32 @@ octopus_head=$(real_commit "$real_tree_b" -p "$real_base" -p "$real_a" -p "$real
 printf '%s\n' "$octopus_head" > "$step_dir/train-head"
 jq --arg head "$octopus_head" '.head_sha = $head' "$step_dir/train-run.json" > "$step_dir/train-run.next"
 mv "$step_dir/train-run.next" "$step_dir/train-run.json"
-jq '.data.repository.p303 = {state:"OPEN",baseRefName:"main",mergedAt:null,mergeCommit:null}' \
+jq --arg head "$real_c" '.data.repository.p303 = {state:"OPEN",baseRefName:"main",mergedAt:null,mergeCommit:null,headRefOid:$head}' \
   "$step_dir/prior-pulls.json" > "$step_dir/prior-pulls.next"
 mv "$step_dir/prior-pulls.next" "$step_dir/prior-pulls.json"
 real_step "$real_contiguous_a" "$real_base" "$real_msg_a" "$real_a" 301
 check "all cutover parents reach the production roster reader" "$(is "$(jq -r --arg a "$real_a" --arg b "$real_b" --arg c "$real_c" '
-  map([.number,.head]) == [["301",$a],["302",$b],["303",$c]]
+  sort_by(.number | tonumber) | map([.number,.head]) == [["301",$a],["302",$b],["303",$c]]
 ' "$step_dir/runner/staged-members.json")" true)"
+
+echo "case: an open member can defer CI only while its head is the staged head"
+printf '%s\n' "$real_head" > "$step_dir/train-head"
+jq --arg head "$real_head" '.head_sha = $head' "$step_dir/train-run.json" > "$step_dir/train-run.next"
+mv "$step_dir/train-run.next" "$step_dir/train-run.json"
+real_merge_records "$real_interrupted_a" "$real_interrupted_b"
+cp "$step_dir/prior-pulls.json" "$step_dir/open-member-template"
+for head in "$real_b" "$real_c" null; do
+  jq --arg head "$head" '.data.repository.p302 = {state:"OPEN",baseRefName:"main",mergedAt:null,
+    headRefOid:(if $head == "null" then null else $head end)}' \
+    "$step_dir/open-member-template" > "$step_dir/prior-pulls.json"
+  real_step "$real_interrupted_a" "$real_direct" "$real_msg_a" "$real_a" 301
+  if [[ "$head" == "$real_b" ]]; then
+    check "the same open staged head still defers CI" "$(is "$dispatched" "")"
+  else
+    check "a moved or missing pending head requests CI" "$(is "$dispatched" \
+      "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$real_direct")"
+  fi
+done
+fi
 
 summary "the main bypass check's decision"
