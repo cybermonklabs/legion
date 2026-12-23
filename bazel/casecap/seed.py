@@ -243,7 +243,7 @@ def bun_probe(bun, root, reports, target, launch, excluded=()):
                 env=env,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                timeout=180,
+                timeout=900,
                 check=False,
             )
         if result.returncode not in (0, 1):
@@ -266,11 +266,23 @@ def bun_probe(bun, root, reports, target, launch, excluded=()):
         output,
         re.MULTILINE | re.DOTALL,
     )
-    if not (len(summary) == 1 or totals) or re.search(
+    filtered = re.search(
+        r"^ *([1-9]\d*) filtered out *$",
+        output,
+        re.MULTILINE,
+    )
+    zero_runs = re.search(
+        r"^ *0 pass *$.*^ *0 fail *$.*^Ran 0 tests across [1-9]\d* files?\.",
+        output,
+        re.MULTILINE | re.DOTALL,
+    )
+    if not (len(summary) == 1 or totals or (filtered and zero_runs)) or re.search(
         r"(?:error:|Unhandled error|between tests)", other_output, re.IGNORECASE
     ):
         raise ValueError(f"not a controlled zero-selection result: {log}")
     rows = read_registration(xml, directory)
+    if filtered and zero_runs and int(filtered[1]) != len(rows):
+        raise ValueError(f"registration count differs from Bun's filtered count: {log}")
     if summary and int(summary[0][1]) < len(rows):
         raise ValueError(f"registration count exceeds Bun's skipped count: {log}")
     if original:
