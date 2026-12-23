@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// QuintStages are a Quint model's stages, in the order a run reports them.
 var QuintStages = []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}
 
 func quintStagesAt(m object, facts modelFacts, name string, d object) []string {

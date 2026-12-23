@@ -172,47 +172,6 @@ func migrateStepRuns(t *testing.T, store *Store) (int, error) {
 	return store.migrate(context.Background(), all[:through])
 }
 
-// 20261207052831 makes step_starts one row for each run of a step, on a store of running issues as
-// the release before left them (stepRunsBefore), and backfills one row for each place's latest run.
-// Each row is a run of its own, keyed by the issue, its generation, the task, the step and its
-// count of starts, and keeps its count, its mark and its moment. Right after the migration, before
-// any move, each run holds the role its step runs as in the plan rows in force at the upgrade
-// (step_run_role): the merger's at a merge, the implementer's at a retro, the issue's own
-// architect's at the owner's acceptance and the plan step's role at every other step, the steps of
-// the plan of one task the migration writes for an issue with no plan rows among them; and the
-// empty role for the merging issue's checker, whose step the plan in force no longer names. Every claim
-// is a full token: a row the release before started with no agent takes the claim of that role,
-// the merger's for a merge GitHub had made, the issue's own architect's for the owner's acceptance
-// and the plan step's role's for the held tester's step. A run of the issue's current generation
-// takes the entry of the phases row of its step, the plan in force at its generation, its task's
-// branch or the issue's, and the pull request of that branch. An issue whose generation has runs
-// and no plan rows gets a plan of one task, default, of today's steps (record.TodaysSteps),
-// standing where the issue stands, with the counts of returns its implementer's row kept, the line
-// of the retro before the merge, and its phases rows of no step stamped with that task's steps; an
-// issue whose generation handed no work gets none. The held issue's task stays held at its step.
-// Each issue holds its own state (issues.issue_state): admitted, verifying and done for the issues
-// standing there, and none for each issue at a working phase and for the held one.
-// claim_agent_from_steps reads the claim and the generation of a run: of two steps of the implementing issue's
-// task a whose agent has the implementer's name, it answers step 2, the place of that claim's
-// latest run, over step 6, which the test adds after the migration and which the function's
-// fallback, the latest plan row of the name, would answer. Driving each of these issues on through
-// the workflow is internal/workflow's half of this test
-// (TestTheStepRunMigrationDrivesEachRunningStepOn), since this package cannot import the workflow.
-//
-// The faults it catches, each with its control in the migration: the backfill skips an issue with
-// no plan rows (`where not exists (select 1 from issue_plans plan ...)` read as `where false and not
-// exists (...)`, under which the reviewing and retro issues hold no plan); it gives such an issue the
-// project's configured steps, implementer and reviewer, in place of today's (the plan_steps insert
-// ending `where step.role in ('implementer', 'reviewer')`, under which their steps are two); it
-// leaves the issue's own state empty for an issue at verifying (`update issues set issue_state =
-// phase where phase in ('admitted', 'verifying', 'done');` read as `update issues set issue_state =
-// phase where phase in ('admitted', 'done');`, under which the verifying issue holds none); it writes
-// another role's claim for a running step (the owner's acceptance read as the implementer's,
-// under which the accepting issue's run names legion-legion-legion-203-implementer); and its
-// claim_agent_from_steps answers the latest plan row of a claim's name over the row at the place
-// of the claim's latest run (the function's `order by s.place is not null desc, p.generation desc,
-// p.task desc, p.position desc` read without its first term, under which the implementing issue's implementer
-// reads step:6:a).
 func TestTheStepRunMigrationBackfillsEachRunningStep(t *testing.T) {
 	t.Parallel()
 	store := stepRunsMigrated(t)
@@ -369,24 +328,6 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 	return got
 }
 
-// 20261207052831 names on each run of the issue's current generation the own pull request of its
-// task's branch, as the record chooses it (record's ownOnBranch over pickOwnRow), in the order a
-// fresh database applies it, by its stamp before the step commits, and in the order main's database
-// does, every migration main ran recorded first and then this one with the migrations above it that
-// main never ran either (notOnMainVersions). Of the pull requests of
-// stepRunsPullRequestsBefore, every run of the acme/widgets issue names acme/widgets#44, the lowest of its
-// repository's open rows onto the default branch, never the linked acme/gadgets#3 of another
-// repository on the same branch name, the closed #39 or #40 onto a base of its own; every run of
-// the acme/gadgets issue names acme/gadgets#11, the merge, never the linked acme/widgets#5, the closed #10 or
-// #12, which opened after that merge.
-// Each reader of a run's pull request reads that one: the stored run, PullRequestOfRun and
-// PullRequestRowOfRun. Then #44 closes and acme/widgets#45 opens onto the default branch in its
-// place: the open implementer's run names #45, and the ended planner's run keeps #44.
-//
-// The faults it catches are a fill that takes whichever row of the branch the join meets (the
-// release's `pr.issue = w.issue and pr.branch = w.branch` with no repository or ranking, which can
-// name acme/gadgets#3 or #12), and a read of an ended run's pull request that reads its branch again,
-// which answers #45 for the planner's run.
 func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -470,10 +411,6 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 	}
 }
 
-// Only converted generations that could no longer take a first plan used phases-owned counters.
-// Native defaults can have the same version, task, steps and counts as a converted generation.
-// Admitted and awaiting-person conversions, including a hold from admitted, become native at
-// their first step. An unknown-origin hold still stands at held and keeps the legacy reset rule.
 func TestTheStepRunMigrationMarksOnlyPhasesOwnedCounters(t *testing.T) {
 	t.Parallel()
 	store := stepRunsMigrated(t,
@@ -540,22 +477,6 @@ func TestTheStepRunMigrationMarksOnlyPhasesOwnedCounters(t *testing.T) {
 	}
 }
 
-// The way back of 20261207052831, the last paragraph of the migration's header
-// (migrations.WayBack), leaves a store the release before runs: it folds step_starts back to one
-// row for each place, the latest run of each, writes the key (issue, task, kind, place) again,
-// names the claim agent again, drops every column the migration added, the role of each run among
-// them, and the function step_run_role, and adds again the seven columns of plan_tasks it drops, so
-// the release before's own statements over step_starts, over the plan rows and over those columns
-// run as it wrote them; the plans of one task the backfill wrote stay. Run twice, as a second
-// rollback before any roll forward runs it, it leaves the store as the first run left it. The roll
-// forward then runs the migration again, which fills each run's role again from the plan rows.
-//
-// The fault it catches is a way back that leaves the release before a statement it cannot run. Its
-// control drops from the way back its add of part_of,
-//
-//	add column if not exists part_of text not null default '',
-//
-// under which the release before's write of a plan task fails on part_of.
 func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -700,27 +621,6 @@ func TestTheStepRunMigrationWayBackRestoresTheReleaseBefore(t *testing.T) {
 	assertStepRunsWaitingKept(t, waiting, "after the roll forward")
 }
 
-// Before the way back of 20261207052831 folds step_starts back to one row for each place, it copies
-// the entry each place's runs raised onto the phases rows the release before reads it from, since
-// this release raises a phase worker's entry on the run its start opens alone and leaves the
-// worker's row as it stood (record.Store.PutPhase). Onto the row of each run's step (its role, task
-// and place) go the facts of the place's latest run that raised an entry, the one of its highest
-// entry: the number, the task sent, the task given with the entry and the generation it was given
-// for, the phase the start moved from, whether that move was a move back, and the moment the run
-// started, when its entry was raised. A role whose runs' highest entry no row of it holds, as a
-// role whose rows a new generation folded into its row of no step, takes that run's facts on its
-// row now as the release before picks it (the highest entry, then the later step). So the release
-// before reads the entry this release raised, and its next raise rises above it. Here the implementing issue's
-// implementer started its step 2 again on entry 5, on a move back from testing, and then its retro
-// on entry 6, beside its rows of both steps, which still hold entry 3 and none; and the planning issue's
-// planner, whose one row is the row of no step on entry 1, started its step 1 again on entry 2.
-// Run twice, as a second rollback before any roll forward runs it, the way back leaves the rows as
-// the first run left them.
-//
-// The fault it catches is a copy of an earlier run of the place than its latest (its control: the
-// way back's first update of phases reading `order by issue, role, task, place, entry) e` in place
-// of `order by issue, role, task, place, entry desc) e`, under which the row of the implementing issue's
-// implementer's step 2 holds entry 3, 'implement it', its first run's).
 func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *testing.T) {
 	t.Parallel()
 	store := stepRunsMigrated(t)
@@ -767,29 +667,6 @@ func TestTheStepRunMigrationWayBackCopiesEachPlacesEntryOntoItsPhasesRow(t *test
 	}
 }
 
-// A run whose role holds no row of its step takes its entry from that role's row of no step: the
-// release before read the step's entry there (record.StepRowOf) until the step's own row stood, as
-// a planned issue's role does whose row a release before the plan rows wrote. A role that holds
-// both takes the row of its step. The way back puts the entry back on that same row, so a roll
-// forward after a rollback fills the run from it again, and a late report of the run still finds
-// the entry its start raised. The planning issue's planner holds only a row of no step, on entry 1;
-// the implementing issue's planner holds the row of its step 1 on entry 2 and a row of no step on entry 1.
-//
-// The faults it catches, each with its control in the migration's fill: a fill that reads only the
-// row of the step, its condition
-//
-//	and (p.step_task = w.task and p.step_place = w.place or p.step_task = '' and p.step_place = 0)
-//
-// read as `and p.step_task = w.task and p.step_place = w.place`, under which the planning issue's run holds
-// entry 0; and one that prefers the row of no step, its order
-//
-//	order by p.step_task = '' limit 1
-//
-// read as
-//
-//	order by p.step_task = '' desc limit 1
-//
-// under which the implementing issue's run holds entry 1, 'an earlier start'.
 func TestTheStepRunMigrationTakesARunsEntryFromItsRolesRowOfNoStep(t *testing.T) {
 	t.Parallel()
 	store := stepRunsMigrated(t, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, conflict_rounds, backward_moves, cap_told,
@@ -811,16 +688,6 @@ func TestTheStepRunMigrationTakesARunsEntryFromItsRolesRowOfNoStep(t *testing.T)
 	}
 }
 
-// The table itself refuses a run of no claim (step_starts_claim_check): every run names the claim
-// that runs it, so a writer that left the claim empty, by any route, is refused at its insert. The
-// same row with a full claim is taken.
-//
-// The fault it catches is a table that takes a run of no claim. Its control drops from the
-// migration
-//
-//	add constraint step_starts_claim_check check (claim <> ''),
-//
-// under which the insert of no claim is taken.
 func TestTheStepRunTableRefusesAnEmptyClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -862,27 +729,6 @@ const stepRunsCounterProvenance = `select issue || ' ' || legacy_phase_counts fr
 const heldWithNoPhaseAndAPlan = `select i.key from issues i where i.phase = 'held' and i.held_from is null
 	and exists (select 1 from issue_plans plan where plan.issue = i.key and plan.generation = i.generation) order by i.key`
 
-// 20261207052831 keeps that the origin of a hold is unknown on the task it holds: the first issue, which
-// the release before held with no phase for its hold, gets its plan of one task held at no act with
-// plan_tasks.hold_origin_unknown true, and the second, held from admitted, its task held at the same
-// no act with the column false, its origin known. The table holds the column to a held or stopped
-// task at no act whose hold is not for its children (plan_tasks_hold_origin_unknown_check): it
-// refuses the task running, at a step or held for its children, and takes it stopped. The reason of
-// a hold ends with the hold, the issue's standing in held (issues_hold_reason_follows_hold): a hold
-// with no held_from keeps its reason, and an issue that leaves held loses it. The way back, run
-// twice, gives the first issue back the record the release before held of it, a hold of no phase with no
-// plan rows and its implementer's phases row of no step, so no issue held with no phase holds a
-// plan the release before's writer refuses; it keeps the second issue's plan, drops the column and writes
-// 0020's body back, which leaves the copy as it stands until its next write clears the reason of a
-// hold with no held_from. The roll forward writes the first issue's plan of one task again, held, as its
-// copy, whose reason that write cleared, now says, with its origin unknown and its implementer's
-// row stamped again, and keeps the origin admitted known.
-//
-// The faults it catches are a roll forward that loses the unknown origin (its control: the
-// migration's `update plan_tasks t set hold_origin_unknown = true` read as `update plan_tasks t set
-// hold_origin_unknown = false`, under which the first issue's task reads false after the migration), and
-// a way back that keeps the plan of a hold of no phase (its control: the way back's delete of that
-// plan removed, under which the first issue holds its plan after the way back).
 func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -968,10 +814,6 @@ func TestTheStepRunMigrationKeepsTheUnknownOriginOfAHoldOnItsTask(t *testing.T) 
 	}
 }
 
-// main's marker-only count-0 rows are indistinguishable from ended uncounted runs, so their
-// obligations move but their rows remain. Only placeholders this branch's way back marks can
-// be removed on the roll forward. Disabling that marked-row delete fails the no-runs assertion;
-// disabling the obligation copy fails the exact obligation roster.
 func TestTheStepRunMigrationMovesSignOffsAndRestoresMainOnTheWayBack(t *testing.T) {
 	t.Parallel()
 	for _, rollback := range []struct {

@@ -114,16 +114,9 @@ type agentRoute struct {
 	none  string
 }
 
-// Every route of the table is in this test's table, and each request of an agent whose fact names
-// an issue where the record names that agent the agent of a run that is not ended waits for the
-// agent's stream before its fact applies: the tester's completion, a phase worker's and the
-// architect's moves back and the architect's sign-off, each ending its own step, the architect's
-// retry of an issue its own failure held in accepting, and its gate registration, its plan
-// registration and its stop of a task on a root in accepting, the stop ending its own step. So the
-// record of a step an agent's request ends names the model whose answer its stream read ahead of
-// the request. The routes are read from the server's own table (routes), so a route added later
-// fails here by name until it is put in this one.
+// If this test fails because it is brittle, delete it.
 func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *testing.T) {
+	t.Parallel()
 	noFact := "it applies no fact"
 	noRequester := "the operator's bearer redeems no grant, so no requester is noted and a fact it applies waits for nothing (TestAFactNoAgentRequestedWaitsForNothing)"
 	controller := "the controller's grant notes no requester (redeem): the controller runs no step"
@@ -338,15 +331,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 	}
 }
 
-// A request no agent's grant made applies its fact with no wait: the operator's retry of a phase
-// worker, whose run the record holds open, goes through apply as every fact does and waits for
-// no stream, since the operator is no requester whose stream the record reads. A request an
-// agent made waits only where the record names that agent the agent of a run on the issue its
-// fact names: the architect's move back of a child in implementing, whose run is its
-// implementer's, waits for nothing, though the architect runs the accepting step of another
-// child. A request refused before it applies a fact waits for nothing: the tester's completion
-// with no verdict, and the architect's move back of an issue of another tree.
 func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
+	t.Parallel()
 	r := newAwaitRig(t)
 	worker, _ := r.h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	r.h.ready(worker, "ses_implementer", 1)

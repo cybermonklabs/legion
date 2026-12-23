@@ -113,6 +113,7 @@ type workflowRuntime struct {
 	releaseStopped                                                     *releaseStoppedClaims
 	now                                                                func() time.Time
 	entrySweep                                                         time.Duration
+	entrySweepTicks                                                    <-chan time.Time
 	lingerWake                                                         *lingerWake
 	flowWake                                                           *lingerWake
 	flowClock                                                          supervise.Clock
@@ -121,7 +122,6 @@ type workflowRuntime struct {
 	owedPasses                                                         *owedPassTimer
 	owedRest                                                           time.Duration
 	outboxSweep                                                        time.Duration
-	coreLimits                                                         coredaemon.Limits
 	holdWarnAfter, holdWarnEvery                                       time.Duration
 	reconnectPollInterval, reconnectWarnEvery                          time.Duration
 	githubAPI                                                          string
@@ -144,6 +144,7 @@ type workflowRuntime struct {
 	recoveryHeldSince                                                  time.Time
 	recoveryBoundChecked                                               bool
 	recheckAfter                                                       func(time.Duration) <-chan time.Time
+	refreshClock                                                       legionclock.Clock
 	listedWritesMu                                                     sync.Mutex
 	listedWritesOwed                                                   map[string]listedWriteOwed
 	issueReconcileWake                                                 chan struct{}
@@ -180,6 +181,7 @@ type workflowRuntime struct {
 	mergeStateMu                                                       sync.Mutex
 	mergeStateQueued                                                   map[pullRead]*record.PullRequest
 	mergeStateRunning                                                  map[pullRead]*mergeStateRun
+	headRechecks                                                       map[pullRead]*headRecheck
 	mergeStateRetry                                                    time.Duration
 	mergeStateClock                                                    legionclock.Clock
 	baseWake                                                           *wakeSet[string]
@@ -199,7 +201,7 @@ type workflowRuntime struct {
 	ownsTransport                                                      bool
 }
 
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -258,7 +260,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
-		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport, coreLimits: coreLimits,
+		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
 	}
 	w.defaultBranches.onHold = w.heldThroughLimit
 	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, clock, log)

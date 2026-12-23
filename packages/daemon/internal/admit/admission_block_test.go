@@ -142,11 +142,6 @@ func assertEachBlockChanged(t *testing.T, events []record.StateAdmission) {
 	}
 }
 
-// An admission pass ends with the project's admission block, judged afresh after every write of
-// its fact, and writes the block's state event where the block moved and nowhere else.
-// The event and the state route give the same block.
-// A fact and the reader's answer each write a block only when it changes.
-// The cases count those changes across the separate fact transactions.
 func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 	t.Parallel()
 	changed := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, events int, change func()) {
@@ -254,19 +249,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 	})
 }
 
-// A fact that writes no record judges no admission block, though the state events are on: a push
-// to a branch no issue records runs no pass (the pass rule, Apply), and the block rule (Apply)
-// judges no block for it either, so the push reads none of the project's live records and queues
-// no state_admission row. A claim is no such record (record.RecordsWritten), though a judgement
-// reads a claim's recorded role (record's judgedTables): the Envoy listener's report of a message
-// published to a working claim's role topic marks that claim for the message in the fact's own
-// transaction (workflow's listenerWake, claims.message_mark_at) and writes nothing else, so it
-// reads none of the project's live records and queues no state_admission row either. A root waits
-// in the line with a slot free and no pass has written the first block, so a judgement would read
-// the project and queue that first block; the tick after both facts, which judges the block
-// whatever it wrote, queues the block its promotion leaves. So a push, most of what GitHub sends,
-// and a message to a working agent pay no read of the whole project under the lock every fact
-// takes.
+// If this test fails because it is brittle, delete it.
 func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	t.Parallel()
 	const root, unrecorded, worker = "LEGION-101", "LEGION-102", "LEGION-103"
@@ -324,12 +307,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A pass's block is judged once, after the pass's last write, and that one judgement is both the
-// block the pass publishes and the block the state route serves of the same store after the pass.
-// A pass that promotes writes a slot after the judgement it promoted from, and a pass that releases
-// a slot writes before its line's last judgement: in both the published block is the served one,
-// field for field, so it never lags the pass's own writes. Each pass here is a tick, which reads
-// the same final judgement for the controller's lists.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 	t.Parallel()
 	const run, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"

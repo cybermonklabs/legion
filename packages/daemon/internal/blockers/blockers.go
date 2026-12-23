@@ -1,13 +1,3 @@
-// Package blockers mirrors what Dispatch says every issue of the daemon's project waits on, and
-// judges from that mirror which of an issue's blockers are still unfinished.
-//
-// Admission decides whether to admit a root, and the workflow whether to start a child's first
-// phase, inside a transaction that performs no I/O: neither can ask Dispatch what an issue is
-// blocked by at the moment it decides. So the daemon keeps its own copy of what Dispatch said
-// (record.DispatchIssueRow), which only a reading of Dispatch writes — Mirror, from each issue
-// event or view of one issue, the release's read of the children it adopts and the periodic
-// turn's re-read, and Reconcile, from a listing — each value at the sequence of the reading that
-// wrote it, and reads it back for the issues a judgement names, with what they wait on.
 package blockers
 
 import (
@@ -25,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Row carries a mirrored issue's links, current merge evidence and its generation's acceptances.
 type Row struct {
 	Status             string
 	Blockers           []string
@@ -35,8 +24,6 @@ type Row struct {
 	acceptedGeneration uint64
 }
 
-// Rows indexes mirrored rows by issue key, as Unfinished takes them: every caller reads the rows
-// of the issues it judges in one query (Load) and then judges in memory.
 func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	rows := make(map[string]Row, len(mirrored))
 	for _, row := range mirrored {
@@ -46,17 +33,6 @@ func Rows(mirrored []record.DispatchIssueRow) map[string]Row {
 	return rows
 }
 
-// Load is the mirror of keys, the issues a judgement reads, and of every issue their rows wait
-// on, read in one query (record.Store.DispatchIssuesOf) and indexed as every judgement here takes
-// it. No keys read nothing.
-//
-// Admission decides whether to admit a root, and the workflow whether to start a child's first
-// phase, inside a transaction that performs no I/O: neither can ask Dispatch what an issue is
-// blocked by at the moment it decides. Both read the rows Mirror wrote instead — the deciding
-// fact's own row included, written ahead of them in the same transaction — and judge them in
-// memory. Each call that judges loads once, whatever the number of issues it judges, and reads the
-// rows of those issues alone, never the project's whole mirror, which keeps a row of every issue
-// the project ever had.
 func Load(ctx context.Context, tx pgx.Tx, store record.Store, project string, keys []string) (map[string]Row, error) {
 	if len(keys) == 0 {
 		return map[string]Row{}, nil
@@ -68,10 +44,6 @@ func Load(ctx context.Context, tx pgx.Tx, store record.Store, project string, ke
 	return Rows(mirrored), nil
 }
 
-// Judged is the keys whose rows a judgement of issues and waiting reads (Blocked, and the
-// deciders it stands for): each root of waiting the rule does not exempt (WaitsOn), and each issue
-// a blocker can hold where it stands (Holdable: Holds, and the waiting line's own hold through
-// HeldIssues). Load reads these and what they wait on.
 func Judged(issues, waiting []record.Issue) []string {
 	keys := make([]string, 0, len(waiting))
 	for _, issue := range waiting {
@@ -87,19 +59,10 @@ func Judged(issues, waiting []record.Issue) []string {
 	return keys
 }
 
-// Unfinished is what holds an issue that has not started, in the order of its links.
-// A blocker with no row of its own counts as unfinished: a child can name a blocker whose
-// issue.created the daemon has not consumed yet, and holding is the safe reading — the row
-// arrives with the next event, the periodic turn or the next boot, and the wait ends then. A key
-// with no row of its own, on the other hand, names no blockers at all and so waits on nothing.
 func Unfinished(rows map[string]Row, key string) []string {
 	return UnfinishedOf(rows, rows[key].Blockers)
 }
 
-// UnfinishedOf judges the supplied blockedBy list in its order, as Unfinished judges a mirrored
-// issue's own list. It takes the list from the caller for an issue whose own
-// row may not exist yet: release_children answers for a child it has only just written todo,
-// whose row arrives with that write's event, from the blockers Dispatch just showed it.
 func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	unfinished := []string{}
 	for _, blocker := range blockedBy {
@@ -110,23 +73,6 @@ func UnfinishedOf(rows map[string]Row, blockedBy []string) []string {
 	return unfinished
 }
 
-// LineWaitsOn is what one candidate of the waiting line still waits on among the Dispatch
-// issues its mirror row names, under the rule its kind is judged by. A root whose tree is not
-// open yet is judged by WaitsOn, which exempts a tree Legion takes back. An issue whose first
-// phase would start is judged by Holds, which exempts nothing and answers nothing at all for a
-// root: a root at admitted inside a running tree is not held by its links here. Its links are
-// read by the rule for a started issue instead (waitsOf), on every pass, and an unfinished blocker
-// gives the root's slot back. That holds its first phase too: the root's entry is then
-// record.LineWaitingOnIssue, and this answers its Waits. An issue the daemon started that waits
-// on another issue carries that judgement with it (record.LineEntry.Waits, startedWaits), which
-// is read back here rather than made again: it was made over the rows and the children-first
-// facts of the pass that judged it, and the line's entry is where the pass that promotes it reads
-// it. An issue whose work is already under way — a return, an answered root's resume — waits on
-// nothing here, for that same reason.
-//
-// It is the one statement of the rule, and both the promotion that skips a candidate (admit's
-// promoteHolds) and the state's own report of what Legion waits for (Blocked) read it, so no
-// issue is reported blocked by a link the promotion starts it in spite of.
 func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 	switch entry.Kind {
 	case record.LineQueuedRoot:
@@ -140,28 +86,6 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 	}
 }
 
-// Blocked is every issue of the project that waits on another issue, by issue key: the ones
-// Legion is waiting to start, and the ones it has already started that wait on an issue and
-// stand in the line for a slot again (record.LineWaitingOnIssue). It is what the daemon's state
-// shows under `blocked` and what a tick notice tells the controller, from the one judgement both
-// readings and both deciders share.
-//
-// It is the decisions themselves, read rather than made: a candidate of the line — which the
-// caller passes as it computes it — that promotion skips (LineWaitsOn, the rule promotion
-// itself reads, per kind), and a recorded child the workflow holds at `admitted` (Holds;
-// admission starts it once Holdable meets nothing Unfinished). A candidate the rule exempts is
-// never judged, as the decider that would admit it does not judge it either (Exempt): what
-// promotion starts whatever its links say is never reported as waiting on them.
-//
-// The waits on a parent's open Dispatch children are judged outside this package and read from
-// facts, the pass's own judgement (ChildRows): the children-first wait and the wait of a parent in
-// awaiting_children. Each rule reads the mirror's parent column against the daemon's records
-// rather than an issue's blocked-by links, so it cannot be made here, and it must still reach the
-// one list a reader reads. A key both deciders name keeps one row, with each one's issues in it —
-// the deciders are independent, and an issue can wait on a link and on a child at once — and
-// with the cycle the children-first judgement names for it (record.BlockedIssue.Cycle), which only
-// a child's row of ChildRows carries: the same child's own link row (Holds) names the ancestor as a
-// blocker and not as a cycle, so the merged row keeps the cycle whichever row came first.
 func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
 	more := ChildRows(issues, facts)
 	blocked := make([]record.BlockedIssue, 0, len(line)+len(more))
@@ -200,22 +124,6 @@ func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry
 	return blocked
 }
 
-// ChildRows is the two waits on a parent's open Dispatch children as the rows Blocked adds to its
-// own, from the one judgement of the pass that the facts carry: the children-first wait of a
-// parent whose own first phase has not started (record.LineFacts.ChildWaits), and the wait of a
-// parent that holds a task's start on its open children (record.LineFacts.StartedParentWaits,
-// dispatch://INFRA-3320 R11). Each is rendered by the one renderer of a children wait
-// (record.ChildWaitRows), so a waiting parent names its open children and a cycle among them
-// names the child and the ancestor its link holds it under.
-//
-// Of the started parents only those that hold a wait (record.Issue.WaitsOnChildren) are rows here,
-// whether they stand in awaiting_children or another task's work puts them where it runs. That is
-// where an open child holds a started parent: the admission pass holds the start of the task of
-// every other started parent an open child holds (admit's childrenWaits), and one it leaves where it
-// stands — held, or with its pull request merged — is not waiting on its children. A blocked_by
-// link adds no row to a parent in awaiting_children: such a parent stands in no line
-// (record.Waiting places none, since the phase keeps no slot), so no link of it is judged, and it
-// waits on its children alone until they are finished (R11).
 func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIssue {
 	rows := record.ChildWaitRows(facts.ChildWaits)
 	if len(facts.StartedParentWaits) == 0 {
@@ -230,35 +138,8 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 	return append(rows, record.ChildWaitRows(waiting)...)
 }
 
-// Exempt says whether an issue starts whatever its links say, and so is neither held by the
-// promotion skip (WaitsOn) nor reported here. It is the one definition the promotion skip and the
-// state's reading of waiting roots share, so a root one of them exempts can never be reported
-// blocked by the other.
-//
-// Two kinds of issue are exempt. One that carries a run into a tree of its own — a handed-over
-// child, a re-admitted tree — is work already under way, which the promotion never holds by its
-// links (record.Issue.CarriesRun), by whichever door it arrives. Once it holds a slot, the rule
-// for a started issue (waitsOf) reads its links like any other. And a tree Legion takes back
-// after it has finished and lingered starts again at its person's word, though re-admission leaves
-// it carrying no run: that is both halves at once, that it ran and that the tree coming back is its
-// own, which record.Issue.TakenBack holds. The mark is a fact about a run: the workflow writes it
-// as a phase of that run begins, re-admission keeps it when the root's own tree comes back, and
-// every other path that opens a run starts it clean — a child's re-entry into its tree, and a
-// child's hand-over to a root of its own without its run. So no issue is exempt unless the run it
-// is exempt for is the run it arrived with. A root waiting on a person (awaiting_person, answered or
-// not) carries its run (record.Issue.CarriesRun): its links were read when it was first admitted,
-// and it resumes on the slot it holds whatever they say now (waitsOf). Everything else is checked like
-// any other issue: a child that has been released but never started, a waiting root that only left
-// the line and came back, and a child handed over from a finished tree as a root of its own without
-// its run, whether or not it ran there, a done child a person labels as an orphan root among them. A
-// child held at phase.Admitted in its own tree is no candidate here at all: the workflow holds it,
-// and Blocked reports it, by Holds, whatever its mark — and a re-entered child carries none.
 func Exempt(issue record.Issue) bool { return issue.CarriesRun() || issue.TakenBack }
 
-// WaitsOn lists the blockers that hold an unstarted issue on the waiting line (Unfinished), and
-// nothing for an issue that starts whatever its links say (Exempt). It is the one definition the
-// promotion skip and the root half of the state's `blocked` both read; the workflow's hold of a
-// child reads Holds instead, which exempts nothing.
 func WaitsOn(rows map[string]Row, issue record.Issue) []string {
 	if Exempt(issue) {
 		return nil
@@ -266,18 +147,10 @@ func WaitsOn(rows map[string]Row, issue record.Issue) []string {
 	return Unfinished(rows, issue.Key)
 }
 
-// Holdable says whether a blocker can hold issue where it stands: it is a child of a tree rather
-// than a root of its own, and it waits at phase.Admitted, where workflow.Engine.enterChild or
-// the opening of its tree's gate left it. A root's wait is the waiting line's instead, judged
-// over record.Waiting by the promotion that skips it.
 func Holdable(issue record.Issue) bool {
 	return !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Admitted
 }
 
-// Holds lists the unfinished blockers of a child a blocker can hold where it stands (Holdable),
-// whatever its mark (Exempt). It is the one statement of the child hold rule, which the waiting
-// line's own hold (record.LineFacts.Held, through HeldIssues) and the child half of Blocked both
-// read.
 func Holds(rows map[string]Row, issue record.Issue) []string {
 	if !Holdable(issue) {
 		return nil
@@ -285,16 +158,6 @@ func Holds(rows map[string]Row, issue record.Issue) []string {
 	return Unfinished(rows, issue.Key)
 }
 
-// HeldIssues is, for each issue among issues that a blocker holds where it stands, what holds it
-// (Holds), by issue key — what the waiting line takes as record.LineFacts.Held: the line must
-// not offer a slot to an issue whose first phase an unfinished Dispatch issue holds, and it
-// cannot judge that itself, since internal/record may not read this package. An issue nothing
-// holds is left out of the map rather than carried with an empty list, so a reader that asks
-// only whether the key is there asks the question the line asks. Every caller that reads the
-// line therefore loads the mirror rows first (Load over Judged with no line) and fills the field
-// from here, which JudgeLine does for all of them, so the line, the promotion's own skip, the
-// state's `blocked` and the word the held list gives such an issue
-// (record.HeldDispatchBlocker) all answer from one judgement of one read.
 func HeldIssues(rows map[string]Row, issues []record.Issue) map[string][]string {
 	held := make(map[string][]string)
 	for _, issue := range issues {
@@ -363,55 +226,6 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 	return waits
 }
 
-// JudgeLine reads what the issues of project wait on and builds the waiting line from it, in the
-// one order the two allow. First the mirror rows of every issue a blocker can hold (Judged with
-// no line) and of every issue the daemon has started, because the line must leave out every
-// issue whose first phase one of them holds and cannot judge that itself: internal/record may
-// not read this package, so the hold is handed to the line as a fact (record.LineFacts.Held,
-// HeldIssues). The children-first wait is handed to it the same way and for a like reason — the
-// line is given facts rather than a transaction, and that judgement reads the Dispatch mirror
-// against the daemon's own records, which the read of the facts made in the one read of the
-// children it judged the started parents from (record.LineFacts.ChildWaits,
-// record.ChildWaitsOf) — and is judged again on each read of the facts rather than stored
-// anywhere, so a mirror row that has gone stale holds a parent for one pass and no longer. The
-// waits of the issues the daemon has started are judged there too (record.LineFacts.Waits,
-// startedWaits), from those same rows and child waits, because the line stands a started issue
-// that waits in its first part and must be told which issues those are; the set of started
-// issues (startedIssues) is judged once here and given to both readings of it. Then the line.
-// Then the rows of the issues the line itself names, which only the line can say.
-//
-// rows is whatever the caller has already read, nil on its first judgement; loadMissing reads
-// only the keys it does not hold, so a pass that reads the line twice makes one mirror read in
-// all. The facts come back with the held set, the child waits and the started issues' waits
-// filled, so the release, the promotion, the architect's notice and the state's `blocked` all
-// answer from the one judgement.
-// slots is the project's own slots (record.OwnSlots), which record.Waiting reads as the set of
-// issues already holding one and the stored decision must cover as its holders.
-//
-// The held rows are what the line left behind, with the word for why (record.Waiting's second
-// answer, which C2 of dispatch://INFRA-3107 asks the pass for, so that a reader cannot take a
-// candidate it left behind for a placed one). The pass builds a row at each of its fourteen
-// drop sites on every judgement, whoever asked for the line: the state and the controller's
-// tick read them, and so does the admission pass's stalled-tree measure (admit's
-// tellStalledTrees), which takes the words of this judgement rather than walking the project's
-// issues again. The caller's clock decides whether a root still lingers and whether a decision
-// with hidden inputs has expired. The last decision Dispatch answered orders the line whether or not
-// it is current (record.RankLine): each entry it ranks stands first, in its order, and the facts
-// say how many (record.LineFacts.RankRanked); an entry it does not rank, which joined the line or
-// changed part since, stands behind them and waits for a fresh read. Where Dispatch answered that
-// it serves no delivery-rank route (record.RankReasonNoRoute), the line takes the order the daemon
-// gave it before the reader release instead (record.LineBeforeRank, record.LineFacts.RankFallback).
-// The decision is current while it ranks every entry, no fresh read is due (no unread state), and
-// no hidden input has passed its deadline: an entry that left the line, one admission started
-// among them, changes no order and keeps it current. A current decision read for other holders,
-// other issues waiting for a slot (SlotWaiters), or other returned keys than now or the same in
-// another order within a band (record.RankDecision.CoversReturned), is due a fresh read for the
-// slots reading alone (record.LineFacts.RankRefresh).
-//
-// It is the one place the line is judged: admission's own pass (admit's promoteHolds), the
-// projected state and the controller tick's read of what the project waits on all come through
-// here, so no two of them can judge the line from different reads or leave a later hold out of
-// one of the three.
 func JudgeLine(ctx context.Context, tx pgx.Tx, store record.Store, project string, issues []record.Issue,
 	slots []record.Slot, facts record.LineFacts, rows map[string]Row, now time.Time,
 ) (map[string]Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {

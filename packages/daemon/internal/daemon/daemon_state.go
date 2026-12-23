@@ -159,9 +159,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	}
 }
 
-// State is the project's state through tx, and the project's claims it read through tx to build
-// it (api.StateSource): the route reads the caller's plugin contract from those claims, so the
-// body and the contract it is cut to come from one snapshot.
 func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {
@@ -321,21 +318,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	return state, claims, nil
 }
 
-// Record is the state one issue's record route answers (api.StateSource), built through tx as
-// State builds the whole state, from only the claims key's entry needs: the project's live claims,
-// and every claim of key and, where its tree is live, of each member of its tree
-// (record.TreeMember), in one statement (store.RecordClaimsTx), read once the admission judgement
-// has named the live trees (projection.Inputs.ClaimsOf). The live claims are what the entry's slot
-// and line come from; the members' claims are what its tree's quiet measure counts, by each
-// member's record, so a child carried into the tree keeps the claims of the tree it left in the
-// count. Its slot state reads key's own holder claims
-// (record.Store.HolderClaimsOfIssue), its stranded reading key's own claims, and, where key is a
-// tree's root, its architect stall arms key's own architect
-// (architectStallReader.ArchitectStallArmsOf), which answers none for any other issue.
-//
-// The claims it answers beside the state are the ones that place caller, a caller in a pod that
-// states no contract: the claims of the pod's issue in any state, or the controller's claim for
-// the controller's pod, read in tx; nil, where caller is nil, answers none.
 func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	now := time.Now().UTC()
 	if s.now != nil {
@@ -448,23 +430,10 @@ func (s *source) placingClaims(ctx context.Context, tx pgx.Tx, caller *runtime.C
 	return nil, nil
 }
 
-// Claim is the stored claim of token in this project, in any state, read in tx, and false where
-// the project holds none (api.StateSource): the claim one issue's record request names, read in
-// the record's own snapshot (store.Store.ClaimOfProjectTx).
 func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
 	return s.store.ClaimOfProjectTx(ctx, tx, s.projectToken, token)
 }
 
-// ObservedState is the part of the project's state that the observed view reads, through tx, and
-// the project's claims it read through tx to build it (api.StateSource): the daemon block and the
-// settings State serves, and the admission block and the issues projection.Observe builds, all
-// read in tx's one snapshot, so the view's stateSeq is the sequence of the newest state event its
-// issues and its admission block hold, as the full state's is. The route reads the caller's plugin
-// contract from the claims, as it does for State, so the view and the contract it is cut to come
-// from one snapshot. It reads only what the view needs: the schema version, the boots, the state
-// publication, the project's claims and the P0 bound in force (`p0BoundView`) here, and what
-// projection.Observe reads there; it judges nothing the view does not serve: no stranded claims,
-// no stalled architects, no paced wakes.
 func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {

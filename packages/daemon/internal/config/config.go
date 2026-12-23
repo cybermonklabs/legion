@@ -1,43 +1,7 @@
-// Package config loads the daemon's `legion.yaml` and its `LEGION_*` environment.
-//
-// The loader refuses every key it does not model, in one of three ways it decides once, here: a
-// tossed key is refused naming the key and why its setting no longer exists; a migration-only key
-// is refused with the message that names its replacement, worded exactly as operators have met it;
-// anything else is a typo, refused as an unknown key. One kind is not refused: a warned key
-// (warnedKeys) is accepted, changes nothing, and is kept as a Warning the daemon logs at boot and
-// `legion config check` prints after its OK line. Under `runtime: kubernetes` the loader
-// also refuses what a pod could not run with: the `runtime.kubernetes` block's own values, and the
-// keys outside it every pod needs.
-//
-// Load resolves path keys against the file's directory and keeps them as paths:
-// `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
-// `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
-// `operator_token_file`, `hooks[].prompt_file`, `role_prompt_files` and
-// `runtime.kubernetes.kubeconfig`. It checks that the prompt files in `role_prompt_files` can be
-// read and are not blank, but keeps no words. Boot and `legion config check` (daemon.CheckStart)
-// read the other files too, through ReadSecretPointer, Config.ReadInstructions,
-// Config.ReadPlanGuidance, ReadHookPrompt, the daemon's read of the private-name rule file
-// (internal/daemon's launchSecrets), and the runtime's client.
-// The daemon reads instructions, the owners' plan guidance and role prompt files again at each
-// launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
-// `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
-// them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
-// way and read by Load and LoadForValidation alike, for the names of its providers, which every
-// key of `answers.providers` must be (resolveAnswers): a configuration that sets it loads only
-// where that file is, and no other daemon code reads it yet. A model provider's key
-// (`answers.providers.<provider>`'s `api_key_file` or `api_key_command`) is read at none of these.
-// For an answer, Oh My Pi reads it at the answer's first model call and again after a 401, and runs
-// `api_key_command` under its own environment in an empty directory of the answer engine's own, so
-// a key command names its program and its files by absolute path and takes its inputs as
-// arguments; for web_search, the daemon reads it again on each search (AnswerCredential.Read).
-// The load keeps `api_key_file`, as it keeps `answers.routes_file`,
-// `answers.conversation_store.dsn_file`, `runtime.tmux.session_dsn_file` and each entry of
-// `runtime.tmux.pi_config_files`, as an absolute path: an absolute one as written, and a relative
-// one resolved against the file's directory, and against the working directory too where the file
-// is named by a relative path.
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -70,39 +34,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
-// Runtime is the `runtime` block: its name, under kubernetes the settled `runtime.kubernetes` block
-// (nil under tmux), and under tmux the settled `runtime.tmux` block when the file names one (nil
-// otherwise).
 type Runtime struct {
 	Name       string
 	Kubernetes *Kubernetes
 	Tmux       *Tmux
 }
 
-// ControllerLaunch is who launches the project's controller (`controller`).
 type ControllerLaunch string
 
 const (
-	// ControllerLaunchOperator is the default: the operator runs `legion controller start` on a
-	// machine of theirs, and the daemon launches no controller.
 	ControllerLaunchOperator ControllerLaunch = "operator"
-	// ControllerLaunchDaemon is the daemon launching the controller itself — an Agent Sandbox pod
-	// under kubernetes, a pane of its own window under tmux — and supervising it like a root
-	// architect, minting its credential at every launch; the operator's controller secret route then
-	// refuses, since one controller per project runs.
-	ControllerLaunchDaemon ControllerLaunch = "daemon"
+	ControllerLaunchDaemon   ControllerLaunch = "daemon"
 )
 
-// The two values of `fact_scope` (Config.FactScope).
 const (
 	FactScopeTree   = "tree"
 	FactScopeSerial = "serial"
 )
 
-// Config is the daemon's settled configuration: the file, the environment, and the defaults
-// resolved into the values the daemon runs on.
 type Config struct {
 	Revision         string
+	SourceDigest     [sha256.Size]byte
 	Project          string
 	Port             int
 	Bind             string
@@ -200,12 +152,8 @@ const (
 	defaultRuntimeName          = "tmux"
 	defaultEnvoyURL             = "http://127.0.0.1:9020"
 
-	// DefaultGitHubGraphQLShare is `github_graphql_share`'s default: half, so each query of an
-	// installation is followed by a pause as long as it took.
 	DefaultGitHubGraphQLShare = 0.5
-	// MinGitHubGraphQLShare is the smallest `github_graphql_share` the loader takes: one daemon in
-	// a hundred sharing an installation, a pause 99 times as long as each query.
-	MinGitHubGraphQLShare = 0.01
+	MinGitHubGraphQLShare     = 0.01
 
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
@@ -329,21 +277,14 @@ const (
 	loadLookup
 )
 
-// Load reads the daemon's complete runtime configuration, Warnings among it. App private-key
-// commands and secrets resolve only after the YAML's non-secret validation has passed.
 func Load(path string, env func(string) string) (Config, error) {
 	return load(path, env, loadRuntime)
 }
 
-// LoadForValidation checks a configuration without executing its App private-key commands or
-// secrets reads, and answers its Warnings as Load does. It is the Go equivalent of the shipped
-// daemon's `legion config check` path.
 func LoadForValidation(path string, env func(string) string) (Config, error) {
 	return load(path, env, loadValidation)
 }
 
-// LoadForLookup validates the settings and resolves their paths without reading source files
-// or obtaining App credentials. Operator commands use it to find the daemon or its database.
 func LoadForLookup(path string, env func(string) string) (Config, error) {
 	return load(path, env, loadLookup)
 }
@@ -378,6 +319,8 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 		if cfg.ConfigFile, err = filepath.Abs(path); err != nil {
 			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
 		}
+	} else {
+		cfg.SourceDigest = sha256.Sum256(data)
 	}
 	if purpose != loadLookup {
 		for _, role := range rolePromptFileRoles {
@@ -806,12 +749,6 @@ func spendAttributesRefusal(value string) string {
 	return ""
 }
 
-// ProviderKey is one `provider_keys` entry: Env, the variable Oh My Pi reads (GEMINI_API_KEY), and
-// where its value is held in this deployment, named apart because a deployment names its secrets per
-// environment while the provider's variable is fixed. Secret is the key that holds it
-// (GEMINI_API_KEY_TESTS) — a secretsd key under tmux, a key of the providers Secret under
-// kubernetes — or File, set instead when the entry's value is `file:/abs/path`: the file the daemon
-// reads the value from at boot, under tmux alone. Exactly one of the two is set.
 type ProviderKey struct {
 	Env    string
 	Secret string
@@ -822,21 +759,6 @@ const providerKeyFilePrefix = "file:"
 
 const providerKeysShape = "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}"
 
-// PaneGitHubNames are the gh variables the daemon sets on every pane and pod (tmux's panePairs, the
-// sandbox runtime's ghAgentEnv): LEGION_GH_OWNERS_DIR, the role's gh bundle (one directory of gh
-// files per owner of the project), GH_CONFIG_DIR, its issue's owner's directory, LEGION_GH_PATH,
-// the real gh the `legion gh` wrapper runs, and GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the
-// empty string so nothing outranks the files. Each runtime's runtimeOwned holds the six and refuses
-// a provider key named for one — tmux in the one rule boot and `legion config check` run
-// (tmux.CheckOperatorNames), kubernetes in CheckPod — so the loader refuses it first, where
-// `legion config check` sees it: the shim refuses to start over a provider key its own environment
-// already names, an empty value included (shim.ReadProviderEnv, LEGION-186), so such a key would
-// stop every pane.
-//
-// The list is exported because `legion config check`'s inventory of the names the boot refuses
-// makes one row per name of each list that refuses one (cmd/legion's
-// TestConfigCheckRefusesWhatTheBootRefuses), and these six are the names the loader refuses in
-// its own words rather than the tmux runtime's.
 var PaneGitHubNames = []string{"GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "LEGION_GH_OWNERS_DIR", "LEGION_GH_PATH"}
 
 func readProviderKeys(value *yaml.Node, key string) ([]ProviderKey, error) {

@@ -23,8 +23,6 @@ const maxInt64 = uint64(^uint64(0) >> 1)
 
 type builtSQL string
 
-// Postgres implements Store exclusively through caller-owned pgx transactions. It has no pool:
-// opening, committing, and retrying a transaction belong to the layer that owns its boundary.
 type Postgres struct {
 	blockerMergeProject string
 	blockerMergeMaxAge  time.Duration
@@ -39,25 +37,8 @@ type statePublication struct {
 
 var _ Store = (*Postgres)(nil)
 
-// NewStore returns the Postgres record implementation, with its state events off (PublishState).
 func NewStore() *Postgres { return &Postgres{} }
 
-// PublishState turns the state events on: from this call on, each write of an issue or a slot that
-// moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutStanding,
-// IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
-// ReleaseSlotForWait, ReleaseTreeSlots) — and each write of a design gate that moves one step's
-// answer (PutGate, and a generation's clear of its gates, clearGates: stateevent.FieldDesignGate)
-// queues one state_change row for each issue it moved, naming each field of it the write moved, in
-// the write's own transaction, so the change and its event commit together or not at all, and a
-// write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
-// Each row carries run, the id of the daemon run that wrote it, which a row that names none is
-// refused for (StateChange). Only a daemon with a workflow turns the events on (internal/daemon's
-// run says why); every other store queues none.
-//
-// Each of these writes calls queued with its own context once for each state row it queued, inside
-// its transaction and once the row is queued, and a write that queued none calls nothing: the
-// store knows nothing of the lanes, and the daemon wakes the project's state lane from there once
-// the transaction commits (its commit hooks, pg.OnCommit). A nil queued calls nothing.
 func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 	if queued == nil {
 		queued = func(context.Context) {}
@@ -65,22 +46,12 @@ func (s *Postgres) PublishState(run string, queued func(ctx context.Context)) {
 	s.state.Store(&statePublication{run: run, queued: queued})
 }
 
-// StatePublished says whether the state events are on (PublishState). A writer whose event costs a
-// judgement of its own before its statement, the admission pass's block (QueueAdmissionBlock),
-// reads it first, so that with the events off it judges nothing.
 func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
 	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank",
 	"blocker_merge_reads", "blocker_merge_acceptances"}
 
-// JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
-// admission judgement reads (judgedTables), as Postgres counts the current transaction's own
-// writes (pg_stat_get_xact_tuples_inserted and its two siblings, which include the writes of the
-// open subtransactions). ok is false when Postgres keeps no such counts (track_counts off), and
-// count is then 0 and says nothing. Two counts in one transaction that are both ok and equal say
-// that no row any judgement reads was written between them, whichever code wrote it, so a
-// judgement made over reads taken at the first stands at the second (admit's finalJudgement).
 func (s *Postgres) JudgedWrites(ctx context.Context, tx pgx.Tx) (count int64, ok bool, err error) {
 	if err = tx.QueryRow(ctx, `select current_setting('track_counts')::boolean,
 			coalesce(sum(pg_stat_get_xact_tuples_inserted(t) + pg_stat_get_xact_tuples_updated(t) + pg_stat_get_xact_tuples_deleted(t)), 0)::bigint
@@ -102,11 +73,6 @@ func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID
 	return tag.RowsAffected() == 1, nil
 }
 
-// ForgetProcessed removes the processed-events row of one fact, so the same fact id applies again
-// when it is sent anew. ApplyFact uses it for a refused production check report — the report of
-// a look is one fact id, and a refusal of it must not stand as the answer to the implementer's
-// next report of that same look (dispatch://INFRA-714/spec R12) — and for a fact a handler left
-// unspent (intake.Result.Unspent).
 func (s *Postgres) ForgetProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) error {
 	if _, err := tx.Exec(ctx, "delete from processed_events where source = $1 and event_id = $2", source, eventID); err != nil {
 		return fmt.Errorf("forget processed event %s/%s: %w", source, eventID, err)
@@ -246,18 +212,6 @@ func (s *Postgres) queueStateChange(ctx context.Context, tx pgx.Tx, state *state
 	return nil
 }
 
-// EnqueueStateChange queues change in tx, due at due, through the checks every outbox row takes
-// (NewOutboxRow, which holds a state row to stateevent's) and the insert every outbox row takes
-// (Enqueue). Its issue column is change's project, the bare Dispatch project key, so it runs on the
-// project's one state lane (LaneState), and the commit trigger of migration
-// 20261126163320_state_events gives it its sequence and its time when tx commits. It tells
-// nothing: the writer wakes the lane once tx commits.
-//
-// It is the one queue of a state change a write makes while the state events are on; package
-// stateevent's comment says whose writes use it and why internal/store is handed it. The admission
-// block's row, the boot row and the design-gate changes of the boot's reset, which the boot queues
-// right after its boot row before the events are on, go in through Enqueue instead
-// (QueueAdmissionBlock, internal/daemon's queueStateBoot).
 func (s *Postgres) EnqueueStateChange(ctx context.Context, tx pgx.Tx, change stateevent.Change, due time.Time) error {
 	row, err := NewOutboxRow(change.Project, StateChange(change), due)
 	if err != nil {
@@ -449,15 +403,6 @@ var (
 	stoppedStepSQL  = builtSQL("select " + pods.StoppedColumn("$1::text", "$2::bigint"))
 )
 
-// RunningSteps is the running steps of issue as a fresh read of it would answer them
-// (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone, with the
-// issue standing where stands says (RunningOf), never at issue's copy of its phase and hold, and
-// with no step of the task issue's wait on its children holds (besidesChildrenWait, on the wait
-// issue carries in hand): the read of an issue whose task the caller has just changed (workflow's
-// moveTask), or whose hold for children it has just set or cleared in hand (workflow's
-// readRunning), before its write of the issue, each at the standing that move leaves (workflow's
-// runningAt), and a backstop's read at the phase the store read (internal/daemon's
-// outbox.getsBackstop).
 func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error) {
 	rows, planned, err := readStepRows(ctx, tx, runningStepsSQL, "the running steps", issue)
 	if err != nil {
@@ -478,23 +423,6 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 	return rows, planned, nil
 }
 
-// StoppedStep is the step that the stop of task, a task of issue's run, ended, read in tx from the
-// plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
-// task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
-// do. For task "", the read of a reader that holds the issue and names no task of it (a start that
-// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
-// first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
-// task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
-// with, which the workflow's one function wrote: a stop holds the issue only while no task of it
-// runs). A run with no plan rows has no task row a stop holds, since a stop settles the plan of its
-// first step first (workflow's stopTask); for task "" such a run walks the one task default on
-// today's line, as its running steps are read (RunningOf), so the step its stop ended is that
-// task's step at the phase the hold is from. A stopped task's step is no running step
-// (Issue.Running), and its role still answers for the step the stop ended: the role a stop stopped
-// and that starts again only with its task, and the role a late report, a failed claim and an
-// operator's retry of that step each meet the stop with. ok is false for a task that is not
-// stopped, for a stop at no act, for task "" where no stop holds the issue, and for a named task of
-// a run with no plan rows.
 func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error) {
 	if task == "" && !HeldFor(issue, HoldTaskStopped) {
 		return RunningStep{}, false, nil
@@ -522,7 +450,6 @@ func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task
 	return RunningStep{}, false, nil
 }
 
-// TaskActsOf reads the current task places in one statement.
 func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -561,7 +488,6 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 	return acts, nil
 }
 
-// WorkingRoles reads the roles of the issue's running steps and any step its stop ended.
 func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
 	roles := issue.RolesAt(p)
 	if StandsAt(issue) != p {
@@ -574,17 +500,11 @@ func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.
 	return append(roles, stopped.Role), nil
 }
 
-// WorksAt says whether role works a step of issue at p (WorkingRoles).
 func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase, role claim.Role) (bool, error) {
 	roles, err := WorkingRoles(ctx, s, tx, issue, p)
 	return slices.Contains(roles, role), err
 }
 
-// ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
-// a generation, next change or tree generation below zero, each of which the row's own
-// CHECK keeps any write from storing. A write that reads the record on its way, a project pause's
-// stop among them (internal/daemon's stopTx), meets it again for as long as the row holds it, so
-// that write reads it as refused.
 var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 func keptCounts(row, owner string) string {
@@ -620,13 +540,6 @@ func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) 
 	return parkedDecisions(ctx, tx, tree, false)
 }
 
-// UnclaimedKept locks every kept row of tree, and tree's readmitted approval, before it reads which
-// of them nothing claims: the composer that reads them claims what it names in the same
-// transaction (ClaimKeptDecisions), so a second composer of the tree waits here until the first
-// commits and then reads the first's claims. The lock is its own statement, so the read after it
-// judges each claim against a snapshot that holds every claimer committed before the lock was
-// granted. Without it the second composer would read a claim the first has not committed as no
-// claim, name the decision too, and two tellings would name it.
 func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
@@ -700,17 +613,6 @@ func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 	return nil
 }
 
-// TellChildrenFirst records that the architect that owns issue has been told, for the run
-// generation of tree, that the issue waits for its own Dispatch children, and reports whether
-// this call is the telling: a second call for the same tree and generation changes nothing and
-// answers false, so the one row decides who tells. That architect is the root's own for a root.
-// For a child it is the architect above it, since the child's own starts only with that first
-// phase, unless a person set the child back to todo while it ran or was held: that re-entry starts
-// and stops nothing (workflow's ReenterChild), so a child's own architect that held its role still
-// holds it and is the one told. The tree is part of the key because the generation is the root's
-// and only names a run within one tree: an issue handed over as a root of its own waits in a tree
-// of its own, at a generation of its own numbering (admit's readmit), and is told there again. at
-// is the moment the pass ran, kept for a reader of the table alone.
 func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `insert into children_first_notices (issue, tree, generation, told_at) values ($1, $2, $3, $4)
 		on conflict (issue, tree, generation) do nothing`, issue, tree, int64(generation), at)
@@ -720,13 +622,6 @@ func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree
 	return tag.RowsAffected() == 1, nil
 }
 
-// TellArchitectsStalled records, in one statement, that the controller has been told each of
-// stalls, and answers at each index whether this call is the telling of that one: a mark that
-// already stands, or one an earlier index of this call wrote, answers false, so the one row
-// decides who tells. The arm is part of the key because each arm is a fact of its own and a root
-// that two of them read must wake the controller twice. The tree is part of it for the reason
-// TellChildrenFirst states, and each stall's At is the moment its pass read it, kept for a reader
-// of the table alone.
 func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error) {
 	told := make([]bool, len(stalls))
 	if len(stalls) == 0 {
@@ -767,7 +662,6 @@ func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls 
 	return told, nil
 }
 
-// ArchitectStallsUntold says, in one statement, whether any of stalls holds no mark yet.
 func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error) {
 	if len(stalls) == 0 {
 		return false, nil
@@ -816,18 +710,6 @@ func keptMarks(kept KeptDecisions) ([]string, []time.Time) {
 	return refs, at
 }
 
-// ClaimKeptDecisions claims for outbox row what it names of what tree is owed and nothing else
-// claims or holds (keptNameable). A row is claimed or held, never both: a hold the claim overrides
-// is one keptNameable found void (its holder serves another tree than the row's issue now), and
-// the claim clears it, so no later release of that hold can touch this claim.
-//
-// What stops a second composer from naming a decision another telling claims is UnclaimedKept's
-// lock, which the composer takes before it reads what it names: each row it names is still there
-// to claim when this runs. The count check below is defensive and does not catch that race on its
-// own: without the lock, a second composer's UPDATE waits on the first's row lock and then
-// re-checks the row, but keptNameable's subquery reads the statement's old snapshot, which does
-// not see the first composer's outbox row, so it claims anyway and the count matches. The check
-// catches a caller that names what it did not read under the lock, and rolls it back.
 func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error {
 	if len(kept.Decisions) > 0 {
 		refs, at := keptMarks(kept)
@@ -1149,8 +1031,6 @@ var (
 
 var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
 
-// ErrOutboxLeaseLost is FinishLeasedOutbox finding the row no longer held by the caller's lease:
-// another worker reclaimed it after this lease expired, or it is already gone.
 var ErrOutboxLeaseLost = errors.New("outbox row lease is no longer held")
 
 type scanner interface {

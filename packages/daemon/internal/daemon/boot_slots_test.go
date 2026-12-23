@@ -90,16 +90,6 @@ func deliverableStarts(t *testing.T, pool *store.Pool, issue string) int {
 	return count
 }
 
-// A7's restart. Two boots over one store leave the admission state exactly as the first left it:
-// the same slot rows, the same starts owed to workers — the same row ids, so the waiting line's
-// order is the same order — and the same line. No worker is started twice: the issue whose work
-// waits for a slot holds one row carrying a task after both boots, because the second boot finds
-// the first boot's start still queued (workflow.StartFor) and queues none.
-//
-// The fixture is the state a restart is hardest in: a root whose architect is writing its spec
-// holds the one slot, and a child of its tree is mid-phase with its worker's claim suspended by
-// rule, which is exactly what the boot resumes. The resume's task therefore waits, and what the
-// test watches is a durable row rather than a decision the daemon could make again for free.
 func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -243,21 +233,6 @@ func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migra
 	}
 }
 
-// A7's first boot on the release. A store carrying what a pre-release daemon left — one slot per
-// running tree's root and none for any child — is migrated, and every issue that was at work
-// keeps working: the migration grants each of them the slot the new cap will ask it to hold,
-// even where that puts the project above its cap, so no turn is stopped by a deploy.
-//
-// What it must not grant is as much of the rule as what it must: an issue of a tree that
-// lingers has left the workflow and is started by nothing but its re-admission. The root that
-// waits in accepting while its children work, and the two in merging, are each granted a row,
-// because that is the rule the migration was written for — a merger merges the pull request
-// itself, so its phase is work — and the boot's own first pass takes those three rows back: an
-// issue holds a row while it stands in a phase that keeps one, except while it waits on another
-// issue (blockers.waitsOf), and accepting, retro and merging keep none (record.KeepsSlot). The
-// cap then does the draining: the surplus is above it, so the root that never ran takes nothing
-// while the count stands at or above the cap, and takes a row at the first pass where the count
-// is under it.
 func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

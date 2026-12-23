@@ -31,15 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// DesignGate is the word `gates.design` took before it took a list of steps, and which it still
-// accepts in place of one: `root-issues` for the single step spec, `off` for no step at all.
-//
-// The steps a word names are the ones every root must register, which is not every step a root
-// can be held on. Under `root-issues` a root's architect may also register its Verification
-// document as the step criteria, and from then on that root's tree is held on it as on the spec
-// (record.TreeSteps); a root that registers none is held on the spec alone. Under `off` no step
-// holds a tree: a registration records spec whatever step it names, and a criteria row kept
-// from a deployment that gated spec holds nothing.
 type DesignGate string
 
 const (
@@ -47,16 +38,10 @@ const (
 	DesignGateOff        DesignGate = "off"
 )
 
-// Valid says whether gate is one of the two words. readDesignSteps is its only reader: the words
-// are an input spelling of a step list, and nothing downstream asks the daemon for a word —
-// `legion controller start` reads the deployment's steps (designGateSteps).
 func (gate DesignGate) Valid() bool {
 	return gate == DesignGateRootIssues || gate == DesignGateOff
 }
 
-// Steps is the design-gate steps the word resolves to: no step under `off`, and the single step
-// spec under `root-issues` and under an unset word, which is what the gate held before a
-// deployment could name a list.
 func (gate DesignGate) Steps() []record.DesignStep {
 	if gate == DesignGateOff {
 		return []record.DesignStep{}
@@ -64,20 +49,10 @@ func (gate DesignGate) Steps() []record.DesignStep {
 	return []record.DesignStep{record.DesignStepSpec}
 }
 
-// Gates contains the workflow gates the daemon enforces.
 type Gates struct {
 	Design []record.DesignStep
 }
 
-// Steps is the design-gate steps the deployment gates, in the order it named them: the steps
-// every root must register before its tree works. The daemon keeps one gate record for each step
-// a root registers, and every reader of the gate asks this list through record.TreeSteps, so a
-// list that names spec and not criteria also holds a tree on criteria once its root's architect
-// registers the Verification document as that step: a tree can be gated on one step more than
-// this list names, never fewer. A nil list is the unset field, which gates the single step spec
-// as the gate did before a deployment could name a list, so a Config built without its Gates
-// field gates rather than waves through; a non-nil empty list is `off` and gates no step, and no
-// step joins it.
 func (g Gates) Steps() []record.DesignStep {
 	if g.Design == nil {
 		return DesignGateRootIssues.Steps()
@@ -85,11 +60,6 @@ func (g Gates) Steps() []record.DesignStep {
 	return g.Design
 }
 
-// Project is a Dispatch project prefix's configuration: the Slack channels whose @-mentions reach
-// its controller, the workflows whose runs on a default branch reach it, and whether a merge that
-// closes one of its issues opens a production check at all. It names no repository to work in: the
-// daemon takes each issue's repository from Dispatch, which resolves it from the issue, its
-// ancestors or the project, and never from this file.
 type Project struct {
 	SlackChannels           []string
 	CommitIssueTrailerRepos []ghrepo.Repository
@@ -107,15 +77,6 @@ func projectField(key string, project Project) string {
 	return memberField("projects", key, project.place)
 }
 
-// RunsByDefault is the project's default steps: the steps a task whose plan block names neither
-// steps nor a sub-owner runs, and the steps of the one task `default` of an issue whose owner
-// gives no plan or whose experiment's group takes none. They are `default_steps`, or today's line
-// up to the owner's acceptance for a project that names none (plan.DefaultSteps, the one
-// definition of the default steps): the planner, implementer, tester, reviewer and owner's
-// acceptance, one step after another, after which a new run merges, with the retro beside the
-// merge and no retro phase. A Project the loader never read runs them too, so a configuration
-// built without the field runs the default steps rather than no step. The answer is the caller's
-// own.
 func (p Project) RunsByDefault() []plan.Step {
 	if p.DefaultSteps != nil {
 		return slices.Clone(p.DefaultSteps)
@@ -123,13 +84,8 @@ func (p Project) RunsByDefault() []plan.Step {
 	return plan.DefaultSteps()
 }
 
-// ProductionCheckOff is the one word of `production_check` that takes the check away, which the
-// loader reads as the empty role (readProject).
 const ProductionCheckOff = "off"
 
-// ProductionCheckWord is the setting as a record or a reader of it sees it: the role that works
-// the project's production checks, and ProductionCheckOff for the project that opens none, never
-// the empty string the role takes for off, as Memory.Word gives back a word for the absent mode.
 func (p Project) ProductionCheckWord() string {
 	if p.ProductionCheck == "" {
 		return ProductionCheckOff
@@ -137,7 +93,6 @@ func (p Project) ProductionCheckWord() string {
 	return string(p.ProductionCheck)
 }
 
-// The words of `review_on_github` (Project.CommentReviews).
 const (
 	ReviewOnGitHubApprove = "approve"
 	ReviewOnGitHubComment = "comment"
@@ -145,11 +100,6 @@ const (
 
 const reviewCommentWaits = "the reviewer cannot yet send its verdict at its completion (INFRA-4192, task t-w-verdict), and at comment no review of the review App decides a round, so every round would stay undecided; write approve or remove the key"
 
-// GitHubApp is one App's configuration. Load resolves a configured private-key source into
-// PrivateKey; LoadForValidation preserves command and secret sources without executing them.
-// TokenCommand is the fourth source, for a deployment whose App keys only a secrets broker holds:
-// the daemon holds no key and runs the command for every lease it needs (appauth's token mode), so
-// neither loader runs it.
 type GitHubApp struct {
 	AppID                  string
 	PrivateKey             string
@@ -161,10 +111,6 @@ type GitHubApp struct {
 	Installations          map[string]string
 }
 
-// GitHubApps holds the App identities Legion's roles work as: the implement App acts for the
-// implementer, the merger and each role of an issue's plan of the type implementation, the review
-// App for every other role. With two Apps, Legion's reviewer never reviews as the account that
-// wrote the change.
 type GitHubApps struct {
 	Implement          GitHubApp
 	Review             GitHubApp
@@ -177,13 +123,6 @@ var (
 	slackChannelPattern = regexp.MustCompile(`^[CG][A-Z0-9]+$`)
 )
 
-// CheckProjectKey refuses a `project` that is no Dispatch project key in the one shape the
-// contract takes for one (claim.IsProjectKey, claim.ProjectKeyPattern), naming the key, and the
-// value only where it has a key's shape (wordNamed), as readProjects names a key of `projects`.
-// The daemon's project is the key its state events, its Dispatch writes and its role topics are
-// named by, so a key the contract refuses would let the daemon migrate its store and mint its App
-// tokens and then fail at its first state event; the loader refuses it first (resolve), and so
-// does the boot's own first read of a configuration it was handed (internal/daemon's readBoot).
 func CheckProjectKey(project string) error {
 	if claim.IsProjectKey(project) {
 		return nil
@@ -641,12 +580,6 @@ func readPositiveInteger(value *yaml.Node, key string, max int) (*int, error) {
 	return read, nil
 }
 
-// ResolveGitHubApps obtains App private keys only after Config has accepted every local setting.
-// private_key_command runs with the daemon environment; private_key_secret deliberately drops only
-// SECRETSD_SESSION_TOKEN_FILE so a key grant remains attached to the daemon's launcher terminal.
-// An App on token_command has no key to resolve: the token manager runs its command per lease.
-// Under one_app_for_both_roles the review role is the implement App (readGitHubApps), so its key
-// is resolved once, and a command that waits on a person's grant runs once.
 func ResolveGitHubApps(apps GitHubApps) (GitHubApps, error) {
 	implement, err := resolveGitHubApp(apps.Implement, "github_apps.implement")
 	if err != nil {
@@ -821,8 +754,6 @@ func resolvePrivateKeySecret(name, field string) (string, error) {
 	return key, nil
 }
 
-// DecodePrivateKey is a stored App key's PEM text: the base64 of it decoded as Node's Buffer.from
-// decodes it (decodeBase64LikeNode), refused unless it is a PEM block, and trimmed.
 func DecodePrivateKey(encoded string) (string, error) {
 	decoded, err := decodeBase64LikeNode(encoded)
 	if err != nil {

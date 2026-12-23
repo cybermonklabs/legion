@@ -19,12 +19,6 @@ var limitRanges = map[string]limitRange{
 	Approvals: {max: 1_000_000, whole: true},
 }
 
-// CheckLimit says whether limit is a legal limit of the signal name, and an error naming the range
-// where it is not: a name that is no signal a limit can name (Names), a limit that is not a finite
-// number, one outside the signal's range, and, for the kills and the approvals, one that is not a
-// whole number. A range is closed at its largest limit, which is legal, and open at 0, which is
-// not; a signal that counts events starts at 1. It is a pure function of its
-// arguments, and it clamps nothing: a measured value is never read through it.
 func CheckLimit(name string, limit float64) error {
 	r, named := limitRanges[name]
 	switch {

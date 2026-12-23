@@ -14,8 +14,6 @@ import (
 )
 
 func init() {
-	// The credential helper can reach this executable through a second name. It must still run
-	// Legion, with no access to the pod's state, even when no kit settings apply to that name.
 	const noState = "/nonexistent/legion-prepush-fixture"
 	tlsTimeoutCurl, tlsTimeoutStampDir = leakguardtest.NoCurl, noState
 	ghRoleStateBase = noState
@@ -28,8 +26,6 @@ func init() {
 	}
 }
 
-// configurePrepushFixture reads the settings beside the kit's symlink so each kit keeps its own
-// state and bounds without adding an environment variable to the push.
 func configurePrepushFixture(invoked string) error {
 	raw, err := os.ReadFile(invoked + ".json")
 	if err != nil {

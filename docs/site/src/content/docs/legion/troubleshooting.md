@@ -2271,7 +2271,7 @@ These arrive as messages on the Dispatch issue:
   with the `legion` tool's `submit_review`. For its task's own pull request, the tool sends
   `LEGION_REVIEW_HEAD`. With `pull_request`, optional `head` is the commit read on that pull request.
   If omitted, the daemon uses its recorded head. `REVIEW_HEAD_MOVED` refuses a supplied head
-  the record has left. Read the new head before submitting again. The daemon records the review's
+  the record has left. The daemon records the review's
   id, claim, session, head and entry (`submittedReviews`). A review decides only when that recorded
   head is the pull request's current head, compared exactly, when the daemon hears of the review
   from its webhook; the daemon reads no review from GitHub's list. GitHub rewrites a review's `commit_id` to the

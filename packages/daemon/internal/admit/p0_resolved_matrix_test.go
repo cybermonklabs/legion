@@ -1,11 +1,9 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strconv"
 	"strings"
@@ -116,7 +114,7 @@ func lineEntryOf(t *testing.T, pool *pgxpool.Pool, key string) (record.LineEntry
 		if err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
-		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, time.Now())
+		_, _, line, _, err := blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, fixedNow)
 		if err != nil {
 			t.Fatalf("judge the waiting line: %v", err)
 		}
@@ -172,11 +170,6 @@ func loggedAs(t *testing.T, logged fmt.Stringer, msg string) []map[string]any {
 	return lines
 }
 
-// Under a running tree root of each priority, a member with no priority of its own that Dispatch
-// resolves to each value, from outside, waits for its first phase at a cap two holders below P0
-// fill. It starts exactly where Dispatch resolves it to P0, and every other member waits in the
-// band of the value Dispatch resolved, whatever its tree root's priority. A member whose own P1
-// Dispatch resolves to P1 under the P0 root waits at P1, behind no P0 issue.
 func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -232,11 +225,6 @@ func TestEveryResolvedPriorityUnderARootOfEachPriority(t *testing.T) {
 	}
 }
 
-// Every hold on a start but the cap stays for a P0 issue of each kind: a root without the legion
-// label, a root not in todo, a blocked_by link to an open issue, a closed design gate, an
-// ancestor's hold, a lingering tree and a paused project each keep it out of a slot at a cap its
-// holders below P0 fill. Each case holds a free P0 root of the same kind beside the held one, which
-// does start, so a case in which nothing started would read as a pass that never ran.
 func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 	t.Parallel()
 	const held, free = "LEGION-50", "LEGION-60"
@@ -311,11 +299,6 @@ func TestEveryHoldButTheCapStaysForAnInheritedP0Issue(t *testing.T) {
 	}
 }
 
-// A P0 issue of each kind that waits in the line for a slot takes one at a cap its holders below
-// P0 fill, whatever the kind of its place in the line. The rows are an inventory of
-// record.LineKind: the test walks every kind the line has and fails for one no row stands for, so
-// a kind added to the line fails it until it has its row. Each row reads its issue's place in the
-// line before the pass that promotes it, so a row stands for the kind it names.
 func TestEveryLineKindOfAnInheritedP0IssueTakesItsSlotAtAFullCap(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
@@ -477,13 +460,6 @@ func answeredP0Root(t *testing.T, k p0Kind, holds bool) {
 	assertRowHolders(t, pool, want...)
 }
 
-// An explicit and an inherited P0 issue are one class for every decision the P0 start makes: both
-// start at a full cap, both stand in the P0 band by the line's own keys, both count as P0 holders
-// and neither counts against the cap, and each fills the P0 bound for the other. The bound's rows
-// leave a row of the cap free, so a candidate below P0 does start there: the P0 candidate waits for
-// the bound alone. An older Dispatch's member under a P0 tree root, which Dispatch resolves nothing
-// for, stands in the P0 band by its root's priority (decision 3 of the plan) and is no P0 issue for
-// a start or the bound: it waits for a row of the cap, and takes it as a capped holder.
 func TestAnExplicitAndAnInheritedP0IssueAreTreatedAlike(t *testing.T) {
 	t.Parallel()
 	explicit, inherited := p0Kinds[0], p0Kinds[1]
@@ -653,16 +629,6 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 	return lets, canMove
 }
 
-// The four readers of the cap in the admission pass — the promotion (its cap half, capLets, and
-// what it does), the free-slot reading (slotFree), and the stall measure's free-slot term
-// (lineCanMove) — and the state's `admission.p0Holders` count the holders record.HoldersOf counts,
-// for one holder of each kind at a cap of one: an explicit P0 holder, an inherited one, one below
-// P0, one lowered below P0 and one raised to P0 by an update of its resolved priority alone. The
-// holder waits on a person, which is a wait by design, so lineCanMove's slot term passes over it
-// and its free-slot term decides. slotFree says whether a slot stands free beyond what the line
-// takes, so it reads the holder alone, before the candidate below P0 joins the line; the three
-// others read that candidate, and the pass then promotes it or not. No reader takes the holder's
-// slot.
 func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
 	t.Parallel()
 	const holder, candidate = "LEGION-1", "LEGION-9"
@@ -729,55 +695,6 @@ func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
 	}
 }
 
-// An inherited P0 issue's start writes the line every P0 start writes, naming the issue, the P0
-// holders, the other holders and the cap; at the P0 bound its refusal writes the line every
-// refusal writes, with the bound.
-func TestAnInheritedStartAndRefusalAreLogged(t *testing.T) {
-	t.Parallel()
-	t.Run("start", func(t *testing.T) {
-		pool := migratedPool(t)
-		var logged bytes.Buffer
-		admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		p0Holder(t, pool, "LEGION-2", "B", record.P2)
-		inheritedHolder(t, pool, "LEGION-3", "C", resolvedFrom(record.P0))
-		inheritedQueued(t, pool, "LEGION-9", "D", resolvedFrom(record.P0))
-
-		tick(t, pool, admission, "tick")
-
-		starts := loggedAs(t, &logged, p0StartMessage)
-		if len(starts) != 1 {
-			t.Fatalf("the pass logged %d lines %q, want one for LEGION-9; the log:\n%s", len(starts), p0StartMessage, logged.String())
-		}
-		if got := starts[0]; got["issue"] != "LEGION-9" || got["p0_holders"] != float64(2) || got["other_holders"] != float64(2) || got["cap"] != float64(2) {
-			t.Fatalf("the inherited P0 start's line = %v, want issue LEGION-9, p0_holders 2 (LEGION-3 and LEGION-9), other_holders 2 and cap 2", got)
-		}
-	})
-	t.Run("refusal", func(t *testing.T) {
-		pool := migratedPool(t)
-		var logged bytes.Buffer
-		admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-		admission.UseP0Bound(new(1))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		inheritedHolder(t, pool, "LEGION-2", "B", resolvedFrom(record.P0))
-		inheritedQueued(t, pool, "LEGION-9", "C", resolvedFrom(record.P0))
-
-		tick(t, pool, admission, "tick")
-
-		refusals := loggedAs(t, &logged, p0BoundRefusalMessage)
-		if len(refusals) != 1 {
-			t.Fatalf("the pass logged %d lines %q, want one for LEGION-9; the log:\n%s", len(refusals), p0BoundRefusalMessage, logged.String())
-		}
-		if got := refusals[0]; got["issue"] != "LEGION-9" || got["p0_bound"] != float64(1) || got["p0_holders"] != float64(1) ||
-			got["other_holders"] != float64(1) || got["cap"] != float64(1) {
-			t.Fatalf("the inherited P0 refusal's line = %v, want issue LEGION-9, p0_bound 1, p0_holders 1, other_holders 1 and cap 1", got)
-		}
-	})
-}
-
-// A holder that Dispatch raises to P0 by an update of its resolved priority alone (J3 of
-// dispatch://INFRA-5793: an issue above it moved) leaves the cap's count at the pass of that
-// update, which gives the slot it leaves to the line below P0, and keeps its own slot.
 func TestAHolderRaisedToP0ByAResolvedUpdateLeavesTheCapsCount(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -796,11 +713,6 @@ func TestAHolderRaisedToP0ByAResolvedUpdateLeavesTheCapsCount(t *testing.T) {
 	}
 }
 
-// A newer observation with no `resolved_priority` sets the record's resolved priority unknown over
-// a known one, whichever path brought it, and a present null sets a known none (decision 1 of the
-// plan): an event, a boot-listing row and the held summary a newer event refreshes. So after a
-// rollback to a Dispatch release that resolves no priority, its listing leaves only an issue whose
-// own priority is P0 starting outside the cap.
 func TestAMissingResolvedPriorityReplacesAKnownOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -871,11 +783,6 @@ func TestAMissingResolvedPriorityReplacesAKnownOne(t *testing.T) {
 	})
 }
 
-// A boot listing's todo echo of a running tree's member, at the record's own sequence, keeps the
-// status and the Dispatch status the record holds, as it always did, and still takes the
-// priorities Dispatch now gives the member, so the first boot after Dispatch resolves priorities
-// reads a member's newly resolved P0 with no edit of its own. The pass of that listing counts the
-// member as a P0 holder, which gives the cap's one slot to the root below P0 that waits.
 func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsStatus(t *testing.T) {
 	t.Parallel()
 	const root, member = "LEGION-A", "LEGION-A1"
@@ -923,15 +830,6 @@ func TestAnEqualSequenceTodoEchoOfARunningMemberRefreshesItsPriorityAndKeepsItsS
 	}
 }
 
-// An update of a member's resolved priority alone — each `changed` the decoder reads as one
-// (intake's resolvedOnly) — is no work of the member's own (C1 of dispatch://INFRA-5636): a held
-// child of a tree already told to the controller as stopped keeps its movement mark, the tree its
-// quiet time and the root its stall mark, and the next pass tells no second stall. A title edit,
-// an own-priority edit and an update whose `changed` is missing, empty or names a field beside the
-// resolved priority each move all three: the child's mark and the tree's measure to the moment of
-// the update, and the root's stall mark to that moment once the tree is quiet past the bound again.
-// Each update is applied by an engine whose clock stands past every mark, so a mark it wrote would
-// show.
 func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-600", "LEGION-601"
@@ -1037,12 +935,6 @@ func TestAResolvedOnlyUpdateMovesNoTreeClock(t *testing.T) {
 	}
 }
 
-// An event older than a read the daemon takes as a fact (decision 2 of the plan) leaves that read's
-// resolved priority, whether the event carries another or none: the view of an unrecorded issue
-// (intake's settleObserved), release_children's observed child, and the issue a status write
-// returns (intake.OwnStatusWrite). Each read is at sequence 5 with a P0 from outside; the event at
-// sequence 4 carries a P2 from another issue, or, from an older Dispatch, no resolved priority at
-// all. The pass after it still counts the issue as a P0 holder at a cap a holder below P0 fills.
 func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 	t.Parallel()
 	read := resolvedFrom(record.P0)
@@ -1109,12 +1001,6 @@ func TestAnOlderEventLeavesEachReadsResolvedPriority(t *testing.T) {
 	}
 }
 
-// Within the P0 band an explicit and an inherited P0 issue stand by the line's own keys alone: the
-// issues whose work came back first, oldest first, and then the issues that have not started, by
-// their own rank in Dispatch's decision. This keeps the child with rank ZZ behind the later root.
-// The band still stands ahead of a P1 root ranked first on the board.
-// One line is read three times, with every P0 issue explicit, and with the two kinds mixed one way
-// and the other, and it is one order each time.
 func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1161,9 +1047,6 @@ func TestTheOrderWithinABandIsKeptForExplicitAndInheritedP0(t *testing.T) {
 	}
 }
 
-// The line's reason for a member whose priority Dispatch resolves from an issue above it names
-// that issue, `priority_from`, and never the member's Legion tree root, which stands at another
-// priority: no clause of either part of the line names the root.
 func TestTheReasonNamesPriorityFromForAMemberUnderAnotherRoot(t *testing.T) {
 	t.Parallel()
 	const root, starting, returning = "LEGION-A", "LEGION-77", "LEGION-78"

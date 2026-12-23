@@ -1,6 +1,3 @@
-// A staged release keeps both the serial steps written by the release before and the serial
-// default of an issue admitted after its boot. The fixture leaves the join migrations pending:
-// the whole daemon applies them at boot over the real scratch services.
 package daemon
 
 import (
@@ -30,8 +27,6 @@ type oldDefaultStepsRig struct {
 	later walkIssue
 }
 
-// The two old-store runs and the post-boot admission all keep the reviewer behind the tester.
-// Reading the old reviewer rows as joined must fail at testerBeforeReviewer, not during setup.
 func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {

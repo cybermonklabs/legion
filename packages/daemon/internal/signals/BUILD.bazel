@@ -16,12 +16,12 @@ go_library(
 
 go_test(
     name = "signals_test",
+    size = "small",
     srcs = [
         "flow_limit_test.go",
         "reducers_test.go",
         "signals_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":signals"],
     tags = ["x86_64"],
 )

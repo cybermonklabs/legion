@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// Store contains only transactional operations. The caller owns each transaction so intake can
-// atomically deduplicate an event, update the record, and enqueue all of its effects.
 type Store interface {
 	InitFlowBoot(ctx context.Context, tx pgx.Tx, project string, at time.Time) error
 	FlowReadingsTx(ctx context.Context, tx pgx.Tx, project string, at time.Time, unknown map[string][]string) (FlowSnapshot, error)

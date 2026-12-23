@@ -24,13 +24,6 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 	or table_name = 'plan_tasks' and column_name in ('start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first')
 	or table_name = 'step_starts' and column_name in ('given_pull_known', 'given_pull_repo', 'given_pull_number'))`
 
-// The additive snapshot migration leaves legacy text unknown and first-start provenance false,
-// rather than inferring either. Its way back discards only selection and provenance metadata, not
-// saved work or other rows; its roll forward restores unknown/false defaults. The fixture takes
-// coreAgentWaitVersion, AttestationBlockIdentityVersion and startFreshVersion out of order before it
-// writes a row, since record's reads of the issue and its plan name plan_tasks.agent_wait_effect,
-// plan_tasks.block_id and plan_tasks.start_fresh; those migrations only add columns with defaults,
-// which the rows read before and after this migration hold alike.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)

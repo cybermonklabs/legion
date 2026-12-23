@@ -69,20 +69,6 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	return st
 }
 
-// A wait for an agent that a release before the workflow core wrote on a step's row is held over
-// the deploy and starts its step once the agent is free: tasks x and y each test on agent k, x runs,
-// y's step waits for k on its row alone (step_wait 'agent', and the mark 0 that
-// 20261217084907_core_agent_wait gave every such wait), and z, a reviewer's, needs both. The deploy
-// migrates the store as the daemon's boot does (store.Store.Migrate, over a store that holds every
-// migration of the release before), and the daemon boots. Then y still waits, nothing of its step has
-// started, and the core holds its wait: y's row's mark names the start obligation of y's place
-// (LEGION-208/y/1/tester/agent-wait) that the project's table holds open at generation 1. x's tester
-// passes, which frees k, and y's step starts once.
-//
-// The fault it catches is a deploy after which the core holds no wait of y's (no migration converts
-// such a wait, so y's mark stays 0 and the loader gives it as a waiter of episode 0, which a settle
-// that adopts waits hands the core only at a later fact; its control: the deploy with the conversion
-// taken out, under which the loader skips the row and y waits for ever).
 func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

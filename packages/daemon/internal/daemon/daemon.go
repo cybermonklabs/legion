@@ -1,7 +1,3 @@
-// Package daemon runs one legion: it opens the store its configuration names, brings the schema
-// forward, records the boot, supervises every role claim — the worker stream the shims dial, the
-// runtime their processes run under, one machine per claim — serves the API, and stops in the
-// order the durable record needs.
 package daemon
 
 import (
@@ -59,66 +55,38 @@ func init() {
 	programbound.Register(&bootTimeout)
 }
 
-func bootCallBound() time.Duration { return programbound.Of(&bootTimeout) - pg.CommitSettleBound }
+func bootCallBound(ctx context.Context) time.Duration {
+	return bootTimeoutOf(ctx) - pg.CommitSettleBound
+}
 
-func bootOrphanReconcileBound() time.Duration { return programbound.Of(&bootTimeout) }
+func bootOrphanReconcileBound(ctx context.Context) time.Duration { return bootTimeoutOf(ctx) }
+
+type bootTimeoutKey struct{}
+
+func withBootTimeout(ctx context.Context, budget time.Duration) context.Context {
+	if budget <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, bootTimeoutKey{}, budget)
+}
+
+func bootTimeoutOf(ctx context.Context) time.Duration {
+	if budget, ok := ctx.Value(bootTimeoutKey{}).(time.Duration); ok {
+		return budget
+	}
+	return programbound.Of(&bootTimeout)
+}
 
 var storeOpenRetry = bootprobe.Retry{Initial: fault.Backoff(0), Max: fault.BackoffMost, Attempts: 10}
 
-func storeOpenLongest(retry bootprobe.Retry) time.Duration {
-	longest := time.Duration(retry.Attempts) * storeOpenAttempt
+func storeOpenLongest(retry bootprobe.Retry, attempt time.Duration) time.Duration {
+	longest := time.Duration(retry.Attempts) * attempt
 	for transients := range retry.Attempts - 1 {
 		longest += retry.Delay(transients)
 	}
 	return longest
 }
 
-// Run is the daemon. It refuses what it cannot run on before it touches anything — the
-// configuration first, then, under tmux, the plugin gate, which holds the Oh My Pi plugin every
-// pane will load to this daemon's contract, then the credential its Dispatch client presents
-// (dispatchCredential) — then opens the store (trying again a connection error the next attempt
-// can clear, and refusing by the host it could not reach), takes its project's hold (waiting for
-// a live daemon of the project to let it go, and refusing by that daemon once the wait is spent:
-// takeProjectHold), migrates, takes its API listener and its worker stream, builds the runtime
-// (under kubernetes, once Agent Sandbox's install check passes), proves the worker image under
-// kubernetes, records the boot (a daemon with the workflow records it earlier, below), supervises
-// every claim the store holds, serves the API, and blocks until ctx is done. Then it stops: it
-// stops checking its hold, says so, cancels the decisions it makes itself, drains the API and the
-// decisions its routes asked for, ends the workflow and supervision, stamps the boot's end, closes
-// the pool and lets its project's hold go, in that order, because the stamp needs the pool and
-// the next daemon of the project waits on the hold. The waits before the stamp share one budget,
-// which a boot that has not finished supervising its claims shares too (stopBudget).
-//
-// A daemon without the workflow records its boot once it is ready, after everything that can
-// refuse: a boot it recorded is a boot that served, and a daemon whose port, socket, tmux,
-// cluster, or image refused it never ran. A daemon with the workflow records its boot before it
-// applies any fact, in one transaction with the reset after an earlier release's boot
-// (workflowRuntime.recordBoot): after its GitHub Apps' key proof, and before its port, its
-// supervision, the image probe and its readiness probes. A boot of it that one of those refuses,
-// or that a signal ends there, keeps its row, stamped as it returns, and `daemon.boots` counts it.
-//
-// ctx decides one thing: how long the daemon serves. The boot's record and its stamp are the
-// daemon's own bookkeeping. A daemon without the workflow records its boot on a context the
-// shutdown did not cancel, so a signal that arrives once its store is open still leaves it a
-// recorded, stamped boot, unless a step that waits on ctx (below) is still to come; a daemon with
-// the workflow records its boot on ctx, so a signal before that record leaves it none. The stamp
-// runs on a context the shutdown did not cancel on every return after the record (stampBoot): at
-// the daemon's own stop, and, for a daemon with the workflow, at a return before it is ready
-// (workflowRuntime.stampRecordedBoot), so a row with no end is a boot that never shut down. A
-// signal that arrives while the plugin gate, the Dispatch credential's trade or read, the store's
-// attempts to open, the tries of the project's hold, the GitHub Apps' logins and key proof, the
-// image probe or the workflow's readiness probes wait ends the daemon there, cleanly: it has
-// served nothing, and it records nothing beyond the boot a daemon with the workflow recorded
-// after its key proof, which it stamps. Every return once the hold is taken lets it go before run
-// returns (projectHold.release), so a daemon booted as soon as run returns takes it at once.
-//
-// listener, when not nil, is the API listener the daemon serves on in place of binding cfg's bind
-// and port: the socket `legion start` inherited (LEGION_LISTEN_FD), which it checked names both.
-// Run closes it once it stops serving, as it closes a listener it binds; a refusal before the
-// listener is taken leaves it to the caller to close.
-//
-// release names the build the daemon runs in every request its Dispatch client makes
-// (`legion-daemon/<release>`); empty names none.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
 	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
 }
@@ -131,13 +99,14 @@ func handed(listener net.Listener) func(network, address string) (net.Listener, 
 }
 
 func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), programbound.Of(&bootTimeout))
+	return context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), bootTimeoutOf(ctx))
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
 	if log == nil {
 		log = slog.Default()
 	}
+	ctx = withBootTimeout(ctx, o.bootTimeout)
 	logConsumerNames(log, cfg.ConsumerNames)
 	runID := uuid.NewString()
 	plan, err := prepare(cfg, log, o)
@@ -187,7 +156,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	plan.listener = settled.listener
 
 	if plan.clusterCheck != nil {
-		check, cancelCheck := bootBudget(ctx)
+		check, cancelCheck := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), cmp.Or(o.clusterCheckBound, programbound.Of(&bootTimeout)))
 		err := plan.clusterCheck(check)
 		cancelCheck()
 		if err != nil {
@@ -199,9 +168,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if o.storeOpenRetry != nil {
 		openRetry = *o.storeOpenRetry
 	}
+	openAttempt := cmp.Or(o.storeOpenBound, storeOpenAttempt)
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
-		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
-		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
+		"attempts", openRetry.Attempts, "attemptLimit", openAttempt.String(), "firstWait", openRetry.Initial.String(),
+		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry, openAttempt).String())
 	var st *store.Store
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
@@ -210,7 +180,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
 			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
-		}, storeOpenAttempt, func(error) bool { return openFault.Class == fault.Transient }))
+		}, openAttempt, func(error) bool { return openFault.Class == fault.Transient }))
 	if err != nil {
 		if st != nil {
 			st.Close()
@@ -290,12 +260,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
 		wakeInterval = limiter.Interval()
-		wakePacer = supervise.NewPacer(limiter, plan.clock)
+		wakeClock := o.wakePaceClock
+		if wakeClock == nil {
+			wakeClock = plan.clock
+		}
+		wakePacer = supervise.NewPacer(limiter, wakeClock)
 	}
 	refreshGate := supervise.NewRefreshGate(cfg.WorkerWakesPerMinute)
 	planRole := planRoleOf(st)
 	claimApps := roleApps(planRole)
-	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits, quota)
+	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, quota)
 	if err != nil {
 		st.Close()
 		if ctx.Err() != nil {
@@ -311,6 +285,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		defer cancelAfterMint()
 		workflow.controllerFirstWake, workflow.idleTick, workflow.mergeStateRetry, workflow.entrySweep = o.controllerFirstWake, o.idleTick, o.mergeStateRetry, o.entrySweep
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
+		if workflow.rateEvents != nil {
+			workflow.rateEvents.firstTick = o.rateEventsFirstTick
+		}
 		if o.owedPasses != nil {
 			o.owedPasses(workflow.owedPasses)
 		}
@@ -465,11 +442,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
 		err := workflow.openUncountedRuns(opening)
 		cancelOpening()
 		if err == nil {
-			repairing, cancelRepairing := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairOpenChecks(repairing)
 			cancelRepairing()
 		}
@@ -477,7 +454,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.connect(attempt, cfg, plan.nats)
-				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
+				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		}
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		if writesMarks && err == nil {
@@ -498,7 +475,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
 				readinessAttempt(func(attempt context.Context) error {
 					return workflow.queueGatewayClassBoot(attempt, marks)
-				}, programbound.Of(&bootTimeout), func(error) bool { return true }))
+				}, bootTimeoutOf(probing), func(error) bool { return true }))
 		}
 		if err == nil && o.holdCatchUp != nil {
 			o.holdCatchUp(probing)
@@ -520,7 +497,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
 		}
 		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			repair, cancelRepair := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairCutoverMergers(repair)
 			cancelRepair()
 		}
@@ -581,13 +558,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err != nil {
 				return err
 			}
-			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
+			if err := workflow.replayLaunches(settling, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			if err := workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout)); err != nil {
+			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			return workflow.recoverLateCounts(settling, programbound.Of(&bootTimeout))
+			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
 		}
 	}
 	go func() {

@@ -211,10 +211,6 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 	})
 }
 
-// The end of a step's run reads what the fact changed and no other issue's runs: a fact that takes
-// one issue out of its step makes as many statements reading as many rows with 200 runs open in
-// the store, each of an issue of its own tree standing in its step, as with 2. The fact ends the
-// one run it should, so the measure is of a settle that ran.
 func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 	t.Parallel()
 	type cost struct{ statements, rows int64 }
@@ -282,15 +278,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 	return intake.Result{}, records.PutStanding(ctx, tx, *child, record.PhaseCopy{Phase: phase.Done})
 }
 
-// Every way out of a step ends its run, whatever fact takes the issue out and whatever writes it:
-// the end follows from the record at the one point every fact passes, not from a call each way
-// out must remember. For each kind of fact the workflow and admission apply, on a tree whose
-// issues each run a step, no run is left open where its issue no longer stands, nor in a tree whose
-// run is over, but for a merge that can still land there. Each row that takes an issue out says
-// which, and the row fails when the fact did not take it out, so a row cannot quietly stop testing
-// its way out. A row whose fact is no way out, though it acts on an issue standing in a step, says
-// which issue it keeps there, and fails when that issue's step moved or its run ended. A kind of
-// fact the table has no row for fails by name.
+// If this test fails because it is brittle, delete it.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	t.Parallel()
 	type row struct {

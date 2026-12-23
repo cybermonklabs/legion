@@ -1071,10 +1071,6 @@ var nestedByPath = func() map[string]*memberGroup {
 	return byPath
 }()
 
-// ConfigKey is one top-level key as `legion config reference --json` prints it: the key table's
-// own four columns, and beneath them the nested keys that belong to this key, so a generator of
-// the documentation site renders one section per top-level key and one table of the nested keys
-// under it. Nested is never null.
 type ConfigKey struct {
 	Name        string            `json:"name"`
 	Default     string            `json:"default"`
@@ -1083,9 +1079,6 @@ type ConfigKey struct {
 	Nested      []ConfigNestedKey `json:"nested"`
 }
 
-// ConfigNestedKey is one nested key of that entry: Path is the mapping an operator writes it
-// under, with `<KEY>` for a project key and `[]` for a sequence entry, so Path and Name joined
-// with a dot are the key as it is written.
 type ConfigNestedKey struct {
 	Path        string `json:"path"`
 	Name        string `json:"name"`
@@ -1094,9 +1087,6 @@ type ConfigNestedKey struct {
 	Description string `json:"description"`
 }
 
-// ConfigReference is the key table as `legion config reference --json` prints it: every top-level
-// key in table order, each with its described nested keys in nestedKeys order. It reads no file
-// and no daemon.
 func ConfigReference() []ConfigKey {
 	entries := make([]ConfigKey, len(topLevelKeys))
 	for index, row := range topLevelKeys {
