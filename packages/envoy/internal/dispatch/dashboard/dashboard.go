@@ -457,47 +457,51 @@ type Pruned struct {
 // Prune deletes builds neither live nor among the KeepNewest published or started most recently,
 // then deletes assets no build links, in one transaction, holding lockName exclusive, so it waits
 // for every publish in flight and none starts until it ends: an asset is deleted only once no build
-// links it, and a publish that links one after the prune sees it gone and stores it again. The lock
-// is its connection's session's (holdLock), taken before the transaction begins, so the wait for a
-// publish that holds the lock for its whole length is no part of the prune's transaction. The
-// transaction takes the registry lock to keep the live build read and any registration in separate
-// transactions.
+// links it, and a publish that links one after the prune sees it gone and stores it again. It holds
+// lockName and then the server process registry's lock (processes.RegistryKey) before its
+// transaction begins (store.Pool.BeginHolding), waiting for each in tries outside any transaction,
+// and the transaction takes both at once: a publish that holds lockName for its whole length, and a
+// registration or a heartbeat, are waited for outside it, and the registry lock keeps the live
+// build read and any registration in separate transactions.
 func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
-	conn, ctx, release, err := holdLock(ctx, pool, lockExclusive, unlockExclusive)
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(pruneAssetsKey), store.HoldKeys(processes.RegistryKey()))
 	if err != nil {
-		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
+		return Pruned{}, fmt.Errorf("lock the dashboard assets and the server process registry: %w", err)
 	}
-	defer release()
-	var pruned Pruned
-	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if err := processes.LockRegistry(ctx, tx); err != nil {
-			return err
-		}
-		live, err := processes.LiveDashboardBuilds(ctx, tx)
-		if err != nil {
-			return err
-		}
-		builds, err := tx.Exec(ctx, `
-			delete from dashboard_builds
-			where build <> all($1::text[])
-			  and build not in (select build from dashboard_builds order by last_started_at desc, build limit $2)`,
-			live, KeepNewest)
-		if err != nil {
-			return fmt.Errorf("prune dashboard builds: %w", err)
-		}
-		assets, err := tx.Exec(ctx, `
-			delete from dashboard_assets a
-			where not exists (select from dashboard_build_assets l where l.path = a.path)`)
-		if err != nil {
-			return fmt.Errorf("prune dashboard assets: %w", err)
-		}
-		pruned = Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}
-		return nil
-	})
+	defer func() { _ = tx.Rollback(ctx) }()
+	live, err := processes.LiveDashboardBuilds(ctx, tx)
 	if err != nil {
 		return Pruned{}, err
 	}
-	return pruned, nil
+	builds, err := tx.Exec(ctx, `
+		delete from dashboard_builds
+		where build <> all($1::text[])
+		  and build not in (select build from dashboard_builds order by last_started_at desc, build limit $2)`,
+		live, KeepNewest)
+	if err != nil {
+		return Pruned{}, fmt.Errorf("prune dashboard builds: %w", err)
+	}
+	assets, err := tx.Exec(ctx, `
+		delete from dashboard_assets a
+		where not exists (select from dashboard_build_assets l where l.path = a.path)`)
+	if err != nil {
+		return Pruned{}, fmt.Errorf("prune dashboard assets: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Pruned{}, fmt.Errorf("commit the dashboard prune: %w", err)
+	}
+	return Pruned{Builds: builds.RowsAffected(), Assets: assets.RowsAffected()}, nil
+}
+
+// pruneAssetsKey is lockName exclusive as a prune holds it before its transaction begins: the
+// transaction-level form excludes a publish's session-level shared lock (lockShared) as the
+// session-level exclusive does.
+var pruneAssetsKey = store.AdvisoryKey{
+	What:    "the dashboard assets",
+	Session: lockExclusive,
+	Xact:    `select pg_advisory_xact_lock(hashtext($1))`,
+	Unlock:  unlockExclusive,
+	Args:    []any{lockName},
 }
 
 // Store is the router's asset store (routes.AssetStore) over the published assets.

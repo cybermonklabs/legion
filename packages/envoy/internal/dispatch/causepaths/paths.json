@@ -1124,6 +1124,7 @@
       "api.writeRisk",
       "api.writeUserAgentState",
       "api.writeUserIssueState",
+      "dashboard.Prune",
       "delivery.RecordDeploy",
       "delivery.RecordMergedHeadCI",
       "delivery.WindowReconcile.answerApprovalCheckAsks",
