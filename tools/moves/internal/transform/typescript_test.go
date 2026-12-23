@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -1508,33 +1511,69 @@ func tsReadStep() []tsRow {
 	}
 }
 
-// A throw in the bridge's parse of a file, other than TypeScript's parser running out of stack on
-// the file itself, is no fault of the file. Here the read of the tsconfig.json that holds the
-// importer throws while the parse gives the importer's specifier its mode: the config nests too
-// deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
+const configReadFailure = "planted TypeScript configuration read error"
+
+// faultConfigReader launches the real bridge with a TypeScript module that throws only when a
+// config is read. Every other TypeScript export still comes from the installed module.
+func faultConfigReader(t *testing.T) {
+	t.Helper()
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	module := filepath.Join(dir, "config-failure.mjs")
+	shim := filepath.Join(dir, "bun")
+	ts := `import { pathToFileURL } from "node:url";
+const module = await import(pathToFileURL(process.env.LEGION_TEST_REAL_TYPESCRIPT).href);
+export default {
+  ...(module.default ?? module),
+  getParsedCommandLineOfConfigFile() { throw new Error(` + fmt.Sprintf("%q", configReadFailure) + `); },
+};
+`
+	const launcher = `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = --no-install ]; then
+  export LEGION_TEST_REAL_TYPESCRIPT="$3"
+  exec "$LEGION_TEST_REAL_BUN" "$1" "$2" "$LEGION_TEST_CONFIG_FAILURE_MODULE"
+fi
+exec "$LEGION_TEST_REAL_BUN" "$@"
+`
+	if err := os.WriteFile(module, []byte(ts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGION_TEST_REAL_BUN", bun)
+	t.Setenv("LEGION_TEST_CONFIG_FAILURE_MODULE", module)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A config-reader exception is an operational error, not a refusal about the input file.
 func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
 	lab := newTSLab(t)
+	faultConfigReader(t)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/ui/foo.ts": tsModule("foo.ts"),
 		"src/main.ts":   `import { foo } from "./ui/foo";` + "\n",
-		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
+		"tsconfig.json": "{}\n",
 	}})
 	_, err := transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
 	var refusal *refuse.Refusal
-	if err == nil || errors.As(err, &refusal) {
-		t.Fatalf("Apply = %v, want an error that is no refusal", err)
+	if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), configReadFailure) {
+		t.Fatalf("Apply = %v, want the config-reader failure, not a refusal", err)
 	}
 }
 
-// ResolveSpecifiers reads each file with the pass's own read step, which reads no config: a file
-// TypeScript cannot parse gets its diagnostics, as Apply refuses it, though the tree's
-// tsconfig.json nests too deep for TypeScript's JSON parser, which throws on any read of it.
+// The read-only pass reports file diagnostics without reading the config, even when the
+// config reader would throw if it were called.
 func TestResolveSpecifiersReadsAsApplyDoes(t *testing.T) {
 	lab := newTSLab(t)
+	faultConfigReader(t)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/a.ts":      `import { foo } from "./ui/foo";` + "\nconst s = \"unterminated\n",
 		"src/ui/foo.ts": tsModule("foo.ts"),
-		"tsconfig.json": `{"a": ` + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + "}\n",
+		"tsconfig.json": "{}\n",
 	}})
 	m := tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts")
 	_, err := transform.Apply(lab.ctx, lab.r, tree, m)
