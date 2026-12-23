@@ -38,15 +38,8 @@ import (
 
 const testTimeout = 30 * time.Second
 
-// gitHub is how the tests' git reaches https://github.com/acme/widgets: the URL in a command's argv
-// is replaced with the local bare remote, over git's file transport, which the tools' wrappers add
-// to the runner's https-only allow-list.
 const gitHub = "https://github.com/acme/widgets"
 
-// testRunner runs every command through workspace.NewRunner with the real git, the GitHub URL in
-// its argv replaced by the local bare remote. It records, for every clone and fetch, the token its
-// one-shot credential held while it ran. A test that arms hold has the next clone or fetch signal
-// started and wait for release before it runs.
 type testRunner struct {
 	remote string
 	others map[string]string
@@ -57,13 +50,10 @@ type testRunner struct {
 	tokens  []string
 	held    chan struct{}
 	release chan struct{}
-	// on, when set, runs in place of the next command whose argv holds its word (onWord).
-	onWord string
-	on     func(ctx context.Context, command workspace.Command) (workspace.Result, error)
+	onWord  string
+	on      func(ctx context.Context, command workspace.Command) (workspace.Result, error)
 }
 
-// instead arms the next command whose argv holds word to run do in place of git; do may run the
-// command itself (real).
 func (r *testRunner) instead(word string, do func(ctx context.Context, command workspace.Command) (workspace.Result, error)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -87,7 +77,6 @@ func newTestRunner(t *testing.T, remote string) *testRunner {
 	return &testRunner{remote: remote, others: map[string]string{}, runner: workspace.NewRunner(procgroup.NoReaper, testTimeout, tools)}
 }
 
-// serves has the runner's git reach repo's GitHub URL at the local bare remote too.
 func (r *testRunner) serves(repo, remote string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -130,7 +119,6 @@ func (r *testRunner) Run(ctx context.Context, command workspace.Command) (worksp
 			}
 		}
 		r.tokens = append(r.tokens, token)
-		// A fetch's read of GitHub's HEAD is a transfer too, but hold is for the next clone or fetch.
 		if !slices.Contains(command.Argv, "ls-remote") {
 			held, release = r.held, r.release
 			r.held, r.release = nil, nil
@@ -148,8 +136,6 @@ func (r *testRunner) Run(ctx context.Context, command workspace.Command) (worksp
 	return r.runner.Run(ctx, actual)
 }
 
-// hold arms the next clone or fetch to wait: started is closed once it is reached, and it runs once
-// the returned release is called.
 func (r *testRunner) hold() (started <-chan struct{}, release func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -159,7 +145,6 @@ func (r *testRunner) hold() (started <-chan struct{}, release func()) {
 	return started, func() { once.Do(func() { close(gate) }) }
 }
 
-// transfers is every clone and fetch the runner saw, its argv's subcommand each.
 func (r *testRunner) transfers() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -180,11 +165,6 @@ func (r *testRunner) transfers() []string {
 	return seen
 }
 
-// inStaging is whether transfer, one of transfers', is verb (ls-remote or fetch) run on the
-// temporary sibling of the cache's clone at dir (<dir>.clone-*): the cache's first fill reads
-// GitHub's HEAD and fetches the default branch there, then renames it into place
-// (workspace.Fetch). No git clone runs. Only the known final verb is split off, so spaces in the
-// git directory remain part of its path.
 func inStaging(transfer, dir, verb string) bool {
 	gitDir, endsInVerb := strings.CutSuffix(transfer, " "+verb)
 	suffix, staged := strings.CutPrefix(gitDir, "--git-dir="+dir+".clone-")
@@ -197,13 +177,11 @@ func (r *testRunner) seenTokens() []string {
 	return append([]string(nil), r.tokens...)
 }
 
-// git runs a fixture git command in dir, under fixtureenv.Isolated, and returns its output, trimmed.
 func git(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	return fixturegit.Isolated(t, t.TempDir()).Run(dir, append([]string{"git"}, args...)...)
 }
 
-// newRemote is a bare remote whose default branch is main, holding one commit.
 func newRemote(t *testing.T) string {
 	t.Helper()
 	return newRemoteIn(t, "sha1")
@@ -219,8 +197,6 @@ func newRemoteIn(t *testing.T, format string) string {
 	return remote
 }
 
-// advance pushes one more commit, adding a file named for message, to the remote's main and returns
-// its id.
 func advance(t *testing.T, remote, message string) string {
 	t.Helper()
 	work := filepath.Join(t.TempDir(), "work")
@@ -234,7 +210,6 @@ func advance(t *testing.T, remote, message string) string {
 	return git(t, work, "rev-parse", "HEAD")
 }
 
-// syncLog collects the cache's log lines, safe for the test to read while Serve writes.
 type syncLog struct {
 	mu    sync.Mutex
 	lines []string
@@ -252,7 +227,6 @@ func (l *syncLog) all() []string {
 	return append([]string(nil), l.lines...)
 }
 
-// running is one running Serve: its options, its address, its log, and Serve's answer once it ends.
 type running struct {
 	opts   Options
 	run    *testRunner
@@ -262,17 +236,13 @@ type running struct {
 	done   chan error
 }
 
-// testCacheToken is the bearer a test cache of acme/widgets takes.
 const testCacheToken = "cache-token-of-acme-widgets"
 
-// testOptions are a cache of acme/widgets's options on a fresh volume: its provisioning token file
-// holding ghs_first, and its bearer token file testCacheToken.
 func testOptions(t *testing.T, run *testRunner) Options {
 	t.Helper()
 	return repoOptions(t, run, "acme/widgets", testCacheToken)
 }
 
-// repoOptions are the options of a cache of repo on a fresh volume, taking bearer.
 func repoOptions(t *testing.T, run *testRunner, repo, bearer string) Options {
 	t.Helper()
 	dir := t.TempDir()
@@ -289,7 +259,6 @@ func repoOptions(t *testing.T, run *testRunner, repo, bearer string) Options {
 	}
 }
 
-// get is GET path of the cache, presenting bearer when it is not empty.
 func (c *running) get(t *testing.T, path, bearer string) *http.Response {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodGet, c.url+path, nil)
@@ -306,7 +275,6 @@ func (c *running) get(t *testing.T, path, bearer string) *http.Response {
 	return response
 }
 
-// bearer is the token the cache takes, as its file holds it.
 func (c *running) bearer(t *testing.T) string {
 	t.Helper()
 	body, err := os.ReadFile(c.opts.CacheTokenFile)
@@ -316,7 +284,6 @@ func (c *running) bearer(t *testing.T) string {
 	return strings.TrimSpace(string(body))
 }
 
-// start runs Serve with opts until the test ends, and returns once it serves.
 func start(t *testing.T, opts Options) *running {
 	t.Helper()
 	log := &syncLog{}
@@ -349,20 +316,17 @@ func start(t *testing.T, opts Options) *running {
 	return c
 }
 
-// health is GET /healthz, with the cache's bearer: its status and its body.
 func (c *running) health(t *testing.T) (int, Health) {
 	t.Helper()
 	status, health, _ := c.healthFields(t)
 	return status, health
 }
 
-// ready waits until /healthz answers 200 and returns what it said.
 func (c *running) ready(t *testing.T) Health {
 	t.Helper()
 	return c.waitFor(t, "ready", func(status int, _ Health) bool { return status == http.StatusOK })
 }
 
-// waitFor polls /healthz until done holds and returns what it said then.
 func (c *running) waitFor(t *testing.T, what string, done func(int, Health) bool) Health {
 	t.Helper()
 	var status int
@@ -376,12 +340,10 @@ func (c *running) waitFor(t *testing.T, what string, done func(int, Health) bool
 	return health
 }
 
-// dir is the cache's bare clone.
 func (c *running) dir() string {
 	return filepath.Join(c.opts.Root, "acme", "widgets.git")
 }
 
-// unpack writes a tar stream into a new directory and returns it with every entry name it held.
 func unpack(t *testing.T, stream io.Reader) (string, []string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "widgets.git")
@@ -419,7 +381,6 @@ func unpack(t *testing.T, stream io.Reader) (string, []string) {
 	}
 }
 
-// getTar is GET /tar with the cache's bearer, read whole.
 func (c *running) getTar(t *testing.T) (int, []byte) {
 	t.Helper()
 	response := c.get(t, "/tar", c.bearer(t))
@@ -431,9 +392,6 @@ func (c *running) getTar(t *testing.T) (int, []byte) {
 	return response.StatusCode, body
 }
 
-// /healthz answers 503, not ready, until the first clone finished, and /tar answers 503 too; then
-// 200 with the repository, the default branch's head, when that clone finished and how many bytes
-// the clone holds.
 func TestHealthzIsUnavailableUntilTheFirstCloneFinishes(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -475,11 +433,6 @@ func TestHealthzIsUnavailableUntilTheFirstCloneFinishes(t *testing.T) {
 	}
 }
 
-// /tar streams the bare clone's refs and packs alone — HEAD, packed-refs, refs/,
-// objects/pack/pack-<id>.pack and the index git reads each pack through — and no reverse index,
-// loose object, or anything of the clone's own configuration, hooks or descriptions: unpacked, it
-// is a repository whose connectivity git checks and whose default branch is the remote's, holding
-// regular files and directories alone and no temporary pack or lock file git was writing.
 func TestTarStreamsTheBareRepositorysRefsAndPacks(t *testing.T) {
 	remote := newRemote(t)
 	c := start(t, testOptions(t, newTestRunner(t, remote)))
@@ -521,9 +474,6 @@ func TestTarStreamsTheBareRepositorysRefsAndPacks(t *testing.T) {
 	}
 }
 
-// indexed checks the unpacked bare repository dir as an issue pod's fill does: each pack the
-// cache streamed came with the index git reads it through, so none is indexed again, and the
-// history is whole.
 func indexed(t *testing.T, dir string) {
 	t.Helper()
 	packDir := filepath.Join(dir, "objects", "pack")
@@ -552,10 +502,6 @@ func TestTheCachesClonesHistoryStaysPacked(t *testing.T) {
 	}
 }
 
-// A tar asked for while a fetch runs waits for the fetch, and /healthz keeps answering ready
-// meanwhile: the kubelet's readiness probe never waits on a fetch. Once the fetch ends the tar
-// streams the snapshot the cache checked before, with its digest, as every tar does until the
-// check of what the fetch brought ends; after that, a tar streams what the fetch brought.
 func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -563,14 +509,10 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	opts.Refresh = 50 * time.Millisecond
 	c := start(t, opts)
 	before := c.ready(t).Head
-	// The hold is armed before the remote moves, so no refresh fetches and checks what moved it
-	// before the held fetch, which brings it.
 	started, release := run.hold()
 	defer release()
 	moved := advance(t, remote, "moved")
 	testwait.Receive(t, "the held fetch to be reached", started)
-	// The check of what the held fetch brings waits until the tar below is read, so the tar is
-	// taken before any switch to the new snapshot, whenever it reaches the lock.
 	checking, checked := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	letCheck := func() { once.Do(func() { close(checked) }) }
@@ -639,11 +581,6 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	}
 }
 
-// A tar's reader that stops reading partway holds nothing a refresh waits on: the stream takes the
-// clone's refs and packs under the read lock and sends them with no lock held, so the next tick's
-// fetch goes through while the reader stalls, /healthz moves to its head, and the stalled reader,
-// once it reads on, gets the whole tar it began, as it stood when it began. The pack is large
-// enough that the cache blocks writing it to a reader that stopped.
 func TestAStalledTarReaderDoesNotHoldTheNextFetch(t *testing.T) {
 	remote := newRemote(t)
 	large := make([]byte, 24<<20)
@@ -680,9 +617,6 @@ func TestAStalledTarReaderDoesNotHoldTheNextFetch(t *testing.T) {
 	}
 }
 
-// Past maxStreams streams a tar waits for one to end: it gets nothing while the stream ahead of it
-// is sent, a waiter whose request ends first gives up having sent nothing and holding no turn, and
-// the next waiter gets the whole tar once the stream ahead ends.
 func TestATarPastTheStreamBoundWaitsForAStreamToEnd(t *testing.T) {
 	defer func(was int) { maxStreams = was }(maxStreams)
 	maxStreams = 1
@@ -767,8 +701,6 @@ func TestATarPastTheStreamBoundWaitsForAStreamToEnd(t *testing.T) {
 	}
 }
 
-// The next tick's fetch brings what the remote gained, and /healthz says so; every fetch reads the
-// token file again, so a token the Secret's projection rotated is the one the next fetch presents.
 func TestEachTickFetchesWithTheTokenFileAsItIsThen(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -804,7 +736,6 @@ func TestEachTickFetchesWithTheTokenFileAsItIsThen(t *testing.T) {
 	}
 }
 
-// A fetch that fails is logged, and the cache stays ready on its last good state: the head it had.
 func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -812,10 +743,6 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	opts.Refresh = 50 * time.Millisecond
 	c := start(t, opts)
 	c.ready(t)
-	// Each tick's fetch that succeeds publishes its own lastFetchAt, so the last good state is
-	// read while the next tick's fetch is held: the refresh before it has published, and none
-	// publishes again until the release, which comes once the remote is gone. Read while the ticks
-	// ran, that state was overtaken whenever a fetch landed between the read and the removal.
 	started, release := run.hold()
 	testwait.Receive(t, "the next tick's fetch", started)
 	before := c.ready(t)
@@ -829,9 +756,6 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	}) {
 		t.Fatalf("no failed fetch was logged: %q", c.log.all())
 	}
-	// The next tick reads GitHub's default branch before it fetches. That read fails after the remote
-	// is removed, so the fetch does not run. It still proves that Serve scheduled another tick before
-	// the cache's last good state is read.
 	next := make(chan struct{})
 	run.instead("ls-remote", func(context.Context, workspace.Command) (workspace.Result, error) {
 		close(next)
@@ -856,8 +780,6 @@ func logged(lines []string, prefix string) bool {
 	return false
 }
 
-// A cache restarted on a volume that holds its clone fetches into it rather than cloning again, and
-// when that first fetch fails it serves the clone as the volume holds it.
 func TestARestartOnAVolumeThatHoldsTheCloneFetchesIntoIt(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -898,8 +820,6 @@ func TestARestartOnAVolumeThatHoldsTheCloneFetchesIntoIt(t *testing.T) {
 	}
 }
 
-// A cache killed mid-fetch leaves git's lock files in its clone. Restarted on that volume, it is
-// the clone's only writer, so its first fetch removes them and brings what the remote gained.
 func TestACacheRestartedAfterAnInterruptedFetchClearsItsLocks(t *testing.T) {
 	remote := newRemote(t)
 	opts := testOptions(t, newTestRunner(t, remote))
@@ -960,11 +880,6 @@ func TestARestartedCacheReplacesACloneItsFetchDidNotWrite(t *testing.T) {
 	}
 }
 
-// GitHub renaming the repository's default branch moves the cache's HEAD with it at the next fetch.
-// The fetch's prune removes the old branch, so a HEAD left naming it would name nothing: every
-// publish would fail, and a restart would end Serve, the cache never ready again. Restarted on its
-// volume after the rename, the cache is ready at the renamed branch's head, its HEAD names that
-// branch, and the old branch is gone.
 func TestACacheFollowsARenamedDefaultBranch(t *testing.T) {
 	remote := newRemote(t)
 	opts := testOptions(t, newTestRunner(t, remote))
@@ -994,9 +909,6 @@ func TestACacheFollowsARenamedDefaultBranch(t *testing.T) {
 	}
 }
 
-// A cache whose volume holds no clone and whose first fill fails has nothing to serve: Serve ends
-// with the fill's failure, so the container exits and the kubelet restarts it. The fill's first
-// transfer, its read of GitHub's HEAD on the clone's temporary sibling, is the one that fails.
 func TestServeEndsWhenTheFirstCloneFails(t *testing.T) {
 	remote := newRemote(t)
 	opts := testOptions(t, newTestRunner(t, remote))
@@ -1015,8 +927,6 @@ func TestServeEndsWhenTheFirstCloneFails(t *testing.T) {
 	}
 }
 
-// Once a repack is due, the fetch that finds it so is followed by a repack of the clone into one
-// pack with no loose object; until then a fetch leaves what it brought as git stored it.
 func TestAFetchRepacksTheCloneOnceARepackIsDue(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1046,7 +956,6 @@ func TestAFetchRepacksTheCloneOnceARepackIsDue(t *testing.T) {
 				}
 				return counts["count"] == "0" && counts["packs"] == "1", "count=" + counts["count"] + " packs=" + counts["packs"]
 			}
-			// The repack follows the fetch that brought the moved head, so a due one is waited for.
 			deadline := time.Now().Add(testTimeout)
 			got, held := packed()
 			for tc.repack && !got && time.Now().Before(deadline) {
@@ -1060,7 +969,6 @@ func TestAFetchRepacksTheCloneOnceARepackIsDue(t *testing.T) {
 	}
 }
 
-// Serve refuses options it cannot run on before it listens or touches the volume.
 func TestServeRefusesIncompleteOptions(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1123,7 +1031,6 @@ func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
 	git(t, gitDir, "--git-dir="+gitDir, "fsck", "--connectivity-only")
 	for _, transfer := range run.transfers() {
 		if inStaging(transfer, c.dir(), "ls-remote") || inStaging(transfer, c.dir(), "fetch") {
-			// The cache's own first fill, before it served.
 			continue
 		}
 		if strings.HasSuffix(transfer, " fetch") {
@@ -1132,11 +1039,6 @@ func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
 	}
 }
 
-// /tar answers only a request carrying the cache's own token: none, or another, is 401, and says
-// nothing of the repository. /healthz, its health, which carries no secret and nothing of the
-// repository's content, answers any request, a token or none, the same way: 200 and the health,
-// naming the repository in workspace.CacheRepositoryHeader. /readyz, the kubelet's readiness
-// probe, answers 503 then 200 with nothing but its status.
 func TestOnlyTheTarNeedsTheCachesToken(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -1227,10 +1129,6 @@ func TestAnIssuePodTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	}
 }
 
-// A due repack runs outside the lock a tar takes: a tar asked for while the repack runs is served
-// at once, and the repack then completes. It runs within repackTimeout, and each of repackMemory's
-// pairs comes after CacheGit's pack-window pair of the same key, where there is one: git takes the
-// last value of a key, so the repack reads its own.
 func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	saved := repackEvery
 	repackEvery = 0
@@ -1287,7 +1185,6 @@ func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	if bound != repackTimeout {
 		t.Errorf("the repack ran within %s, want repackTimeout %s, not the runner's own budget", bound, repackTimeout)
 	}
-	// last is the index of the last `-c` value of each key, lower-cased as git reads it.
 	last := map[string]int{}
 	for i := 1; i < len(argv); i++ {
 		if argv[i-1] == "-c" {
@@ -1323,8 +1220,6 @@ func TestATarIsServedWhileARepackRuns(t *testing.T) {
 	}
 }
 
-// A repack that fails is logged, and the partial packs it left are removed at once, each logged,
-// so a repack that keeps failing never fills the cache's volume; the cache stays ready.
 func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	saved := repackEvery
 	repackEvery = 0
@@ -1381,8 +1276,6 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 		lines = c.log.all()
 		release()
 	}
-	// repack logs its failure before it calls removePartialPacks, so the line is there once any
-	// removal's is.
 	if !logged(lines, "repack failed; tried again in ") {
 		t.Errorf("the failed repack was not logged: %q", lines)
 	}
@@ -1404,8 +1297,6 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	c.ready(t)
 }
 
-// A cache restarted on a volume where a killed repack left partial packs removes them before its
-// first fetch, each logged.
 func TestARestartedCacheRemovesThePartialPacksAKilledRepackLeft(t *testing.T) {
 	remote := newRemote(t)
 	opts := testOptions(t, newTestRunner(t, remote))
@@ -1430,9 +1321,6 @@ func TestARestartedCacheRemovesThePartialPacksAKilledRepackLeft(t *testing.T) {
 	}
 }
 
-// The cache's own first fill gets the repository-sized bound, workspace.CacheFetchTimeout, not an
-// issue pod's FetchTimeout, and a fetch into the clone keeps FetchTimeout. The first fill is a
-// fetch too, into the clone's temporary sibling (inStaging), and the first fetch the runner sees.
 func TestTheCachesCloneTakesTheRepositorysBound(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -1469,8 +1357,6 @@ func TestTheCachesCloneTakesTheRepositorysBound(t *testing.T) {
 	}
 }
 
-// A snapshot taken while a repack swaps the clone's packs is taken again, and the tar it gives
-// holds exactly the packs the clone holds then.
 func TestASnapshotTakesThePacksARepackLeft(t *testing.T) {
 	remote := newRemote(t)
 	clone := filepath.Join(t.TempDir(), "widgets.git")
@@ -1515,7 +1401,6 @@ func TestASnapshotTakesThePacksARepackLeft(t *testing.T) {
 	}
 }
 
-// mustReadDir is the names in dir.
 func mustReadDir(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -1529,7 +1414,6 @@ func mustReadDir(t *testing.T, dir string) []string {
 	return names
 }
 
-// cacheOn is a cache of opts that Serve has not started, for a test that drives refresh itself.
 func cacheOn(t *testing.T, opts Options) *cache {
 	t.Helper()
 	dir, err := workspace.CacheRepository(opts.Root, opts.Repo)
@@ -1541,7 +1425,6 @@ func cacheOn(t *testing.T, opts Options) *cache {
 	return c
 }
 
-// repacks is how many repacks the runner was asked to run.
 func (r *testRunner) repacks() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1554,8 +1437,6 @@ func (r *testRunner) repacks() int {
 	return n
 }
 
-// A repack that fails is not tried at the next fetch, only a repackEvery after it: one that cannot
-// fit never holds the cache from fetch to fetch.
 func TestAFailedRepackIsTriedAgainOnlyARepackEveryLater(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -1600,7 +1481,6 @@ func TestAFailedRepackIsTriedAgainOnlyARepackEveryLater(t *testing.T) {
 	}
 }
 
-// A fetch that fails has the partial files its git left in objects/pack removed, each logged.
 func TestAFailedFetchLeavesNoPartialPack(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -1631,8 +1511,6 @@ func TestAFailedFetchLeavesNoPartialPack(t *testing.T) {
 	}
 }
 
-// The time of the last repack outlives the process: a cache restarted after a repack is not due
-// again until a repackEvery after it, and one restarted a repackEvery after it repacks at once.
 func TestTheLastRepackOutlivesTheProcess(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -1664,7 +1542,6 @@ func TestTheLastRepackOutlivesTheProcess(t *testing.T) {
 	}
 }
 
-// recorded is the time the cache's last-repack record under root holds.
 func recorded(t *testing.T, root string) time.Time {
 	t.Helper()
 	_, at, there := timeFile(t, root, lastRepackFile, "last-repack record")
@@ -1674,9 +1551,6 @@ func recorded(t *testing.T, root string) time.Time {
 	return at
 }
 
-// timeFile reads the time file name under root, which the cache writes as one RFC 3339 time and
-// a line feed: its text, the time it holds, and whether it is there. what names the file in a
-// failure.
 func timeFile(t *testing.T, root, name, what string) (string, time.Time, bool) {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join(root, name))
@@ -1693,9 +1567,6 @@ func timeFile(t *testing.T, root, name, what string) (string, time.Time, bool) {
 	return string(body), at, true
 }
 
-// volumeSeam stands in for readVolume with the figures a case sets: a volume of a size with so
-// many bytes available, or, once fail is called, a statfs that fails. Every read must be of the
-// cache's volume root, Options.Root.
 type volumeSeam struct {
 	t    *testing.T
 	root string
@@ -1705,8 +1576,6 @@ type volumeSeam struct {
 	failing error
 }
 
-// seamVolume replaces readVolume, until the test ends, with a seam answering a volume at root of
-// size bytes with available bytes left.
 func seamVolume(t *testing.T, root string, size, available uint64) *volumeSeam {
 	t.Helper()
 	seam := &volumeSeam{t: t, root: root}
@@ -1729,10 +1598,6 @@ func (s *volumeSeam) read(path string) (volumestat.Reading, error) {
 	return s.reading, nil
 }
 
-// set has the seam answer a volume of size bytes with available bytes left. Its used bytes leave
-// a reserve beside them, as a real filesystem's do (f_bfree against f_bavail): the volume less the
-// used bytes is the free space, which is more than the available bytes, so a cache that took the
-// free space for its room would answer more than every case sets, and the case would fail.
 func (s *volumeSeam) set(size, available uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1741,19 +1606,14 @@ func (s *volumeSeam) set(size, available uint64) {
 	s.failing = nil
 }
 
-// seamReserve is the space the seam's volume holds back from an unprivileged writer: the part of
-// its free space that is not available.
 const seamReserve = 1 << 30
 
-// fail has the seam's statfs fail with err.
 func (s *volumeSeam) fail(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failing = err
 }
 
-// healthFields decodes a /healthz body into its Health and the names of the fields it holds, so a
-// case tells a field that is absent from one that is there and zero.
 func healthFields(t *testing.T, status int, body []byte) (int, Health, map[string]bool) {
 	t.Helper()
 	var health Health
@@ -1771,7 +1631,6 @@ func healthFields(t *testing.T, status int, body []byte) (int, Health, map[strin
 	return status, health, fields
 }
 
-// healthzOf is GET /healthz of c through its own handler, as Serve serves it.
 func healthzOf(t *testing.T, c *cache) (int, Health, map[string]bool) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -1779,7 +1638,6 @@ func healthzOf(t *testing.T, c *cache) (int, Health, map[string]bool) {
 	return healthFields(t, recorder.Code, recorder.Body.Bytes())
 }
 
-// healthFields is GET /healthz of the running Serve: its status, its body and the fields it holds.
 func (c *running) healthFields(t *testing.T) (int, Health, map[string]bool) {
 	t.Helper()
 	response := c.get(t, "/healthz", c.bearer(t))
@@ -1791,9 +1649,6 @@ func (c *running) healthFields(t *testing.T) (int, Health, map[string]bool) {
 	return healthFields(t, response.StatusCode, body)
 }
 
-// The lines git wrote when one deployment's cache ran out of room on 2026-11-19, as its log holds
-// them: its fetch's write that found no room, its repack's, and its fetch's ref it could not write,
-// which names neither of outOfSpacePhrases. The paths are the test clone's.
 const fetchOutOfSpace = "fatal: write error: No space left on device"
 
 func repackOutOfSpace(dir string) string {
@@ -1804,27 +1659,19 @@ func refNotWritten(dir string) string {
 	return "error: cannot lock ref 'refs/heads/main': unable to create directory for " + filepath.Join(dir, "refs", "heads", "main")
 }
 
-// spaceFixture is one cache of acme/widgets that a case drives refresh by refresh, with the real
-// git but for the step the case fails, its volume's figures the seam's, and /healthz read through
-// the cache's own handler, or through the running Serve's once a case has restarted it.
 type spaceFixture struct {
-	remote  string
-	run     *testRunner
-	opts    Options
-	log     *syncLog
-	c       *cache
-	volume  *volumeSeam
-	serving *running
-	// release lets the first fetch of a restarted Serve run, which a case holds (testRunner.hold).
-	release func()
-	// from and to bound the last refresh, and repacks is how many repacks the runner had been
-	// asked for before it.
+	remote   string
+	run      *testRunner
+	opts     Options
+	log      *syncLog
+	c        *cache
+	volume   *volumeSeam
+	serving  *running
+	release  func()
 	from, to time.Time
 	repacks  int
 }
 
-// newSpaceFixture is a fixture whose cache has cloned onto a volume of 20 GiB with 5 GiB left, so
-// no failure counts for lack of space by its room alone.
 func newSpaceFixture(t *testing.T) *spaceFixture {
 	t.Helper()
 	remote := newRemote(t)
@@ -1837,8 +1684,6 @@ func newSpaceFixture(t *testing.T) *spaceFixture {
 	return f
 }
 
-// refresh runs one refresh of the cache, wanting it to fail or not, noting when it ran and how many
-// repacks the runner had been asked for before it.
 func (f *spaceFixture) refresh(t *testing.T, fails bool) {
 	t.Helper()
 	f.repacks = f.run.repacks()
@@ -1850,7 +1695,6 @@ func (f *spaceFixture) refresh(t *testing.T, fails bool) {
 	}
 }
 
-// failFetch has the next refresh's fetch fail as git does, exiting exit having written stderr.
 func (f *spaceFixture) failFetch(t *testing.T, exit int, stderr string) {
 	t.Helper()
 	f.run.instead("fetch", func(context.Context, workspace.Command) (workspace.Result, error) {
@@ -1859,12 +1703,10 @@ func (f *spaceFixture) failFetch(t *testing.T, exit int, stderr string) {
 	f.refresh(t, true)
 }
 
-// repackDue makes a repack due at the next refresh, as a repackEvery since the last one does.
 func (f *spaceFixture) repackDue() {
 	f.c.lastRepack = time.Now().Add(-repackEvery - time.Hour)
 }
 
-// failRepack has the next refresh repack, and its repack fail as git does, having written stderr.
 func (f *spaceFixture) failRepack(t *testing.T, stderr string) {
 	t.Helper()
 	f.repackDue()
@@ -1877,7 +1719,6 @@ func (f *spaceFixture) failRepack(t *testing.T, stderr string) {
 	}
 }
 
-// repackOK has the next refresh repack, and its repack succeed.
 func (f *spaceFixture) repackOK(t *testing.T) {
 	t.Helper()
 	f.repackDue()
@@ -1887,7 +1728,6 @@ func (f *spaceFixture) repackOK(t *testing.T) {
 	}
 }
 
-// healthz is GET /healthz of the fixture's cache.
 func (f *spaceFixture) healthz(t *testing.T) (int, Health, map[string]bool) {
 	t.Helper()
 	if f.serving != nil {
@@ -1896,12 +1736,10 @@ func (f *spaceFixture) healthz(t *testing.T) (int, Health, map[string]bool) {
 	return healthzOf(t, f.c)
 }
 
-// failedInTheRefresh is whether at lies within the last refresh.
 func (f *spaceFixture) failedInTheRefresh(at time.Time) bool {
 	return !at.Before(f.from) && !at.After(f.to)
 }
 
-// keptRepackFailure is the time repackOutOfSpaceFile under root holds, and whether it is there.
 func keptRepackFailure(t *testing.T, root string) (time.Time, bool) {
 	t.Helper()
 	body, at, there := timeFile(t, root, repackOutOfSpaceFile, "kept repack failure")
@@ -1911,14 +1749,6 @@ func keptRepackFailure(t *testing.T, root string) (time.Time, bool) {
 	return at, there
 }
 
-// A fetch's and a repack's failure for lack of space reach /healthz, each with its step and its
-// time, and each step's next success clears its own. A failure counts when git's output says so
-// (`No space left on device` for the fetch, `Out of diskspace` for the repack, the lines a full
-// cache logged) or when the volume had less than 1 GiB available as it failed; a failure naming
-// neither, with 5 GiB available, counts for nothing. A recorded failure holds back no repack that
-// is due. The volume's figures are read at every answer, so they move with the seam's and no fetch
-// between, and a statfs that fails leaves them out and names its error. A fetch's failure is kept
-// in memory alone: a restarted cache reports none until a fetch fails again.
 func TestTheCacheReportsAFailureForLackOfSpace(t *testing.T) {
 	none := func(*testing.T, *spaceFixture) {}
 	fetchFailed := func(t *testing.T, f *spaceFixture) { f.failFetch(t, 128, fetchOutOfSpace) }
@@ -2056,11 +1886,6 @@ func TestTheCacheReportsAFailureForLackOfSpace(t *testing.T) {
 	}
 }
 
-// A repack's failure for lack of space outlives its process: a cache started on the volume of one
-// whose repack failed so names that failure in its first /healthz answer, the 503 one during its
-// first fetch, with the volume's figures beside it, and with no repack between. The control is the
-// same start after a repack that succeeded since: its first answer names no repack failure, and the
-// volume holds no repackOutOfSpaceFile.
 func TestTheCacheKeepsARepackFailureAcrossARestart(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -2116,9 +1941,6 @@ func TestTheCacheKeepsARepackFailureAcrossARestart(t *testing.T) {
 	}
 }
 
-// statFS is `stat -f -c '%S %b %f %a' dir`: the fundamental block size, which is the unit statfs
-// counts its blocks in (f_frsize; %s is f_bsize, which need not be), the volume's blocks, its free
-// blocks, and the blocks available to an unprivileged writer.
 func statFS(t *testing.T, dir string) (unit, blocks, free, available uint64) {
 	t.Helper()
 	out, err := exec.Command("stat", "-f", "-c", "%S %b %f %a", dir).Output()
@@ -2138,30 +1960,6 @@ func statFS(t *testing.T, dir string) (unit, blocks, free, available uint64) {
 	return counts[0], counts[1], counts[2], counts[3]
 }
 
-// The cache reads its own volume with the real reader (readVolume is volumestat.Read) at Options.Root:
-// on a temporary directory, the size /healthz answers is what `stat -f` prints as the fundamental
-// block size times the blocks, which does not move, and the available bytes are that block size
-// times the available blocks, which do. A shared disk's available bytes move in both directions
-// while the other tests of the run write and delete, so a try reads `stat -f`, then /healthz, then
-// `stat -f` again, and the answer must lie between the smaller and the larger of the two available
-// readings, widened by readMargin on each side.
-//
-// Two tests elsewhere hold the two halves of taking the available bytes rather than the free ones,
-// each without a disk: volumestat's TestTheVolumesBytesAreCountedInFragments holds the reader to
-// f_bavail over f_bfree, and this package's seam (seamReserve), which replaces the reader, holds
-// the cache to Reading.AvailableBytes over its size less its used bytes. Against the real disk this
-// test holds the two together where the disk reserves more than the margin (its free blocks less
-// its available ones, from the same `stat -f`): there a try passes only when the free bytes of both
-// readings lie above the range, so a reader of the free blocks would fail it. Where the disk
-// reserves no more than the margin, free and available cannot be told apart on it, and a try passes
-// on the range alone, with a log line saying so.
-//
-// A try that misses (an answer outside the range, or a range that reaches the free bytes because
-// the readings moved past the reserve) is kept as the last miss, and the test tries again: a write
-// and a delete larger than the margin, with /healthz read between them, moves one window and not
-// the next. A reader of a wrong statfs field or in a wrong unit is wrong by a fixed amount and so
-// misses every try. After 20 tries with no try passing, the test fails naming the last miss. A
-// cache with no clone yet answers 503, so the figures are in that answer too.
 func TestTheCacheReadsItsVolume(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skipf("the volume is read with statfs on Linux alone; on %s the reader refuses", runtime.GOOS)
@@ -2206,11 +2004,6 @@ func TestTheCacheReadsItsVolume(t *testing.T) {
 	t.Fatalf("no try of %d passed; the last miss: %s", tries, last)
 }
 
-// readMargin widens the range of available bytes a try of TestTheCacheReadsItsVolume accepts on
-// each side: what the other tests of a run can write and delete again between the two readings of
-// one try. Where a disk reserves more than it, the test also tells a reader of the available bytes
-// from one of the free bytes: an issue pod's volume held 16 MiB back on 2026-11-21 (stat -f: 4,096
-// blocks of 4,096 bytes).
 const readMargin = 4 << 20
 
 func TestCacheNarrowsAnOldFullVolumeBeforeServing(t *testing.T) {
@@ -2448,11 +2241,6 @@ func TestCachePreservesAUnicodeWhitespaceDefaultBranch(t *testing.T) {
 	}
 }
 
-// A force-push of the default branch makes the next refresh narrow again, and its repack holds the
-// write lock /tar waits on. While it runs the cache answers unready, so a pod waits for it instead
-// of stalling on /tar, and once it ends the cache serves the rewritten branch alone. The refresh
-// that fetched the rewritten branch is the one that narrows it: none fails comparing the two heads,
-// which would leave the cache unready until a later refresh narrowed it as an interrupted fetch.
 func TestACacheIsUnreadyWhileARewrittenDefaultBranchIsRepacked(t *testing.T) {
 	remote := newRemote(t)
 	advance(t, remote, "old")
@@ -2466,8 +2254,6 @@ func TestACacheIsUnreadyWhileARewrittenDefaultBranchIsRepacked(t *testing.T) {
 	rewritten := forcePushMain(t, remote)
 
 	testwait.Receive(t, "the repack of the rewritten default branch", started)
-	// /readyz and /healthz first, and the test ends at a ready answer: a /tar asked of a cache that
-	// answers ready mid-repack blocks on the write lock until the repack ends.
 	for _, path := range []string{"/readyz", "/healthz", "/tar"} {
 		response := c.get(t, path, c.bearer(t))
 		response.Body.Close()
@@ -2516,9 +2302,6 @@ func TestCacheRepacksAnInterruptedDefaultBranchFetch(t *testing.T) {
 	assertTarObjectsAreOnMain(t, again)
 }
 
-// A fetch marker outlives the clone it guarded when a cache process removes that clone. The first
-// clone that replaces it must clear the stale marker instead of treating it as an interrupted fetch
-// and repacking the already single-branch clone.
 func TestCacheClearsAnInterruptedFetchMarkerBeforeAFirstClone(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -2548,10 +2331,6 @@ func TestCacheClearsAnInterruptedFetchMarkerBeforeAFirstClone(t *testing.T) {
 	assertDefaultBranchOnly(t, again.dir)
 }
 
-// The last-repack record lives on the volume beside the clone, so it outlives a clone the cache
-// removes (a foreign shape, or a narrowing that ran out of space). The fill that replaces that clone
-// starts its own repack clock: its packs are new, and a record older than repackEvery must not
-// repack it at once.
 func TestAReplacementCloneStartsItsOwnRepackClock(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -2580,11 +2359,6 @@ func TestAReplacementCloneStartsItsOwnRepackClock(t *testing.T) {
 	}
 }
 
-// A fetch can write its pack and then fail to update the default branch's ref (here a concurrent
-// ref lock). That pack holds objects no ref of the cache reaches, and /tar streams every pack: the
-// narrowing after the failed fetch repacks the clone, so neither the cache right after it nor the
-// cache after GitHub's default branch moves back streams an object the default branch does not
-// reach.
 func TestAFetchWhoseRefUpdateFailedLeavesNoObjectOffTheDefaultBranch(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
@@ -2616,7 +2390,6 @@ func TestAFetchWhoseRefUpdateFailedLeavesNoObjectOffTheDefaultBranch(t *testing.
 		t.Fatal("the refresh succeeded although its fetch could not update main")
 	}
 	assertTarObjectsAreOnMain(t, served)
-	// GitHub's default branch moves back; only another branch keeps what the failed fetch brought.
 	git(t, remote, "update-ref", "refs/heads/cold/x", "refs/heads/main")
 	git(t, remote, "update-ref", "refs/heads/main", tip)
 	run.instead("fetch", nil)
@@ -2665,7 +2438,6 @@ func TestCacheInvalidatesItsMarkerWhenRenarrowingFails(t *testing.T) {
 	if err := c.refresh(context.Background()); err != nil {
 		t.Fatalf("making the cache clone: %v", err)
 	}
-	// A default-branch change can leave both the old and new branch until narrowing finishes.
 	git(t, c.dir, "--git-dir="+c.dir, "fetch", "--no-tags", "file://"+remote, "+refs/heads/cold/x:refs/heads/cold/x")
 	c.streams = make(chan struct{}, 1)
 	c.streams <- struct{}{}
@@ -2750,10 +2522,6 @@ func TestCacheKeepsAnUnnarrowableOldVolumeUnavailable(t *testing.T) {
 	}
 }
 
-// An old volume's narrowing repack can fail because its volume has no room: git says so, or less
-// than 1 GiB is available when it fails. Removing that clone makes the next refresh clone the
-// default branch afresh instead of leaving the cache unready for every retry of the same repack.
-// Another narrowing failure, with room left, keeps the clone for the next retry.
 func TestCacheRemovesAnOldVolumeWhenNarrowingRunsOutOfSpace(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -2844,8 +2612,6 @@ func branchCommit(t *testing.T, remote, branch, name string, body []byte) string
 	return git(t, work, "rev-parse", "HEAD")
 }
 
-// oldCache models the full bare clone an earlier cache release made from GitHub. The local remote
-// supplies its objects, but its origin records the GitHub URL, not the fixture's temporary path.
 func oldCache(t *testing.T, opts Options, remote string) {
 	t.Helper()
 	dir, err := workspace.CacheRepository(opts.Root, opts.Repo)
@@ -2929,8 +2695,6 @@ func assertTarObjectsAreOnMain(t *testing.T, c *running) {
 	requireIndexedOnMain(t, unpacked, indexes, "the streamed index")
 }
 
-// requireIndexedOnMain fails the test unless every object each of indexes (pack index files)
-// names is one main reaches in the repository at gitDir; what names the indexes in a failure.
 func requireIndexedOnMain(t *testing.T, gitDir string, indexes []string, what string) {
 	t.Helper()
 	objects := map[string]bool{}
@@ -2966,8 +2730,6 @@ func requireIndexedOnMain(t *testing.T, gitDir string, indexes []string, what st
 	}
 }
 
-// forcePushMain rewrites the remote's main: its last commit replaced by another, pushed with
-// --force, as a force-push of the default branch on GitHub does. It answers the new commit.
 func forcePushMain(t *testing.T, remote string) string {
 	t.Helper()
 	work := filepath.Join(t.TempDir(), "work")

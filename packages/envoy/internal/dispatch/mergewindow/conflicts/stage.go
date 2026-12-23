@@ -16,8 +16,6 @@ type StageMember struct {
 	Below  string `json:"below"`
 }
 
-// StageRequest builds a staging chain of Members on Base and, with Push, pushes it to Ref. The
-// worker fetches and pushes with Token, through Proxy where it is set.
 type StageRequest struct {
 	Repo      string        `json:"repo"`
 	Token     string        `json:"token"`
@@ -49,7 +47,6 @@ type StageAnswer struct {
 	Method   int            `json:"method"`
 }
 
-// DeleteRefsRequest deletes Refs from the origin with Token, through Proxy where it is set.
 type DeleteRefsRequest struct {
 	Repo  string   `json:"repo"`
 	Token string   `json:"token"`
@@ -61,8 +58,6 @@ func (r DeleteRefsRequest) secrets() []string { return r.remote().secrets() }
 
 func (r DeleteRefsRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
 
-// StaleStackError refuses an upper member whose head does not contain its lower layer's head.
-// Repeating a build of the same heads cannot resolve this refusal.
 type StaleStackError struct {
 	Number int
 }
@@ -220,7 +215,6 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			return answer, nil
 		}
 		ref := "refs/heads/" + req.Ref
-		// The empty lease permits creation, never a fast-forward of an existing ref.
 		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
 			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
 			if readErr != nil || refs[ref] != tip {
@@ -311,7 +305,6 @@ func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsReques
 	defer r.objects.RUnlock()
 	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
 	if _, err := g.run(ctx, nil, args...); err != nil {
-		// Another worker may have completed the same delete while this request was in flight.
 		remaining, readErr := read.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
 			return err

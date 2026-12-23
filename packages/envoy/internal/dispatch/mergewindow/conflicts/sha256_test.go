@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// TestTheWorkerTakesACommitOfEitherObjectForm: a question names its commits in its repository's
-// object format, 40 hex digits in a SHA-1 repository and 64 in a SHA-256 one, and the worker takes
-// either; any other length, and upper case, it refuses naming the field.
 func TestTheWorkerTakesACommitOfEitherObjectForm(t *testing.T) {
 	t.Parallel()
 	for sha, taken := range map[string]bool{

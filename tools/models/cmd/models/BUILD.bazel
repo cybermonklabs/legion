@@ -4,7 +4,6 @@ go_library(
     name = "models_lib",
     srcs = [
         "buildgo.go",
-        "job.go",
         "main.go",
         "run.go",
         "select.go",
@@ -12,11 +11,8 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/models/cmd/models",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/commitid",
-        "//tools/models/internal/buildjob",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
-        "//tools/models/internal/modeltools",
         "//tools/models/internal/runner",
         "//tools/models/internal/selection",
         "@com_github_spf13_cobra//:cobra",
@@ -38,8 +34,8 @@ go_test(
     ],
     deadline = 30,  # keep
     embed = [":models_lib"],
+    tools = ["go"],  # keep
     deps = [
-        "//tools/models/internal/buildjob",
         "//tools/models/internal/manifest",
         "//tools/models/internal/runner",
     ],

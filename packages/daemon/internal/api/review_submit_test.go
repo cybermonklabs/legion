@@ -29,12 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// reviewGitHub is GitHub's REST API for acme/widgets as a review round reads and writes it: the
-// open pull request #42 at headSHA that a completing implementer lists on its branch, and each pull
-// request's reviews, which a submission creates (POST pulls/{number}/reviews) and a retry lists
-// (GET). Each review it creates is the review App's (owedReviewApp). lose answers the next create
-// 502 after GitHub took it, as a reply lost on its way back is; posted is called inside each
-// create, before it answers.
 type reviewGitHub struct {
 	url      string
 	mu       sync.Mutex
@@ -96,9 +90,6 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 	return g
 }
 
-// create is GitHub's create of a review on pull request number: it keeps the review, with the next
-// id, the review App as its author and the state its event submits, and answers it, or answers 502
-// where lose stands. The body it was asked with is kept with the pull request's number as "pull".
 func (g *reviewGitHub) create(t *testing.T, w http.ResponseWriter, r *http.Request, number string) {
 	var asked map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
@@ -153,14 +144,12 @@ func (g *reviewGitHub) create(t *testing.T, w http.ResponseWriter, r *http.Reque
 	_, _ = w.Write(review)
 }
 
-// creates is every review create GitHub was asked for, its body as sent.
 func (g *reviewGitHub) creates() []map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]map[string]any(nil), g.created...)
 }
 
-// reviewTokens supplies the identity carried by a real review App lease.
 type reviewTokens struct{ handoffTokens }
 
 func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -169,9 +158,6 @@ func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 	return lease, err
 }
 
-// newReviewHarness serves the daemon's routes with the workflow deciding every fact they apply, a
-// completion through the workflow core's runner over the same engine, the review App named
-// owedReviewApp, over reviewGitHub.
 func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {
 	t.Helper()
 	h := newHarness(t)
@@ -196,8 +182,6 @@ func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workf
 	return h, engine, github
 }
 
-// inReview records LEGION-208 with its open pull request #42 at headSHA, takes the implementer's
-// and the tester's completions there, and answers the reviewer, which has taken its task.
 func inReview(t *testing.T, h *harness) liveClaim {
 	t.Helper()
 	owedIssue(t, h)
@@ -205,7 +189,6 @@ func inReview(t *testing.T, h *harness) liveClaim {
 	return tested(t, h, tester)
 }
 
-// submittedReviews reads the daemon's record of each review submitted for LEGION-208.
 func submittedReviews(t *testing.T, h *harness) []record.SubmittedReview {
 	t.Helper()
 	var recorded map[string][]record.SubmittedReview
@@ -218,21 +201,16 @@ func submittedReviews(t *testing.T, h *harness) []record.SubmittedReview {
 	}
 	return recorded["LEGION-208"]
 }
-
-// submitReview posts body to the review route, written as a map so a daemon without the route's
-// request type is asked it too.
 func submitReview(h *harness, body map[string]any) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/reviews/submit", body, nil)
 }
 
-// submittedAnswer is the route's 200 answer.
 type submittedAnswer struct {
 	ReviewID int64  `json:"reviewId"`
 	Head     string `json:"head"`
 }
 
-// submitted holds recorder to the route's 200 and answers its body.
 func submitted(t *testing.T, recorder *httptest.ResponseRecorder) submittedAnswer {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -243,7 +221,6 @@ func submitted(t *testing.T, recorder *httptest.ResponseRecorder) submittedAnswe
 	return answer
 }
 
-// reviewerDecision is the decision LEGION-208's reviewer row holds, nil for none.
 func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 	t.Helper()
 	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
@@ -253,11 +230,8 @@ func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 	return row.Decision
 }
 
-// The reviewer's approval through submit_review decides its round with no Legion footer in its
-// body: the review App posts it at the head the record holds, and the daemon's record of the
-// submission names the reviewer's claim and session, that head and the entry the claim served, so
-// the round holds the approval of that head.
 func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 
@@ -284,9 +258,8 @@ func TestASubmittedApprovalDecidesItsRoundWithNoFooter(t *testing.T) {
 	}
 }
 
-// The reviewer's request for changes through submit_review ends its round at once, as the
-// reviewer's own deciding review does: the issue goes back to implementing.
 func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newReviewHarness(t)
 	reviewer := inReview(t, h)
 
@@ -296,10 +269,8 @@ func TestASubmittedRequestForChangesEndsItsRound(t *testing.T) {
 	assertIssuePhase(t, h, phase.Implementing)
 }
 
-// A review the review App submitted whose Legion footer names the reviewer's session, its head
-// and its entry, with no record of the daemon's beside it, is nobody's: it decides no round,
-// whatever its footer says.
 func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
+	t.Parallel()
 	h, engine := newOwedHarness(t)
 	reviewer := inReview(t, h)
 	footer := fmt.Sprintf(`<!-- legion: {"session":%q,"phase":"review","head":%q,"entry":"%d"} -->`,
@@ -314,11 +285,8 @@ func TestAFooterWithNoRecordDecidesNothing(t *testing.T) {
 	}
 }
 
-// A retry of a submission whose reply was lost posts no second review: once on the daemon's way
-// back (the daemon recorded the review, and answers the retry from that record), and once on
-// GitHub's (GitHub took the review and its answer never came, and the retry finds it among #42's
-// reviews). Each retry answers the one review, and the round holds it.
 func TestARetryOfASubmissionPostsOnce(t *testing.T) {
+	t.Parallel()
 	t.Run("the daemon's reply lost", func(t *testing.T) {
 		h, _, github := newReviewHarness(t)
 		reviewer := inReview(t, h)
@@ -358,9 +326,8 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	})
 }
 
-// A review submitted at the head the record held, whose pull request moved to another head before
-// the review was judged, decides nothing: the review read code the pull request has left.
 func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
+	t.Parallel()
 	h, engine, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	github.posted = func() {
@@ -382,18 +349,10 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// assignedSideHead is the head a review assignment records for acme/widgets#77, a side pull
-// request no record of an issue names.
 const assignedSideHead = "7777777777777777777777777777777777777777"
 
-// A review assignment of the issue (an architect's assign_review) records a side pull request for its
-// reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
-// review on that pull request at the assigned head, its repository matched without case, and
-// records the submission at that head, a SHA-1 repository's of 40 digits or a SHA-256
-// repository's of 64. A pull request the assignment does not record, nor the task's own nor a link
-// of the issue, is refused REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted. Its control is
-// assignedReview answering no assignment, under which the assigned pull request is refused too.
 func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
+	t.Parallel()
 	for _, head := range []string{assignedSideHead, strings.Repeat("7", 64)} {
 		t.Run(fmt.Sprintf("%d digits", len(head)), func(t *testing.T) {
 			h, _, github := newReviewHarness(t)
@@ -434,10 +393,8 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 	}
 }
 
-// A fresh request posts its own review even when GitHub already holds a review with the same
-// words. Neither an account's review nor another review-App session's unrecorded review proves a
-// lost create by this request. Each case used to adopt review 4100 without posting anything.
 func TestAReviewSubmissionNeverAdoptsAPreexistingReview(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		author string
@@ -470,9 +427,8 @@ func TestAReviewSubmissionNeverAdoptsAPreexistingReview(t *testing.T) {
 	}
 }
 
-// A lost create may be recovered only once and only with the same inline findings. A second
-// indistinguishable new review is not evidence for either candidate's owner.
 func TestALostReviewCreateRefusesAmbiguousRecovery(t *testing.T) {
+	t.Parallel()
 	for _, duplicate := range []bool{false, true} {
 		t.Run(fmt.Sprint("two candidates=", duplicate), func(t *testing.T) {
 			h, _, github := newReviewHarness(t)
@@ -510,6 +466,7 @@ func TestALostReviewCreateRefusesAmbiguousRecovery(t *testing.T) {
 }
 
 func TestALostReviewCreateRecoversItsExactInlineFindings(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	request := map[string]any{"event": "comment", "body": "Please cover this.",
@@ -525,6 +482,7 @@ func TestALostReviewCreateRecoversItsExactInlineFindings(t *testing.T) {
 }
 
 func TestAReviewSubmissionHoldsTheHeadTheReviewerRead(t *testing.T) {
+	t.Parallel()
 	for _, head := range []string{"", headSHA, pushedSHA} {
 		t.Run("read "+head, func(t *testing.T) {
 			h, _, github := newReviewHarness(t)
@@ -556,10 +514,8 @@ func TestAReviewSubmissionHoldsTheHeadTheReviewerRead(t *testing.T) {
 	}
 }
 
-// The lost create remains recoverable when a different account or a different head contributes
-// otherwise identical words after the first list. Neither review may be adopted or make the
-// request appear ambiguous.
 func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
+	t.Parallel()
 	for _, field := range []string{"author", "head", "another claim"} {
 		t.Run(field, func(t *testing.T) {
 			h, _, github := newReviewHarness(t)
@@ -602,6 +558,7 @@ func TestALostReviewCreateExcludesAnotherAuthorOrHead(t *testing.T) {
 }
 
 func TestAKeptSubmittedReviewDecidesOnceItsSidePullRequestIsRecorded(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -703,6 +660,7 @@ func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflo
 }
 
 func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Ship it."}))
@@ -720,6 +678,7 @@ func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
 }
 
 func TestAReviewRetryAfterADefiniteRefusalPostsAgain(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	request := map[string]any{"event": "comment", "body": "A review.", "grantId": reviewer.grant(t)}
@@ -733,6 +692,7 @@ func TestAReviewRetryAfterADefiniteRefusalPostsAgain(t *testing.T) {
 }
 
 func TestAnUnknownReviewCreateWaitsBeforePostingAgain(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	h, _, github := newReviewHarness(t, func() time.Time { return now })
 	reviewer := inReview(t, h)
@@ -754,6 +714,7 @@ func TestAnUnknownReviewCreateWaitsBeforePostingAgain(t *testing.T) {
 }
 
 func TestAReviewVisiblePastTheRetryBoundIsRecoveredBeforePosting(t *testing.T) {
+	t.Parallel()
 	now := time.Now().UTC()
 	h, _, github := newReviewHarness(t, func() time.Time { return now })
 	reviewer := inReview(t, h)
@@ -774,6 +735,7 @@ func TestAReviewVisiblePastTheRetryBoundIsRecoveredBeforePosting(t *testing.T) {
 }
 
 func TestARecordedSubmissionRetriesWithoutGitHub(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	request := map[string]any{"event": "comment", "body": "A review.", "grantId": reviewer.grant(t)}
@@ -787,6 +749,7 @@ func TestARecordedSubmissionRetriesWithoutGitHub(t *testing.T) {
 }
 
 func TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions(t *testing.T) {
+	t.Parallel()
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
 	github.at = time.Now().UTC().Truncate(time.Second)

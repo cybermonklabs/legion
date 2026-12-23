@@ -13,33 +13,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// ReviewEvent is an event a role submits a review with (api's review submission route), as the
-// table submitted_reviews holds it: Legion's own lower-case word, which is neither GitHub's
-// create-review event (APPROVE) nor the state GitHub gives the review (approved). Its own type
-// keeps it apart from those two, which are plain strings where the route maps an event onto them.
 type ReviewEvent string
 
-// The events a role submits a review with.
 const (
 	ReviewApprove        ReviewEvent = "approve"
 	ReviewRequestChanges ReviewEvent = "request_changes"
 	ReviewComment        ReviewEvent = "comment"
 )
 
-// SubmittedReview is a review the daemon submitted as the review App for a role (api's review
-// submission route), as the table submitted_reviews (migration 20261217084901) holds it: Request
-// is the submission's key, the hash of what the role asked to submit, which a retry of the same
-// request names again; Issue is the issue whose claim submitted it; Repo and Number the pull
-// request, and Head the commit the review was posted at (GitHub's commit_id); Event the event it
-// was submitted with; Claim the claim that submitted it, Session the session that claim
-// registered, and Entry the entry that claim served then (supervise.Claim.ServingAt, 0 for none).
-// ReviewID and SubmittedAt are GitHub's, 0 and the zero time until GitHub answered the submission.
-// RecordedAt is when the route wrote the row, before it asked GitHub.
-//
-// It is the one record of whose a review-App review is: the workflow reads such a review as the
-// reviewer's own only where a row names it under the reviewer's claim, at the head and entry the
-// row holds (workflow's byReviewer, refusesRound, reviewedCommitStays), and an architect reads the
-// issue's rows to know whose an approval of a side pull request is (api's SubmittedReviewView).
 type SubmittedReview struct {
 	Request     string
 	Issue       string
@@ -53,11 +34,7 @@ type SubmittedReview struct {
 	ReviewID    int64
 	SubmittedAt time.Time
 	RecordedAt  time.Time
-	// Before is the review IDs listed before this request's latest create attempt. Nil means
-	// no boundary was recorded; an empty non-nil list is a known empty pull request.
-	Before []int64
-	// AttemptedAt is recorded before the last create. It stays set after an unknown outcome
-	// (including a 5xx) and is cleared after a definite 4xx refusal.
+	Before      []int64
 	AttemptedAt *time.Time
 }
 
@@ -95,7 +72,6 @@ func scanSubmittedReview(row pgx.Row) (SubmittedReview, error) {
 	return s, nil
 }
 
-// nullTime is t as a column that holds no time for the zero time.
 func nullTime(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
@@ -104,9 +80,6 @@ func nullTime(t time.Time) *time.Time {
 	return &t
 }
 
-// StartSubmittedReview records s, a submission GitHub has not yet been asked for, where no row
-// holds its request, and answers the row its request holds: s as written, or the row an earlier
-// submission of the same request wrote, with the review id GitHub gave it where it answered.
 func (s *Postgres) StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) (SubmittedReview, error) {
 	submitted.ReviewID, submitted.SubmittedAt = 0, time.Time{}
 	if err := submitted.check(); err != nil {
@@ -125,8 +98,6 @@ func (s *Postgres) StartSubmittedReview(ctx context.Context, tx pgx.Tx, submitte
 	return stored, nil
 }
 
-// SetSubmittedReviewAttempt persists the list boundary and clock of a create before the POST,
-// or clears its clock after a definite refusal. A completed submission cannot start another.
 func (s *Postgres) SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error {
 	if err := submitted.check(); err != nil {
 		return err
@@ -145,9 +116,6 @@ func (s *Postgres) SetSubmittedReviewAttempt(ctx context.Context, tx pgx.Tx, sub
 	return nil
 }
 
-// PutSubmittedReview records s with the review id and submission time GitHub answered it with,
-// writing the whole row where none holds its request. A row of the request that names another
-// review is refused: one request is one review.
 func (s *Postgres) PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error {
 	if err := submitted.check(); err != nil {
 		return fmt.Errorf("record the submitted review of %s: %w", submitted.Issue, err)
@@ -170,8 +138,6 @@ func (s *Postgres) PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted 
 	return nil
 }
 
-// SubmittedReviewOf is the row that records GitHub's review id of repo, repo compared without
-// case, nil where the daemon submitted no such review.
 func (s *Postgres) SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error) {
 	if id == 0 {
 		return nil, nil
@@ -187,10 +153,6 @@ func (s *Postgres) SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string
 	return &stored, nil
 }
 
-// SubmittedReviewsOf is each review GitHub took that the daemon submitted for a claim of each of
-// issues, by issue key, newest first: by GitHub's submission time, else the time the row was
-// recorded, then by review id. A submission GitHub has not answered is none of them, and an issue
-// with none has no entry.
 func (s *Postgres) SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error) {
 	if len(issues) == 0 {
 		return nil, nil

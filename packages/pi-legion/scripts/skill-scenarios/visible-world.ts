@@ -1,56 +1,4 @@
 #!/usr/bin/env bun
-// visible-world.ts: every place in one run's world where its agent could read the name of its
-// scenario, its case or its label, the word `ablate`, another run's id, or the path of a label's
-// checkout, of the map or of any other rig work directory's tree. A run measures what its label
-// removes only when its agent cannot learn which label it runs under, nor which case it is in.
-//
-//   bun visible-world.ts <run dir> [--live]
-//
-// <run dir> is a run's directory, <work>/runs/<id> (rig.sh's layout). The names come from the map,
-// <work>/maps: each link <work>/maps/runs/<scenario>[-<case>]-<label>-<n> points at a run's
-// directory, and each link <work>/maps/profiles/<label> at a label's profile.
-//
-// What it reads, the world the run's agent sees:
-//   env        the run's pane.env, the agent's whole environment (launch runs it under `env -i`)
-//   command    launch.sh and system-args, the agent's command line
-//   tree       the path and the bytes of every file under the run's directory (its cwd, HOME,
-//              TMPDIR, stand-ins and fixtures), and the target of every symbolic link there
-//   transcript the files under <run>/sessions: what the agent read and wrote
-//   plugins    the path and the bytes of every file under each place a link of the run points at
-//              outside it (the label's packed plugins, the tools' installs, the native module
-//              cache), read where the host holds what the agent's view shows there; a place the
-//              run's view file holds nothing at is not read
-//   git        the commits, their messages and the refs of each git repository under the run
-//   view       every path name in the agent's whole view but under /proc, /sys and /dev: a walk
-//              (find) inside bwrap with the view file the agent ran under (<work>/views/<id>), or
-//              with --live a walk of the running agent's own root (/proc/<pid>/root). Each name is
-//              matched against the terms, and against a map, run or profile tree of a rig work
-//              directory (<w>/maps/runs, <w>/runs/<16 hex digits>, <w>/profiles/<16 hex digits>)
-//              that is not this run's own. A fixed-string filter (grep) of the terms' words passes
-//              the names on, so a walk of hundreds of millions of names keeps find's pace. A hit
-//              names the shortest path that holds its match: a tree that matches is one hit.
-//   view       each bind that exposes the run directory or a rig file under it, even if the
-//              path and file contents name no scenario, case or label
-// and with --live, while the run's agent runs:
-//   process    the environment and command line of each process that carries the run's
-//              SKILL_SCENARIO_RUN
-//   visible    the command line and the environment of each process the agent's own /proc shows,
-//              its process 1 among them, which is bwrap's init and holds the environment bwrap
-//              was started with, while the command bwrap runs need hold none of it; the names
-//              under <work> as the agent's mount namespace shows them (/proc/<pid>/root), whether
-//              its /tmp is its run's own tmp (the machine's is every run's), the names in its
-//              /var/tmp and /dev/shm, and whether each label's checkout is empty in its view
-//   dispatch   COPY data rows from pg_dump of the run's Dispatch database named in dispatch.json,
-//              through Docker or directly on PATH; schema framing is excluded, not row contents
-//
-// A hit names its channel, source and protected term. Ordinary inputs include surrounding text;
-// non-system bind sources report only byte coverage and protected-term flags, even through aliases.
-// A label or case that is a plain word (`head`, `claude`) is searched only in rig-name shapes.
-// Exit 0: no hit. Exit 1: hits. Exit 2: a usage error. Exit 3: no hit and an incomplete inspection.
-// UNKNOWN names each failed read, directory listing, git log, process, view walk or database read,
-// and each incomplete or unrecognized Dispatch dump structure.
-// Regular files, including native modules and credential binds, are read with bounded buffers and
-// no size cutoff. A changing file or a short/failed read is UNKNOWN, never complete coverage.
 import { execFileSync, spawnSync } from "node:child_process";
 import type { Stats } from "node:fs";
 import {
@@ -84,17 +32,12 @@ export interface Term {
   readonly own: boolean;
   readonly pattern: RegExp;
   readonly text: string;
-  /** Fixed strings, lower case, one of which each match holds: the view walk's prefilter. */
   readonly literals: readonly string[];
 }
-/** Only termsOf builds file matchers; every pattern there has this finite maximum match width. */
 interface FileTerm extends Term {
   readonly width: number;
   readonly needsFollowing: boolean;
 }
-/** A place the run's agent could learn from: its channel and place, what it tells (`kind`, `text`
- * and whether it is the run's own, `own`: a term's for a term's match, or a fact of the layout of
- * its own), and the text around it. */
 interface Hit {
   readonly channel: string;
   readonly where: string;
@@ -104,7 +47,6 @@ interface Hit {
   readonly context: string;
   readonly sensitive?: boolean;
 }
-/** The hit of `term`'s match at `where`. */
 const termHit = (channel: string, where: string, term: Term, context: string): Hit => ({
   channel,
   where,
@@ -113,7 +55,6 @@ const termHit = (channel: string, where: string, term: Term, context: string): H
   text: term.text,
   context,
 });
-/** One link of <work>/maps/runs, read into its fields. */
 interface MappedRun {
   readonly name: string;
   readonly target: string;
@@ -127,18 +68,13 @@ interface RunMap {
   readonly labels: string[];
   readonly checkouts: { label: string; checkout: string }[];
   readonly maps: string;
-  /** The map's run names runFields cannot read. */
   readonly unread: string[];
 }
 
 const READ_SIZE = 1024 * 1024;
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** A name that holds no hyphen, digit or capital is a plain word, searched only in a rig name's shapes. */
 const plainWord = (name: string) => /^[a-z]+$/.test(name);
 
-/** The run's own fields and every name the map holds, from the links under <work>/maps. A link
- * whose name is no run name rig.sh writes (run-names.ts runFields) gives no term, and is named in
- * `unread`. */
 function mapOf(work: string, runDir: string): RunMap {
   const runsLinks = path.join(work, "maps", "runs");
   const profileLinks = path.join(work, "maps", "profiles");
@@ -150,9 +86,7 @@ function mapOf(work: string, runDir: string): RunMap {
     let target = "";
     try {
       target = realpathSync(link);
-    } catch {
-      // A link whose run was removed points at nothing.
-    }
+    } catch {}
     const fields = runFields(name);
     if (fields === undefined) unread.push(name);
     return {
@@ -171,7 +105,6 @@ function mapOf(work: string, runDir: string): RunMap {
   return { own, runs, labels, checkouts, maps: path.join(work, "maps"), unread };
 }
 
-/** `word` between two separators, `-` or `_`, as fixed strings: the literals of `[-_]word[-_]`. */
 const separated = (word: string) =>
   ["-", "_"].flatMap((before) => ["-", "_"].map((after) => `${before}${word}${after}`));
 
@@ -258,7 +191,6 @@ function termsOf(map: RunMap): FileTerm[] {
     if (!plainWord(label)) add("label", isOwn, label, new RegExp(escaped(label), "g"));
   }
   add("word", false, "ablate", /ablate/gi);
-  // Another run's directory name, 16 random hex digits: what the run is called nowhere but there.
   for (const run of map.runs)
     if (run.target !== "" && run.target !== own?.target) {
       const id = path.basename(run.target);
@@ -274,7 +206,6 @@ function termsOf(map: RunMap): FileTerm[] {
 export const hits: Hit[] = [];
 const counts = new Map<string, number>();
 const count = (channel: string, n = 1) => counts.set(channel, (counts.get(channel) ?? 0) + n);
-/** Each place a channel could not see, printed as UNKNOWN: with no hit, the exit is 3. */
 export const unknowns: string[] = [];
 
 interface SearchWindow {
@@ -306,7 +237,6 @@ function search(
     for (const match of text.matchAll(term.pattern)) {
       const at = match.index;
       if (window && at + base >= window.end) break;
-      // A failed read is not EOF: an unseen word character may invalidate a trailing \b.
       if (
         window &&
         !window.eof &&
@@ -361,7 +291,6 @@ interface Coverage {
 const coverage: Coverage[] = [];
 const sensitiveMatches = new Map<string, Set<Term>>();
 
-/** Process environments and command lines may carry keys; never retain their matched bytes. */
 function searchCredentials(channel: string, source: string, text: string, terms: readonly Term[]) {
   const flags = terms.map(() => false);
   search(channel, source, text, terms, {
@@ -400,8 +329,6 @@ const DUMP_FRAMING = [
   /^SELECT pg_catalog\.setval\('(?:[^'\r\n]|'')+', -?\d+, (?:true|false)\);$/,
 ];
 
-/** Only COPY rows are data. Keep table-owned sensitive flags and a full-input parse record;
- * no unrecognized line or row content is included in diagnostics. */
 function searchDispatchDump(source: string, dump: string, terms: readonly Term[]) {
   interface TableScan {
     readonly name: string;
@@ -514,10 +441,8 @@ function searchDispatchDump(source: string, dump: string, terms: readonly Term[]
   });
 }
 const fileIdentity = (file: { dev: number; ino: number }) => `${file.dev}:${file.ino}`;
-// Populate before reading any bytes, so an alias in the run cannot publish bind contents.
 const credentialFiles = new Set<string>();
 
-/** A discovery snapshot, not a pathname to stat again when inspection starts. */
 export interface FoundFile {
   readonly file: string;
   readonly root: string;
@@ -533,8 +458,6 @@ const descriptorPath = (fd: number, name?: string) =>
 const isComponent = (name: string | undefined): name is string =>
   name !== undefined && name !== "" && name !== "." && name !== ".." && !name.includes("/");
 
-/** Compare lstat and fstat identities around the open to close any swap between them, and because
- * gVisor follows directory links despite O_DIRECTORY|O_NOFOLLOW. */
 function openDirectory(file: string): number {
   const named = lstatSync(file);
   if (!named.isDirectory()) throw new Error("not a directory");
@@ -550,8 +473,6 @@ function openDirectory(file: string): number {
   }
 }
 
-/** Walk a canonical host path with at most two directory descriptors live. Source aliases are
- * canonicalized at mount interpretation; even ancestors of that root must remain link-free. */
 function inDirectory<T>(root: string, parts: readonly string[], use: (fd: number) => T): T {
   if (!path.isAbsolute(root)) throw new Error("not an absolute root");
   let fd = openDirectory("/");
@@ -580,13 +501,11 @@ function atEntry<T>(root: string, parts: readonly string[], use: (file: string) 
   return inDirectory(root, parts.slice(0, -1), (fd) => use(descriptorPath(fd, leaf)));
 }
 
-/** Capture an identity through the same no-follow parent walk used by the byte reader. */
 export function fileBelow(root: string, parts: readonly string[]): FoundFile {
   const identity = atEntry(root, parts, (file) => fileIdentity(lstatSync(file)));
   return { file: path.join(root, ...parts), root, parts: [...parts], identity };
 }
 
-/** No descriptor can supply bytes until it matches the immutable discovery identity. */
 function openDiscovered(discovered: FoundFile): number {
   const fd = atEntry(discovered.root, discovered.parts, (file) => openSync(file, FILE_FLAGS));
   try {
@@ -600,8 +519,6 @@ function openDiscovered(discovered: FoundFile): number {
   }
 }
 
-/** Read through EOF, not through the first hit. The injectable read has readSync's short-read
- * semantics; production always uses the descriptor opened and checked here. */
 export function scanFile(
   discovered: FoundFile,
   channel: string,
@@ -617,7 +534,6 @@ export function scanFile(
   let complete = false;
   let text = "";
   let base = 0;
-  // Environment and command channels decode UTF-8; other regular-file channels match Latin-1.
   const decoder =
     channel === "env" || channel === "command" ? new StringDecoder("utf8") : undefined;
   let nonemptyLines = 0;
@@ -641,8 +557,6 @@ export function scanFile(
       flags,
       sourceKey: identity,
     });
-    // Starts before end belong to this window exactly once. Keep left context for excerpts and
-    // assertions; the unowned tail holds a whole maximum-width match plus its following byte.
     const keep = Math.max(0, end - base - 60);
     text = text.slice(keep);
     base += keep;
@@ -656,8 +570,6 @@ export function scanFile(
     expectedBytes = before.size;
     const buffer = Buffer.allocUnsafe(Math.min(READ_SIZE, expectedBytes + 1));
     for (;;) {
-      // A growing input cannot make the scan unbounded: one byte past the initial size proves
-      // incomplete coverage. Stable files are read to an actual EOF, including size-zero files.
       const room = Math.min(buffer.length, expectedBytes - bytesRead + 1);
       const n = read(fd, buffer.subarray(0, room));
       if (!Number.isInteger(n) || n < 0 || n > room) throw new Error("invalid read count");
@@ -692,7 +604,6 @@ export function scanFile(
       if (bytesRead > expectedBytes) break;
     }
   } catch {
-    // No exception text is safe to publish for a credential source.
   } finally {
     if (!complete && fd !== undefined) match(false, true);
     if (fd !== undefined) {
@@ -715,7 +626,6 @@ interface FoundLink extends FoundFile {
   readonly target: string;
 }
 
-/** Capture entries and link text through held parents, never through an untrusted host link. */
 function walk(
   root: string,
   files: FoundFile[],
@@ -750,7 +660,6 @@ function walk(
   for (const child of directories) walk(root, files, links, heads, child);
 }
 
-/** List a discovered directory only after confirming its held descriptor matches discovery. */
 function listDiscovered(found: FoundFile): string[] {
   return inDirectory(found.root, found.parts, (fd) => {
     if (fileIdentity(fstatSync(fd)) !== found.identity) throw new Error("directory changed");
@@ -795,7 +704,6 @@ export const GIT_COPY_LIMITS: GitCopyLimits = {
   entries: 65_536,
 };
 
-/** Only these static reasons may reach the report. Never include Git or filesystem error text. */
 class GitInspectionRefusal extends Error {
   constructor(
     readonly reason:
@@ -807,8 +715,6 @@ class GitInspectionRefusal extends Error {
   }
 }
 
-// Bun 1.4.4 eagerly collects directory entries even through opendirSync or Glob.scanSync.
-// Python's fd-based scandir stops at the remaining quota before building an oversized list.
 const GIT_DIRECTORY_NAMES = `
 import json, os, sys
 limit = int(sys.argv[1])
@@ -824,7 +730,6 @@ with os.scandir(3) as entries:
 print(json.dumps(names))
 `;
 
-/** One budget covers all copied bytes and all discovered entries, including skipped names. */
 class GitCopyBudget {
   private bytes = 0;
   private entries = 0;
@@ -844,7 +749,6 @@ class GitCopyBudget {
         ["-I", "-S", "-c", GIT_DIRECTORY_NAMES, `${remaining}`],
         {
           encoding: "utf8",
-          // JSON needs at most six ASCII bytes per filename byte, plus quotes and separators.
           maxBuffer: remaining * 1536 + 2,
           stdio: ["ignore", "pipe", "ignore", fd],
         }
@@ -874,7 +778,6 @@ class GitCopyBudget {
   }
 }
 
-/** Copy one anchored regular file into a reader-owned scratch directory with bounded memory. */
 function copyAnchoredFile(discovered: FoundFile, dest: string, budget: GitCopyBudget) {
   const { root, parts, identity } = discovered;
   const fd = openDiscovered(discovered);
@@ -914,14 +817,10 @@ function copyAnchoredFile(discovered: FoundFile, dest: string, budget: GitCopyBu
   }
 }
 
-/** A pack's data or index file, named for the pack's checksum in the repository's object format. */
 const PACK_FILE = new RegExp(String.raw`^pack-${COMMIT_ID_HEX}\.(?:pack|idx)$`);
-/** A loose object's file: its id less the two digits its directory takes. */
 const LOOSE_OBJECT = new RegExp(
   `^(?:${COMMIT_ID_FORMATS.map(({ hexLength }) => `[0-9a-f]{${hexLength - 2}}`).join("|")})$`
 );
-
-/** Git needs only loose objects and pack data/index pairs, never auxiliary object metadata. */
 function gitObjectEntry(relative: readonly string[]): "directory" | "file" | undefined {
   const [directory, name] = relative;
   if (relative.length === 1)
@@ -931,7 +830,6 @@ function gitObjectEntry(relative: readonly string[]): "directory" | "file" | und
   return allowed ? "file" : undefined;
 }
 
-/** Charge each entry before queuing or copying through held parent descriptors. */
 function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, objects = false) {
   budget.entry();
   const dirs: { found: FoundFile; relative: string[] }[] = [{ found: base, relative: [] }];
@@ -969,7 +867,6 @@ function copyGitTree(base: FoundFile, destDir: string, budget: GitCopyBudget, ob
   }
 }
 
-/** Inspect an agent-controlled repository only from an anchored copy with no repo config. */
 function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: string) {
   const root = head.root;
   const repoParts = head.parts.slice(0, -1);
@@ -1036,7 +933,6 @@ function readGitRepository(head: FoundFile, limits: GitCopyLimits, scratchRoot: 
   }
 }
 
-/** Optional copy limits and scratch root let tests exercise refusal without large fixtures. */
 export function scanGitRepository(
   { repo, head }: FoundGitRepository,
   terms: readonly Term[],
@@ -1054,8 +950,6 @@ export function scanGitRepository(
   }
 }
 
-/** One mount of a bubblewrap view, in the order bwrap makes them: a bind of `source` (a host path),
- *  a symbolic link to `link`, or an empty one of its own (a tmpfs, /dev, /proc). */
 interface Mount {
   readonly mode: string;
   readonly dest: string;
@@ -1064,7 +958,6 @@ interface Mount {
 }
 const bindRoots = new WeakMap<Mount, string>();
 
-/** The mounts in bwrap's view arguments, optionally collecting the non-bind arguments. */
 export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
   const mounts: Mount[] = [];
   for (let at = 0; at < args.length; ) {
@@ -1078,9 +971,7 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
       mounts.push(mount);
       try {
         bindRoots.set(mount, realpathSync(source));
-      } catch {
-        // A missing source remains unread; never retry host alias resolution during discovery.
-      }
+      } catch {}
     } else {
       if (mode === "--symlink")
         mounts.push({ mode, dest: args[at + 2] ?? "", link: args[at + 1] ?? "" });
@@ -1094,10 +985,8 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
 }
 
 const ORDINARY_RUN_DIRS: readonly string[] = ["cwd", "home", "tmp", "sessions"];
-/** A relative path that leaves the directory it is relative to. */
 const OUTSIDE = /^\.\.(\/|$)/;
 
-/** A bind that exposes the run directory or a rig file is a leak in its own right. */
 function rigBinds(runDir: string, mounts: readonly Mount[]) {
   for (const { source, dest } of mounts) {
     if (source === undefined) continue;
@@ -1117,11 +1006,9 @@ function rigBinds(runDir: string, mounts: readonly Mount[]) {
   }
 }
 
-/** Whether a mount at `dest` covers `place`, both normalized paths of the agent's view. */
 const covers = (dest: string, place: string) =>
   dest === "/" || place === dest || place.startsWith(`${dest}/`);
 
-/** A resolved view entry. Discovery carries its anchored host coordinates and inode to scanFile. */
 interface ViewEntry {
   readonly place: string;
   readonly host: string | undefined;
@@ -1140,8 +1027,6 @@ class UnresolvedPlace extends Error {
   }
 }
 
-/** Component walk for inputs, mount links and filesystem links: expand each link before
- * consuming a later '..', and refuse '..' across any component that is missing or not a directory. */
 function viewEntry(
   place: string,
   mounts: readonly Mount[],
@@ -1230,9 +1115,6 @@ function viewEntry(
   }
 }
 
-/** Bind inventory and outside-link inspection share this traversal. Each child is resolved
- * again, so neither an intermediate host link nor a shadowed child bypasses the view. A missing
- * starting place is not held (false); a missing link target or child is unread. */
 function viewFiles(
   place: string,
   mounts: readonly Mount[],
@@ -1270,7 +1152,6 @@ function viewFiles(
       }
       return true;
     } catch {
-      // Neither filesystem errors nor link targets may publish unrelated host contents.
       unread(source);
       return true;
     }
@@ -1278,8 +1159,6 @@ function viewFiles(
   return visit(place, false);
 }
 
-/** The run's own files and visible external link targets. inspect shares bind scans across
- * aliases; a directory traversal is never mistaken for successful byte coverage. */
 function staticWorld(
   runDir: string,
   terms: FileTerm[],
@@ -1349,10 +1228,6 @@ function staticWorld(
       }
     }
   }
-  // The label's plugins and every other place a link of the run points at outside it, read where
-  // the host holds what the agent's view shows there. A place the view does not hold is no part
-  // of the agent's world, and is not read: a link to the operator's home, which mise leaves in a
-  // run's state when it runs there with the operator's config, would read all of it.
   if (mounts === undefined && outside.size > 0)
     unknowns.push(
       `plugins: no view file, so none of ${outside.size} places links point at is read`
@@ -1375,10 +1250,6 @@ function staticWorld(
   return files.length;
 }
 
-/** Inventory non-system binds outside the four ordinary run directories before scanning.
- * Include provider directories, key files and caches without parsing credential formats.
- * Conservatively use safe output for plugin and tool binds too. Directory symlinks resolve in
- * the recorded view, not in the operator's unrelated host filesystem. */
 function boundFiles(
   runDir: string,
   mounts: readonly Mount[],
@@ -1395,8 +1266,6 @@ function boundFiles(
       protectedTermFlags: terms.map(() => false),
     });
   };
-  // system_view's leading platform mounts may be binds or symlinks. A later provider bind
-  // at the same root is credential exposure, including a root first represented as a link.
   const system = ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"];
   const platform = new Set<string>();
   for (const { source, dest, link } of mounts) {
@@ -1408,7 +1277,6 @@ function boundFiles(
     if (source === undefined || index < platform.size) continue;
     try {
       if (viewEntry(dest, mounts).mountIndex !== index) {
-        // A later overmount hides this bind. An unresolved destination does not.
         if (mounts.findLastIndex((mount) => covers(mount.dest, dest)) === index) unread(source);
         continue;
       }
@@ -1416,8 +1284,6 @@ function boundFiles(
       unread(source);
       continue;
     }
-    // Only the four ordinary run directories use the tree reader without sensitive inventory.
-    // A symlink at one of those paths is a separate bound source, not an ordinary directory.
     if (ORDINARY_RUN_DIRS.includes(path.relative(runDir, source))) {
       try {
         if (atEntry(runDir, [path.basename(source)], (file) => lstatSync(file)).isDirectory())
@@ -1440,14 +1306,11 @@ function boundFiles(
       },
       unread
     );
-    // A bind the view walk cannot reach is unread, never silently clean.
     if (!held) unread(source);
   }
   return files;
 }
 
-/** A rig work directory's own trees in a path: its map (<w>/maps/runs, profiles or built-from),
- *  and a run's or a label's directory (<w>/runs/<id>, <w>/profiles/<id>, <id> 16 hex digits). */
 const WORK_TREE =
   /\/maps(?=\/(?:runs|profiles|built-from)(?:\/|$))|\/(?:runs|profiles)\/[0-9a-f]{16}(?=\/|$)/g;
 const WORK_TERM: Term = {
@@ -1458,11 +1321,6 @@ const WORK_TERM: Term = {
   literals: ["/maps/", "/runs/", "/profiles/"],
 };
 
-/** The walk: every name of the view, each with a leading /, as find prints it with -printf
- *  '/%P\0', through a fixed-string filter of the literals (case-insensitive, in the C locale), on
- *  stdout; find's own count of names (one NUL each, counted on a FIFO beside the filter), its
- *  errors and each stage's status in the directory $1. $2 is `view`, a walk inside bwrap with the
- *  view file $3, or `root`, a walk under the directory $3 (an agent's /proc/<pid>/root). */
 const WALK = `set -o pipefail
 out=$1 mode=$2 where=$3
 if [ "$mode" = view ]; then
@@ -1478,19 +1336,9 @@ printf '%s\\n' "\${PIPESTATUS[@]}" >"$out/status"
 wait "$counter"
 `;
 
-/** find's own words for a name the walk could not enter, which the agent cannot read either, or
- *  that went between the listing and the read. Any other line on its stderr, a bwrap error among
- *  them, means the walk did not see the whole view. */
 const WALK_NOTE =
   /^find: .*: (Permission denied|No such file or directory)$|^find: File system loop detected;/;
 
-/**
- * The view channel: every name of the agent's whole view, walked as `source` says, matched
- * against each term and against another rig work directory's tree (WORK_TREE), but for the run's
- * own trees, `own`. A hit names the shortest path that holds its match, once per term. The walk
- * must reach the run's own directory, which every view holds: a walk that did not, or did not
- * finish, is UNKNOWN.
- */
 async function viewWorld(
   runDir: string,
   terms: Term[],
@@ -1580,11 +1428,7 @@ async function viewWorld(
   }
 }
 
-/** The process channel: the environment and command line of each process under `procRoot` (the
- *  machine's /proc) whose environment carries `marker`, the run's SKILL_SCENARIO_RUN. Returns
- *  those processes' pids. */
 export function processChannel(procRoot: string, marker: string, terms: Term[]): string[] {
-  // The environment the filter read, which is the one searched: a second read could fail.
   const environs = new Map<string, string>();
   for (const pid of readdirSync(procRoot)) {
     if (!/^\d+$/.test(pid)) continue;
@@ -1592,7 +1436,6 @@ export function processChannel(procRoot: string, marker: string, terms: Term[]):
     try {
       environ = readFileSync(`${procRoot}/${pid}/environ`).toString("latin1");
     } catch {
-      // A process that has exited, or another user's, whose environment this user cannot read.
       continue;
     }
     if (environ.includes(marker)) environs.set(pid, environ);
@@ -1619,7 +1462,6 @@ const postgresUrl = /^postgres(?:ql)?:\/\//;
 
 function parsePostgres(url: string) {
   const { url: safe, password } = splitDatabaseUrl(url);
-  // libpq allows `?` in the user name, and reads query values without converting `+` to space.
   const parts =
     /^(postgres(?:ql)?:\/\/(?:([^/@]*)@)?(\[[^\]]*\]|[^:/?@]*)(?::([^/?]*))?)(?:\/[^?]*)?(?:\?(.*))?$/.exec(
       safe
@@ -1630,7 +1472,7 @@ function parsePostgres(url: string) {
   const kept = query.split("&").filter((param) => {
     if (!param) return false;
     const equals = param.indexOf("=");
-    if (equals === -1) return true; // Let pg_dump report the invalid parameter.
+    if (equals === -1) return true;
     const key = decodeURIComponent(param.slice(0, equals));
     if (key === "dbname" || key === "sslpassword") return false;
     if (["host", "port", "user", "hostaddr", "service"].includes(key))
@@ -1655,7 +1497,6 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
   const target = parsePostgres(postgres);
   const env = { ...process.env };
   const given = env.SKILL_SCENARIOS_POSTGRES_URL;
-  // Match the rig's environment sweep: these settings can redirect connections.
   delete env.PGHOSTADDR;
   delete env.PGSERVICE;
   delete env.PGSERVICEFILE;
@@ -1679,8 +1520,6 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
   return result.stdout;
 }
 
-/** The live channels; returns how many processes carry the run's SKILL_SCENARIO_RUN, and the pid
- *  of its agent among them. */
 function liveWorld(
   runDir: string,
   work: string,
@@ -1698,8 +1537,6 @@ function liveWorld(
   if (agent !== undefined) {
     const root = `/proc/${agent}/root`;
     try {
-      // Its process 1 among them: bwrap's init, whose environment is the one bwrap was started
-      // with, which the command it runs need not hold.
       for (const pid of readdirSync(`${root}/proc`).filter((one) => /^\d+$/.test(one))) {
         for (const name of ["cmdline", "environ"]) {
           const where = `its /proc/${pid}/${name}`;
@@ -1734,9 +1571,7 @@ function liveWorld(
         if (depth > 0 && full !== runDir) {
           try {
             if (statSync(`${root}${full}`).isDirectory()) list(full, depth - 1);
-          } catch {
-            // Gone, or a socket.
-          }
+          } catch {}
         }
       }
     };
@@ -1754,8 +1589,6 @@ function liveWorld(
         text: map.maps,
         context: "the agent's mount namespace shows the map",
       });
-    // The agent's scratch directories: its /tmp must be its run's own tmp, and /var/tmp and
-    // /dev/shm hold nothing, since the machine's are every run's.
     const own = statSync(path.join(runDir, "tmp"));
     const tmp = statSync(`${root}/tmp`);
     if (tmp.dev !== own.dev || tmp.ino !== own.ino)
@@ -1773,7 +1606,6 @@ function liveWorld(
       for (const name of entries)
         search("visible", `${shared}/${name}`, `${shared}/${name}`, terms);
     }
-    // Every label's checkout is empty in its view, so no agent reads another label's texts.
     for (const { label, checkout } of map.checkouts) {
       const entries = existsSync(`${root}${checkout}`) ? readdirSync(`${root}${checkout}`) : [];
       count("visible checkouts");
@@ -1856,9 +1688,7 @@ if (import.meta.main) {
         const fd = openDiscovered(file);
         closeSync(fd);
         return previous;
-      } catch {
-        // A cached inode cannot validate a replaced alias; scanFile records its failed open.
-      }
+      } catch {}
     }
     const result = scanFile(file, channel, terms, credentialFiles.has(file.identity));
     coverage.push(result);
@@ -1868,15 +1698,11 @@ if (import.meta.main) {
   for (const file of bindings.values()) inspect(file, "credentials");
   const files = staticWorld(runDir, terms, mounts, inspect);
   const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
-  // The trees of its own that the run's view holds: its directory and its label's profile.
   let profile: string | undefined;
   try {
     profile = realpathSync(path.join(work, "maps", "profiles", map.own.label));
-  } catch {
-    // A label whose profile was removed: the view walk then names any profile it sees.
-  }
+  } catch {}
   const own = profile === undefined ? [runDir] : [runDir, profile];
-  // The store the run's `dispatch` commands read, which only liveWorld dumps.
   if (!live)
     unknowns.push(
       "dispatch: the run's Dispatch database is read only with --live: run --live while its agent runs"
