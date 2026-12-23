@@ -55,12 +55,18 @@ type sourceRoute struct {
 	reach   map[uint32]int
 }
 
-// routes is each subject, in the maker's order, whose source reaches a context, and where keep is
-// set, reaches none of a partition keep refuses: the partition filter.
+// routes is each subject, in the maker's order and as often as it names it, whose source reaches
+// a context, and where keep is set, reaches none of a partition keep refuses: the partition filter.
+// It reads each subject's reach once.
 func (m sourceMaker) routes(keep func(partition uint32) bool) []sourceRoute {
 	var routes []sourceRoute
+	reaches := map[string]map[uint32]int{}
 	for _, subject := range m.subjects {
-		reach := m.reach(subject)
+		reach, read := reaches[subject]
+		if !read {
+			reach = m.reach(subject)
+			reaches[subject] = reach
+		}
 		if len(reach) == 0 || keep != nil && slices.ContainsFunc(slices.Collect(maps.Keys(reach)), func(p uint32) bool { return !keep(p) }) {
 			continue
 		}
@@ -158,6 +164,7 @@ type MarginRung struct {
 	AllStoredCopiesPerS  float64   `json:"all_stored_copies_per_s"`
 	AllStoredBytesPerS   float64   `json:"all_stored_bytes_per_s"`
 	AddedSources         int       `json:"added_sources"`
+	CappedSources        int       `json:"capped_sources"`
 	DriverLimited        bool      `json:"driver_limited"`
 	Behind               bool      `json:"behind"`
 }
@@ -212,13 +219,15 @@ type marginLadderConfig struct {
 
 // marginLadder is one raise_partition event's ladder: its record, partition 0's own offered rate in
 // rung 0's window, which the added sources bring up to each rung's intended rate, the rung being
-// climbed, and every added source by its sequence, with its subject.
+// climbed, every added source by its sequence, with its subject, and the subjects whose recipient
+// count the plan capped at what partition 0 holds (nativePlan.capped).
 type marginLadder struct {
 	marginLadderConfig
 	record MarginRecord
 	base   float64
 	next   MarginRung
 	added  map[uint64]string
+	capped map[string]bool
 }
 
 func newMarginLadder(config marginLadderConfig) *marginLadder {
@@ -246,7 +255,7 @@ func (l *marginLadder) acts(k int, length time.Duration) ([]ScheduleAct, error) 
 	if rate <= 0 {
 		return nil, nil
 	}
-	routes := l.sources.routes(func(p uint32) bool { return p == marginRaised })
+	routes := l.routes()
 	if len(routes) == 0 {
 		return nil, fmt.Errorf("raise_partition: no routed subject of the step reaches partition %d alone", marginRaised)
 	}
@@ -265,10 +274,19 @@ func (l *marginLadder) acts(k int, length time.Duration) ([]ScheduleAct, error) 
 			}
 			l.added[seq] = route.subject
 			l.next.AddedSources++
+			if l.capped[route.subject] {
+				l.next.CappedSources++
+			}
 			return nil
 		}})
 		copies += route.reach[marginRaised]
 	}
+}
+
+// routes is what the ladder draws its added sources from, in turn: its maker's subjects whose every
+// eligible recipient is a session of partition 0.
+func (l *marginLadder) routes() []sourceRoute {
+	return l.sources.routes(func(p uint32) bool { return p == marginRaised })
 }
 
 // end measures rung k over its window from to to and answers whether the ladder climbs on. At rung
@@ -478,7 +496,7 @@ func (w *loadWorkload) marginActs(phase EffectivePhase, index int, length time.D
 		return nil, nil
 	}
 	w.native.mu.Lock()
-	l.sources.subjects = w.native.plan.routed
+	l.sources.subjects, l.capped = w.native.plan.marginSubjects(), w.native.plan.capped
 	w.native.mu.Unlock()
 	return l.acts(index, length)
 }

@@ -174,10 +174,13 @@ func newNativeWorkload(eff *EffectiveRun) *nativeWorkload {
 }
 
 // nativeMaxima are the most sessions, absent contexts and GitHub audiences of every phase's
-// profiles: the users and repositories the cluster and the broker stand-in hold from the start.
+// profiles: the users and repositories the cluster and the broker stand-in hold from the start, a
+// margin phase's audiences of partition 0 among them.
 func nativeMaxima(phases []EffectivePhase, contextCap int) (sessions, absent int, repositories []string) {
 	counts := map[int]bool{}
+	margin := false
 	for _, phase := range phases {
+		margin = margin || phase.Margin != nil
 		for _, profile := range phase.Profiles {
 			sessions = max(sessions, int(math.Round(profile.Axes.LiveSessions.Value)))
 			if a := profile.Axes.AbsentContexts; a != nil {
@@ -193,6 +196,9 @@ func nativeMaxima(phases []EffectivePhase, contextCap int) (sessions, absent int
 	for _, r := range slices.Sorted(maps.Keys(counts)) {
 		for g := range nativeAudienceGroups {
 			repositories = append(repositories, nativeGitHubRepository(r, g))
+			if margin {
+				repositories = append(repositories, nativeRaisedGitHubRepository(r, g))
+			}
 		}
 	}
 	return sessions, absent, repositories
@@ -200,6 +206,12 @@ func nativeMaxima(phases []EffectivePhase, contextCap int) (sessions, absent int
 
 // nativeGitHubRepository is GitHub audience g of recipient count r's repository, owner/name.
 func nativeGitHubRepository(r, g int) string { return fmt.Sprintf("load/gh-r%d-g%d", r, g) }
+
+// nativeRaisedGitHubRepository is the repository of GitHub audience g of recipient count r among
+// partition 0's contexts alone, on a margin step.
+func nativeRaisedGitHubRepository(r, g int) string {
+	return fmt.Sprintf("load/gh-raised-r%d-g%d", r, g)
+}
 
 // prepareUsers renders the shared account layout with an operator for each store account.
 func (n *nativeWorkload) prepareUsers(sessionIDs []string) error {
@@ -1007,7 +1019,17 @@ type nativePlan struct {
 	// routed are the subjects of the step's routed messages, each once, in schedule order: the
 	// subjects a full-store burst takes in turn (fullStore).
 	routed []string
+	// raised are, on a margin step, the subject of each routed message with recipients again, in
+	// schedule order and as often as the schedule draws it, each on an audience of partition 0's
+	// contexts alone: the subjects the margin ladder takes in turn, so its added sources keep the
+	// profile's family mix and recipient-count histogram. capped are those whose recipient count
+	// was more than partition 0 holds for its class, and so is what it holds.
+	raised []string
+	capped map[string]bool
 }
+
+// marginSubjects are the subjects the margin ladder draws its added sources from, in turn.
+func (p *nativePlan) marginSubjects() []string { return p.raised }
 
 // planNative lays out schedule's step: the context universe is each session's contexts, context k
 // of the person scope of nativeContextProjects(k), then one context of each absent session. Each
@@ -1018,8 +1040,12 @@ type nativePlan struct {
 // stand-in answers for the workload's project, which every context sees; for direct mail and a
 // sender notice, to a session holding at least r contexts, in turn, under nativeDirectProject(r),
 // which its first r contexts see; for any other family, on a subject of its own with no
-// recipient. It refuses a draw no context set can meet, naming it.
-func planNative(schedule *Schedule, contextCap int) (*nativePlan, error) {
+// recipient. It refuses a draw no context set can meet, naming it. With raise, the count of
+// partitions on a margin step, each routed message's draw of r recipients also gets an audience of
+// partition 0's contexts alone (nativePlan.raised): a topic or GitHub audience of r of them, and
+// direct mail or a sender notice to a session of partition 0 holding r, each r capped at what
+// partition 0 holds, its contexts or its largest session's.
+func planNative(schedule *Schedule, contextCap int, raise uint32) (*nativePlan, error) {
 	type member struct {
 		sid string
 		k   int
@@ -1061,6 +1087,38 @@ func planNative(schedule *Schedule, contextCap int) (*nativePlan, error) {
 		}
 		return nil
 	}
+	// raised is partition 0's part of the universe on a margin step, raisedHolders its sessions by
+	// how many contexts each holds, and most the most any of them holds.
+	var raised []member
+	raisedHolders := map[int][]string{}
+	most := 0
+	if raise > 0 {
+		plan.capped = map[string]bool{}
+		for _, m := range universe {
+			if native.FanoutPartition(m.sid, raise) == marginRaised {
+				raised = append(raised, m)
+			}
+		}
+		for count, sids := range byContexts {
+			for _, sid := range sids {
+				if native.FanoutPartition(sid, raise) == marginRaised {
+					raisedHolders[count] = append(raisedHolders[count], sid)
+					most = max(most, count)
+				}
+			}
+		}
+		if len(raised) == 0 || most == 0 {
+			return nil, fmt.Errorf("native plan: partition %d holds no context of the step, so the margin ladder can add no source for it", marginRaised)
+		}
+	}
+	raisedAudience := func(family string, r, g int, follows string) {
+		n := min(r, len(raised))
+		start := (g*len(raised)/nativeAudienceGroups + int(fnvString(family+"/raised/"+strconv.Itoa(r)))) % len(raised)
+		for j := range n {
+			follow(raised[(start+j)%len(raised)], follows)
+		}
+	}
+	raisedNext := map[int]int{}
 	turns := map[string]int{}
 	next := map[int]int{}
 	for i := range schedule.Messages {
@@ -1083,10 +1141,23 @@ func planNative(schedule *Schedule, contextCap int) (*nativePlan, error) {
 			if err := audience(m.Family, r, g, prefix+">"); err != nil {
 				return nil, err
 			}
+			if raise > 0 && r > 0 {
+				owner, name, _ := strings.Cut(nativeRaisedGitHubRepository(r, g), "/")
+				prefix := contracts.GithubTopicPrefix + owner + "." + name + "."
+				raisedAudience(m.Family, r, g, prefix+">")
+				plan.raised = append(plan.raised, prefix+"push")
+				plan.capped[prefix+"push"] = r > len(raised)
+			}
 		case slices.Contains(nativeTopicFamilies, m.Family):
-			m.Subject = nativeTopicSubject(m.Family, r, g)
+			m.Subject = nativeTopicSubject(m.Family, fmt.Sprintf("load-r%d-g%d", r, g))
 			if err := audience(m.Family, r, g, m.Subject); err != nil {
 				return nil, err
+			}
+			if raise > 0 && r > 0 {
+				subject := nativeTopicSubject(m.Family, fmt.Sprintf("load-raised-r%d-g%d", r, g))
+				raisedAudience(m.Family, r, g, subject)
+				plan.raised = append(plan.raised, subject)
+				plan.capped[subject] = r > len(raised)
 			}
 		default:
 			if r > contextCap {
@@ -1102,10 +1173,18 @@ func planNative(schedule *Schedule, contextCap int) (*nativePlan, error) {
 			slices.Sort(holders)
 			sid := holders[next[r]%len(holders)]
 			next[r]++
-			if m.Family == "agent" {
-				m.Subject = contracts.AgentSubject(nativeDirectProject(r), sid)
-			} else {
-				m.Subject = bus.KeptTopicPrefix + "session." + nativeDirectProject(r) + "." + sid
+			m.Subject = nativeDirectSubject(m.Family, r, sid)
+			if raise > 0 && r > 0 {
+				n := min(r, most)
+				var holders []string
+				for count := n; count <= most; count++ {
+					holders = append(holders, raisedHolders[count]...)
+				}
+				slices.Sort(holders)
+				subject := nativeDirectSubject(m.Family, n, holders[raisedNext[n]%len(holders)])
+				raisedNext[n]++
+				plan.raised = append(plan.raised, subject)
+				plan.capped[subject] = r > n
 			}
 		}
 	}
@@ -1119,9 +1198,8 @@ func planNative(schedule *Schedule, contextCap int) (*nativePlan, error) {
 	return plan, nil
 }
 
-// nativeTopicSubject is audience g of topic family's recipient count r's subject, of no project.
-func nativeTopicSubject(family string, r, g int) string {
-	token := fmt.Sprintf("load-r%d-g%d", r, g)
+// nativeTopicSubject is topic family's audience subject named token, of no project.
+func nativeTopicSubject(family, token string) string {
 	switch family {
 	case "dispatch":
 		return bus.DispatchTopicPrefix + "server.load." + token
@@ -1129,6 +1207,15 @@ func nativeTopicSubject(family string, r, g int) string {
 		return contracts.LegionNoticeTopicPrefix + token
 	}
 	return "notifications." + family + ".load." + token
+}
+
+// nativeDirectSubject is direct mail, for family agent, or a sender notice, for envoy_kept, to
+// session sid under nativeDirectProject(r), which its first r contexts see.
+func nativeDirectSubject(family string, r int, sid string) string {
+	if family == "agent" {
+		return contracts.AgentSubject(nativeDirectProject(r), sid)
+	}
+	return bus.KeptTopicPrefix + "session." + nativeDirectProject(r) + "." + sid
 }
 
 // nativeUnroutedSubject is a subject of family fan-out copies to no context, one the run's

@@ -271,7 +271,7 @@ func TestEachFamilysNativeSubjectIsOneTheNotificationStreamStores(t *testing.T) 
 		}
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: family, FamilyRecipients: recipients})
 	}
-	if _, err := planNative(&schedule, 1); err != nil {
+	if _, err := planNative(&schedule, 1, 0); err != nil {
 		t.Fatal(err)
 	}
 	stored := nativeNotificationsConfig(NativeStreamLimits{Mailboxes: 1 << 20, Notifications: 2 << 20}, "stream-1").Subjects
@@ -298,7 +298,7 @@ func TestANativeGitHubSourceNamesTheRepositoryOfItsSubjectInItsPayload(t *testin
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &one},
 			ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &four})
 	}
-	plan, err := planNative(&schedule, 4)
+	plan, err := planNative(&schedule, 4, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

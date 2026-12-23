@@ -2703,6 +2703,7 @@
         "all_stored_copies_per_s": { "type": "number", "minimum": 0 },
         "all_stored_bytes_per_s": { "type": "number", "minimum": 0 },
         "added_sources": { "$ref": "#/$defs/count" },
+        "capped_sources": { "$comment": "How many of the added sources had a recipient count the plan capped at what partition 0 holds; optional, so a rung without it stays valid.", "$ref": "#/$defs/count" },
         "driver_limited": { "type": "boolean" },
         "behind": { "type": "boolean" }
       }

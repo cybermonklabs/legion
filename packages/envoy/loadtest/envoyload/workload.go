@@ -4798,7 +4798,11 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	}
 	if w.native != nil {
 		schedule = nativeSchedule(schedule)
-		plan, err := planNative(&schedule, w.native.run.Settings.ContextCap)
+		var raise uint32
+		if phase.Margin != nil {
+			raise = w.native.run.Setup.Partitions
+		}
+		plan, err := planNative(&schedule, w.native.run.Settings.ContextCap, raise)
 		if err != nil {
 			return fmt.Errorf("load workload: phase %s step %d: %w", phase.Name, index, err)
 		}

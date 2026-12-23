@@ -3,12 +3,104 @@ package envoyload
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
+
+// The margin ladder's added sources, over a draw of every source of a 10-minute step of the
+// synthetic profile at ten times on 2 partitions, each reaching partition 0's contexts alone, keep
+// the profile's family mix and recipient-count histogram: each routed family's share of the
+// sources is its stored rate times its share of draws with recipients, over every such family's,
+// within 0.02, and each family's share of each recipient count is the profile's among its draws
+// with recipients, within 0.03, each source's recipients counted by the contexts the ledger gives
+// it from the plan's registrations.
+func TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts(t *testing.T) {
+	t.Parallel()
+	const partitions, contextCap = 2, 4
+	data, err := os.ReadFile("testdata/profiles-native-synthetic.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf, err := LoadProfiles(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := ResolveProfile(pf, "synthetic-native", "10", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule, err := BuildSchedule(profile, 20903, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule = nativeSchedule(schedule)
+	plan, err := planNative(&schedule, contextCap, partitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, repositories := nativeMaxima([]EffectivePhase{{Profiles: []ResolvedProfile{profile}, Margin: &marginSpec{}}}, contextCap)
+	ledger := newNativeLedger(map[string][]string{workloadProject: repositories})
+	for sid, contexts := range plan.contexts {
+		for k, c := range contexts {
+			ledger.Registered(sid, fmt.Sprint(k), c.Projects, c.Follows, NativeRegistration{})
+		}
+	}
+	l := newMarginLadder(marginLadderConfig{sources: sourceMaker{reach: nativeReach(ledger, partitions), subjects: plan.marginSubjects()}, partitions: partitions})
+	routes := l.routes()
+	if len(routes) < 1000 {
+		t.Fatalf("the ladder draws from %d sources, want at least 1000 for the shares to hold", len(routes))
+	}
+	families, counts := map[string]float64{}, map[string]map[int]float64{}
+	for _, route := range routes {
+		recipients := 0
+		for p, n := range route.reach {
+			if p != marginRaised {
+				t.Fatalf("the source on %s reaches partition %d", route.subject, p)
+			}
+			recipients += n
+		}
+		family := bus.SubjectFamily(route.subject)
+		families[family]++
+		if counts[family] == nil {
+			counts[family] = map[int]float64{}
+		}
+		counts[family][recipients]++
+	}
+	weights, total := map[string]float64{}, 0.0
+	for family, rate := range profile.Axes.StoredPerSByFamily.Value {
+		if !nativeRoutedFamily(family) {
+			continue
+		}
+		for _, b := range profile.Axes.RecipientsPerMessageByFamily.Value[family] {
+			if b.Recipients > 0 {
+				weights[family] += rate * b.Share
+			}
+		}
+		total += weights[family]
+	}
+	for family, weight := range weights {
+		if got, want := families[family]/float64(len(routes)), weight/total; math.Abs(got-want) > 0.02 {
+			t.Errorf("%s is %.3f of the added sources, want the profile's %.3f", family, got, want)
+		}
+		for _, b := range profile.Axes.RecipientsPerMessageByFamily.Value[family] {
+			if b.Recipients == 0 {
+				continue
+			}
+			got, want := counts[family][int(b.Recipients)]/families[family], b.Share*profile.Axes.StoredPerSByFamily.Value[family]/weight
+			if math.Abs(got-want) > 0.03 {
+				t.Errorf("%s's sources reach %g contexts in %.3f of its draws, want the profile's %.3f: %v", family, b.Recipients, got, want, counts[family])
+			}
+		}
+	}
+}
 
 // A ladder over two partitions whose window offers 40 copies a second over both, 10 of them to
 // partition 0, each copy 500 bytes: rung 0 sets o to 20 copies and 10,000 bytes a second, and rung
