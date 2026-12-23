@@ -95,7 +95,6 @@ func (p *exprParser) expression(minimum int) any {
 	left := p.primary()
 	for p.err == nil && precedence[p.peek()] >= minimum {
 		op := p.take().text
-		// Read both operands so an unmodelled reference cannot hide behind a fixture value.
 		right := p.expression(precedence[op] + 1)
 		switch op {
 		case "||":
