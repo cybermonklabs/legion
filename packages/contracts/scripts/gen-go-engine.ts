@@ -155,22 +155,22 @@ function goType(node: Node, path: string, resolveRef: ResolveRef): string {
 
 export async function engineGoOutputs() {
   const files = [...new Bun.Glob("engine-*.schema.json").scanSync(schemaDir)].sort();
-  const schemas = new Map(
-    await Promise.all(
-      files.map(async (file) => {
-        const { $defs } = (await Bun.file(resolve(schemaDir, file)).json()) as {
-          $defs: Definitions;
-        };
-        return [file, $defs] as const;
-      })
-    )
+  const documents = await Promise.all(
+    files.map(async (file) => [file, (await Bun.file(resolve(schemaDir, file)).json()) as { $defs: Definitions }] as const)
   );
-  return [...schemas].map(([file, defs]) => ({
+  const schemas = new Map(documents.map(([file, body]) => [file, body.$defs]));
+  return documents.map(([file, body]) => ({
     path: resolve(
       outputDir,
       `${file.replace(/\.schema\.json$/, "").replaceAll("-", "_")}_generated.go`
     ),
-    rendered: render(file, defs, schemaRefResolver(file, schemas)),
+    rendered:
+      render(file, body.$defs, schemaRefResolver(file, schemas)) +
+      (file === "engine-requests.schema.json"
+        ? `\nconst RequestJSONSchema = ${JSON.stringify(JSON.stringify(body))}\n`
+        : file === "engine-events.schema.json"
+          ? `\nconst EventJSONSchema = ${JSON.stringify(JSON.stringify(body))}\n`
+          : ""),
     language: "go" as const,
   }));
 }
