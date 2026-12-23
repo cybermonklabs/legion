@@ -1095,3 +1095,43 @@ func wtobV3TestWB69(t *testing.T) {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB69Observation))
 	}
 }
+
+// wtobV3TestWB70 holds a handoff write whose body names no step_session to B's added handoffs row,
+// which carries step_session null where W's row lacks the column, as refusal-build's
+// r01-post-api-v1-issues-key-handoffs-phase-actor-id cases recorded it.
+func wtobV3TestWB70(t *testing.T) {
+	const pattern, path = "/api/v1/issues/{key}/handoffs/{phase}", "/api/v1/issues/K7-1/handoffs/plan"
+	image := func(extra map[string]any) map[string]any {
+		out := map[string]any{"id": "h-1", "issue_key": "K7-1", "phase": "plan", "version": wtobFxNum(1), "author": map[string]any{"kind": "session", "id": "ses-a"}}
+		maps.Copy(out, extra)
+		return out
+	}
+	build := func(pattern, body string, w, b map[string]any) identifierWToBCase {
+		sent := &identifierSentRequest{Method: http.MethodPost, Pattern: pattern, Path: path, Body: []byte(body), Credential: credSharedAgent}
+		delta := func(win identifierTimeWindow, after map[string]any) *identifierRequestEffectDelta {
+			return wtobFxDelta(win, map[string][]r4TableRow{"handoffs": {wtobFxRow("id=h-1", "added", nil, after)}}, nil, nil)
+		}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPost, Pattern: pattern, Path: path, Body: []byte(body), Credential: credSharedAgent},
+			W:       wtobFxAnswer(http.MethodPost, http.StatusCreated, `{"id":"h-1"}`+"\n", wtobV3JSONHeader(), delta(wtobFxLWin, w), sent),
+			B:       wtobFxAnswer(http.MethodPost, http.StatusCreated, `{"id":"h-1"}`+"\n", wtobV3JSONHeader(), delta(wtobFxRWin, b), sent)}
+	}
+	const body = `{"actor":{"kind":"session","id":"ses-a"},"body":"{\"ok\":true}"}`
+	recorded := build(pattern, body, image(nil), image(map[string]any{"step_session": nil}))
+	wtobFxExpect(t, "a handoff whose body names no step_session", true, wtobFxEffects(compareWToB, recorded, wtobWB70Answer))
+	wtobFxExpect(t, "the v2 handoff", true, wtobFxEffects(compareWToB, build("/api/v2/issues/{key}/handoffs", body, image(nil), image(map[string]any{"step_session": nil})), wtobWB70Answer))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB70Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	wtobFxExpect(t, "a body that names step_session", false, wtobFxEffects(compareWToB,
+		build(pattern, `{"body":"x","step_session":"ses-s"}`, image(nil), image(map[string]any{"step_session": "ses-s"})), wtobWB70Answer))
+	wtobFxExpect(t, "another route", false, wtobFxEffects(compareWToB, build("/api/v1/issues/{key}/results", body, image(nil), image(map[string]any{"step_session": nil})), wtobWB70Answer))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"a value on B":    {build(pattern, body, image(nil), image(map[string]any{"step_session": "ses-s"})), "holds step_session \"ses-s\""},
+		"the member on W": {build(pattern, body, image(map[string]any{"step_session": nil}), image(map[string]any{"step_session": nil})), "W's handoffs row holds step_session"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB70Answer))
+	}
+}
