@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch rechecks project access when it retries a versioned check reference. If the caller lost access, it records nothing and does not reveal the document version.
+time: 2026-12-23T14:32:08Z
+custom:
+  Issue: result-pin-retry-visibility

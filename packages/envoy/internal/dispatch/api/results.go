@@ -138,6 +138,7 @@ type checkResultDryRun struct {
 type resultRequest struct {
 	issueKey         string
 	input            checkResultInput
+	callerProject    string
 	actor            model.Actor
 	check            resolvedCheck
 	repo             *string
@@ -441,7 +442,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 	return resultRequest{
-		issueKey: issueKey, input: input, actor: actor, check: check,
+		issueKey: issueKey, input: input, callerProject: callerProject, actor: actor, check: check,
 		repo: checkRepo, linkedCommitRepo: linkedCommitRepo, words: words,
 		waitedForIndex: waitedForIndex,
 	}, true
@@ -556,17 +557,32 @@ func (s *server) refreshResultPin(ctx context.Context, request *resultRequest) (
 	return withResultIndexRetry(ctx, s, &request.waitedForIndex, func() (checkResolution, error) {
 		var indexed indexedCheck
 		var latest int
+		var project string
+		var private bool
 		err := pool.QueryRow(ctx, `
-			select `+resultCheckIndexSQL+`, `+resultLatestStoredSQL+`
+			select `+resultCheckIndexSQL+`, `+resultLatestStoredSQL+`, i.project_key, p.visibility = 'private'
 			from artifacts a
 			left join `+resultCheckIndexJoinSQL+`
+			join issues i on i.key = a.issue_key
+			join projects p on p.key = i.project_key
 			where a.id = $1::uuid
-		`, request.check.ArtifactID, request.check.BlockID).Scan(&indexed.Version, &indexed.SHA256, &latest)
+		`, request.check.ArtifactID, request.check.BlockID).Scan(&indexed.Version, &indexed.SHA256, &latest, &project, &private)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return checkResolution{}, unknownCheck(request.input.Check)
 		}
 		if err != nil {
 			return checkResolution{}, err
+		}
+		readCtx := ctx
+		// Read grants after the version number so they cannot predate the version we may expose.
+		if _, held := viewerFrom(ctx); held {
+			readCtx, _, err = snapshotViewerOf(ctx, pool)
+			if err != nil {
+				return checkResolution{}, err
+			}
+		}
+		if !seesAnswerProject(readCtx, request.callerProject, project, private) {
+			return checkResolution{}, unknownCheck(request.input.Check)
 		}
 		return s.resolveCheckPin(ctx, pool, request.check.checkBlockRef, indexed, latest, request.check.pin, request.input.Check)
 	})

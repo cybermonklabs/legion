@@ -83,6 +83,103 @@ func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
 	}
 }
 
+func TestAResultPinRetryRefusesAProjectThatBecamePrivate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, route string
+		restore     bool
+		personScope bool
+	}{
+		{name: "preview of stale pin", route: "/results/dry-run"},
+		{name: "write with stale pin", route: "/results"},
+		{name: "write with restored words", route: "/results", restore: true},
+		{name: "write loses person sight during refresh", route: "/results", personScope: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const repo = "acme/widgets"
+			held := make(chan struct{})
+			release := make(chan struct{})
+			stop := t.Context().Done()
+			options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+				nil, nil, gitHubRoute{
+					pattern: "GET /repos/" + repo + "/commits/" + headCommit,
+					handler: func(w http.ResponseWriter, _ *http.Request) {
+						select {
+						case <-release:
+						default:
+							if offerCheckRead(held, struct{}{}, stop) != nil || awaitCheckGate(release, stop) != nil {
+								return
+							}
+						}
+						fmt.Fprintf(w, `{"sha":%q}`, headCommit)
+					},
+				})
+			var read *heldResultVersionRead
+			if tc.personScope {
+				read = &heldResultVersionRead{held: make(chan struct{}), release: make(chan struct{})}
+				options.tracer = read
+			}
+			rig := newPrivateProjectRig(t, options)
+			token := scopedToken
+			if tc.personScope {
+				token = "person-scoped-token"
+				rig.broker.Says(token, personScopedTokenAnswer(rig.caller.jkt))
+			}
+			setDefaultRepository(t, rig.handler, privateTestProject, repo)
+			parent := rig.issue(t, privateTestProject, "Holds the pinned check", map[string]any{"spec": "# Spec"})
+			child := rig.issue(t, brokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
+			owner := "/api/v1/issues/" + parent
+			document := uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks).Artifact.ID
+			path := "/api/v1/issues/" + child + tc.route
+			ref := "dispatch://" + parent + "/artifact/verification-md#b-k1@v1"
+			body := resultBody(ref, "pass", headCommit, nil)
+			request := rig.caller.presenting(t, http.MethodPost, path, token, body).
+				WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+			done := startResultRequest(rig.handler, request)
+
+			select {
+			case <-held:
+			case response := <-done:
+				t.Fatalf("result answered before looking up the commit: status=%d body=%s", response.Code, response.Body)
+			case <-testwait.Context(t).Done():
+				t.Fatal("the result neither looked up the commit nor answered")
+			}
+			uploadDocument(t, rig.handler, owner, "verification.md", siblingChecksReworded)
+			requireIndexedAt(t, rig.database, document, 2)
+			if tc.restore {
+				uploadDocument(t, rig.handler, owner, "verification.md", siblingChecks)
+				requireIndexedAt(t, rig.database, document, 3)
+			}
+			if read != nil {
+				read.armed.Store(true)
+				close(release)
+				testwait.Receive(t, "the result retry to read the newer document version", read.held)
+			}
+			rig.makePrivate(t)
+			before := rig.written(t, parent, child)
+			if read != nil {
+				close(read.release)
+			} else {
+				close(release)
+			}
+
+			response := testwait.Receive(t, "the result after the project became private", done)
+			if after := rig.written(t, parent, child); after != before {
+				t.Errorf("the retry changed %s to %s, want nothing written", before, after)
+			}
+			fresh := rig.send(t, token, http.MethodPost, path, body)
+			if code, message := refusalOf(t, fresh); fresh.Code != http.StatusBadRequest ||
+				code != "UNKNOWN_CHECK" || strings.Contains(message, "current document version") {
+				t.Fatalf("fresh request: status=%d body=%s, want the missing-check refusal without a version", fresh.Code, fresh.Body)
+			}
+			if response.Code != fresh.Code || response.Body.String() != fresh.Body.String() {
+				t.Errorf("retry: status=%d body=%s, want the fresh refusal: status=%d body=%s",
+					response.Code, response.Body, fresh.Code, fresh.Body)
+			}
+		})
+	}
+}
+
 func TestAResultPinWritesAfterTheBlockIndexCatchesUp(t *testing.T) {
 	t.Parallel()
 	t.Run("reworded check", func(t *testing.T) { resultPinWaitsForIndex(t, "k1", false) })
