@@ -99,7 +99,6 @@ function* logChunks(fd: number): Generator<string> {
 function* readLogRows(fd: number): Generator<LogRow> {
   let format: "array" | "lines" | undefined;
   let pending = "";
-  // Keep one nonblank line back so only the end of the file loses trailing whitespace.
   let lastLine = "";
   for (let chunk of logChunks(fd)) {
     if (format === undefined) {
@@ -128,7 +127,6 @@ function* readLogRows(fd: number): Generator<LogRow> {
   }
   if (format === "array") {
     const rows = projectLogArray(pending.trimEnd());
-    // The array iterator already owns the parsed entries; do not retain the source text too.
     pending = "";
     yield* rows;
     return;
@@ -159,7 +157,6 @@ function readLogFile(path: string): Iterable<LogRow> {
   return {
     *[Symbol.iterator]() {
       try {
-        // Non-blocking open lets the regular-file check reject a pipe without waiting for a writer.
         const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
         try {
           const current = fstatSync(fd, { bigint: true });
@@ -207,7 +204,6 @@ export interface ReadOptions {
   causes: string | undefined;
 }
 
-// These tools have no reason to inherit the journal bearer, the Datadog token or the broker proxy.
 function childEnvironment(command: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
@@ -241,7 +237,6 @@ async function runCommand(argv: string[], captureOutput = false, keepWarnings = 
     ]);
     return { out, warnings, exit };
   } catch {
-    // Tool output and runtime exceptions may contain private arguments.
     return { out: "", warnings: "", exit: undefined };
   }
 }
@@ -257,7 +252,6 @@ export async function commitContains(base: string, commit: string): Promise<bool
   return exit === 0 ? true : exit === 1 ? false : undefined;
 }
 
-// Exit 1 is git's answer that the merge is not an ancestor; any other failure leaves it unknown.
 async function holdsMerge(merge: string, deployment: Deployment): Promise<void> {
   const { server } = deployment;
   const { exit } = await runCommand(["git", "merge-base", "--is-ancestor", merge, server]);
@@ -325,8 +319,6 @@ function logField(field: string, value: string, foldCase = false): string {
   return `(textPayload =~ ${JSON.stringify(match)} OR jsonPayload.${field}=${JSON.stringify(value)})`;
 }
 
-// The text handler writes the route between two fields. Match the bounded literal,
-// including any braces in the route template, and let projection check the whole row.
 function logRoute(route: string): string {
   return `(textPayload:${JSON.stringify(` route=${route} `)} OR jsonPayload.route=${JSON.stringify(route)})`;
 }
@@ -352,10 +344,8 @@ function accessFilter(
   if (group === "first-screen") {
     const reads = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map(logRoute);
     for (const key of issues) reads.push(logField("path", `/api/v1/issues/${key}`, true));
-    // Keep this predicate identical to the saved historical first-screen read.
     return `${prefix} AND ((${requestMatch(reads, "GET", "user", 200)}))`;
   }
-  // The live messages GET belongs to the first group, even when an Inbox press uses it.
   const timedReads = Object.values(DISPATCH_TIMING_GET_ROUTES);
   const groups = [
     requestMatch(
@@ -375,7 +365,6 @@ function accessFilter(
     requestMatch([logRoute(ROUTES.acceptV2)], "PUT", "session", 200),
   ];
   if (group === "telemetry-supplement") {
-    // Revalidations can supply a press's server time, never a first-screen read.
     groups.push(
       `${requestMatch(timedReads.map(logRoute), "GET", "user", 304)} AND (textPayload:" request_id=" OR jsonPayload.request_id:*)`
     );
@@ -395,7 +384,6 @@ function firstScreenRequest(row: RequestRow, issues: ReadOptions["issues"]): boo
 
 function cappedLogMillisecond(entry: unknown, range: Window): number {
   const value = record(entry)?.timestamp;
-  // The cursor uses whole milliseconds. Drop extra digits before parsing so they cannot round up.
   const at =
     typeof value === "string" ? timestamp(value.replace(/(\.\d{3})\d{1,6}Z$/, "$1Z")) : undefined;
   if (at === undefined || !inWindow(at, range))
@@ -431,7 +419,6 @@ async function readRequestGroup(
         fail(
           "Cloud Logging reached 20,000 rows in one millisecond. No complete figures can be reported."
         );
-      // Remove the whole oldest millisecond, including entries with different nanoseconds.
       let previous = oldest;
       kept--;
       for (let i = kept - 1; i >= 0; i--) {
@@ -570,7 +557,6 @@ async function dispatchReadOptions(): Promise<RequestInit & { proxy?: false }> {
   return {
     method: "GET",
     headers: { Authorization: `Bearer ${token}` },
-    // The Datadog grant's airlock applies only to its service, never to this bearer.
     ...(process.env.DATADOG_DISPATCH_RUM_READ?.startsWith("agent-secrets-placeholder-")
       ? { proxy: false }
       : {}),
@@ -655,8 +641,6 @@ async function readJournal(
   return { events, observedThrough };
 }
 
-// Freshness diagnostics are not data rows. Keep only host IDs from recognized forms. Any other
-// warning means a matching transcript row cannot establish that the store was current.
 function freshness(warnings: string, stale: Set<string>, unknown: Set<string>): boolean {
   let unrecognized = false;
   for (const line of warnings.split(/\r?\n/)) {
@@ -984,12 +968,9 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       }
     }
     if (opts.rum === undefined) {
-      // The first scan supplies delivery candidates and decides whether to read ask lists.
-      // Replay requests only after attribution is available.
       deliveryRequests = localRequests(true);
       requests = { [Symbol.iterator]: () => localRequests(false) };
     } else {
-      // Post-roll collectors need the request rows for the exact browser joins.
       const collected = [...localRequests(true)];
       deliveryRequests = collected;
       requests = collected;
@@ -1024,7 +1005,6 @@ export async function readSourceInputs(opts: ReadOptions): Promise<SourceInputs>
       ? matchDeliveryRequests(deliveryRequests, opts.requestWindow, assets)
       : [];
   if (opts.logging !== undefined && opts.inboxRepair === undefined) {
-    // A listener can log completion after the acceptance request starts or the Send exits.
     const listenerWindow = {
       from: opts.requestWindow.from,
       to: Math.min(Date.now(), requestReadWindow.to + ACCEPT_WINDOW),

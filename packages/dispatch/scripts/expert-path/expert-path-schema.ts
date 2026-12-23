@@ -155,10 +155,6 @@ export interface Transcript {
   unknownWarning: boolean;
 }
 
-/** One deployment of production's Dispatch: from its first serving process to its last one's
- *  deregistration, read from production's metadata, with the time `dispatch deploys` recorded
- *  when that is known, and the evidence of whether its serving intervals had RUM's settings.
- *  The single-deployment flags give no such evidence. */
 export interface Deployment {
   server: string;
   browser: string;
@@ -169,16 +165,12 @@ export interface Deployment {
   rumEvidence: string | undefined;
 }
 
-/** An Envoy listener image that served the window. A record names it as provenance only: a
- *  listener line gives times, and no row counts for a listener build. */
 export interface ListenerImage {
   image: string;
   commit: string;
   proof: string;
 }
 
-/** The post-roll read's deployments, the server build of each pod that production's metadata
- *  names, and the listener images that served. The single-deployment flags give no pod map. */
 export interface Selection {
   deployments: readonly Deployment[];
   podBuilds: ReadonlyMap<string, string> | undefined;
@@ -192,7 +184,6 @@ export function perBuildLabel({ server, browser }: Pick<Deployment, "server" | "
   return `Server ${server}, asset ${browser}`;
 }
 
-/** A deployment's serving span as a record and a refusal name it. */
 export function deploymentSpan({ since, until }: Deployment): string {
   return `${stamp(since)} to ${until === undefined ? "the time of the read" : stamp(until)}`;
 }
@@ -201,13 +192,10 @@ export function selectionAssets({ deployments }: Selection): ReadonlySet<string>
   return new Set(deployments.map(({ browser }) => browser));
 }
 
-/** The Browser asset cell of a post-roll row that counts every selected deployment. */
 export function selectionLabel(selection: Selection): string {
   return [...selectionAssets(selection)].join(", ");
 }
 
-/** A RUM event counts for the deployment of its browser asset, and for none when two
- *  deployments name that asset. */
 export function markServer(selection: Selection | undefined, mark: Mark): string | undefined {
   const named = selection?.deployments.filter(({ browser }) => browser === mark.build) ?? [];
   return named.length === 1 ? named[0]?.server : undefined;
@@ -227,14 +215,11 @@ export interface Inputs {
   login: string;
   issues: readonly [string, string];
   selection?: Selection | undefined;
-  // Collectors may scan requests more than once.
   requests: Iterable<RequestRow>;
-  /** Read lines excluded only for an unmapped pod in the join margin; no server samples use them. */
   unmappedMarginRequests?: readonly RequestRow[] | undefined;
   askIssues?: ReadonlyMap<string, string> | undefined;
   listeners: readonly ListenerRow[];
   events: readonly JournalEvent[];
-  // Censor only when the reader observes the journal past the end of the acceptance window.
   journalObservedThrough?: number | undefined;
   transcript?: Transcript | undefined;
   marks: readonly Mark[];
@@ -261,28 +246,19 @@ export interface Sample {
   at: number;
   login: string;
   ms: number;
-  // A run that reached the bound with no draw measured. It ranks above every measured sample.
   overBound?: true;
-  // A zero mask still marks a request sample, just without either measurement.
   requestTiming?: number;
-  // The server build whose per-build rows count this sample; none when its build cannot be read.
   server?: string | undefined;
   evidence: Evidence | Evidence[];
 }
 
-/** The bound as the record names it. */
 export const BOUND = `${PRESS_LIMIT_MS / 1000} s`;
-/** The figure at a rank held by a run over the bound: above every measured number. */
 export const OVER_BOUND = "over the bound";
-/** A median whose upper middle run alone is over the bound: unknown, but at least the mean of the
- *  lower middle run and the bound. */
 export interface AtLeast {
   atLeast: number;
 }
 export type Figure = number | AtLeast | typeof OVER_BOUND;
 
-/** A median at least a value ranks with that value: above every number below it, and below a
- *  figure over the bound. */
 export function figureRank(figure: Figure): number {
   if (figure === OVER_BOUND) return Number.POSITIVE_INFINITY;
   return typeof figure === "number" ? figure : figure.atLeast;
@@ -315,7 +291,6 @@ export function rankedFigures<T extends RankedRun>(
   }
   const meanWithBound = (lo.ms + PRESS_LIMIT_MS) / 2;
   return {
-    // Floating-point rounding can make this mean reach the bound even when lo.ms is below it.
     median:
       lo.overBound || (hi.overBound && meanWithBound >= PRESS_LIMIT_MS)
         ? OVER_BOUND
@@ -335,8 +310,6 @@ export function stepKind(step: Step): StepKind {
   return PRESS_STEPS.some((id) => id === step) ? "press" : "first";
 }
 
-/** In a RUM read, the rows a run over the bound can reach: the whole step of a first screen or a
- *  named press, and a named press's browser request. */
 export function boundRows(kind: StepKind, part: string): boolean {
   return part === PRIMARY
     ? kind === "press" || kind === "first"
@@ -365,8 +338,6 @@ export interface ReportRow {
   median?: Figure | undefined;
   p90?: Figure | undefined;
   max?: Figure | undefined;
-  // The runs over the bound among `count`, on a row that can hold them: in a RUM read, the Whole
-  // step row of a first-screen or named-press step and the Browser request row of a named press.
   overBound?: number;
   source: string;
   cause?: string | undefined;
@@ -378,12 +349,6 @@ export function rowKey(row: { step: string; part: string; cohort: Cohort; build:
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 
-/** A named press step's marks. `observed`, `bounded`, `overBound` and `excluded` split `marks`:
- *  each mark is in exactly one of them. The last three count marks that were not excluded, and one
- *  mark can be in several of them: `retried`, a mark that names more than one request attempt;
- *  `replayed`, a mark whose request was answered by a replay; `withoutServer`, a run with no
- *  server part (a requestless Inbox open, a request still out at the bound, a replay with no
- *  timing ID, or an otherwise valid request from an unmapped pod in the join margin). */
 export interface PressCounts {
   marks: number;
   observed: number;

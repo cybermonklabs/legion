@@ -41,7 +41,7 @@ func TestRunCancellationBoundsEscapedSessionOutput(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		fixture.Close() // A broken pipe-wait implementation must not hang the rest of the suite.
+		fixture.Close()
 		select {
 		case <-done:
 		case <-time.After(10 * time.Second):
@@ -62,8 +62,6 @@ func TestRunCancellationBoundsEscapedSessionOutput(t *testing.T) {
 		t.Fatal("git's pipe-copy wait exceeded the cancellation cleanup bound")
 	}
 	processtest.WaitExited(t, parent)
-	// The escaped child still owns stdout. Returning above must not depend on killing it, nor
-	// may a pipe cutoff turn the cancelled Git read into successful, incomplete output.
 	if !processtest.Alive(t, escaped) {
 		t.Fatal("cancellation reached the escaped session instead of bounding the pipe-copy wait")
 	}
