@@ -335,6 +335,30 @@
       "jj": false
     },
     {
+      "script": "listener-terminal-fence.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "LISTENER_TERMINAL_FENCE_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "A branch-only proof of the branch's listener, Dispatch and broker on a disposable x64 kind cluster with two fresh databases and the checked-in NATS fork; runtime identities are generated locally and require no hosted secret",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
+      "script": "listener-recipient-ack-red.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "LISTENER_TERMINAL_FENCE_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "A branch-only stock edge WebSocket recipient-acknowledgement red, with real Pod admission, Dispatch and JetStream; reports only the matched failure or an incomplete row",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "parent-waits.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

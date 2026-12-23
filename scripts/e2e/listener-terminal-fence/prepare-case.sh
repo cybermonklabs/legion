@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Run a single checked-out hosted proof cell. The caller creates and deletes the kind cluster.
+set -Eeuo pipefail
+umask 077
+[ "$#" -eq 10 ] || exit 2
+root=$1 bins=$2 kind=$3 cluster=$4 config=$5 context=$6 row=$7 tree=$8 transport=$9 scenario=${10}
+kit=$root/scripts/e2e/listener-terminal-fence
+ns=fence-proof-${cluster#listener-fence-}
+fail() { printf 'fixture: %s\n' "$*" >&2; exit 1; }
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || fail 'not the isolated workflow runner'
+[[ $row == "${RUNNER_TEMP:?}"/listener-terminal-fence.*/row.* && $config == "$row/kubeconfig" && $context == "kind-$cluster" && $cluster == listener-fence-* ]] ||
+  fail 'refuse a kubeconfig or directory outside the current isolated row'
+case $transport in nats|socket) ;; *) fail 'unknown transport';; esac
+case $scenario in graceful|restart|force|expired|phase-only) ;; recipient-ack-red) [ "$transport" = socket ] || fail 'recipient acknowledgement red needs socket';; *) fail 'unknown case';; esac
+k() { kubectl --kubeconfig "$config" --context "$context" "$@"; }
+kf() { k --namespace "$ns" "$@"; }
+api=$(k config view --minify -o 'jsonpath={.clusters[0].cluster.server}')
+[[ $api =~ ^https://127\.0\.0\.1:[0-9]+$ ]] || fail 'refuse a non-loopback API'
+[ "$("$kind" get kubeconfig --name "$cluster")" = "$(cat "$config")" ] || fail 'kubeconfig is not the one kind created for this row'
+
+# These checked-in functions start the real authenticated backends and provision actor credentials.
+# They must use k/kf and forward below and keep state in row. Never source a runner-supplied file.
+[ -r "$kit/backends.sh" ] || fail 'checked-in broker, Dispatch and actor provisioning is missing'
+# shellcheck source=/dev/null
+source "$kit/backends.sh"
+
+pids=()
+cleanup() {
+  local rc=$? pid
+  trap - EXIT
+  for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+
+forward() {
+  local name=$1 host_port=$2 pod_port=$3 pid log i
+  [[ $name == */* ]] || name=service/$name
+  log=$row/forward-${name##*/}-$host_port.log
+  kubectl --kubeconfig "$config" --context "$context" --namespace "$ns" \
+    port-forward --address 127.0.0.1 "$name" "$host_port:$pod_port" >"$log" 2>&1 &
+  pid=$!
+  pids+=("$pid")
+  for ((i=0; i<100; i++)); do
+    kill -0 "$pid" 2>/dev/null || fail "$name port-forward exited"
+    if grep -Fq "Forwarding from 127.0.0.1:$host_port -> " "$log"; then return; fi
+    sleep .1
+  done
+  fail "$name port-forward did not bind loopback"
+}
+
+# No inherited database locator or credentials. Both owners read the same fresh local
+# server, in separate freshly created databases; the CI Postgres sidecar is not their database.
+unset PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGPASSFILE PGSERVICE PGSERVICEFILE PGOPTIONS DATABASE_URL LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN
+pg() { PGPASSWORD=$(<"$row/pg-password") psql -X -Atq -v ON_ERROR_STOP=1 -w -h 127.0.0.1 -p 15432 -U postgres "$@"; }
+
+python3 "$kit/workloads.py" identity "$ns" "$tree" "$transport" | k create -f - >/dev/null
+k config view --minify --raw --flatten -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' | base64 -d >"$row/kube-ca.pem"
+openssl x509 -in "$row/kube-ca.pem" -noout
+"$kind" load docker-image "listener-fence-fixture:$tree" --name "$cluster"
+"$kind" load docker-image "listener-fence-proxy:$tree" --name "$cluster"
+"$bins/listenerfence-hub" render "$row/nats"
+openssl rand -hex 32 >"$row/pg-password"
+kf create configmap fence-proof-nats --from-file="$row/nats/nats.conf" >/dev/null
+python3 "$kit/workloads.py" data "$ns" "$tree" "$transport" | k create -f - >/dev/null
+kf wait --for=condition=Ready pod/fence-proof-hub --timeout=120s
+forward fence-proof-hub 14222 4222
+"$bins/listenerfence-hub" provision nats://127.0.0.1:14222 "$row/nats/observer.seed"
+
+# Provision the checked-in TLS frontends, real binaries and credential authorities before publishers start.
+k get --raw /.well-known/openid-configuration >"$row/discovery.json"
+python3 "$kit/backend-config.py" "$ns" "$transport" "$row/discovery.json" >"$row/backend-env.json"
+# The backend publishes no discovery substitute: both validators need the real service-account
+# issuer under the fixture trust bundle. The renderer matches Dispatch accounts by issuer name.
+start_fence_backends
+python3 "$kit/workloads.py" publishers "$ns" "$tree" "$transport" | k create -f - >/dev/null
+kf rollout status --timeout=120s deploy/fence-proof-target
+kf rollout status --timeout=120s deploy/fence-proof-survivor
+kf wait --for=condition=Ready --timeout=60s pod/fence-proof-fencer
+forward fence-proof-target 18081 8080
+forward fence-proof-survivor 18082 8080
+for port in 18081 18082; do
+  curl --max-time 3 --retry 25 --retry-delay 1 --retry-connrefused --fail --silent \
+    "http://127.0.0.1:$port/healthz" | jq -e '.status == "healthy"' >/dev/null
+done
+
+# Real token flow, prep inputs and authenticated refusal controls are all required. No op populates
+# a delivery registration or sends a frame in place of the real HTTP/listener endpoints.
+create_fence_case_config
+[ -s "$row/fixture.json" ] || fail 'actor provisioning did not create the fixture config'
+jq -e --arg kube "$config" --arg ctx "$context" --arg ns "$ns" --arg wire "$transport" --arg row "$scenario" '
+  .Kubeconfig == $kube and .Context == $ctx and .Namespace == $ns and .Transport == $wire and
+  .Case == (if $row == "restart" or $row == "recipient-ack-red" then "graceful" else $row end) and .RestartBeforeFence == ($row == "restart") and
+  .FencerPod == "fence-proof-fencer" and .FencerContainer == "fencer" and .FencerToken == "/fixture-auth/broker" and
+  .Target.Listener == "http://127.0.0.1:18081" and .Survivor.Listener == "http://127.0.0.1:18082" and
+  .Target.Hub == "nats://127.0.0.1:14222" and .Survivor.Hub == .Target.Hub
+' "$row/fixture.json" >/dev/null
+
+fencer_uid=$(kf get pod fence-proof-fencer -o jsonpath='{.metadata.uid}')
+kf exec fence-proof-fencer -c fencer -- cat /var/run/secrets/kubernetes.io/serviceaccount/token >"$row/fencer-api.token"
+python3 "$kit/preflight.py" "$row/fixture.json" "$row/fixture-ca.pem" "$api" "$row/kube-ca.pem" \
+  "$row/fencer-api.token" "$fencer_uid" "$row/wrong-dispatch-audience.token"
+test_name=TestTheVisibilitySwitchWaitsForAFencedPublisher
+if [ "$scenario" = recipient-ack-red ]; then test_name=TestMountedSocketRetriesAfterMissingRecipientReceipt; fi
+SSL_CERT_FILE="$row/fixture-ca.pem" LISTENER_FENCE_FIXTURE="$row/fixture.json" \
+  "$bins/mounted" -test.count=1 -test.timeout=5m -test.v -test.run "^$test_name$"
