@@ -13,13 +13,6 @@ import {
 } from "../src/envoy-native-role-chain";
 import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
 
-// gen-go's output packages/envoy/listenerwire/native/role_chain_generated.go: the protocol, words
-// and bounds of the role service's chain endpoint, from src/envoy-native-role-chain.ts, which the
-// native package's hand-written codec (role_chain.go) uses.
-
-/** The constant of src/envoy-native-role-chain.ts each Go name below is rendered from. No type
- *  check reads this script, so a ROLE_CHAIN_ constant added in TypeScript with no Go name is
- *  refused here when it runs rather than left out of the Go. */
 const RENDERED = [
   "ROLE_CHAIN_PROTOCOL",
   "ROLE_CHAIN_KINDS",
@@ -33,8 +26,6 @@ const RENDERED = [
   "ROLE_CHAIN_PAGE_METADATA_MAX_BYTES",
 ];
 
-/** The const block of `values`, each named `prefix` and the value in Go's spelling, and `list`,
- *  every `noun` in the order of `source`, the TypeScript list. */
 function words(
   prefix: string,
   list: string,

@@ -134,30 +134,12 @@ const ROLE_CHAIN_CALLER_MAX_BYTES = Math.max(
 
 const ROLE_CHAIN_SUBJECT_MAX_OVERHEAD = ROLE_CHAIN_PREFIX.length + ROLE_CHAIN_CALLER_MAX_BYTES + 1;
 
-/** What the longest reply subject of a chain request holds besides its identity, 87 bytes: its
- *  reply prefix, `_INBOX_envoy.<caller>.` of the longer caller (21), and the longest suffix a
- *  native library writes after it, ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES (66). */
 const ROLE_CHAIN_REPLY_MAX_OVERHEAD =
   ENVOY_CALLER_INBOX_PREFIX.length +
   ROLE_CHAIN_CALLER_MAX_BYTES +
   1 +
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
 
-/**
- * The most bytes a chain caller's identity holds, derived as ENVOY_NATIVE_SESSION_ID_MAX_BYTES is:
- * the largest identity for which both of these hold.
- * - The reply subject of a chain request fits SUBJECT_MAX_BYTES. It holds 87 bytes besides the
- *   identity (ROLE_CHAIN_REPLY_MAX_OVERHEAD), so it allows 4,032 − 87 = 3,945 bytes; the request
- *   subject, 34 bytes besides it (ROLE_CHAIN_SUBJECT_MAX_OVERHEAD), is shorter.
- * - The PUB and HPUB lines a caller sends with its request subject and that reply subject fit
- *   NATS_MAX_CONTROL_LINE_BYTES, measured whole: the verb, the spaces and the closing CRLF, with
- *   each size field at NATS_SIZE_FIELD_MAX_DIGITS.
- *   `HPUB <subject> <reply> <header size> <total size>\r\n` is
- *   4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤ 4,096, so id ≤ 1,973, and
- *   `PUB <subject> <reply> <size>\r\n` is 11 bytes shorter and allows 1,979.
- * So the bound is 1,973 bytes, which the HPUB line sets. A longer identity builds a subject that
- * NATS refuses at the first request, so the builders and the parser refuse it.
- */
 export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
   largestSessionIdWithin(SUBJECT_MAX_BYTES, (id) => id + ROLE_CHAIN_REPLY_MAX_OVERHEAD),
   largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (id) =>

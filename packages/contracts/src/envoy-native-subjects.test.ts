@@ -535,12 +535,6 @@ test("each native builder takes a session id up to the native bound and refuses 
 const chain = subjects.role_chain;
 const CHAIN_BUILDERS = ["roleChainSubject", "roleChainReplyPrefix"];
 
-// The twin of TestRoleChainSubjectVectors. The role_chain section's identity bound and the inputs
-// it is derived from are the exported ones. For each builder and each caller the vectors build an
-// identity at the bound and refuse that identity a byte longer, so the refusal is the bound's. The
-// parser reads each request subject the vectors build back to its caller and identity, refuses
-// each parse case the vectors refuse, and refuses each request subject built by string from a
-// refused row's arguments, so it refuses whatever the builders refuse.
 describe("TestRoleChainSubjectVectors", () => {
   test("the section's identity bound and its inputs are the exported ones", () => {
     expect({
@@ -609,10 +603,6 @@ describe("TestRoleChainSubjectVectors", () => {
   });
 });
 
-/** What a chain caller sends for an identity of `bytes` bytes of the fill: each caller's request
- *  subject and reply subject (its reply prefix and the native reply suffix), and the PUB and HPUB
- *  lines that carry them. Past the bound, where the builders refuse the identity, each is the one
- *  at the bound with the longer identity put in by string. */
 function chainSentAt(bytes: number): { name: string; text: string; limit: number }[] {
   const at = Math.min(bytes, ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES);
   const atBound = chain.fill.repeat(ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES);
@@ -641,12 +631,6 @@ function chainSentAt(bytes: number): { name: string; text: string; limit: number
   });
 }
 
-// The chain identity bound is derived from both limits with the builders, as the native session-id
-// bound is: each subject's, reply subject's and line's length at a one-byte and a two-byte identity
-// gives what each byte of it adds, and so the longest identity for which it fits its limit. That is
-// the exported bound. At it every subject and whole line of both callers fits; one byte past it
-// both builders refuse the identity for each caller, and the same subjects and lines built by
-// string break a limit, so the bound is the largest that fits.
 test("the chain identity bound is derived from both limits: at it every subject and whole line fits, one byte past it one does not", () => {
   const one = chainSentAt(1);
   const two = chainSentAt(2);

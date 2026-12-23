@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The Go run of fixtures/envoy-native/role-chain.json, which the TypeScript twin runs too
-// (packages/contracts/src/envoy-native-role-chain.test.ts), so the two codecs of the chain endpoint
-// accept, refuse and write the same bytes.
-
 type roleChainRequestValue struct {
 	Kind         string  `json:"kind"`
 	Session      string  `json:"session"`
@@ -92,11 +88,8 @@ type roleChainVectors struct {
 	} `json:"page_take"`
 }
 
-// roleChainFill is {{c*n}}, the character c written n times, which the file writes for a long
-// string.
 var roleChainFill = regexp.MustCompile(`\{\{(.)\*(\d+)\}\}`)
 
-// readRoleChainVectors reads role-chain.json with each {{c*n}} written out.
 func readRoleChainVectors(t *testing.T) roleChainVectors {
 	t.Helper()
 	var raw json.RawMessage
@@ -116,7 +109,6 @@ func readRoleChainVectors(t *testing.T) roleChainVectors {
 	return v
 }
 
-// request is a vector's request, the zero request for null.
 func (v *roleChainRequestValue) request() native.RoleChainRequest {
 	if v == nil {
 		return native.RoleChainRequest{}
@@ -128,8 +120,6 @@ func (v *roleChainRequestValue) request() native.RoleChainRequest {
 	return request
 }
 
-// answer is a vector's answer, each end read with no stored-time bound so that a value past that
-// bound reaches the encoder.
 func (v roleChainAnswerValue) answer(t *testing.T) native.RoleChainAnswer {
 	t.Helper()
 	answer := native.RoleChainAnswer{Outcome: v.Outcome, RetryAfterMs: v.RetryAfterMs, Reason: v.Reason}
@@ -146,7 +136,6 @@ func (v roleChainAnswerValue) answer(t *testing.T) native.RoleChainAnswer {
 	return answer
 }
 
-// roleChainPlain is a decoded answer in the vectors' form, to compare with a vector's decoded.
 func roleChainPlain(t *testing.T, a native.RoleChainAnswer) roleChainAnswerValue {
 	t.Helper()
 	plain := roleChainAnswerValue{Outcome: a.Outcome, RetryAfterMs: a.RetryAfterMs, Reason: a.Reason}
@@ -284,8 +273,6 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 		})
 	}
 
-	// Answers the TypeScript union cannot hold: a field of another outcome beside an answer every
-	// other rule takes. The encoder refuses each rather than drop the field in silence.
 	first := native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses_d"}
 	continued := native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses_d", Continuation: "Q2hhaW4tcGFnZS0y"}
 	row := native.RoleChainRow{Successor: "ses_d", Predecessor: "ses_c", EffectiveEnd: time.Unix(1766434868, 183085123), State: native.RoleChainStateLive}

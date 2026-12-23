@@ -141,19 +141,12 @@ func RoleCatchupSubject(sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
 }
 
-// roleChainPrefix opens every chain request subject: the role service's prefix and the chain verb.
 const roleChainPrefix = RoleServicePrefix + RoleChainVerb + "."
 
-// validRoleChainIdentity reports whether identity is a chain caller's identity: one subject token
-// of at most RoleChainIdentityMaxBytes bytes, the bound read first. The builders and the parser
-// both ask it, so the parser refuses whatever the builders refuse.
 func validRoleChainIdentity(identity string) bool {
 	return len(identity) <= RoleChainIdentityMaxBytes && ValidSubjectToken(identity)
 }
 
-// underRoleChain is prefix followed by caller and identity, the two tokens a chain request subject
-// and its reply prefix end in: caller one of roleChainCallers, and identity a chain caller's
-// identity.
 func underRoleChain(prefix, caller, identity string) (string, error) {
 	if !slices.Contains(roleChainCallers, caller) {
 		return "", fmt.Errorf("native: %q is not a chain caller", caller)

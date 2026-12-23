@@ -543,8 +543,6 @@ func TestLegionWakeSubjectVectors(t *testing.T) {
 	}
 }
 
-// roleChainParse is a parse case of the role_chain section: a subject ParseRoleChainSubject reads
-// back to its caller and identity, or one it refuses.
 type roleChainParse struct {
 	Subject  string `json:"subject"`
 	Caller   string `json:"caller"`

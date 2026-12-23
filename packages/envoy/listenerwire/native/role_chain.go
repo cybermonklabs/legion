@@ -7,35 +7,11 @@ import (
 	"time"
 )
 
-// The role service's chain endpoint: the request a caller sends on RoleChainSubject, and the
-// answer, with their codecs, the size of a row and the rows a page takes.
-//
-// The request is one JSON object, fields in this order: protocol, kind, then the fields of its
-// kind. The chain kind's are session, the successor whose predecessors the walk reads, and
-// continuation, the opaque token of the page before, null on the first page. The decoder gives one
-// result, in this order: RoleChainRefusalMalformed for a body that is not one JSON object within
-// RoleChainRequestMaxBytes or whose protocol is missing or not a whole number;
-// RoleChainRefusalUnknownProtocol for a protocol other than RoleChainProtocol;
-// RoleChainRefusalMalformed for a kind that is missing or not a string; RoleChainRefusalUnknownKind
-// for a kind this version does not know; then RoleChainRefusalMalformed for a field of the kind
-// that is missing, unknown or breaks its rule. So a service of this version tells a later protocol
-// or kind apart from a bad request by protocol and kind alone, whatever the rest of the body holds.
-//
-// The answer is one JSON object, protocol then outcome, then the fields of its outcome: page with
-// rows and continuation, restart with none, unavailable with retry_after_ms, and refused with
-// reason. Its decoder reads the fields of its outcome and no other field, so the service can add a
-// field no reader needs, and keeps a refusal of a reason it does not know a refusal; its encoder
-// writes only this version's reasons.
-//
-// The TypeScript twin is packages/contracts/src/envoy-native-role-chain.ts, and both run
-// fixtures/envoy-native/role-chain.json.
-
 // RoleChainRequest is a decoded chain request. Continuation is empty on the first page, which the
 // wire writes as null; no continuation of a later page is empty. A request with no Session, the
 // zero request among them, is no request: the answer codec takes it for an answer to a body the
 // service could not decode.
 type RoleChainRequest struct {
-	// Kind is RoleChainKindChain.
 	Kind         string
 	Session      string
 	Continuation string
@@ -48,15 +24,13 @@ type RoleChainRow struct {
 	Successor    string
 	Predecessor  string
 	EffectiveEnd time.Time
-	// State is RoleChainStateLive, RoleChainStateUnresponsive or RoleChainStateGone.
-	State string
+	State        string
 }
 
 // RoleChainAnswer is a decoded answer. Rows and Continuation are set for a page, which is the last
 // page where Continuation is empty, RetryAfterMs for unavailable and Reason for refused; restart
 // sets none.
 type RoleChainAnswer struct {
-	// Outcome is one of the RoleChainOutcome constants.
 	Outcome      string
 	Rows         []RoleChainRow
 	Continuation string
@@ -67,7 +41,6 @@ type RoleChainAnswer struct {
 // RoleChainRequestError is a request DecodeRoleChainRequest refuses, with the reason the service
 // answers it with.
 type RoleChainRequestError struct {
-	// Reason is one of the RoleChainRefusal constants.
 	Reason string
 	Err    error
 }
@@ -78,10 +51,8 @@ func (e *RoleChainRequestError) Error() string {
 
 func (e *RoleChainRequestError) Unwrap() error { return e.Err }
 
-// roleChainRequestFields are the fields of a chain request.
 var roleChainRequestFields = []string{"protocol", "kind", "session", "continuation"}
 
-// roleChainOutcomeFields are the fields each outcome writes.
 var roleChainOutcomeFields = map[string][]string{
 	RoleChainOutcomePage:        {"rows", "continuation"},
 	RoleChainOutcomeRestart:     nil,
@@ -89,12 +60,8 @@ var roleChainOutcomeFields = map[string][]string{
 	RoleChainOutcomeRefused:     {"reason"},
 }
 
-// roleChainRowBlank is a row's text with every value empty: a row of valid values adds their bytes
-// alone, since no session id, Nats-Time-Stamp or state holds a character JSON escapes.
 const roleChainRowBlank = `{"successor":"","predecessor":"","effective_end":"","state":""}`
 
-// roleChainContinuation reads a continuation: null, read as empty, or one
-// roleChainContinuationPattern takes.
 func (r *recordReader) roleChainContinuation() string {
 	if r.failed() != nil || isJSONNull(r.fields["continuation"]) {
 		return ""
@@ -102,7 +69,6 @@ func (r *recordReader) roleChainContinuation() string {
 	return r.matching("continuation", roleChainContinuationPattern.MatchString, "a continuation")
 }
 
-// appendRoleChainContinuation appends continuation as a JSON string, or null where it is empty.
 func appendRoleChainContinuation(out []byte, continuation string) []byte {
 	if continuation == "" {
 		return append(out, "null"...)
@@ -155,7 +121,6 @@ func EncodeRoleChainRequest(req RoleChainRequest) ([]byte, error) {
 	return out, nil
 }
 
-// roleChainRow reads the row value names, row i of a page.
 func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 	row := r.object("row "+strconv.Itoa(i), value)
 	out := RoleChainRow{Successor: row.session("successor"), Predecessor: row.session("predecessor")}
@@ -170,11 +135,6 @@ func (r *recordReader) roleChainRow(i int, value []byte) RoleChainRow {
 	return out
 }
 
-// checkRoleChainPage refuses a page that cannot answer req: a page answers a request; a
-// continuation needs a row; on a first page the first row's successor is the request's session;
-// each other row's successor is the predecessor of the row before it; and the first row's
-// successor and every predecessor are all different. The join to the page before stays with the
-// walk.
 func checkRoleChainPage(r *recordReader, a RoleChainAnswer, req RoleChainRequest) {
 	switch {
 	case req.Session == "":
@@ -248,7 +208,6 @@ func DecodeRoleChainAnswer(raw []byte, req RoleChainRequest) (RoleChainAnswer, e
 	return answer, nil
 }
 
-// appendRoleChainRow appends row's JSON text.
 func appendRoleChainRow(out []byte, row RoleChainRow) ([]byte, error) {
 	end, err := FormatNatsTimeStamp(row.EffectiveEnd)
 	if err != nil {

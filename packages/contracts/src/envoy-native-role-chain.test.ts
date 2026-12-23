@@ -20,10 +20,6 @@ import {
 import { textBytes } from "./envoy-native-text";
 import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-// fixtures/envoy-native/role-chain.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/role_chain_vectors_test.go), so the two codecs of the chain
-// endpoint accept, refuse and write the same bytes. Each describe is named for its Go test.
-
 interface RowValue {
   successor: string;
   predecessor: string;
@@ -89,7 +85,6 @@ interface Vectors {
   }[];
 }
 
-/** `{{c*n}}`, the character c written n times, which the file writes for a long string. */
 const FILL = /\{\{(.)\*(\d+)\}\}/gu;
 
 const vectors = JSON.parse(
@@ -99,8 +94,6 @@ const vectors = JSON.parse(
   ).replace(FILL, (_, character: string, count: string) => character.repeat(Number(count)))
 ) as Vectors;
 
-/** A value's row with its end as nanoseconds, read with no stored-time bound so that a value past
- *  that bound reaches the encoder. */
 function row(value: RowValue): RoleChainRow {
   const end = parseCanonicalTime(value.effective_end);
   if (end === undefined) throw new Error(`${value.effective_end} is no canonical time`);
@@ -121,7 +114,6 @@ function plainAnswer(answer: RoleChainAnswer): AnswerValue {
   };
 }
 
-/** The reason `decodeRoleChainRequest` refuses `body` with; any other throw fails the test. */
 function refusalOf(body: string | Uint8Array): string | undefined {
   try {
     decodeRoleChainRequest(body);
