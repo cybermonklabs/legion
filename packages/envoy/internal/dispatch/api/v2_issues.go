@@ -136,6 +136,7 @@ func checkResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, issueMissingRefusal, gitHubReadFailedRefusal, resultInputInvalidRefusal,
 		{Condition: apicode.ResultCountsContradict, Code: apicode.ResultContradicts},
 		{Condition: apicode.CheckMissing, Code: apicode.UnknownCheck},
+		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
 		{Condition: apicode.ResultCommitUnheld, Code: apicode.ResultCommitUnknown},
