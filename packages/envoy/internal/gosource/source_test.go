@@ -74,6 +74,7 @@ func main() {
 	start()
 	wg.Go(pump)
 	wg.Go(func() { defer cleanup(); drain() })
+	go callbacks[name]()
 }
 `})
 	for _, tc := range []struct {
@@ -81,7 +82,7 @@ func main() {
 		want    []string
 	}{
 		{StartOptions{Classes: []string{"Boot fill", "Boot pass"}}, []string{"main: fill"}},
-		{StartOptions{Classes: []string{"Woken loop"}, Goroutines: true}, []string{"main: drain", "main: fill", "main: pump", "main: start"}},
+		{StartOptions{Classes: []string{"Woken loop"}, Goroutines: true}, []string{"main: callbacks[name]", "main: drain", "main: fill", "main: pump", "main: start"}},
 	} {
 		fset := token.NewFileSet()
 		files, err := ParseDir(fset, root, BuildSelected)
@@ -109,7 +110,6 @@ func TestUnresolvedStartsAreErrors(t *testing.T) {
 		"// Boot fill.\nvar unused int",
 		"wg.Go(func() {})",
 		"wg.Go()",
-		"go callbacks[name]()",
 	} {
 		fset := token.NewFileSet()
 		file, err := ParseFile(fset, "main.go", "package main\nfunc main() {\n"+body+"\n}\n")

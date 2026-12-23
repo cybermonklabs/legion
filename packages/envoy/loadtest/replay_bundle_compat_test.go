@@ -102,8 +102,11 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 
 	// The old shape decodes into the server's types with what the replay reads of it: the plan
 	// either bundle gives is the same plan.
-	o := rpOptions()
-	o.to = old.Meta.Until.Sub(old.Meta.At) + time.Minute
+	mix, err := parseReadMix(defaultReplayReadMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := replayOptions{rate: 1, mix: mix, to: old.Meta.Until.Sub(old.Meta.At) + time.Minute, roster: 5, rngSeed: 1}
 	fromOld, err := planReplay(old, o)
 	if err != nil {
 		t.Fatalf("plan the bundle of 4a5720f4: %v", err)
