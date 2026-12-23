@@ -1,4 +1,7 @@
-@source "./ui/Button.tsx";
+@source "./";
+@source not "./**/*.test.ts";
+@source not "./**/*.test.tsx";
+@source not "./fonts";
 
 /* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
    layers are plain custom properties. */

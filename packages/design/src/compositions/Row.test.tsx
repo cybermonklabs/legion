@@ -1,6 +1,10 @@
 import { expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
+import { contrastRatioSrgb, oklchToSrgb8, type Rgb8 } from "../../checks/contrast";
 import { ROW_MAX_DEPTH, Row, type RowStatusState, rowIndentPx } from "./Row";
 
 const STATES = [
@@ -164,6 +168,25 @@ test.each([
   expect(button.querySelector('[aria-hidden="true"] [role="img"]')).not.toBeNull();
 });
 
+test("general Row's fold names the content it opens while it is open", () => {
+  const draw = (expanded: boolean) => (
+    <Row
+      fold={{
+        controls: expanded ? "opened-words" : undefined,
+        expanded,
+        label: "Unfold",
+        onToggle: () => {},
+      }}
+      title="Words"
+    />
+  );
+  const { container, rerender } = render(draw(false));
+  const fold = within(part(container, "mark")).getByRole("button", { name: "Unfold" });
+  expect(fold.hasAttribute("aria-controls")).toBe(false);
+  rerender(draw(true));
+  expect(fold.getAttribute("aria-controls")).toBe("opened-words");
+});
+
 test("general Row keeps the 28 px indent and caps the depth at six", () => {
   expect(ROW_MAX_DEPTH).toBe(6);
   const { container, rerender } = render(<Row title="Words" />);
@@ -242,4 +265,64 @@ test("compact Row puts typed facts in both lines and children in the fixed previ
     "#note"
   );
   expect(second.querySelector("time")?.textContent).toBe("8m");
+});
+
+const TAILWIND_THEME = readFileSync(
+  fileURLToPath(import.meta.resolve("tailwindcss/theme.css")),
+  "utf8"
+);
+const PACKAGE_THEME = readFileSync(join(import.meta.dir, "../theme.css"), "utf8");
+
+/** The 8-bit sRGB of Tailwind's palette colour `name` (`sky-700`, `white`). */
+function palette(name: string): Rgb8 {
+  const value = new RegExp(`--color-${name}: ([^;]+);`).exec(TAILWIND_THEME)?.[1];
+  if (value === "#fff") return [255, 255, 255];
+  const oklch = /^oklch\(([\d.]+)% ([\d.]+) ([\d.]+)\)$/.exec(value ?? "");
+  if (oklch === null) throw new Error(`Tailwind's theme gives ${name} no colour this reads`);
+  return oklchToSrgb8({ c: Number(oklch[2]), h: Number(oklch[3]), l: Number(oklch[1]) / 100 });
+}
+
+/** The palette colour the package's theme gives `token` in light mode and in dark mode. */
+function themeColor(token: string): { readonly dark: string; readonly light: string } {
+  const light = PACKAGE_THEME.slice(PACKAGE_THEME.indexOf("@theme"));
+  const dark = PACKAGE_THEME.slice(PACKAGE_THEME.indexOf("prefers-color-scheme: dark"));
+  const read = (block: string) =>
+    new RegExp(`--color-${token}: var\\(--color-([\\w-]+)\\);`).exec(block)?.[1];
+  const lightName = read(light);
+  if (lightName === undefined) throw new Error(`the package's theme sets no ${token}`);
+  return { dark: read(dark) ?? lightName, light: lightName };
+}
+
+/** The palette colour `className` draws its text in, in `mode`: a palette class, the dark variant's
+ *  in dark mode, else the package theme's colour for the token it names. */
+function textColor(className: string, mode: "dark" | "light"): string {
+  const words = className.split(/\s+/);
+  const last = (pattern: RegExp) =>
+    words
+      .map((word) => pattern.exec(word)?.[1])
+      .filter((name) => name !== undefined)
+      .at(-1);
+  const dark = mode === "dark" ? last(/^dark:text-([a-z]+-\d+)!?$/) : undefined;
+  const named = dark ?? last(/^text-([a-z]+-\d+)!?$/);
+  if (named !== undefined) return named;
+  const token = last(/^text-([a-z]+(?:-[a-z]+)*)$/);
+  if (token === undefined) throw new Error(`no text colour in ${className}`);
+  return themeColor(token)[mode];
+}
+
+// A row's title link is read on every background a row stands on, in both modes, so its words
+// meet WCAG's 4.5:1 for text on each of them.
+test("general Row's title link meets 4.5:1 on the row's backgrounds in light and dark mode", () => {
+  render(<Row href="#words" title="Words" />);
+  const link = screen.getByRole("link", { name: "Words" });
+  const backgrounds = ["bg", "surface", "surface-hover"].map(themeColor);
+  const ratios = (["light", "dark"] as const).flatMap((mode) => {
+    const ink = textColor(link.className, mode);
+    return backgrounds.map((background) => ({
+      ink,
+      on: background[mode],
+      ratio: Math.round(contrastRatioSrgb(palette(ink), palette(background[mode])) * 100) / 100,
+    }));
+  });
+  expect(ratios.filter(({ ratio }) => ratio < 4.5)).toEqual([]);
 });

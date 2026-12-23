@@ -58,6 +58,8 @@ export type RowKind = KindValue & {
 };
 
 export interface RowFold {
+  /** The id of the content the fold opens, while it is open. */
+  readonly controls?: string | undefined;
   readonly expanded: boolean;
   readonly label: string;
   readonly onToggle: () => void;
@@ -421,6 +423,7 @@ export function Row(props: RowProps) {
               <>
                 {/* On a phone the target reaches left of the mark column, not into the words. */}
                 <button
+                  aria-controls={fold.controls}
                   aria-expanded={fold.expanded}
                   aria-label={fold.label}
                   className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
@@ -450,7 +453,14 @@ export function Row(props: RowProps) {
           <div className="col-start-2 row-start-1 min-w-0">
             <div className={`${GENERAL_LINE} min-w-0 text-sm leading-prose`} data-row-part="words">
               <span className="min-w-0 wrap-anywhere">
-                {href === undefined ? title : <Link href={href}>{title}</Link>}
+                {/* The theme's accent reads 2.6:1 on a light row, under the 4.5:1 its words need. */}
+                {href === undefined ? (
+                  title
+                ) : (
+                  <Link className="text-sky-700! dark:text-sky-400!" href={href}>
+                    {title}
+                  </Link>
+                )}
               </span>
             </div>
             {contextLines !== undefined && contextLines.length > 0 && (

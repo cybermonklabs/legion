@@ -28,6 +28,7 @@ import {
   replyToMessageDelivery,
   setAgentStreamResponder,
 } from "./api";
+import { pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { bringNear, expectSettledNear } from "./held-turns";
 import { inboxPane, selectRow } from "./inbox-pane";
@@ -568,7 +569,7 @@ test("the conversation view replays what the session held, streams its next turn
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool).toContainText("read");
     await expect(page.getByTestId("agent-tool-result")).toHaveCount(0);
-    await tool.getByTestId("agent-tool-header").click();
+    await tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button').click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
 
     // The next turn arrives as snapshots of one message. The host delivers a message's last few
@@ -702,8 +703,7 @@ test("Enter sends mid-turn in the delivery mode the person picked", async ({ bro
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await page.getByRole("combobox", { name: "Delivery mode" }).click();
-    await page.getByRole("option", { exact: true, name: "Aside" }).click();
+    await pickFromList(page.getByRole("combobox", { name: "Delivery mode" }), "Aside");
     const field = page.getByTestId("agent-composer").locator("textarea");
     await field.fill("note the flaky test for later");
     await field.press("Enter");
@@ -1745,8 +1745,7 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(box).toHaveValue("");
-    await mode.click();
-    await page.getByRole("option", { exact: true, name: "Aside" }).click();
+    await pickFromList(mode, "Aside");
     await expect(mode).toHaveText("Aside");
     await expect(footer).toBeVisible();
 
@@ -2383,7 +2382,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
     await expectSettledNear(thread);
     const before = await topmostTurn(page);
-    await tool.getByTestId("agent-tool-header").click();
+    await tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button').click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
     expect(await topmostTurn(page)).toEqual(before);
 
@@ -2847,7 +2846,7 @@ test("a tool call's arguments that stream in past their box are a Tab stop with 
     await page.goto(`/agents/${session.session_id}/live`);
     const tool = page.getByTestId("agent-tool-call");
     await expect(tool, "the live tool call is not drawn").toBeVisible();
-    await tool.getByTestId("agent-tool-header").click();
+    await tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button').click();
     await tool.getByTestId("agent-tool-raw-toggle").click();
 
     const args = tool.locator("pre");

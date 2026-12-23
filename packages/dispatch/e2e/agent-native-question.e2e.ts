@@ -107,7 +107,9 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await expect(tools).toHaveCount(3);
   await expect(pending).toHaveCount(1);
   const replayed = view.locator('[data-message-id="replayed"]').getByTestId("agent-tool-call");
-  const disclosure = replayed.getByTestId("agent-tool-header");
+  const disclosure = replayed.locator(
+    '[data-testid="agent-tool-header"] [data-row-part="mark"] button'
+  );
   await expect(disclosure).toHaveAttribute("aria-expanded", "false");
 
   const mode = view.getByRole("combobox", { name: "Delivery mode" });
@@ -162,7 +164,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
     const message = view.locator(`[data-message-id="${id}"]`);
     const tool = message.getByTestId("agent-tool-call");
     const preview = tool.getByTestId("agent-native-question");
-    const button = tool.getByTestId("agent-tool-header");
+    const button = tool.locator('[data-testid="agent-tool-header"] [data-row-part="mark"] button');
     await publishAgentStreamFrame(
       sessionId,
       toolFrame(seq, id, JSON.stringify({ html: partial }), true)

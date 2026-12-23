@@ -49,6 +49,7 @@ import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/r
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { useNamedScrollers } from "../../../components/scroll-box-names";
+import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   borderDefault,
@@ -330,10 +331,14 @@ export function SubagentPage({
           data-testid="agent-subagent-back"
           onClick={onBack}
           ref={back}
+          title={`Back to ${parentName}`}
           variant="ghost"
         >
-          {`← ${parentName}`}
+          Back
         </Button>{" "}
+        <TruncatedText className="min-w-0" title={parentName}>
+          {parentName}
+        </TruncatedText>{" "}
         <span aria-hidden="true" className={textMutedOnCanvas}>
           ›
         </span>{" "}

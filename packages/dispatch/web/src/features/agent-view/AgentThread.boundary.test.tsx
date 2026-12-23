@@ -301,6 +301,13 @@ function headerOf(toolCallId: string): HTMLElement {
   return within(callOf(toolCallId)).getByTestId("agent-tool-header");
 }
 
+/** The call's fold: the press of its header, the Row's fold mark. */
+function foldOf(toolCallId: string): HTMLElement {
+  const fold = headerOf(toolCallId).querySelector<HTMLElement>('[data-row-part="mark"] button');
+  if (fold === null) throw new Error(`the call ${toolCallId} draws no fold`);
+  return fold;
+}
+
 /** A turn that called a tool, which answered: the call's arguments, behind the raw toggle, and
  *  its result each draw in a box of their own once the reader opens the call. */
 function withArguments(argsText: string): KeyedMessage[] {
@@ -323,7 +330,7 @@ test("a tool call's arguments and its result are each a region named for what it
   const restore = overflowing('[data-testid="agent-tool-call"] pre');
   try {
     render(<Harness messages={withArguments('{"path":"notes.md"}')} />);
-    await user.click(headerOf("call-1"));
+    await user.click(foldOf("call-1"));
     await user.click(screen.getByRole("button", { name: "Show raw arguments" }));
     // The boxes are named in the microtask after the commit that draws them.
     await act(async () => {});
@@ -339,15 +346,15 @@ test("a tool call's arguments and its result are each a region named for what it
   }
 });
 
-test("a tool call's header names the content it opens", async () => {
+test("a tool call's fold names the content it opens", async () => {
   const user = userEvent.setup();
   render(<Harness messages={withArguments('{"path":"notes.md"}')} />);
-  const header = headerOf("call-1");
-  expect(header).toHaveAttribute("aria-expanded", "false");
-  expect(header).not.toHaveAttribute("aria-controls");
-  await user.click(header);
-  expect(header).toHaveAttribute("aria-expanded", "true");
-  const content = document.getElementById(header.getAttribute("aria-controls") ?? "");
+  const fold = foldOf("call-1");
+  expect(fold).toHaveAttribute("aria-expanded", "false");
+  expect(fold).not.toHaveAttribute("aria-controls");
+  await user.click(fold);
+  expect(fold).toHaveAttribute("aria-expanded", "true");
+  const content = document.getElementById(fold.getAttribute("aria-controls") ?? "");
   expect(content).toContainElement(screen.getByTestId("agent-tool-result"));
 });
 
@@ -365,7 +372,7 @@ test("a tool call's arguments that grow in place past their box are named once t
   let restore = (): void => {};
   try {
     const view = render(<Harness messages={withArguments('{"path":"notes.md"}')} />);
-    await user.click(headerOf("call-1"));
+    await user.click(foldOf("call-1"));
     await user.click(screen.getByRole("button", { name: "Show raw arguments" }));
     await act(async () => {});
     // It fits its box, so it is no stop and takes no name.
@@ -1486,7 +1493,10 @@ function drawnOf(turn: Element): Drawn {
   for (let text = walk.nextNode(); text !== null; text = walk.nextNode()) {
     const each = (text.textContent ?? "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     words.push(...each);
-    if (text.parentElement?.closest("button, .sr-only") == null) shown.push(...each);
+    // A call's status is no word the held form holds: the approved held form (spec v22's chosen
+    // mockup) draws each call as one muted line with no status and no controls.
+    if (text.parentElement?.closest('button, .sr-only, [data-slot="tool-fallback-status"]') == null)
+      shown.push(...each);
   }
   return {
     attributes,
@@ -1789,6 +1799,61 @@ test("a held turn draws each reference the page's query cache names by that name
           (block) => block.textContent
         )
       ).toEqual(blocks);
+    }
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a held turn draws a reference by its read's new answer once the read answers anew, while it stays held", async () => {
+  const viewport = installIntersectionObserver();
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const handbook = (name: string) => ({
+    id: "artifact-1",
+    kind: "doc",
+    latest_version: 2,
+    name,
+    slug: "oncall-handbook",
+  });
+  cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], handbook("On-call handbook"));
+  const cited = "Read dispatch://DEMO/artifact/oncall-handbook first.";
+  const answered: KeyedMessage = {
+    content: [{ text: cited, type: "text" }],
+    createdAt: new Date(10),
+    id: "a10",
+    role: "assistant",
+    status: { reason: "stop", type: "complete" },
+  };
+  const stored: KeyedMessage = {
+    content: [{ data: { body: cited }, name: DISPATCH_MESSAGE_PART, type: "data" }],
+    createdAt: new Date(11),
+    id: "u11",
+    role: "user",
+  };
+  const blocks = (id: string) =>
+    [...turnById(id).querySelectorAll("[data-markdown-pending]")].map((block) => block.textContent);
+  try {
+    render(
+      <MemoryRouter>
+        <Harness messages={[answered, stored, ...laterTurns()]} />
+      </MemoryRouter>,
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={cache}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+    for (const id of ["a10", "u11"]) {
+      await waitFor(() => expect(viewport.observed()).toContain(turnById(id)));
+      expect(blocks(id)).toEqual(["Read On-call handbook first."]);
+    }
+    act(() => {
+      cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], handbook("Runbook"));
+    });
+    for (const id of ["a10", "u11"]) {
+      expect(turnById(id)).toHaveAttribute("data-turn-held", "");
+      expect(blocks(id)).toEqual(["Read Runbook first."]);
     }
   } finally {
     cleanup();
@@ -2131,7 +2196,7 @@ test("a call of each kind draws its element, under a header that says its status
   expect(within(child).getByTestId("agent-subagent-state").textContent).toBe("running");
   expect(callOf("subagent")).not.toHaveTextContent("completed");
   for (const id of ["read", "edit", "search", "execute", "fetch", "other", "question", "older"]) {
-    await user.click(headerOf(id));
+    await user.click(foldOf(id));
   }
   expect(within(callOf("read")).getByTestId("agent-tool-result")).toHaveTextContent("hello world");
   expect(within(callOf("search")).getByTestId("agent-tool-result")).toHaveTextContent("TODO");
@@ -2157,9 +2222,11 @@ test("a call of each kind draws its element, under a header that says its status
   ).toEqual(["Markdown", "Plain text"]);
 });
 
-/** The header's two leading spans: what the call is, and its one line after that. */
+/** The header's words: what the call is, the Row's own words, and its one line after that. */
 function headerWords(toolCallId: string): [string, string] {
-  const [name, title] = [...headerOf(toolCallId).querySelectorAll(":scope > span")];
+  const header = headerOf(toolCallId);
+  const name = header.querySelector('[data-row-part="words"]');
+  const title = header.querySelector(":scope > p > .truncate");
   return [name?.textContent ?? "", title?.textContent ?? ""];
 }
 
@@ -2213,7 +2280,7 @@ test("a call that starts one subagent is that subagent's row alone, its result f
   expect(within(call).queryByTestId("agent-tool-header")).toBeNull();
   expect(within(call).queryByTestId("agent-subagent-call")).toBeNull();
   const row = within(call).getByTestId("agent-subagent-row");
-  expect(rowWords(row)).toBe("Subagent Read the logs explore running › result");
+  expect(rowWords(row)).toBe("Read the logs Subagent explore running result");
   expect(row).toHaveAttribute("data-subagent-id", "Child");
   expect(within(call).queryByTestId("agent-tool-result")).toBeNull();
   await user.click(within(call).getByRole("button", { name: "result" }));
@@ -2235,7 +2302,7 @@ test("a call that starts one subagent is that subagent's row alone, its result f
     />
   );
   expect(rowWords(within(callOf("task")).getByTestId("agent-subagent-row"))).toBe(
-    "Subagent The task of Child explore done › result"
+    "The task of Child Subagent explore done result"
   );
 });
 
@@ -2267,8 +2334,8 @@ test("a call that starts several subagents has a row of its own above its childr
     "task · started 2 subagents result"
   );
   expect(within(call).getAllByTestId("agent-subagent-row").map(rowWords)).toEqual([
-    "Subagent Print the date done no transcript recorded",
-    "Subagent Print the hostname running no transcript recorded",
+    "Print the date Subagent done no transcript recorded",
+    "Print the hostname Subagent running no transcript recorded",
   ]);
   expect(within(call).getAllByRole("button", { name: "result" })).toHaveLength(1);
   await user.click(within(call).getByRole("button", { name: "result" }));
@@ -2301,7 +2368,7 @@ test("a child the subagents frame no longer holds keeps the title and last state
     />
   );
   const row = within(callOf("task")).getByTestId("agent-subagent-row");
-  expect(rowWords(row)).toBe("Subagent Print the date failed no transcript recorded result");
+  expect(rowWords(row)).toBe("Print the date Subagent failed result no transcript recorded");
   expect(callOf("task")).not.toHaveTextContent("left out");
 });
 
@@ -2367,7 +2434,7 @@ test("a subagent call's requested tasks are rows with no state while no child of
   })) {
     expect(callOf(id).closest("[hidden]")).toBeNull();
     expect(within(headerOf(id)).getByText(words)).toBeTruthy();
-    await user.click(headerOf(id));
+    await user.click(foldOf(id));
     expect(within(callOf(id)).queryByTestId("agent-subagent-row")).toBeNull();
     expect(callOf(id)).not.toHaveTextContent("left out");
   }
@@ -2401,7 +2468,7 @@ test("with no subagents frame and no started children, a call that started child
   );
   expect(within(headerOf("task")).getByText("in progress")).toBeTruthy();
   expect(callOf("task")).toHaveAttribute("data-status", "in_progress");
-  await user.click(headerOf("task"));
+  await user.click(foldOf("task"));
   expect(within(callOf("task")).getByTestId("agent-tool-result")).toHaveTextContent(
     "Spawned 2 background agents"
   );
@@ -2441,8 +2508,8 @@ test("a capped list says how many it left out: a form's questions and choices, a
     />
   );
   expect(callOf("task")).toHaveTextContent("2 more subagents left out");
-  await user.click(headerOf("question"));
-  await user.click(headerOf("shot"));
+  await user.click(foldOf("question"));
+  await user.click(foldOf("shot"));
   const question = callOf("question");
   expect(question).toHaveTextContent("Which format?");
   expect(question).toHaveTextContent("49 more choices left out");
@@ -2546,7 +2613,7 @@ test("a call whose result came back while its job runs reads in progress after i
     { kind: "turn", reason: "No turn is running.", running: false, seq: 3, stoppable: false, v: 1 },
   ];
   const view = render(<Harness messages={threadOf(frames)} />);
-  await user.click(headerOf("job"));
+  await user.click(foldOf("job"));
   const header = headerOf("job");
   expect(within(header).getByText("in progress")).toBeTruthy();
   expect(within(header).queryByText("completed")).toBeNull();
@@ -2585,8 +2652,8 @@ test("a call whose argsText is JSON draws no field of it until the raw toggle is
     />
   );
   const thread = screen.getByTestId("agent-thread");
-  await user.click(headerOf("kinded"));
-  await user.click(headerOf("older"));
+  await user.click(foldOf("kinded"));
+  await user.click(foldOf("older"));
   expect(thread.textContent).not.toContain("only-in-the-arguments.txt");
   expect(thread.textContent).not.toContain("argsonly");
 
@@ -2881,7 +2948,7 @@ test("an older plugin's waiting ask call shows its question, and once answered d
   expect(within(notice).getByText(/Which order\?/)).toHaveTextContent(
     "Two orders remain. Which order? Size first"
   );
-  expect(within(callOf("ask")).getAllByRole("button")).toEqual([headerOf("ask")]);
+  expect(within(callOf("ask")).getAllByRole("button")).toEqual([foldOf("ask")]);
 
   view.rerender(<Harness messages={threadOf([ask, resultFrame(2, "ask", "User selected: a")])} />);
   expect(within(callOf("ask")).queryByTestId("agent-native-question")).toBeNull();
@@ -2982,18 +3049,18 @@ test("a folded run is one control in the accessibility tree, its members out of 
   const user = userEvent.setup();
   render(<Harness messages={threadOf(READS)} />);
   const thread = within(screen.getByTestId("agent-thread"));
-  expect(thread.getAllByRole("button").map((button) => button.textContent)).toEqual([
+  const names = (buttons: HTMLElement[]) =>
+    buttons.map((button) => button.getAttribute("aria-label") ?? button.textContent);
+  expect(names(thread.getAllByRole("button"))).toEqual([
     "Read 3 files",
-    expect.stringContaining("Edit"),
+    expect.stringMatching(/^Edit/),
   ]);
   await user.click(thread.getByRole("button", { name: "Read 3 files" }));
-  expect(
-    thread.getAllByRole("button", { name: /^Read/ }).map((button) => button.textContent)
-  ).toEqual([
+  expect(names(thread.getAllByRole("button", { name: /^Read/ }))).toEqual([
     "Read 3 files",
-    expect.stringContaining("Read a.txt"),
-    expect.stringContaining("in progress"),
-    expect.stringContaining("completed"),
+    "Read Read a.txt",
+    expect.stringMatching(/^Read/),
+    expect.stringMatching(/^Read/),
   ]);
 });
 
@@ -3023,7 +3090,7 @@ test("a call the person opened keeps its element and stays open when the next ca
   const user = userEvent.setup();
   const view = render(<Harness messages={threadOf(READS.slice(0, 2))} />);
   const opened = callOf("r1");
-  await user.click(headerOf("r1"));
+  await user.click(foldOf("r1"));
   expect(within(opened).getByTestId("agent-tool-result")).toHaveTextContent("one");
   view.rerender(<Harness messages={threadOf(READS.slice(0, 3))} />);
   const run = screen.getByTestId("agent-tool-group-toggle");
@@ -3031,7 +3098,7 @@ test("a call the person opened keeps its element and stays open when the next ca
   expect(run).toHaveAttribute("aria-expanded", "true");
   expect(callOf("r1")).toBe(opened);
   expect(opened.closest("[hidden]")).toBeNull();
-  expect(headerOf("r1")).toHaveAttribute("aria-expanded", "true");
+  expect(foldOf("r1")).toHaveAttribute("aria-expanded", "true");
   expect(within(opened).getByTestId("agent-tool-result")).toHaveTextContent("one");
 });
 
@@ -3185,7 +3252,7 @@ test("a press on a subagent's row in the pins opens the run of the call that sta
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     await user.click(within(screen.getByTestId("agent-subagents-pill")).getByRole("button"));
     const sheet = screen.getByRole("dialog", { name: "Subagents" });
-    await user.click(within(sheet).getByRole("button", { name: /^The task of MinimumPuffin/ }));
+    await user.click(within(sheet).getByRole("link", { name: "The task of MinimumPuffin" }));
     const page = screen.getByTestId("agent-subagent-page");
     await user.click(within(page).getByRole("button", { name: "Back to Planner" }));
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -3214,7 +3281,7 @@ test("a press on a subagent's row in the pins opens the run of the call that sta
     const view = render(<Harness messages={threadOf([later])} subagents={subagents} />);
     await user.click(within(screen.getByTestId("agent-subagents-pill")).getByRole("button"));
     const sheet = screen.getByRole("dialog", { name: "Subagents" });
-    await user.click(within(sheet).getByRole("button", { name: /^The task of MinimumPuffin/ }));
+    await user.click(within(sheet).getByRole("link", { name: "The task of MinimumPuffin" }));
     view.rerender(
       <Harness
         messages={threadOf([
@@ -3426,7 +3493,7 @@ test("an image past the most the view shows is drawn as its type and size, on a 
     const onMessage = within(screen.getByTestId("agent-message-user")).getByTestId("agent-image");
     expect(onMessage).toHaveTextContent("image/png · 3.6 MB");
     expect(within(onMessage).queryByRole("img")).toBeNull();
-    await user.click(headerOf("shot"));
+    await user.click(foldOf("shot"));
     expect(within(callOf("shot")).getByTestId("agent-image")).toHaveTextContent(
       "image/png · 3.6 MB"
     );
@@ -3462,7 +3529,7 @@ test("a result's SVG picture is drawn as its type and size and never read, and i
         ])}
       />
     );
-    await user.click(headerOf("shot"));
+    await user.click(foldOf("shot"));
     const [svg, drawn] = within(callOf("shot")).getAllByTestId("agent-image");
     if (svg === undefined || drawn === undefined) throw new Error("the result drew no two images");
     expect(svg).toHaveTextContent("image/svg+xml · 2.0 KB");
@@ -3524,7 +3591,7 @@ async function openPage(user: UserEvent, id: string): Promise<HTMLElement> {
     ...document.querySelectorAll<HTMLElement>('[data-testid="agent-subagent-row"]'),
   ].find((each) => each.dataset.subagentId === id);
   if (row === undefined) throw new Error(`no row draws the subagent ${id}`);
-  await user.click(within(row).getByRole("button", { name: /^Subagent/ }));
+  await user.click(within(row).getByRole("link"));
   return pageInFront();
 }
 
@@ -3557,7 +3624,7 @@ test("a subagent's row opens its own transcript in the main column, read-only, a
     const page = await openPage(user, "Child");
     expect(page).toHaveAccessibleName("Subagent The task of Child");
     expect(within(page).getByTestId("agent-subagent-crumbs")).toHaveTextContent(
-      "← Planner › The task of Child running"
+      "Back Planner › The task of Child running"
     );
     expect(thread).toHaveAttribute("inert");
     // No message box while the child's page is open: words typed there would go to a session
@@ -3619,7 +3686,7 @@ test("Escape on a subagent's page goes back to the session at the same place, wi
         </LiveKeys>
       </KeymapProvider>
     );
-    const row = within(callOf("task")).getByRole("button", { name: /^Subagent/ });
+    const row = within(callOf("task")).getByRole("link", { name: "The task of Child" });
     await user.click(row);
     const page = screen.getByTestId("agent-subagent-page");
     expect(document.activeElement).toBe(within(page).getByTestId("agent-subagent-back"));
@@ -3681,7 +3748,7 @@ test("a subagent's page reads its newest page again each time its entry in the s
     const view = render(<Harness messages={messages} subagents={framed([child])} />);
     const page = await openPage(user, "Child");
     expect(rowWords(within(page).getByTestId("agent-subagent-crumbs"))).toBe(
-      "← Planner › The task of Child running"
+      "Back Planner › The task of Child running"
     );
     expect(await within(page).findByText("Row 2.")).toBeTruthy();
     await user.click(within(page).getByRole("button", { name: "Load earlier rows" }));
@@ -3799,7 +3866,7 @@ test("a subagent's page draws its own subagent's row under its call, with the st
     ]);
     await user.click(within(next).getByRole("button", { name: "Back to The task of Child" }));
     expect(pageInFront()).toBe(page);
-    expect(document.activeElement).toBe(within(helper).getByRole("button", { name: /^Subagent/ }));
+    expect(document.activeElement).toBe(within(helper).getByRole("link"));
     expect(read.mock.calls).toHaveLength(2);
     await user.click(within(page).getByRole("button", { name: "Back to Planner" }));
     expect(screen.queryByTestId("agent-subagent-page")).toBeNull();

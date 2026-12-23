@@ -5501,7 +5501,7 @@ test("from 768 px of the view's width the activity pane stands beside the transc
     const pane = await screen.findByTestId("agent-activity-pane");
     expect(pane).toHaveAccessibleName("Activity");
     expect(within(pane).getByTestId("agent-activity-header").textContent).toBe(
-      "Activity1/3 done · 2 running"
+      "Activity1/3 done · 2 runningClose"
     );
     expect(
       within(within(pane).getByTestId("agent-activity-todo"))
@@ -5595,7 +5595,7 @@ test("with no to-do list and no subagent the activity pane says so", async () =>
     expect(within(pane).getByTestId("agent-activity-empty").textContent).toBe(
       "No to-do list and no subagents."
     );
-    expect(within(pane).getByTestId("agent-activity-header").textContent).toBe("Activity");
+    expect(within(pane).getByTestId("agent-activity-header").textContent).toBe("ActivityClose");
   } finally {
     restore();
   }
@@ -5742,7 +5742,7 @@ test("a pinned subagent's row opens its own page in the main column, and the way
       replay: ACTIVITY,
     });
     const pane = await screen.findByTestId("agent-activity-pane");
-    const row = within(pane).getByRole("button", { name: /^Sleep forty minutes/ });
+    const row = within(pane).getByRole("link", { name: "Sleep forty minutes" });
     await user.click(row);
     const page = screen.getByTestId("agent-subagent-page");
     expect(page).toHaveAccessibleName("Subagent Sleep forty minutes");
@@ -5849,7 +5849,7 @@ test("a press on a subagent's row in the activity pane opens the run of the call
     const run = await within(thread).findByRole("button", { name: "Started 2 subagents" });
     expect(run).toHaveAttribute("aria-expanded", "false");
     const pane = screen.getByTestId("agent-activity-pane");
-    await user.click(within(pane).getByRole("button", { name: /^echo quick/ }));
+    await user.click(within(pane).getByRole("link", { name: /^echo quick/ }));
     await user.click(
       within(screen.getByTestId("agent-subagent-page")).getByTestId("agent-subagent-back")
     );

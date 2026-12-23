@@ -144,8 +144,16 @@ async function readRows(rows: Locator): Promise<ShownRow[]> {
           ),
           tools: parts("agent-tool-call").map((card) => ({
             args: card.querySelector('[data-slot="tool-fallback-args"] pre')?.textContent ?? null,
+            // The kind is the header Row's own words, and the call's title and status its line.
             header: collapse(
-              card.querySelector<HTMLElement>('[data-testid="agent-tool-header"]')?.innerText ?? ""
+              [':scope [data-row-part="words"]', ":scope > p"]
+                .map(
+                  (part) =>
+                    card
+                      .querySelector('[data-testid="agent-tool-header"]')
+                      ?.querySelector<HTMLElement>(part)?.innerText ?? ""
+                )
+                .join(" ")
             ),
             output: card.querySelector('[data-testid="agent-tool-result"]')?.textContent ?? null,
             printed: card.querySelector('[data-testid="agent-terminal"] pre')?.textContent ?? null,
@@ -1189,8 +1197,8 @@ test("a Codex call with no title shows its tool's name, and a Codex turn tagged 
     const header = view
       .locator('[data-tool-call-id="context-remaining-call"]')
       .getByTestId("agent-tool-header");
-    await expect(header.locator(":scope > span").nth(0)).toHaveText("Tool");
-    await expect(header.locator(":scope > span").nth(1)).toHaveText("get_context_remaining");
+    await expect(header.locator('[data-row-part="words"]')).toHaveText("Tool");
+    await expect(header.locator(":scope > p > .truncate")).toHaveText("get_context_remaining");
 
     const row = view.locator(`[data-message-id="dispatch:${stored.id}"]`);
     await expect(row).toHaveAttribute("data-testid", "agent-message-other");

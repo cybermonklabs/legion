@@ -13,8 +13,9 @@
  *    `[data-testid="agent-subagent-row"][data-subagent-id="<id>"]`;
  *  - `[data-testid="agent-tool-group-toggle"]`: the line a run of calls folds under;
  *  - `[data-testid="agent-activity-pane"]`, and the pills `[data-testid="agent-todo-pill"]` and
- *    `[data-testid="agent-subagents-pill"]` with the sheet `[data-testid="agent-activity-sheet"]`
- *    they open below 768 px: where the view pins the to-do list and the subagents;
+ *    `[data-testid="agent-subagents-pill"]`, whose list opens below 768 px as the sheet
+ *    `[data-testid="agent-activity-sheet"]`, the package's Dialog in the page's body: where the
+ *    view pins the to-do list and the subagents;
  *  - `[data-testid="agent-subagent-page"]` and `[data-testid="agent-subagent-read-only"]`: a
  *    subagent's own page and the bar in the message box's place while it is open. */
 

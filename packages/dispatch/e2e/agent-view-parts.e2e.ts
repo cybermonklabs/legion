@@ -517,7 +517,7 @@ test("a subagent's row opens its own read-only page over the transcript, and Esc
     if (child === undefined) throw new Error("the fixture holds no ChronicPerch");
     const row = callOf(page, TASK_CALL_ID)
       .locator(`[data-subagent-id="${child.id}"]`)
-      .getByRole("button");
+      .getByRole("link");
     await row.click();
 
     const opened = partsView(page).getByTestId("agent-subagent-page");
@@ -540,12 +540,49 @@ test("a subagent's row opens its own read-only page over the transcript, and Esc
     const pinned = partsView(page)
       .getByTestId("agent-activity-pane")
       .locator(`[data-subagent-id="${child.id}"]`)
-      .getByRole("button");
+      .getByRole("link");
     await pinned.click();
     await expect(opened).toBeVisible();
     await opened.getByTestId("agent-subagent-back").click();
     await expect(opened).toHaveCount(0);
     await expect(pinned).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
+// A parent's title can run to 2,000 characters, a session titled by its prompt's first line: on a
+// phone the subagent page's way back cuts it to the view's width and names it whole.
+// SLOW(>=2s): a replay of about fifty calls drawn at a phone's width, then a subagent's page.
+test("on a phone a subagent page's way back cuts a long parent title to the view's width and names it whole @phone-only", async ({
+  browser,
+}) => {
+  const conversation = await seedWithShell("several");
+  const title =
+    `Parts ${"of a session titled by the first line of a long prompt ".repeat(30)}`.trim();
+  await setLiveSessions(
+    PARTS_SESSIONS.map((session) =>
+      session.session_id === PARTS_SESSION_ID ? { ...session, title } : session
+    )
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openParts(page, conversation);
+    await callOf(page, TASK_CALL_ID)
+      .locator('[data-subagent-id="ChronicPerch"]')
+      .getByRole("link")
+      .click();
+    const opened = partsView(page).getByTestId("agent-subagent-page");
+    await expect(opened.getByTestId("agent-subagent-back")).toHaveAccessibleName(
+      `Back to ${title}`
+    );
+    const crumbs = opened.getByTestId("agent-subagent-crumbs");
+    await expect(crumbs).toContainText(title.slice(0, 20));
+    expect(
+      await crumbs.evaluate((row) => row.scrollWidth - row.clientWidth),
+      "the crumb row runs past its own width"
+    ).toBeLessThanOrEqual(0);
   } finally {
     await context.close();
   }
@@ -684,8 +721,8 @@ test("on a phone the to-do pill reads N/M done alone and a pill's list opens as 
   }
 });
 
-/** Below 768 px of the view's width: no pane, the to-do pill's count alone, and its list a sheet
- *  from the view's bottom that Escape closes, giving the focus back to the pill. */
+/** Below 768 px of the view's width: no pane, the to-do pill's count alone, and its list the
+ *  package's bottom sheet, which Escape closes, giving the focus back to the pill. */
 async function expectPillsAndSheet(page: Page): Promise<void> {
   expect(await viewWidth(page), "the view is narrower than 768 px").toBeLessThan(768);
   const { current, done, total } = planCounts(PARTS_PLAN);
@@ -694,7 +731,7 @@ async function expectPillsAndSheet(page: Page): Promise<void> {
   await expect(pill).toHaveText(`${done}/${total} done`);
   const press = pill.getByRole("button");
   await press.click();
-  const sheet = partsView(page).getByTestId("agent-activity-sheet");
+  const sheet = page.getByTestId("agent-activity-sheet");
   await expect(sheet).toHaveAccessibleName("To-do");
   await expect(sheet).toContainText(current);
   await page.keyboard.press("Escape");
@@ -791,14 +828,9 @@ async function paneProblems(page: Page, cell: string, needs: readonly string[]):
 }
 
 /** The problems of the to-do pill's sheet at `cell`, in a view narrower than 768 px, which draws
- *  no pane: the sheet, once the pill opens it, inside `<main>`'s column and meeting nothing of
- *  `BESIDE_THE_VIEW`. Escape closes it again. `needs` names what of `BESIDE_THE_VIEW` the layout
- *  draws. */
-async function sheetProblems(
-  page: Page,
-  cell: string,
-  needs: readonly string[]
-): Promise<string[]> {
+ *  no pane: the sheet, once the pill opens it, is the package's bottom sheet, across the window's
+ *  width at its foot. Escape closes it again. */
+async function sheetProblems(page: Page, cell: string): Promise<string[]> {
   await expect
     .poll(() => viewWidth(page), { message: `${cell}: the view is narrower than 768 px` })
     .toBeLessThan(768);
@@ -807,35 +839,45 @@ async function sheetProblems(
     `${cell}: a view narrower than 768 px draws no pane`
   ).toHaveCount(0);
   await partsView(page).getByTestId("agent-todo-pill").getByRole("button").click();
-  const sheet = partsView(page).getByTestId("agent-activity-sheet");
+  const sheet = page.getByTestId("agent-activity-sheet");
   await expect(sheet).toBeVisible();
-  const problems = await columnProblems(
-    page,
-    cell,
-    {
-      beside: BESIDE_THE_VIEW,
-      column: "#main-content",
-      float: `${PARTS_VIEW} [data-testid="agent-activity-sheet"]`,
-    },
-    needs
-  );
+  const placed = await sheet.evaluate((box) => {
+    const drawn = box.getBoundingClientRect();
+    const { clientHeight, clientWidth } = document.documentElement;
+    return {
+      bottom: drawn.bottom,
+      left: drawn.left,
+      right: drawn.right,
+      window: { height: clientHeight, width: clientWidth },
+    };
+  });
+  const acrossTheFoot =
+    Math.abs(placed.left) <= 0.5 &&
+    Math.abs(placed.right - placed.window.width) <= 0.5 &&
+    Math.abs(placed.bottom - placed.window.height) <= 0.5;
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
-  return [...problems, ...(await drawnOnTheLiveRoute(page, cell))];
+  return [
+    ...(acrossTheFoot
+      ? []
+      : [`${cell}: the sheet stands at ${JSON.stringify(placed)}, not across the window's foot`]),
+    ...(await drawnOnTheLiveRoute(page, cell)),
+  ];
 }
 
 // The live view has a route of its own, on which the shell draws neither Details nor the margin:
 // beside the view stand the Navigation and the Open agents column, or the rail that column
 // collapses to, and the column narrows the view. The view's own width, not the window's, chooses
-// the pane or the pills, so each layout below draws one of them, and what it draws stands inside
-// `<main>`'s column and meets nothing beside the view: at 1440 px with Open agents at its 240 px,
-// the pane, and once the person closes it the to-do pill's popover; with Open agents widened to
-// its 480 px, the to-do pill's sheet; at 1280 px, the sheet; and with Open agents collapsed, the
-// pane beside the rail. The pane also meets no machine label under the message box, and leaves
-// the transcript the width a 768 px view leaves it.
+// the pane or the pills, so each layout below draws one of them: the pane and the popover stand
+// inside `<main>`'s column and meet nothing beside the view, and the sheet is the package's bottom
+// sheet across the window's foot. At 1440 px with Open agents at its 240 px, the pane, and once
+// the person closes it the to-do pill's popover; with Open agents widened to its 480 px, the to-do
+// pill's sheet; at 1280 px, the sheet; and with Open agents collapsed, the pane beside the rail.
+// The pane also meets no machine label under the message box, and leaves the transcript the
+// width a 768 px view leaves it.
 // SLOW(>=2s): a replay of about fifty calls drawn, then read in four layouts, with the pane closed
 // and opened again and the Open agents column dragged, reset and collapsed.
-test("the activity pane, the to-do pill's popover and its sheet stand inside the page's column, clear of the Navigation and the Open agents column or its rail, at 1440 and 1280 px", async ({
+test("the activity pane and the to-do pill's popover stand inside the page's column, clear of the Navigation and the Open agents column or its rail, and its sheet across the window's foot, at 1440 and 1280 px", async ({
   browser,
 }) => {
   const conversation = await seedWithShell("several");
@@ -875,22 +917,12 @@ test("the activity pane, the to-do pill's popover and its sheet stand inside the
     const start = await centerOf(handle);
     await dragPointer(page, handle, { x: start.x - 300, y: start.y });
     await expect.poll(async () => (await openAgents.boundingBox())?.width).toBe(480);
-    problems.push(
-      ...(await sheetProblems(page, "1440x900, Open agents at 480px", [
-        "Navigation",
-        "Open agents",
-      ]))
-    );
+    problems.push(...(await sheetProblems(page, "1440x900, Open agents at 480px")));
 
     await handle.dblclick();
     await expect.poll(async () => (await openAgents.boundingBox())?.width).toBe(240);
     await resizeTo(page, { height: 900, width: 1_280 });
-    problems.push(
-      ...(await sheetProblems(page, "1280x900, Open agents at 240px", [
-        "Navigation",
-        "Open agents",
-      ]))
-    );
+    problems.push(...(await sheetProblems(page, "1280x900, Open agents at 240px")));
 
     await openAgents.getByRole("button", { exact: true, name: "Collapse open agents" }).click();
     await expect(page.getByTestId("open-agents-rail")).toBeVisible();
@@ -930,7 +962,7 @@ test("the parts view with its activity pane has no axe finding in light or dark,
     await expectNoAxeFinding(page, "once the last turn has ended");
     await callOf(page, TASK_CALL_ID)
       .locator('[data-subagent-id="ChronicPerch"]')
-      .getByRole("button")
+      .getByRole("link")
       .click();
     await expect(partsView(page).getByTestId("agent-subagent-transcript")).toBeVisible();
     await expectNoAxeFinding(page, "with a subagent's page open");
@@ -951,7 +983,7 @@ test("the parts view in a 390 px pane of a split view has no axe finding in ligh
     await expectPartsDrawn(page, conversation);
     await expectNoAxeFinding(page, "in a 390 px pane");
     await partsView(page).getByTestId("agent-subagents-pill").getByRole("button").click();
-    await expect(partsView(page).getByTestId("agent-activity-sheet")).toBeVisible();
+    await expect(page.getByTestId("agent-activity-sheet")).toBeVisible();
     await expectNoAxeFinding(page, "in a 390 px pane with the subagents' sheet open");
   } finally {
     await context.close();

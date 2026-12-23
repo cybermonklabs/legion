@@ -59,6 +59,7 @@ import {
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
+import { PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,
   replaceInTextarea,
@@ -94,9 +95,9 @@ import { settleDraftAttachment } from "./settle-draft-attachment";
 import {
   AssistantFrame,
   NOT_RUN,
-  PersonFrame,
+  PersonBubble,
+  PersonRoot,
   ReplyFrame,
-  SendControls,
   type TurnKind,
   turnKindOf,
   usePersonMarks,
@@ -113,6 +114,16 @@ import type { EarlierTurns, GapControl } from "./useAgentStream";
  */
 
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+
+const SendControls = createContext<SessionSends | null>(null);
+
+function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
+  const sends = useContext(SendControls);
+  if (sends === null) throw new Error("A held Send row needs SendControls");
+  // The write can settle before the runtime publishes the updated marks for this row.
+  const held = sends.pending.find((send) => send.rowKey === rowKey);
+  return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
+}
 
 export interface SendAgainControl {
   readonly pending: ReadonlySet<string>;
@@ -146,14 +157,17 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   // (AgentRuntimeThread names them): it sits on the session's side of the thread in a delivered
   // event's card, under the sender line its stored part draws, never styled as the viewer's own.
   const marks = usePersonMarks();
-  const { withdrawnBody } = marks;
+  const { heldSendRowKey, withdrawnBody } = marks;
   // Attribution can arrive or disappear after the row is painted. Keep the body in the same
   // subtree, and change only the alignment and the frame; the stored part draws the sender line.
   return (
-    <PersonFrame marks={marks} turn={turn}>
-      <CorrectedParts />
-      {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
-    </PersonFrame>
+    <PersonRoot marks={marks} turn={turn}>
+      <PersonBubble marks={marks}>
+        <CorrectedParts />
+        {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
+      </PersonBubble>
+      {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
+    </PersonRoot>
   );
 }
 
@@ -1194,7 +1208,8 @@ export function AgentThread({
               </ThreadPrimitive.Viewport>
               {follow.atEnd || reading ? null : (
                 // After the viewport, it stands over the rows with no z-index of its own, and the
-                // message box's command and reference lists, which take one, stand over it.
+                // message box's command and reference lists, which take one, stand over it. The
+                // shadow's corners copy the Button's own `rounded-md`.
                 <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
                   <Button
                     data-testid="jump-to-latest"
@@ -1345,8 +1360,7 @@ export function AgentThread({
                 {boxTextEmpty ? (
                   <span
                     aria-hidden="true"
-                    // design-allow type: the words stand over the box in place of its placeholder, at the 16 px a field takes below 1280 px, the size under which a phone's browser zooms into a field it focuses
-                    className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
+                    className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm ${textMutedOnCanvas}`}
                   >
                     {placeholder}
                   </span>

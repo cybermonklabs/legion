@@ -3,7 +3,12 @@ import type { AgentStreamSubagent } from "@legion/contracts";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { activityCounts, PinnedSubagents } from "./ActivityPane";
+import {
+  ACTIVITY_PANE_FITS_PX,
+  ActivityPane,
+  activityCounts,
+  PinnedSubagents,
+} from "./ActivityPane";
 import type { AgentStreamSubagentsFrame } from "./conversation";
 import { subagentCounts, subagentsWords } from "./plan-subagents";
 
@@ -90,4 +95,22 @@ test("each subagent state draws a mark of its own beside its word", () => {
     ["incomplete", "incomplete"],
   ]);
   expect(new Set(drawn.map(({ mark }) => mark)).size).toBe(states.length);
+});
+
+// The pane's container query and `useDrawnAtLeast`'s width are written apart, Tailwind reading a
+// class only as written whole, and must name one width, or for a range of views the pane and the
+// pills would both be gone or both stand.
+test("the pane's container query takes it away below the width the view reads for it", () => {
+  render(
+    <ActivityPane
+      handOff={() => {}}
+      onClose={() => {}}
+      onOpenSubagent={() => {}}
+      plan={undefined}
+      subagents={undefined}
+    />
+  );
+  expect(screen.getByTestId("agent-activity-pane")).toHaveClass(
+    `@max-[${ACTIVITY_PANE_FITS_PX}px]:hidden`
+  );
 });

@@ -36,9 +36,10 @@
  */
 
 import type { AgentStreamToolKind, AgentStreamToolStatus } from "@legion/contracts";
+import { Row } from "@legion/design/compositions";
 import { type ReactNode, useId, useState } from "react";
 
-import { ChevronIcon, DisclosureToggle } from "../../../components/DisclosureToggle";
+import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { ScrollingText } from "../../../components/ScrollingText";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
@@ -46,7 +47,6 @@ import {
   borderDefault,
   calloutDangerBorder,
   dangerText,
-  disclosureButtonText,
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
@@ -96,9 +96,10 @@ function ToolFallbackRoot({
   );
 }
 
-/** The call's header and its fold: the kind's glyph, what the call is, its one-line title, its
- *  status in words and, once it ended, how long it ran. The status is plain text: a live region
- *  per call would read the whole thread aloud as it streams. */
+/** The call's header: Row's fold mark folds the call, under the kind's words the kind's glyph,
+ *  the call's one-line title cut to the row, its status in words and, once it ended, how long it
+ *  ran. The status is plain text: a live region per call would read the whole thread aloud as it
+ *  streams. */
 function ToolFallbackTrigger({
   artifact,
   controls,
@@ -117,37 +118,39 @@ function ToolFallbackTrigger({
   const { endedAt, startedAt, status } = artifact;
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
   return (
-    // design-allow nativeControl: Button holds only a string drawn on one line, never cut, and this press is the call's whole header: the kind's mark, the title cut to the row's width, the status in its colour and the fold's chevron
-    <button
-      aria-controls={controls}
-      aria-expanded={open}
-      className={`flex min-h-11 w-full flex-wrap items-center gap-x-2 text-left text-xs ${textSecondaryOnCanvas}`}
+    <Row
       data-slot="tool-fallback-trigger"
       data-testid="agent-tool-header"
-      onClick={onToggle}
-      type="button"
+      fold={{
+        controls,
+        expanded: open,
+        label: title === undefined ? label : `${label} ${title}`,
+        onToggle,
+      }}
+      title={label}
     >
-      <KindIcon kind={artifact.kind} />
-      {/* The spaces keep the header's words apart in its text, which a flex row's gaps do not. */}
-      <span className="shrink-0 font-semibold">{label}</span>{" "}
-      <TruncatedText className="min-w-0 flex-1" title={title}>
-        {title}
-      </TruncatedText>{" "}
-      <span className={`shrink-0 ${status === "failed" ? dangerText : textMutedOnCanvas}`}>
-        {TOOL_STATUS_WORDS[status]}
-      </span>
-      {ran === undefined ? null : (
-        <>
-          {" "}
-          <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>
-            {formatDuration(ran)}
-          </span>
-        </>
-      )}
-      <span className={`shrink-0 ${disclosureButtonText}`}>
-        <ChevronIcon expanded={open} />
-      </span>
-    </button>
+      {/* The spaces keep the header's words apart in its text, which a flex row's gaps do not. */}{" "}
+      <p className={`flex min-w-0 items-center gap-x-2 text-xs ${textSecondaryOnCanvas}`}>
+        <KindIcon kind={artifact.kind} />
+        <TruncatedText className="min-w-0 flex-1" title={title}>
+          {title}
+        </TruncatedText>{" "}
+        <span
+          className={`shrink-0 ${status === "failed" ? dangerText : textMutedOnCanvas}`}
+          data-slot="tool-fallback-status"
+        >
+          {TOOL_STATUS_WORDS[status]}
+        </span>
+        {ran === undefined ? null : (
+          <>
+            {" "}
+            <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>
+              {formatDuration(ran)}
+            </span>
+          </>
+        )}
+      </p>
+    </Row>
   );
 }
 

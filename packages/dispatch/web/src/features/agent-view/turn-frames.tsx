@@ -231,22 +231,10 @@ export function usePersonMarks(): PersonMarks {
 export const WITHDRAWN_LINE = `mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`;
 export const NOT_RUN = "Not run";
 
-/** The sends of the session the full form draws, which a Send not saved yet reads its state
- *  from. */
-export const SendControls = createContext<SessionSends | null>(null);
-
-function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
-  const sends = useContext(SendControls);
-  if (sends === null) throw new Error("A held Send row needs SendControls");
-  // The write can settle before the runtime publishes the updated marks for this row.
-  const pending = sends.pending.find((send) => send.rowKey === rowKey);
-  return pending === undefined ? null : <PendingSendStatus held={pending} sends={sends} />;
-}
-
-/** A person's message: theirs at the right in a bubble, another's in a delivered card, under the
- *  sender line its stored part draws. A Send not saved yet is a row of its own, its bubble faded
- *  and labelled, and in the full form its send's state under the bubble. */
-export function PersonFrame({
+/** A person's message as a row of the thread: theirs at the right, another's at the session's
+ *  side, under the sender line its stored part draws; a Send not saved yet is a row of its own.
+ *  It holds the message's bubble (`PersonBubble`) and, in the full form, its send's state. */
+export function PersonRoot({
   children,
   held,
   marks: { dispatchTurn, heldSendRowKey, other },
@@ -272,14 +260,45 @@ export function PersonFrame({
       {...(unsaved ? ROW_MARKER : {})}
       {...root}
     >
-      <div className={other ? DELIVERED_CARD : `${PERSON_BUBBLE}${unsaved ? " opacity-80" : ""}`}>
-        {unsaved ? <PendingSendLabel /> : null}
-        {children}
-      </div>
-      {held === undefined && heldSendRowKey !== undefined ? (
-        <LiveSendStatus rowKey={heldSendRowKey} />
-      ) : null}
+      {children}
     </div>
+  );
+}
+
+/** A person's message itself: theirs in a bubble, another's in a delivered card; a Send not saved
+ *  yet faded and labelled. */
+export function PersonBubble({
+  children,
+  marks: { heldSendRowKey, other },
+}: {
+  children: ReactNode;
+  marks: PersonMarks;
+}): ReactNode {
+  const unsaved = heldSendRowKey !== undefined;
+  return (
+    <div className={other ? DELIVERED_CARD : `${PERSON_BUBBLE}${unsaved ? " opacity-80" : ""}`}>
+      {unsaved ? <PendingSendLabel /> : null}
+      {children}
+    </div>
+  );
+}
+
+/** A person's message in its row and its bubble, with nothing beside the bubble: the held form. */
+export function PersonFrame({
+  children,
+  held,
+  marks,
+  turn,
+}: {
+  children: ReactNode;
+  held?: HeldRoot;
+  marks: PersonMarks;
+  turn: string;
+}): ReactNode {
+  return (
+    <PersonRoot held={held} marks={marks} turn={turn}>
+      <PersonBubble marks={marks}>{children}</PersonBubble>
+    </PersonRoot>
   );
 }
 

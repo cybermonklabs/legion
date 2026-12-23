@@ -1,4 +1,5 @@
 import type { AgentStreamPlan, AgentStreamSubagent } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import {
   type FocusEvent,
   type ReactNode,
@@ -16,27 +17,22 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  dismissButtonText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import type { AgentStreamSubagentsFrame, CallChild } from "./conversation";
-import { SubagentNaming, SubagentOpener } from "./parts/activity-rows";
+import { SubagentFacts, SubagentOpener } from "./parts/activity-rows";
 import { LeftOut } from "./parts/left-out";
 import { ranFor, useNow } from "./parts/subagent-state";
 import { TodoList } from "./parts/todo-list";
 import { pinnedPlan, pinnedSubagents, progressWords, subagentCounts } from "./plan-subagents";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
-/** The container query that takes the activity pane away in a live view narrower than the width
- *  from which the pane stands beside the transcript: below it, as in a split view's narrowest
- *  pane, the 320 px pane leaves the transcript too little room, and the two lists show as pills
- *  above the message box. Tailwind reads a class only as written whole, so the number is written
- *  here and `ACTIVITY_PANE_FITS_PX` reads it. */
-const PANE_FITS_QUERY = "@max-[768px]:hidden";
-
-/** The live view's own width from which the activity pane stands beside the transcript. */
-export const ACTIVITY_PANE_FITS_PX = Number(/\d+/.exec(PANE_FITS_QUERY)?.[0]);
+/** The live view's own width from which the activity pane stands beside the transcript: below
+ *  it, as in a split view's narrowest pane, the 320 px pane leaves the transcript too little room,
+ *  and the two lists show as pills above the message box. The pane's container query writes the
+ *  same width, which Tailwind reads only as written whole. */
+export const ACTIVITY_PANE_FITS_PX = 768;
 
 /** Whether `ref`'s element is drawn `px` wide or wider, read again as its width changes; its
  *  user draws again only when the width crosses `px`. */
@@ -55,10 +51,10 @@ export function useDrawnAtLeast(ref: RefObject<HTMLElement | null>, px: number):
 }
 
 /**
- * A subagent as the pins show it, as Happy Desktop's `DelegatedAgentActivity` does: its naming as
- * its row in the transcript names it, how long it ran and how many tools it called, and what it
- * does now as a second line. A press opens its own page in the view's main column; one whose
- * runtime records no transcript of it says so.
+ * A subagent as the pins show it, as Happy Desktop's `DelegatedAgentActivity` does: its title,
+ * the link that opens its own page in the view's main column, then its kind of agent and state,
+ * how long it ran and how many tools it called, and what it does now as a line of its own. One
+ * whose runtime records no transcript of it says so.
  */
 function PinnedSubagentRow({
   now,
@@ -77,16 +73,11 @@ function PinnedSubagentRow({
       data-subagent-id={subagent.id}
       data-testid="agent-pinned-subagent"
     >
-      <SubagentOpener
-        child={subagent}
-        className={`flex min-h-11 w-full min-w-0 flex-col items-start justify-center gap-1 py-1 text-left text-sm ${textSecondaryOnCanvas}`}
-        onOpen={onOpen}
-      >
-        <span className="flex w-full min-w-0 flex-wrap items-center gap-x-2">
-          <SubagentNaming
-            child={subagent}
-            titleClass={`min-w-0 shrink font-medium ${textPrimaryOnCanvas}`}
-          />{" "}
+      <SubagentOpener child={subagent} onOpen={onOpen}>
+        <div
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnCanvas}`}
+        >
+          <SubagentFacts child={subagent} />{" "}
           {ran === undefined ? null : (
             <>
               <span className={`shrink-0 text-xs tabular-nums ${textMutedOnCanvas}`}>
@@ -99,7 +90,7 @@ function PinnedSubagentRow({
               {tools} {tools === 1 ? "tool call" : "tool calls"}
             </span>
           )}
-        </span>{" "}
+        </div>{" "}
         {subagent.activity === undefined ? null : (
           <TruncatedText
             className={`block w-full min-w-0 text-xs ${textMutedOnCanvas}`}
@@ -175,24 +166,6 @@ export function activityCounts(
   return counts.join(" · ");
 }
 
-/** The pane's own close control's mark: a panel with its side bar. */
-function PaneIcon(): ReactNode {
-  return (
-    <svg
-      aria-hidden="true"
-      className="h-4 w-4"
-      fill="none"
-      stroke="currentColor"
-      strokeLinejoin="round"
-      strokeWidth="1.5"
-      viewBox="0 0 16 16"
-    >
-      <rect height="11" rx="2" width="12" x="2" y="2.5" />
-      <path d="M10 2.5v11" />
-    </svg>
-  );
-}
-
 /** The control that opens and closes the activity pane, in the pane's header and in the view's
  *  header while the pane is closed. Its press takes it away and draws the other, so the page's
  *  hand-off (`handOff`, `useFocusPlace`) gives the focus to that one. */
@@ -207,20 +180,18 @@ export function ActivityPaneToggle({
 }): ReactNode {
   const label = open ? "Close the activity pane" : "Open the activity pane";
   return (
-    // design-allow nativeControl: IconButton draws only the package's icon set, which holds no panel mark, and words in the mark's place would say what the mark says
-    <button
+    <Button
       {...ARM_ON_PRESS}
       aria-expanded={open}
       aria-label={label}
-      className={`flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg ${dismissButtonText}`}
       data-testid="agent-activity-toggle"
       onClick={onPress}
       onFocus={handOff}
       title={label}
-      type="button"
+      variant="ghost"
     >
-      <PaneIcon />
-    </button>
+      {open ? "Close" : "Activity"}
+    </Button>
   );
 }
 
@@ -256,7 +227,7 @@ export function ActivityPane({
     // the transcript to a sliver, whose rewrapped height carries the reader's place off.
     <aside
       aria-label="Activity"
-      className={`flex min-h-0 w-xs shrink-0 flex-col border-l pl-4 ${PANE_FITS_QUERY} ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}
+      className={`flex min-h-0 w-xs shrink-0 flex-col border-l pl-4 @max-[768px]:hidden ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}
       data-testid="agent-activity-pane"
     >
       <div

@@ -1,4 +1,5 @@
 import type { AgentStreamPlanChange, AgentStreamToolCallView } from "@legion/contracts";
+import { Row } from "@legion/design/compositions";
 import { type ReactNode, useContext, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
@@ -140,21 +141,11 @@ interface AskedTask {
   readonly agent?: string;
 }
 
-/** A subagent's title, its kind of agent and its state as one mark and one word: what its row
- *  says wherever the view shows it, in the transcript and in the pins. `titleClass` is the
- *  title's look in its place. */
-export function SubagentNaming({
-  child,
-  titleClass,
-}: {
-  child: CallChild | AskedTask;
-  titleClass: string;
-}): ReactNode {
+/** A subagent's kind of agent and its state as one mark and one word, which its row says under
+ *  its title wherever the view shows it, in the transcript and in the pins. */
+export function SubagentFacts({ child }: { child: CallChild }): ReactNode {
   return (
     <>
-      <TruncatedText className={titleClass} title={child.title}>
-        {child.title}
-      </TruncatedText>{" "}
       {child.agent === undefined ? null : (
         <>
           <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
@@ -162,7 +153,7 @@ export function SubagentNaming({
           </span>{" "}
         </>
       )}
-      {"state" in child ? <SubagentState state={child.state} /> : null}
+      <SubagentState state={child.state} />
     </>
   );
 }
@@ -171,74 +162,91 @@ export function SubagentNaming({
  *  none. */
 const NO_TRANSCRIPT = "no transcript recorded";
 
-/** A subagent's row as a press that opens its own page, or, where its runtime records no
- *  transcript of it or the view opens none (`onOpen`), its words and a line that says so.
- *  `marked` draws the mark of a row that opens a page after the press's words. */
+/** A subagent's row: its title, the link that opens its own page in the view, where its runtime
+ *  records a transcript of it and the view opens one (`onOpen`), else its title and a line that
+ *  says none is recorded; `children` stand under the title. */
 export function SubagentOpener({
-  children,
   child,
-  className,
-  marked = false,
+  children,
   onOpen,
 }: {
-  children: ReactNode;
   child: CallChild;
-  className: string;
-  marked?: boolean;
+  children: ReactNode;
   onOpen: ((child: CallChild) => void) | undefined;
 }): ReactNode {
-  return child.transcript === undefined || onOpen === undefined ? (
-    <div className={className}>
-      {children} <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>{NO_TRANSCRIPT}</span>
-    </div>
-  ) : (
-    // design-allow nativeControl: Button holds only a string drawn on one line, never cut, and this press is a whole row: the kind's mark, the title cut to the row's width, the agent and the state's mark
-    <button className={className} onClick={() => onOpen(child)} type="button">
-      {children}
-      {marked ? (
+  const open = child.transcript === undefined ? undefined : onOpen;
+  return (
+    <Row
+      // The page opens in place, over the transcript: the link names the subagent, and its
+      // press is taken here rather than followed.
+      href={open === undefined ? undefined : `#subagent-${child.id}`}
+      onClick={
+        open === undefined
+          ? undefined
+          : (event) => {
+              if (!(event.target instanceof Element) || event.target.closest("a") === null) return;
+              event.preventDefault();
+              open(child);
+            }
+      }
+      title={child.title}
+    >
+      {/* The spaces keep the row's words apart in its text, which its boxes do not. */} {children}
+      {open === undefined ? (
         <>
           {" "}
-          <span aria-hidden="true" className={`shrink-0 ${textMutedOnCanvas}`}>
-            ›
-          </span>
+          <p className={`text-xs ${textMutedOnCanvas}`}>{NO_TRANSCRIPT}</p>
         </>
       ) : null}
-    </button>
+    </Row>
   );
 }
 
 /** What a subagent's row in the transcript is headed by. */
 const SUBAGENT = "Subagent";
 
-/** What a subagent's row in the transcript says: its kind, then its naming. Its live time, tool
- *  count and latest activity show in its pinned row alone. */
-function SubagentWords({ child }: { child: CallChild | AskedTask }): ReactNode {
+/** What the row of a task a call asked for says, while no child of it is known: its kind, its
+ *  words and its kind of agent. */
+function AskedTaskWords({ task }: { task: AskedTask }): ReactNode {
   return (
     <>
       <KindIcon kind="subagent" />
       <span className="shrink-0 font-semibold">{SUBAGENT}</span>{" "}
-      <SubagentNaming child={child} titleClass="min-w-0 flex-1" />
+      <TruncatedText className="min-w-0 flex-1" title={task.title}>
+        {task.title}
+      </TruncatedText>{" "}
+      {task.agent === undefined ? null : (
+        <span className={`max-w-1/3 shrink-0 truncate text-xs ${textMutedOnCanvas}`}>
+          {task.agent}
+        </span>
+      )}
     </>
   );
 }
 
 const ROW = `flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left text-sm ${textSecondaryOnCanvas}`;
 
-/** One subagent's row: a press opens its own transcript in the view's main column, and one
- *  whose runtime records no transcript says so. `children` stand at the row's end. */
+/** One subagent's row in the transcript: its title opens its own transcript in the view's main
+ *  column, and one whose runtime records no transcript says so. `children` stand at the end of
+ *  the line under the title. */
 function SubagentRow({ child, children }: { child: CallChild; children?: ReactNode }): ReactNode {
   const reads = useContext(AgentReadsContext);
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-x-2"
+      className="min-w-0"
       data-state={child.state}
       data-subagent-id={child.id}
       data-testid="agent-subagent-row"
     >
-      <SubagentOpener child={child} className={ROW} marked onOpen={reads?.openSubagent}>
-        <SubagentWords child={child} />
+      <SubagentOpener child={child} onOpen={reads?.openSubagent}>
+        <div
+          className={`flex min-w-0 flex-wrap items-center gap-x-2 text-sm ${textSecondaryOnCanvas}`}
+        >
+          <KindIcon kind="subagent" />
+          <span className="shrink-0 font-semibold">{SUBAGENT}</span> <SubagentFacts child={child} />
+          {children === undefined ? null : <> {children}</>}
+        </div>
       </SubagentOpener>
-      {children === undefined ? null : <> {children}</>}
     </div>
   );
 }
@@ -346,7 +354,7 @@ export function SubagentCall({
         key={key}
       >
         <div className={ROW}>
-          <SubagentWords child={each} />
+          <AskedTaskWords task={each} />
         </div>
         {after === undefined ? null : <> {after}</>}
       </div>
