@@ -286,12 +286,7 @@ import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import {
-  AdmissionGate,
-  type AdmissionStatus,
-  type PendingWork,
-  serveAdmissionSocket,
-} from "../src/admission-socket";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import {
   CardWake,
@@ -4185,7 +4180,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   interface Relay {
     readonly sessionID: string;
     readonly delivery: ConsumerDelivery;
-    readonly admissionAbort: AbortController | undefined;
+    admissionAbort: AbortController | undefined;
     attachedEpoch: ConsumerEpoch | undefined;
     // Ordered calls into the host, independent of the consumer's serial accept stage.
     handoff: Promise<void>;
@@ -4217,8 +4212,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  pass while that session has no relay yet (the start's dial failed before one existed). */
   let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
 
+  interface HostPendingWork {
+    readonly turnRunning: boolean;
+    readonly backgroundJobs: number;
+    readonly earliestWakeup: number | null;
+  }
+
   const admissionStatus = (): AdmissionStatus | undefined => {
-    const context: (SessionContext & { readonly pendingWork?: () => PendingWork }) | undefined =
+    const context: (SessionContext & { readonly pendingWork?: () => HostPendingWork }) | undefined =
       activeSessionContext;
     const work = context?.pendingWork?.();
     if (work === undefined) return undefined;
@@ -4240,7 +4241,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
 
   const waitForRelayAdmission = async (owner: Relay): Promise<void> => {
     while (admission?.closed && relayOpen(owner)) {
-      await admission.wait(owner.admissionAbort?.signal);
+      owner.admissionAbort ??= new AbortController();
+      await admission.wait(owner.admissionAbort.signal);
     }
   };
 
@@ -4249,7 +4251,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // take: `nak`, so the listener sends it again to whoever takes the session next.
   const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
     const owner = relay;
-    // The consumer keeps a held frame unacknowledged and in order while PID 1 decides.
     if (admission?.closed && owner?.delivery === delivery) await waitForRelayAdmission(owner);
     if (owner?.delivery !== delivery || !relayOpen(owner)) {
       frame.nak(closedRelayRefusal());
@@ -4439,7 +4440,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return {
       sessionID: id,
       delivery,
-      admissionAbort: admission === undefined ? undefined : new AbortController(),
+      admissionAbort: undefined,
       attachedEpoch: undefined,
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),

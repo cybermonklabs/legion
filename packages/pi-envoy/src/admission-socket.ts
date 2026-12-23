@@ -3,12 +3,6 @@ import { chmodSync, lstatSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { dirname, isAbsolute } from "node:path";
 
-export interface PendingWork {
-  readonly turnRunning: boolean;
-  readonly backgroundJobs: number;
-  readonly earliestWakeup: number | null;
-}
-
 export interface AdmissionStatus {
   readonly turn_running: boolean;
   readonly background_jobs: number;
@@ -38,15 +32,15 @@ export class AdmissionGate {
       const { promise } = this.#opening;
       if (signal === undefined) {
         await promise;
-      } else {
-        const ended = Promise.withResolvers<void>();
-        const abort = () => ended.resolve();
-        signal.addEventListener("abort", abort, { once: true });
-        try {
-          await Promise.race([promise, ended.promise]);
-        } finally {
-          signal.removeEventListener("abort", abort);
-        }
+        continue;
+      }
+      const ended = Promise.withResolvers<void>();
+      const abort = () => ended.resolve();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        await Promise.race([promise, ended.promise]);
+      } finally {
+        signal.removeEventListener("abort", abort);
       }
     }
   }
@@ -79,23 +73,24 @@ export async function serveAdmissionSocket(
       }
       if (!line.includes("\n")) return;
       socket.removeAllListeners("data");
-      if (line !== "close\n" && line !== "open\n" && line !== "status\n") {
+      const close = line === "close\n";
+      const open = line === "open\n";
+      if (!close && !open && line !== "status\n") {
         socket.end();
         return;
       }
-      if (line === "open\n") admission.open();
+      if (open) admission.open();
       let snapshot: AdmissionStatus | undefined;
       try {
         snapshot = status();
       } catch (error) {
         onError(error);
       }
-      // End without a JSON result if the host cannot tell whether it is busy.
       if (snapshot === undefined) {
         socket.end();
         return;
       }
-      if (line === "close\n") admission.close();
+      if (close) admission.close();
       socket.end(`${JSON.stringify(snapshot)}\n`);
     });
   });
@@ -108,7 +103,6 @@ export async function serveAdmissionSocket(
   };
   server.on("error", onError);
   try {
-    // PID 1 provides a private directory; this also limits access at the socket itself.
     chmodSync(path, 0o600);
   } catch (error) {
     stop();
