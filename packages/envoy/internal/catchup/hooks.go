@@ -91,6 +91,15 @@ type hooks struct {
 	// the last sourced revision, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
+	// headsListing answers each listing of a session's head keys that the enumeration of its
+	// contexts takes (sessionContexts), with the session, in the place of the leader's STREAM.INFO
+	// filtered on those keys, which list takes, so a test answers it as an older state of the
+	// stream does.
+	headsListing func(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
+	// headsListed is called by the enumeration of a session's contexts once it has taken its listing
+	// of the session's head keys, before it reads the first of them, with the session: a head stored
+	// here is stored after the listing and before the reads.
+	headsListed func(ctx context.Context, sid string)
 	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan,
 	// proves that a mailbox read's filter holds nothing to read, or decides whether a key read's
 	// "no message" is unlisted (readKey), so a test supplies a stale or incomplete subject index
@@ -310,6 +319,20 @@ func (h hooks) noticeDue(ctx context.Context, subject string) {
 func (h hooks) landingReads(ctx context.Context, subject string, revision uint64) {
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
+	}
+}
+
+// headsLists is list's answer, or headsListing's in its place where it is set.
+func (h hooks) headsLists(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error) {
+	if h.headsListing != nil {
+		return h.headsListing(ctx, sid, list)
+	}
+	return list()
+}
+
+func (h hooks) headsListTaken(ctx context.Context, sid string) {
+	if h.headsListed != nil {
+		h.headsListed(ctx, sid)
 	}
 }
 

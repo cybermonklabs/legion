@@ -67,6 +67,13 @@ type Hooks struct {
 	// the subject and the revision the wait is for.
 	LandingReading func(ctx context.Context, subject string, revision uint64)
 	EvidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// HeadsListing answers each listing of a session's head keys that the enumeration of its
+	// contexts takes, with the session, in the place of the leader's STREAM.INFO filtered on those
+	// keys, which list takes.
+	HeadsListing func(ctx context.Context, sid string, list func() (bus.StreamStatus, error)) (bus.StreamStatus, error)
+	// HeadsListed is called once the enumeration of a session's contexts has taken its listing of
+	// the session's head keys, before it reads the first of them, with the session.
+	HeadsListed func(ctx context.Context, sid string)
 	// EvidenceFirstRecord replaces the stored time of the record that an evidence read's message get
 	// of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none.
 	EvidenceFirstRecord func(ctx context.Context, seq uint64, at *time.Time) (*time.Time, error)
@@ -164,6 +171,8 @@ func SetHooks(cfg *Config, h Hooks) {
 		guardReads:          h.GuardReads,
 		noticePublishing:    h.NoticePublishing,
 		landingReading:      h.LandingReading,
+		headsListing:        h.HeadsListing,
+		headsListed:         h.HeadsListed,
 		evidenceStatus:      h.EvidenceStatus,
 		evidenceFirstRecord: h.EvidenceFirstRecord,
 		evidenceSourceFirst: h.EvidenceSourceFirst,
@@ -311,6 +320,20 @@ func LastReadForTest(ctx context.Context, s *Service, project string) (time.Time
 // (visibleRepositories).
 func VisibleRepositoriesForTest(ctx context.Context, s *Service, scope string, projects []string, subject string) ([]string, error) {
 	return s.visibleRepositories(ctx, storeOf(s), contextScope{scope: scope, projects: projects}, &visibilities{}, subject)
+}
+
+// ErrHeadMoved is a write refused by the change of what it was conditional on, or not proved its own
+// (errHeadMoved): the caller reads again and decides again.
+var ErrHeadMoved = errHeadMoved
+
+// ValidateSlotForTest stores session sid's slot record body again at revision on s's pinned
+// connection, as Dispatch's removal validates the slot record it read (validateSlot).
+func ValidateSlotForTest(ctx context.Context, s *Service, sid string, revision uint64, body []byte) error {
+	conn, err := s.pinned()
+	if err != nil {
+		return err
+	}
+	return s.validateSlot(ctx, conn, sid, revision, body)
 }
 
 // storeOf is s's storage connection.

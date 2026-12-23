@@ -562,49 +562,57 @@ func TestAnActivationWhoseTopicKeyReadAnswersNoMessageIsUnavailable(t *testing.T
 }
 
 // A registration's answer takes its first watermark from the session's earlier contexts, which it
-// finds by reading the session's head keys forward by the filter of those keys. A read of that
-// filter that answers "no message" below a head the bucket still holds proves no head absent: the
-// second context's registration, whose read of the heads misses the first context's activation,
-// answers unavailable with its retry, rather than a first watermark that leaves out the first
-// context's watermark. Once the heads read again, its retry under the same change is ordinary and
-// answers the first context's watermark. That holds when the read of the session's newest head
-// answers "no message" too: only the subject listing of the session's heads could then end the read,
-// and it lists them.
+// finds by listing the session's head keys and reading each by last-by-subject. A read of a listed
+// head that answers "no message" proves no head absent: it is read again, so a single miss of the
+// first context's head, which holds its activation, leaves the second context's registration the
+// first context's watermark. Where the read again misses too, the registration answers unavailable
+// with its retry, rather than a first watermark that leaves out the first context's watermark, and
+// once the head reads again its retry under the same change is ordinary and answers that watermark.
 func TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable(t *testing.T) {
-	eachMiss(t, func(t *testing.T, newest bool) {
-		const sid = "ses_absent_session_head"
-		r := newRig(t, rigConfig{sessions: []string{sid}})
-		a, histories, _ := startGate(r)
-		g := &gate{t: t, r: r, a: a, histories: histories, sid: sid, keyState: native.TransferOpen}
-		transferID := id.New()
-		histories.Set(sid, moved(t, transferID))
-		key := g.put(g.key(native.TransferOpen, transferID, ""))
-		first, answer := g.register(0, nil)
-		g.activation(first, answer, key)
-		mark := watermarkRow{t: t, r: r, sid: sid}.mark(first)
-		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: newContext()})
+	for _, run := range []struct {
+		name   string
+		misses int64
+	}{{"a miss read again", 1}, {"a miss read again that misses", 2}} {
+		t.Run(run.name, func(t *testing.T) {
+			const sid = "ses_absent_session_head"
+			r := newRig(t, rigConfig{sessions: []string{sid}})
+			a, histories, _ := startGate(r)
+			g := &gate{t: t, r: r, a: a, histories: histories, sid: sid, keyState: native.TransferOpen}
+			transferID := id.New()
+			histories.Set(sid, moved(t, transferID))
+			key := g.put(g.key(native.TransferOpen, transferID, ""))
+			first, answer := g.register(0, nil)
+			g.activation(first, answer, key)
+			mark := watermarkRow{t: t, r: r, sid: sid}.mark(first)
+			r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: sid, ContextID: newContext()})
 
-		second := r.contextOf(1, sid, 1)
-		request := second.registerRequest(betaTopic)
-		request = acknowledging(request, challenged(t, "the second registration", second.registerWith(request)).Challenge)
-		heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
-		missed, restore := missPinnedReads(t, a, subjectMisses(t, heads, 0, newest))
-		answer = second.registerWith(request)
-		restore()
-		if missed.Load() == 0 {
-			t.Fatalf("the second registration, answered %+v, read none of the session's heads", answer)
-		}
-		if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable || answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
-			raw, _ := json.Marshal(answer)
-			t.Errorf("the second registration whose read of the session's heads missed answered %s, want unavailable with retry_after_ms %d", raw, listenerwire.CatchupUnavailableRetryAfterMs)
-		}
-		answer = second.registerWith(retryOf(request))
-		ordinaryRegistration(t, r, second, "the second registration's retry once the heads read again", answer)
-		if result := answer.Result; result.AccountedSeq != mark.TailSeq || !result.AccountedAt.Equal(mark.TailAt) {
-			t.Errorf("the retry answered the first watermark %d at %s, want the first context's, %d at %s", result.AccountedSeq, result.AccountedAt, mark.TailSeq, mark.TailAt)
-		}
-		if activated := activationsOf(r, transferID, first, second); len(activated) != 1 || activated[0] != first.ctx {
-			t.Errorf("the contexts %v hold the activation of transfer %s, want the first, %s, alone", activated, transferID, first.ctx)
-		}
-	})
+			second := r.contextOf(1, sid, 1)
+			request := second.registerRequest(betaTopic)
+			request = acknowledging(request, challenged(t, "the second registration", second.registerWith(request)).Challenge)
+			head := catchuptest.HeadKey(t, sid, first.ctx)
+			var reads atomic.Int64
+			missed, restore := missPinnedReads(t, a, func(read bus.StreamRead) bool {
+				return read.Stream == catchuptest.ContextRecordsStream && read.Subject == head && read.Seq == 0 && reads.Add(1) <= run.misses
+			})
+			answer = second.registerWith(request)
+			restore()
+			if missed.Load() != run.misses {
+				t.Fatalf("the second registration, answered %+v, missed %d reads of the first context's head, want %d", answer, missed.Load(), run.misses)
+			}
+			if run.misses == 2 {
+				if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable || answer.Refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+					raw, _ := json.Marshal(answer)
+					t.Errorf("the second registration whose reads of the first context's head missed twice answered %s, want unavailable with retry_after_ms %d", raw, listenerwire.CatchupUnavailableRetryAfterMs)
+				}
+				answer = second.registerWith(retryOf(request))
+			}
+			ordinaryRegistration(t, r, second, "the second registration once the head reads again", answer)
+			if result := answer.Result; result.AccountedSeq != mark.TailSeq || !result.AccountedAt.Equal(mark.TailAt) {
+				t.Errorf("the second registration answered the first watermark %d at %s, want the first context's, %d at %s", result.AccountedSeq, result.AccountedAt, mark.TailSeq, mark.TailAt)
+			}
+			if activated := activationsOf(r, transferID, first, second); len(activated) != 1 || activated[0] != first.ctx {
+				t.Errorf("the contexts %v hold the activation of transfer %s, want the first, %s, alone", activated, transferID, first.ctx)
+			}
+		})
+	}
 }

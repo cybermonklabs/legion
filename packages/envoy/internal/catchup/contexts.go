@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
@@ -486,7 +485,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 					return listenerwire.CatchupRegisterResult{}, err
 				}
 			}
-			return s.registrationResult(ctx, conn, sid, cid, request.Change, resolved, reg)
+			return s.registrationResult(ctx, conn, sid, cid, request.Change, h.revision, resolved, reg)
 		case found:
 			if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
 				return listenerwire.CatchupRegisterResult{}, err
@@ -517,7 +516,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 			}
 		}
 		if !replacing && activated == nil && slices.Equal(h.value.Registration.Accepted, accepted) {
-			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, c.class.Pair, h.value.Registration)
+			return s.registrationResult(ctx, conn, sid, cid, h.value.Registration.ID, h.revision, c.class.Pair, h.value.Registration)
 		}
 		if !read {
 			if request, err = s.manifestRequest(ctx, conn, sid, cid, request, *manifest); err != nil {
@@ -625,7 +624,7 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		if err != nil {
 			return listenerwire.CatchupRegisterResult{}, err
 		}
-		return s.registrationResult(ctx, conn, sid, cid, request.Change, resolved, confirmed.value.Registration)
+		return s.registrationResult(ctx, conn, sid, cid, request.Change, confirmed.revision, resolved, confirmed.value.Registration)
 	}
 }
 
@@ -750,6 +749,31 @@ func (s *Service) readSlots(ctx context.Context, conn *bus.Client, sid string) (
 		return listenerwire.CatchupSlotRecord{}, 0, fmt.Errorf("the slot record %s at %d: %w", key, msg.Sequence, err)
 	}
 	return slots, msg.Sequence, nil
+}
+
+// validateSlot stores session sid's slot record again, unchanged, body as read at revision,
+// conditional on that revision, on conn (bus.Client.UpdateKeyAck): a reader that rests a decision on
+// the record it read proves it current with this write, since a deposed leader can answer the read.
+// A refusal, which a change of the record or another write of it in flight makes, is errHeadMoved,
+// and so is an acknowledgement flagged duplicate, which proves no store of this write: the caller
+// reads again and decides again.
+func (s *Service) validateSlot(ctx context.Context, conn *bus.Client, sid string, revision uint64, body []byte) error {
+	key, err := native.ContextSlotKey(sid)
+	if err != nil {
+		return err
+	}
+	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+	defer cancel()
+	ack, err := conn.UpdateKeyAck(attempt, native.ContextRecordsBucket, key, body, revision)
+	switch {
+	case errors.Is(err, bus.ErrWrongLastSequence):
+		return errHeadMoved
+	case err != nil:
+		return fmt.Errorf("store the slot record %s again at %d: %w", key, revision, err)
+	case ack.Duplicate:
+		return errHeadMoved
+	}
+	return nil
 }
 
 // slotsAtCap is slots, session sid's slot record as read at revision, as a registration of context
@@ -1021,10 +1045,10 @@ func (s *Service) registrationOfChange(ctx context.Context, conn *bus.Client, h 
 // registrationResult is the answer of change, a registration of context cid of session sid, under
 // reg, whose resolved pair is resolved: its commit answer, whose seq and registration_seq are both
 // that pair's sequence, the triple reg captured, its mailbox_stream_id included, never a capture of
-// today, the transfer reg activated, and the first watermark (firstWatermark). A retry of a
-// registration so returns the triple its descriptor holds.
-func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid, cid, change string, resolved native.ContextRetirementPair, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupRegisterResult, error) {
-	accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, resolved.Seq, reg)
+// today, the transfer reg activated, and the first watermark (firstWatermark) anchored at anchor. A
+// retry of a registration so returns the triple its descriptor holds.
+func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid, cid, change string, anchor uint64, resolved native.ContextRetirementPair, reg listenerwire.CatchupHeadRegistration) (listenerwire.CatchupRegisterResult, error) {
+	accountedSeq, accountedAt, err := s.firstWatermark(ctx, conn, sid, cid, anchor, resolved.Seq, reg)
 	if err != nil {
 		return listenerwire.CatchupRegisterResult{}, err
 	}
@@ -1040,20 +1064,23 @@ func (s *Service) registrationResult(ctx context.Context, conn *bus.Client, sid,
 // firstWatermark is the first watermark of reg, a registration of context cid of session sid whose
 // resolved pair's sequence is seq: the lowest accounted_seq and the oldest accounted_at over reg's
 // captured triple and the watermark of each earlier context of the session, read from each one's
-// position key, each under the mailbox identity reg's triple was captured under. A context is
-// earlier when its head key holds a registration identity before reg's, a lower revision under
-// reg's origin or any revision under another origin, which only lowers the first watermark, so a
-// context whose records expired still counts; or when its head subject holds a head record stored
-// before seq, the context's own earlier registration included. When one of them has none under that
-// identity, whose numeric tails are not comparable with reg's, the first watermark is accounted_seq
-// 0 with no accounted_at, which the first read takes as expired. So is an activation's under
-// floor_unknown, whose start is a retained start that mail before it may have expired from, so its
-// first read reports one retention gap before its first copy.
-func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid string, seq uint64, reg listenerwire.CatchupHeadRegistration) (uint64, time.Time, error) {
+// position key, each under the mailbox identity reg's triple was captured under. The session's
+// contexts are enumerated (sessionContexts) at anchor, the revision at which the caller read or
+// wrote a head that holds reg, so at or above reg's acknowledged commit wherever that commit is of
+// the bucket's stream as it stands. A context is earlier when its head key holds a registration
+// identity before reg's, a lower revision under reg's origin or any revision under another origin,
+// which only lowers the first watermark, so a context whose records expired still counts; or when
+// its head subject holds a head record stored before seq, the context's own earlier registration
+// included. When one of them has none under that identity, whose numeric tails are not comparable
+// with reg's, the first watermark is accounted_seq 0 with no accounted_at, which the first read takes
+// as expired. So is an activation's under floor_unknown, whose start is a retained start that mail
+// before it may have expired from, so its first read reports one retention gap before its first
+// copy.
+func (s *Service) firstWatermark(ctx context.Context, conn *bus.Client, sid, cid string, anchor, seq uint64, reg listenerwire.CatchupHeadRegistration) (uint64, time.Time, error) {
 	if reg.Transfer != nil && reg.Transfer.FloorUnknown {
 		return 0, time.Time{}, nil
 	}
-	heads, err := s.sessionHeads(ctx, conn, sid, math.MaxUint64)
+	heads, err := s.sessionContexts(ctx, conn, sid, anchor)
 	if err != nil {
 		return 0, time.Time{}, err
 	}

@@ -394,11 +394,22 @@ func (c *Client) publishIfLast(ctx context.Context, stream string, msg SubjectWr
 // client's WithSendCheck refuses is that check's error, and nothing is sent. ctx bounds the send and
 // its acknowledgement, and the send runs beside the caller's wait (Bounded), since nats.go's wait
 // for its connection lock is one ctx cannot end; one carrying no deadline is bounded by the client's
-// request wait (jetStreamWait).
+// request wait (jetStreamWait). A test's answer takes the stream's place where one is set
+// (AnswerStoresForTest).
 func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (StoredAck, error) {
 	if err := c.sendCheck.allows(stream, msg); err != nil {
 		return StoredAck{}, named(err)
 	}
+	if answer := c.storeAnswers.Load(); answer != nil {
+		return (*answer)(StoredWrite{Stream: stream, Subject: msg.Subject, Header: msg.Header}, func() (StoredAck, error) {
+			return c.sendOnce(ctx, stream, msg, named)
+		})
+	}
+	return c.sendOnce(ctx, stream, msg, named)
+}
+
+// sendOnce is storeOnce's send to the stream.
+func (c *Client) sendOnce(ctx context.Context, stream string, msg *nats.Msg, named func(error) error) (StoredAck, error) {
 	conn, err := c.liveConnection()
 	if err != nil {
 		return StoredAck{}, named(err)

@@ -86,6 +86,26 @@ func (c *Client) AnswerReaderReadsForTest(answer ReaderReadAnswer) (restore func
 	return func() { c.readerReads.Store(previous) }
 }
 
+// StoredWrite is one store a Client sends once (storeOnce) as a StoreAnswer sees it: the stream it
+// stores in, the subject it stores on and the headers that carry its conditions.
+type StoredWrite struct {
+	Stream, Subject string
+	Header          map[string][]string
+}
+
+// StoreAnswer answers write in the place of the stream: with the stream's answer, which it gets by
+// calling stream, or with one of its own.
+type StoreAnswer func(write StoredWrite, stream func() (StoredAck, error)) (StoredAck, error)
+
+// AnswerStoresForTest makes answer answer each store c sends once (storeOnce: the named key writes,
+// PublishIfLastSubjectSequence and PublishIfLastSubjectSequenceWithID) from here on, until the
+// function it returns puts back the answer it found. It is for tests alone: a test answers a chosen
+// write as a stream that flags it a duplicate would, and reads what a caller decides on that answer.
+func (c *Client) AnswerStoresForTest(answer StoreAnswer) (restore func()) {
+	previous := c.storeAnswers.Swap(&answer)
+	return func() { c.storeAnswers.Store(previous) }
+}
+
 // RecordedRead is one read a recording client made (RecordConditionalSendsForTest): the stream it
 // read, the subject or filter it named, which for a read by sequence alone is the subject of the
 // message it found, the sequence it answered, 0 for no message, when it was sent, and the number of

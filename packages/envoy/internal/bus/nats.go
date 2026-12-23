@@ -746,6 +746,7 @@ type Client struct {
 	afterPublishTransport       func(topic string, jetStream bool)
 	streamReads                 atomic.Pointer[StreamReadAnswer]
 	readerReads                 atomic.Pointer[ReaderReadAnswer]
+	storeAnswers                atomic.Pointer[StoreAnswer]
 	conditionalSends            atomic.Pointer[sendRecorder]
 	sendCheck                   sendCheck
 	closedHook                  func()
