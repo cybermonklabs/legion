@@ -687,7 +687,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         ? {
             holds: () =>
               !placedRef.current && host.querySelector(drawnSelectorRef.current) !== null,
-            opening: () => hasThread && !placedRef.current && !openingDone.current,
+            opening: () => hasThread && !openingDone.current,
             theirTurn,
           }
         : undefined,
@@ -847,11 +847,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const holdTheirTurn = useRef(document.holdTheirTurn);
   holdTheirTurn.current = document.holdTheirTurn;
   const openThread = useCallback(
-    (threadId: string, firstUnread: HTMLElement | null, selecting: boolean) => {
+    (threadId: string, firstUnread: HTMLElement | null) => {
       const column = scroller.current;
       if (threadId !== itemRef.current) return;
       if (placedRef.current) {
-        if (!selecting || openingDone.current) return;
+        if (openingDone.current) return;
         openingDone.current = true;
         const opensAt = firstUnread ?? host.querySelector<HTMLElement>("[data-inbox-thread-turn]");
         if (opensAt === null || column === null || !writes()) return;
@@ -883,7 +883,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         if (fellBeforeOpening.current) fellBack(threadId);
       },
       opened: (threadId, firstUnread) => {
-        if (startedFor.current === threadId) openThread(threadId, firstUnread, false);
+        if (startedFor.current === threadId) openThread(threadId, firstUnread);
         else toldOpen.current = { firstUnread, threadId };
       },
       reading: (threadId) => {
@@ -900,7 +900,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   useLayoutEffect(() => {
     const told = toldOpen.current;
     toldOpen.current = undefined;
-    if (told !== undefined) openThread(told.threadId, told.firstUnread, true);
+    if (told !== undefined) openThread(told.threadId, told.firstUnread);
   });
 
   const holdQuestion = useCallback(

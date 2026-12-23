@@ -78,7 +78,7 @@ import {
   withoutApplicationTags,
   withoutStoredTree,
 } from "./inbox-open-completion-page";
-import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
+import { inboxPane, paneScroller, readingView, readingViewOf, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
 import { enableOpenMarks, isReadinessRead } from "./inbox-thread-parity-snapshot";
 import {
@@ -92,8 +92,9 @@ import {
 } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
 import { sql } from "./psql";
+import { isPhone } from "./reading-pane";
 import { sqlLiteral } from "./seed";
-import { settledValue } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
 import { signIn } from "./users";
 
@@ -774,6 +775,62 @@ test("a reselected body with a picture below the fold that never loaded still sw
   } finally {
     never.release();
   }
+});
+
+/** Opens the page on thread `standing`'s row and waits until its thread stands under its block in
+ *  the document the column drew and placed for it. */
+async function openOnPlaced(page: Page, standing: string): Promise<void> {
+  const row = replyRowId(standing);
+  if (isPhone(page)) {
+    await page.goto(`/?assignee=everyone&item=${encodeURIComponent(row)}`);
+    await expect(readingViewOf(page, row)).toBeVisible({ timeout: 60_000 });
+  } else {
+    await openInbox(page, row);
+  }
+  await expect(
+    inboxPane(page).locator(`[data-dispatch-thread-anchor] [data-inbox-thread="${standing}"]`),
+    `cannot decide: ${standing} never stood under its block`
+  ).toBeAttached({ timeout: 60_000 });
+}
+
+/** Presses `target`'s row from the item the column shows: beside the list, on its row; on a phone,
+ *  where Back to the Inbox list would take the column and its document away, by the reading
+ *  view's step to its one neighbour. */
+async function stepTo(page: Page, target: OpenTarget): Promise<OpenEvidence> {
+  if (!isPhone(page)) return openRow(page, target);
+  const strip = readingView(page).locator("[data-inbox-reading-bar]");
+  const way = await settledState(`cannot decide: the reading view's one step to ${target.row}`, [
+    ["Next item", strip.locator("[data-inbox-previous]:disabled + [data-inbox-next]:enabled")],
+    ["Previous item", strip.locator("[data-inbox-previous]:enabled + [data-inbox-next]:disabled")],
+  ]);
+  const from = await aim(page, target);
+  await strip.getByRole("button", { exact: true, name: way }).click();
+  return awaitMark(page, from, target);
+}
+
+// SLOW(>=2s): two anchored threads in one spec, the page opened on B until B stands under its block, then A pressed before any read of A.
+test("a thread pressed in a document the column already placed for another thread, its read landing after the selection, opens with its first turn in the column's view and ends at that turn's paint @phone", async ({
+  page,
+}) => {
+  const quotes = ["the first anchor stands here", "the second anchor stands here"];
+  const issue = await seedIssue(specWith(quotes));
+  const a = await seedThread(issue, "Thread A's root.", [{ body: "Thread A's reply." }], quotes[0]);
+  const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
+  await readAll(a.root);
+  await awaitListed([a.root, b.root]);
+  await readyPage(page);
+  await openOnPlaced(page, b.root);
+  const root = turnOf(a.root);
+  const opened = await stepTo(page, threadTarget(a.root, { kinds: { root } }));
+  await expect(
+    inboxPane(page).locator(`[data-dispatch-thread-anchor] [data-inbox-thread="${a.root}"]`),
+    "A under its block in the document placed for B"
+  ).toBeAttached();
+  const judged = expectElementEnd(opened, "the open of A");
+  expectCounted(judged, "root", "the open of A");
+  const turn = await placeInColumn(page, root);
+  expect(turn.top, "A's first turn's start against the column's top").toBeGreaterThanOrEqual(0);
+  expect(turn.top, "A's first turn's start against the column's foot").toBeLessThan(turn.height);
 });
 
 // SLOW(>=2s): a thread with a picture reply, opened, then refreshed by a reply bob writes.
