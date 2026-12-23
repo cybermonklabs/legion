@@ -129,10 +129,10 @@ private theorem typedAnswer (merge : OpaqueMerge.State) (v : RequestTransport.Va
         have same : stamp = effect := Option.some.inj found
         subst effect
         exact ⟨issue, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
-      · change (match put (fun _ => none) 4 (some decision) id with
-          | none => false
-          | some d => _) = true at fired
-        simp [put, hd] at fired
+      · have missing : (NativeDrain.world s.fleet).agents.decisions id = none := by
+          change put (fun _ => none) 4 (some decision) id = none
+          simp [put, hd]
+        simp [NativeDrain.captureCommit, answerEvent, missing] at fired
   exact .fleet _ (.native answer) (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial⟩ drain
 
