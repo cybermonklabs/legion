@@ -1006,6 +1006,7 @@ func (s *server) background() Background {
 		PostSystemMessage:         s.postSystemMessage,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
+		WriterJudge:               s.writerJudge,
 		PrepareOpenAPI:            s.openAPI.load,
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
@@ -1016,6 +1017,9 @@ func (s *server) background() Background {
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
+	// WriterJudge authorizes direct copies using the event writer's access rather than the
+	// access of whoever attached the destination.
+	WriterJudge func(context.Context, model.Actor, *string, *string) func(model.Route) (bool, error)
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.

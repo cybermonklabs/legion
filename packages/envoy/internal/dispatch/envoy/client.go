@@ -1053,6 +1053,35 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
+// LegionAgentRole uses the persistent registry because a stopped session no longer lists its roles.
+func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string, error) {
+	route := "/v1/legion/agents/sessions/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "")
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		var refusal listenerwire.APIError
+		if err := json.NewDecoder(response.Body).Decode(&refusal); err == nil && refusal.Error == "unknown legion agent "+sessionID {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("%w: GET %s returned an unrecognized 404", ErrUnavailable, route)
+	default:
+		return "", unavailableGetStatus(response, route)
+	}
+	var answer listenerwire.LegionAgentAnswer
+	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
+		return "", fmt.Errorf("%w: decode GET %s response: %v", ErrUnavailable, route, err)
+	}
+	if answer.RoleToken == "" {
+		return "", fmt.Errorf("%w: GET %s returned a registry entry without a role token", ErrUnavailable, route)
+	}
+	return answer.RoleToken, nil
+}
+
 // SessionPlugin reads plugin telemetry without adding fields to the session roster.
 func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)

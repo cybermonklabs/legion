@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch checks the writer's access before changing followers or sending direct event copies. Follower lists omit sessions the reader cannot see.
+time: 2026-12-23T04:09:29Z
+custom:
+  Issue: INFRA-3570

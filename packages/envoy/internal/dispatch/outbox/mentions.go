@@ -941,12 +941,17 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		return copyLeftToTheMention
 	}
 	state := holds.state(key)
+	waitUnnamed := unnamed && state > mentionSending && holds.liveUnnamed()
+	if (state == mentionAbandoned || state == mentionSending || state == mentionResending || waitUnnamed) &&
+		!d.allowsCopy(destination, "publish mention fallback to") {
+		return copyLeftToTheMention
+	}
 	if state == mentionAbandoned {
 		d.planMention(mentionAction{outcomes: holds.outcomes, key: key, state: state})
 		d.mentionPending = true
 		return copyLeftToTheMention
 	}
-	if unnamed && state > mentionSending && holds.liveUnnamed() {
+	if waitUnnamed {
 		// An attempt whose role this read could name no holder for is live, and nothing here
 		// says whose copy it delivers; this is a session it may yet be pinned to.
 		d.mentionPending = true
@@ -1210,6 +1215,7 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 type fallbackEvent struct {
 	event model.Event
 	slug  string
+	reach *copyReach
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
@@ -1647,6 +1653,12 @@ func decideFallbackCopy(
 		// session it may yet be pinned to. The row waits, bounded by that attempt's own lease.
 		return fallbackWaits, fallbackSend{}, nil
 	}
+	// A row can predate the check that now guards the batch and the writer's access can change.
+	if allowed, err := event.reach.allows(held.destination, "publish mention fallback to"); err != nil {
+		return 0, fallbackSend{}, err
+	} else if !allowed {
+		return fallbackSettles, fallbackSend{}, nil
+	}
 	// A fallback copy is of a comment, which an issue or a document owns: never a record row.
 	item, err := envelope(event.event, event.slug, nil)
 	if err != nil {
@@ -1874,6 +1886,7 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 	}
 	events := make(map[int64]fallbackEvent, len(read))
 	for _, item := range read {
+		item.reach = newCopyReach(ctx, deps, item.event, true)
 		events[item.event.ID] = item
 	}
 	return events, nil

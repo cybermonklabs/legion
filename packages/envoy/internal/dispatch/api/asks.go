@@ -1178,12 +1178,16 @@ func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, row
 	// The answers this list merges are its own read: loadAskThreads reads none, so the only one
 	// the list's reader already holds is the single answer each ask row carries, and an ask
 	// answered twice shows the superseded one here.
+	var followers []*[]model.AskFollower
 	for index := range rows {
 		thread := threads[rows[index].ID]
 		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
 		rows[index].Thread = &thread
+		if len(thread.Followers) > 0 {
+			followers = append(followers, &thread.Followers)
+		}
 	}
-	return nil
+	return s.filterAskFollowers(ctx, func(ctx context.Context) (model.Viewer, error) { return s.viewerAt(ctx, who) }, followers...)
 }
 
 func parseAskListState(r *http.Request) (string, error) {
@@ -1274,6 +1278,10 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, ask.ID)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.filterAskFollowers(r.Context(), func(ctx context.Context) (model.Viewer, error) { return s.viewerAt(ctx, who) }, &followers); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

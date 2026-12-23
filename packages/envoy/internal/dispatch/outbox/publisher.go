@@ -115,6 +115,8 @@ type Deps struct {
 	// issue message (api.Background.PostSystemMessage). A nil one posts nothing, and the windows
 	// wait.
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// WriterJudge shares an event's access reads across every route under consideration.
+	WriterJudge func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
 	// held pending, an event's or an expired copy's, by that holder's state
@@ -1175,6 +1177,8 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	reach          *copyReach
+	reachErr       error
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1188,8 +1192,20 @@ func (d *destinations) addDestination(dest destination) {
 	if _, ok := d.mentions.held[dest.subject]; ok {
 		return
 	}
+	if !d.allowsCopy(dest.subject, dest.label) {
+		return
+	}
 	d.seen[dest.subject] = struct{}{}
 	d.list = append(d.list, dest)
+}
+
+func (d *destinations) allowsCopy(subject, way string) bool {
+	allowed, err := d.reach.allows(subject, way)
+	if err != nil && d.reachErr == nil {
+		// A later event must not overtake a copy whose eligibility could not be read.
+		d.reachErr = &unansweredRecipients{err: err}
+	}
+	return allowed
 }
 
 // addSession adds sessionID's own subject, named by label and id, unless the comment's mention
@@ -1291,8 +1307,12 @@ func (d *destinations) addSessions(sessionIDs []string, label string) {
 func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lookup) (*destinations, error) {
 	var failed []mentionAction
 	var failures []error
+	var reach *copyReach
+	if _, collecting := look.(*wanted); !collecting {
+		reach = newCopyReach(ctx, deps, item.event, true)
+	}
 	for {
-		selected, err := selectEventDestinations(item, look)
+		selected, err := selectEventDestinations(item, look, reach)
 		performed := false
 		comment := mentionComment{ctx: ctx, deps: deps, event: item.event, id: payloadString(item.event.Payload, "id")}
 		for _, action := range selected.actions {
@@ -1333,9 +1353,9 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 
 // selectEventDestinations reads routing and attempt state without settling attempts or keeping
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
-func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
+func selectEventDestinations(item *batchEvent, look lookup, reach *copyReach) (*destinations, error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered, reach: reach}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
@@ -1371,7 +1391,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, nil
+	return d, d.reachErr
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route

@@ -20,11 +20,6 @@ func (startup *startupState) startOutbox() {
 	// shutdown waits for before it closes the pool; it stays nil with no outbox.
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
-	// The API server's writer of an issue message, which the outbox posts the message about the
-	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
-	// API server is registered (routes.New, in prepareServer), so it reads the writer from here
-	// once that has happened, and a post before it fails and is tried again on the post's own
-	// back-off.
 	postSystemMessage := &startup.postSystemMessage
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
@@ -72,11 +67,21 @@ func (startup *startupState) startOutbox() {
 
 // roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.
 // The publisher and write-recipient resolver use separate database pools.
+// The resolver is built before the API, so it must read the registered judge when called.
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
+	}
+	deps.WriterJudge = func(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error) {
+		judge := startup.writerJudge.Load()
+		if judge == nil {
+			return func(model.Route) (bool, error) {
+				return false, errors.New("the API server is not registered yet")
+			}
+		}
+		return (*judge)(ctx, writer, issueKey, artifactID)
 	}
 	return deps
 }

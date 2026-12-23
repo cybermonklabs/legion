@@ -23,9 +23,8 @@ import (
 // else the one its body names — follows or unfollows that session as it always did, and the
 // write is recorded as that session acting for its owner: its own act is no person's. Acting on
 // any other session is the person's act, which needs the `person` scope: a person's browser
-// cookie, or a token of theirs that holds it, may add or remove any session and sends no body
-// of its own, and the write is recorded as the person with the agent beside them. Every other
-// credential is refused that, 403 FOLLOWER_FORBIDDEN.
+// cookie, or a token of theirs that holds it, may change another session's follow only if the
+// person can reach that session.
 
 func parseAskID(r *http.Request) (string, error) {
 	id := r.PathValue("id")
@@ -91,6 +90,10 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 	}
 	followers, err := asks.Followers(r.Context(), s.deps.Store.Pool, askID)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.filterAskFollowers(r.Context(), func(context.Context) (model.Viewer, error) { return s.callerViewer(r) }, &followers); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -196,6 +199,24 @@ func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
+	reached := true
+	if s.checkFollowerReach(actor, sessionID) {
+		// The listener lookup must not hold the write transaction open.
+		own, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		reached, err = s.followerReached(r, own, sessionID)
+		if err != nil {
+			s.writeEnvoyError(w, r, err)
+			return false
+		}
+		if follow && !reached {
+			writeInaccessibleFollower(w, r, sessionID)
+			return false
+		}
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -222,7 +243,7 @@ func (s *server) writeAskFollower(
 		var followed asks.Followed
 		followed, err = asks.Follow(r.Context(), tx, askID, sessionID, actor, time.Now(), graphstore.NoEvent)
 		changed, held = followed.Added, followed.Uncaused
-	} else {
+	} else if reached {
 		eventType = "ask.follower_removed"
 		var unfollowed asks.Unfollowed
 		unfollowed, err = asks.Unfollow(r.Context(), tx, askID, sessionID, actor, time.Now().UTC())

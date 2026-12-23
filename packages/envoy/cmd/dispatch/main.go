@@ -50,7 +50,6 @@ func runDispatch(startup *startupState) {
 		return
 	}
 	startup.startIssuers()
-	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
@@ -64,6 +63,8 @@ func runDispatch(startup *startupState) {
 		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()
+	// The publisher needs the API's reach policy before it can take its first batch.
+	startup.startOutbox()
 	startup.startLateBackgroundLoops()
 	startup.serve()
 }

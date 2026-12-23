@@ -1,0 +1,398 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	followerReader       = "follower-reader@example.com"
+	followerOwner        = "follower-owner@example.com"
+	privateFollower      = "priv-held-session"
+	stoppedFollower      = "priv-stopped-session"
+	publicFollower       = "test-held-session"
+	unregisteredFollower = "never-registered-session"
+	privateFollowerRole  = "legion-priv-priv-1-reviewer"
+)
+
+type followerReachFixture struct {
+	handler  http.Handler
+	database *store.Store
+	server   *server
+	askID    string
+	askV2ID  string
+	root     string
+}
+
+func newFollowerReachFixture(t *testing.T, rosterUnavailable bool) followerReachFixture {
+	t.Helper()
+	listener := newQueueingListener(t, map[string]fakeSession{
+		stoppedFollower: {stopped: true},
+	})
+	behind, err := url.Parse(listener.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(behind)
+	live := map[string]map[string]any{
+		privateFollower: liveRow(privateFollower, fakeSession{}),
+		publicFollower:  liveRow(publicFollower, fakeSession{}),
+	}
+	live[privateFollower]["roles"] = []string{privateFollowerRole}
+	live[publicFollower]["roles"] = []string{"legion-test-test-1-reviewer"}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
+			if rosterUnavailable {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			} else {
+				_ = json.NewEncoder(w).Encode([]map[string]any{live[privateFollower], live[publicFollower]})
+			}
+			return
+		}
+		if session, ok := strings.CutPrefix(r.URL.Path, "/v1/registry/"); ok && r.Method == http.MethodGet && live[session] != nil {
+			_ = json.NewEncoder(w).Encode(live[session])
+			return
+		}
+		if session, ok := strings.CutPrefix(r.URL.Path, "/v1/legion/agents/sessions/"); ok && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			if session == stoppedFollower {
+				_ = json.NewEncoder(w).Encode(listenerwire.LegionAgentAnswer{LegionAgent: listenerwire.LegionAgent{RoleToken: privateFollowerRole}})
+			} else {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(listenerwire.APIError{Error: "unknown legion agent " + session})
+			}
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, front.Close)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: front.URL})
+	issue := createInteractionIssue(t, handler, "TEST", "A public issue", "before")
+	createInteractionIssue(t, handler, privateTestProject, "A private issue", "before")
+	seedExec(t, database, "project member kinds", `insert into people (email, member_kind)
+		values ($1, 'full'), ($2, 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`, followerOwner, followerReader)
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	by := model.Actor{Kind: "user", ID: "alice"}
+	if _, _, err := access.SetOwner(ctx, tx, deps.Events, privateTestProject, followerOwner, by); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := access.AddPrincipal(ctx, tx, deps.Events, "TEST", access.PrincipalPerson, followerReader, by); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	askID := createChangeableAsk(t, handler, issue.Key).ID
+	askV2ID := createChangeableAsk(t, handler, issue.Key).ID
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]string{"body": "Which release?"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("post root comment: %d %s", created.Code, created.Body.String())
+	}
+	return followerReachFixture{handler: handler, database: database, server: served, askID: askID, askV2ID: askV2ID, root: decodeBody[model.Comment](t, created).ID}
+}
+
+func (f followerReachFixture) writePaths() []string {
+	return []string{"/api/v1/asks/" + f.askID, "/api/v2/asks/" + f.askV2ID, "/api/v1/comments/" + f.root}
+}
+
+func (f followerReachFixture) change(t *testing.T, method, path, session, actor string) *httptest.ResponseRecorder {
+	t.Helper()
+	return dispatchRequest(t, f.handler, method, path+"/followers/"+session, nil, actor)
+}
+
+func (f followerReachFixture) mustFollow(t *testing.T, path, session, actor string) {
+	t.Helper()
+	r := f.change(t, http.MethodPut, path, session, actor)
+	if r.Code != http.StatusNoContent && r.Code != http.StatusOK {
+		t.Fatalf("%s follows %s on %s: %d %s", actor, session, path, r.Code, r.Body.String())
+	}
+	if strings.HasPrefix(path, "/api/v2/") && (r.Code != http.StatusOK || decodeBody[model.AskFollower](t, r).SessionID != session) {
+		t.Fatalf("v2 follow did not return %s: %d %s", session, r.Code, r.Body.String())
+	}
+}
+
+func (f followerReachFixture) state(t *testing.T, session string) (int, int, int, int) {
+	t.Helper()
+	var asks, threads, adds, removes int
+	if err := f.database.Pool.QueryRow(t.Context(), `select
+		(select count(*) from ask_followers where ask_id in ($1, $4) and session_id = $3),
+		(select count(*) from comment_thread_follows where comment_id = $2 and session_id = $3 and follows),
+		(select count(*) from events where type in ('ask.follower_added', 'thread.follower_added') and payload->>'session_id' = $3),
+		(select count(*) from events where type in ('ask.follower_removed', 'thread.follower_removed') and payload->>'session_id' = $3)`,
+		f.askID, f.root, session, f.askV2ID).Scan(&asks, &threads, &adds, &removes); err != nil {
+		t.Fatal(err)
+	}
+	return asks, threads, adds, removes
+}
+
+func TestAFollowOfASessionItsWriterMayNotReachIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t, false)
+	for _, session := range []string{privateFollower, stoppedFollower} {
+		for _, path := range f.writePaths() {
+			r := f.change(t, http.MethodPut, path, session, followerReader)
+			if r.Code != http.StatusNotFound || decodeBody[listenerwire.APIError](t, r).Code != "TARGET_NOT_FOUND" {
+				t.Errorf("restricted follow of %s on %s: %d %s; want the ordinary inaccessible-target result", session, path, r.Code, r.Body.String())
+			}
+		}
+		if a, th, adds, removes := f.state(t, session); a != 0 || th != 0 || adds != 0 || removes != 0 {
+			t.Errorf("restricted follows of %s changed ask=%d thread=%d adds=%d removes=%d; want none", session, a, th, adds, removes)
+		}
+		for _, path := range f.writePaths() {
+			f.mustFollow(t, path, session, followerOwner)
+		}
+		if a, th, adds, _ := f.state(t, session); a != 2 || th != 1 || adds != 3 {
+			t.Errorf("owner follows of %s saved ask=%d thread=%d adds=%d; want 2, 1, 3", session, a, th, adds)
+		}
+	}
+	for _, session := range []string{publicFollower, unregisteredFollower} {
+		for _, path := range f.writePaths() {
+			f.mustFollow(t, path, session, followerReader)
+		}
+		if a, th, adds, _ := f.state(t, session); a != 2 || th != 1 || adds != 3 {
+			t.Errorf("reachable follows of %s saved ask=%d thread=%d adds=%d; want 2, 1, 3", session, a, th, adds)
+		}
+	}
+}
+
+func TestFollowerWritesUseTheCredentialAndNotABodySuppliedIdentity(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t, false)
+	token := mintPersonalToken(t, f.handler, followerOwner, "person without private access", []string{model.ScopePerson}).Token
+	for _, path := range f.writePaths() {
+		for _, target := range []string{privateFollower, unregisteredFollower} {
+			url := path + "/followers/" + target
+			legacy := sessionRequest(t, f.handler, http.MethodPut, url, map[string]model.Actor{
+				"actor": {Kind: "session", ID: target},
+			})
+			personal := agentRequest(t, f.handler, http.MethodPut, url, nil, token)
+			want := http.StatusNotFound
+			if target == unregisteredFollower {
+				want = http.StatusNoContent
+				if strings.HasPrefix(path, "/api/v2/") {
+					want = http.StatusOK
+				}
+			}
+			if legacy.Code != want || personal.Code != want {
+				t.Errorf("follow %s: legacy %d %s; personal %d %s; want both %d",
+					url, legacy.Code, legacy.Body.String(), personal.Code, personal.Body.String(), want)
+			}
+		}
+	}
+	if a, th, adds, _ := f.state(t, privateFollower); a != 0 || th != 0 || adds != 0 {
+		t.Errorf("credentials lacking reach saved %d ask rows, %d thread rows, and %d events", a, th, adds)
+	}
+	for _, path := range f.writePaths() {
+		f.mustFollow(t, path, privateFollower, followerOwner)
+	}
+}
+
+func TestAnUnfollowOfASessionItsWriterMayNotReachAnswersAsANonFollower(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t, false)
+	for _, session := range []string{privateFollower, stoppedFollower} {
+		paths := f.writePaths()
+		for _, path := range paths {
+			f.mustFollow(t, path, session, followerOwner)
+		}
+		for _, path := range paths {
+			missing := f.change(t, http.MethodDelete, path, unregisteredFollower, followerReader)
+			want := http.StatusNotFound
+			if strings.Contains(path, "/comments/") {
+				want = http.StatusNoContent
+			}
+			if missing.Code != want {
+				t.Fatalf("unfollow of non-follower on %s: %d %s; want %d", path, missing.Code, missing.Body.String(), want)
+			}
+			r := f.change(t, http.MethodDelete, path, session, followerReader)
+			if r.Code != missing.Code || r.Body.String() != missing.Body.String() {
+				t.Errorf("restricted unfollow of %s on %s: %d %s; absent session returned %d %s", session, path, r.Code, r.Body.String(), missing.Code, missing.Body.String())
+			}
+		}
+		if a, th, _, removes := f.state(t, session); a != 2 || th != 1 || removes != 0 {
+			t.Errorf("restricted unfollows of %s left ask=%d thread=%d removes=%d; want 2, 1, 0", session, a, th, removes)
+			continue
+		}
+		for _, path := range paths {
+			r := f.change(t, http.MethodDelete, path, session, followerOwner)
+			if r.Code != http.StatusNoContent {
+				t.Errorf("owner unfollows %s on %s: %d %s", session, path, r.Code, r.Body.String())
+			}
+		}
+		if a, th, _, removes := f.state(t, session); a != 0 || th != 0 || removes != 3 {
+			t.Errorf("owner unfollows of %s left ask=%d thread=%d removes=%d; want 0, 0, 3", session, a, th, removes)
+		}
+	}
+	var tombstones int
+	if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from comment_thread_follows where comment_id = $1 and session_id = $2`, f.root, unregisteredFollower).Scan(&tombstones); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, removes := f.state(t, unregisteredFollower); tombstones != 0 || removes != 0 {
+		t.Errorf("leaving a thread without following it saved %d rows and appended %d removal events; want neither", tombstones, removes)
+	}
+}
+
+func (f followerReachFixture) listed(t *testing.T, path, actor string) []string {
+	t.Helper()
+	r := dispatchRequest(t, f.handler, http.MethodGet, path, nil, actor)
+	if r.Code != http.StatusOK {
+		t.Fatalf("%s reads %s: %d %s", actor, path, r.Code, r.Body.String())
+	}
+	var followers []model.AskFollower
+	switch {
+	case strings.HasPrefix(path, "/api/v1/inbox"):
+		for _, ask := range decodeBody[[]inboxAsk](t, r) {
+			if ask.ID == f.askID {
+				followers = ask.Thread.Followers
+			}
+		}
+	case strings.HasPrefix(path, "/api/v2/me/inbox"):
+		for _, item := range decodeBody[meInbox](t, r).Items {
+			if item.Ask != nil && item.Ask.ID == f.askID {
+				followers = item.Ask.Thread.Followers
+			}
+		}
+	case strings.HasPrefix(path, "/api/v1/issues/"):
+		for _, ask := range decodeBody[[]issueAskRow](t, r) {
+			if ask.ID == f.askID && ask.Thread != nil {
+				followers = ask.Thread.Followers
+			}
+		}
+	case strings.HasPrefix(path, "/api/v2/issues/"), strings.HasPrefix(path, "/api/v2/asks?"):
+		for _, ask := range decodeBody[struct {
+			Items []askV2 `json:"items"`
+		}](t, r).Items {
+			if ask.ID == f.askID && ask.Thread != nil {
+				followers = ask.Thread.Followers
+			}
+		}
+	default:
+		type response struct {
+			Followers []model.AskFollower `json:"followers"`
+		}
+		got := decodeBody[struct {
+			response
+			Thread *response `json:"thread"`
+		}](t, r)
+		followers = got.Followers
+		if got.Thread != nil {
+			followers = got.Thread.Followers
+		}
+	}
+	if followers == nil {
+		t.Fatalf("%s reads %s without the target follower list", actor, path)
+	}
+	var sessions []string
+	for _, follower := range followers {
+		switch follower.SessionID {
+		case privateFollower, stoppedFollower, publicFollower:
+			sessions = append(sessions, follower.SessionID)
+		}
+	}
+	slices.Sort(sessions)
+	return sessions
+}
+
+func TestAFollowerListLeavesOutAnAgentOfAProjectItsReaderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		outage  bool
+		visible []string
+	}{
+		{name: "live and stopped private agents", visible: []string{publicFollower}},
+		{name: "roster unavailable", outage: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFollowerReachFixture(t, row.outage)
+			// The legacy inbox admits full members only, who still cannot see an unlisted private project.
+			seedExec(t, f.database, "a full member who cannot see PRIV", `update people set member_kind = 'full' where email = $1`, followerReader)
+			for _, session := range []string{privateFollower, stoppedFollower, publicFollower} {
+				f.mustFollow(t, f.writePaths()[0], session, followerOwner)
+				f.mustFollow(t, f.writePaths()[2], session, followerOwner)
+			}
+			for _, path := range []string{
+				"/api/v1/asks/" + f.askID + "/followers", "/api/v1/asks/" + f.askID,
+				"/api/v2/asks/" + f.askID + "?include=thread",
+				"/api/v1/comments/" + f.root + "/followers", "/api/v2/comments/" + f.root + "/followers",
+				"/api/v1/issues/TEST-1/asks?thread=1", "/api/v2/issues/TEST-1/asks?include=thread",
+				"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone&issue=TEST-1",
+				"/api/v2/asks?include=thread",
+			} {
+				all := []string{privateFollower, stoppedFollower, publicFollower}
+				if got := f.listed(t, path, followerOwner); !slices.Equal(got, all) {
+					t.Errorf("owner reads %s: %v, want %v", path, got, all)
+				}
+				if got := f.listed(t, path, followerReader); !slices.Equal(got, row.visible) {
+					t.Errorf("restricted reader reads %s: %v, want %v", path, got, row.visible)
+				}
+			}
+		})
+	}
+}
+
+func TestAskReplyRecipientsUseTheWritersActualProjectAccess(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t, false)
+	for _, id := range []string{privateFollower, stoppedFollower, publicFollower} {
+		f.mustFollow(t, f.writePaths()[0], id, followerOwner)
+	}
+	for _, row := range []struct {
+		writer string
+		want   []string
+	}{
+		{followerOwner, []string{privateFollower, stoppedFollower, publicFollower}},
+		{followerReader, []string{publicFollower}},
+	} {
+		r := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/TEST-1/comments",
+			map[string]string{"ask_id": f.askID, "body": "Release it."}, row.writer)
+		if r.Code != http.StatusCreated {
+			t.Fatalf("%s replies to ask: %d %s", row.writer, r.Code, r.Body.String())
+		}
+		comment := decodeBody[model.Comment](t, r)
+		var eventID int64
+		if err := f.database.Pool.QueryRow(t.Context(),
+			`select id from events where type = 'comment.created' and payload->>'id' = $1`, comment.ID).Scan(&eventID); err != nil {
+			t.Fatal(err)
+		}
+		selected, err := outbox.SelectWriteDestinations(t.Context(), outbox.Deps{
+			Store: f.database, WriterJudge: f.server.background().WriterJudge,
+		}, []int64{eventID})
+		if err != nil || len(selected) != 1 {
+			t.Fatalf("select destinations for %s's reply: %v, %v", row.writer, selected, err)
+		}
+		var got []string
+		for _, item := range selected[0].Items {
+			if item.Kind == "session" && slices.Contains([]string{privateFollower, stoppedFollower, publicFollower}, item.ID) {
+				got = append(got, item.ID)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, row.want) {
+			t.Errorf("%s's direct copies reach %v, want %v", row.writer, got, row.want)
+		}
+	}
+}

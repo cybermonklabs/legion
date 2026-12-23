@@ -26,6 +26,7 @@ go_library(
     srcs = [
         "batch.go",
         "batch_read.go",
+        "copy_reach.go",
         "delivered_graph.go",
         "held_copies.go",
         "lease.go",
@@ -81,6 +82,8 @@ go_test(
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
+        "copy_reach_publish_test.go",
+        "copy_reach_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
         "delivery_point_facts_test.go",
