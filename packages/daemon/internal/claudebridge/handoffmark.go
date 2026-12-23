@@ -119,11 +119,6 @@ func (b *bridge) handoffRefused(a receiptAck) {
 	b.queue[0] = delivery{}
 	b.queue = b.queue[1:]
 	b.handingOff = nil
-	// untakenAhead reads a row announcement that outlives its line as a frame the queue still
-	// waits on, which would hold each later Send behind_undecided.
-	if w := b.rehanding; w != nil && w.attempt == attempt {
-		b.rehanding = nil
-	}
 	b.log.Printf("Envoy delivery %s is refused: its client reports that Dispatch refused its handoff record for good, so it never goes to Claude Code, and the lines behind it go on", d.id)
 	b.refuseHandoff(d)
 	b.startQueued()

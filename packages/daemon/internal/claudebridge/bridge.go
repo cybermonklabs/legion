@@ -523,7 +523,8 @@ type bridge struct {
 	// Claude Code reports, in an echo, a lifecycle row, an init, a result or the transcript, is read
 	// as its attempt's (lineUUID), and a take of the attempt names its row (underRow). The
 	// journal's handover records give both, after a restart too (indexJournal). rehanding is the
-	// announcement of the seen frame at the queue's head, until it is handed over.
+	// announcement of the seen frame at the queue's head, until it is handed over or its attempt
+	// leaves the queue by any other way (endLeftRehand).
 	wrote       map[string]struct{}
 	left        map[string]dropSigns
 	rowAttempts map[string]string
@@ -879,6 +880,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			}
 		}
 		b.expireStopIfReady()
+		b.endLeftRehand()
 		b.trackUntaken()
 		var claudeSettled <-chan struct{}
 		if p := b.pendingStop; p != nil && p.deferred && claudeIn != nil && !b.claudeExited && !b.recording {
