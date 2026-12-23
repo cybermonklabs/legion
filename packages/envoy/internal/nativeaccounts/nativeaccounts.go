@@ -107,7 +107,11 @@ var (
 // NotificationsSubjects are ENVOY_NOTIFICATIONS' subjects as the provisioning table's row declares
 // them: internal/bus's (bus.StreamCarriedSubjects), with the native control families (the copy
 // fences, the context heads, the retirement requests, the authority and dead-letter records and
-// the agent-input cut) and the private wake lane.
+// the agent-input cut), the private wake lane, and the broker's wake lane and the notice lane. The
+// two lanes are captures the row adds by its held streams update, which reads the stream's
+// consumers first and refuses an overlap, never subjects the listener carries: a listener's start
+// adds its carried subjects with no such read, so an older listener's literal-topic consumer could
+// deliver another session's wake or notice.
 func NotificationsSubjects() []string {
 	return append(bus.StreamCarriedSubjects(),
 		native.CopyFencePrefix+">",
@@ -119,6 +123,8 @@ func NotificationsSubjects() []string {
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
 		PrivateWakeLane,
+		native.BrokerWakePrefix+">",
+		native.NoticePrefix+">",
 	)
 }
 
