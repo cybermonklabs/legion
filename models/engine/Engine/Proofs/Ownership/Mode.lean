@@ -588,7 +588,7 @@ private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
     have atKind : a.1 = effect.kind := (congrArg Prod.fst openRow.1.2.1).symm
     have atId : effect.id = a.2 := congrArg Prod.snd openRow.1.2.1
     rw [atId] at pending
-    exact (noLiveStart (atKind.trans kind) ticket pending owned).elim
+    exact (noLiveStart (Or.inl (atKind.trans kind)) ticket pending owned).elim
   case cancelStart =>
     expose_names
     obtain ⟨sameIssue, sameAddr, sameValue⟩ := exactWrite (s := s) (i := i) (j := issue) (address := (.start, id))
