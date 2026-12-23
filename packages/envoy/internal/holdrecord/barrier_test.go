@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// lastBySubject is the bucket stream's last message on subject, read with STREAM.MSG.GET, which
-// the stream's leader answers (a direct get may be answered by a replica that has not applied the
-// write yet). It answers "" and a nil error when the stream holds no message on the subject.
 func lastBySubject(t *testing.T, conn *natsgo.Conn, stream, subject string) (string, error) {
 	t.Helper()
 	request, err := json.Marshal(map[string]string{"last_by_subj": subject})

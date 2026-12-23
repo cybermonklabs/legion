@@ -155,11 +155,13 @@ type reviewItem struct {
 	SubmittedMillis int64  `json:"submitted_ms"`
 }
 
+// prRun is a pull request's newest events.git_pr_runs row. StateMillis is its state_at: the time of
+// the source of the state it records.
 type prRun struct {
-	PR        uint64 `json:"pr"`
-	RunMillis int64  `json:"run_ms"`
-	HeadSHA   string `json:"head_sha"`
-	State     string `json:"state"`
+	PR          uint64 `json:"pr"`
+	StateMillis int64  `json:"state_ms"`
+	HeadSHA     string `json:"head_sha"`
+	State       string `json:"state"`
 }
 
 type conflictState struct {
@@ -356,10 +358,12 @@ func (j *gitFactsJob) checkStore(ctx context.Context) error {
 	return missingColumns(found, tables, gitWrittenRows, gitReadOnlyColumns)
 }
 
-// pullState is a pull request a run reads and the state it found it in.
+// pullState is a pull request a run reads, the state it found it in, and stateAt, the time of that
+// state's source, which the pull request's events.git_pr_runs row records as state_at.
 type pullState struct {
 	number  uint64
 	state   string
+	stateAt time.Time
 	created time.Time
 }
 
@@ -395,7 +399,7 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 	var backfillFrom time.Time
 	githubReviews := map[uint64][]githubReview{}
 	if backfill {
-		if list, backfillFrom, err = j.backfillList(ctx, repo); err != nil {
+		if list, backfillFrom, err = j.backfillList(ctx, repo, r.at); err != nil {
 			return err
 		}
 		// Reviews from before the store's first item come from GitHub; a pull request created
@@ -448,7 +452,8 @@ func (j *gitFactsJob) readRepository(ctx context.Context, r *gitRun, repo codeRe
 			return fmt.Errorf("read the merges of #%d: %w", p.number, err)
 		}
 		mergeRows = append(mergeRows, rows...)
-		runRows = append(runRows, gitPRRunRow{Repo: repo.name, PR: p.number, RunAt: r.stamp, HeadSHA: head, State: p.state})
+		runRows = append(runRows, gitPRRunRow{Repo: repo.name, PR: p.number, RunAt: r.stamp, HeadSHA: head, State: p.state,
+			StateAt: p.stateAt.Format(millisLayout)})
 	}
 	conflictRows, err := j.conflicts(ctx, r, read, list, last)
 	if err != nil {
@@ -512,40 +517,57 @@ func rowsBody[T any](rows []T) []byte {
 
 // runList answers the pull requests a run after the backfill reads, with the state it finds each
 // in: those whose newest record, their newest stored pr item or their newest events.git_pr_runs
-// row, says open, and those a stored pr item closed after their newest git_pr_runs row. A run that
-// stopped before a pull request's git_pr_runs row does not count: only a completed read writes one.
+// row, says open, and those a stored pr item closed after the state of their newest git_pr_runs
+// row. A run that stopped before a pull request's git_pr_runs row does not count: only a completed
+// read writes one.
+//
+// An item replaces the state of the pull request's newest git_pr_runs row only when the listener
+// sent it after that state's source, the row's state_at: the received_at of the item the state
+// came from, or, for a state a backfill read from GitHub, the backfill's stamp, since GitHub
+// answered after it. A row carries its state_at to the next row that keeps its state. Each run
+// takes each pull request's newest item by received_at, whenever the store came to hold it, so an
+// item that was not yet readable at one run's read is applied by the first run that reads it: a
+// close sent before a run's stamp and stored after its read is read by the next run, whatever the
+// insert's timing or the replica the run reads. An item sent before the state's source changes
+// nothing, as an open item sent before the stamp of a backfill that read the pull request closed.
+// An item counts once: its received_at is then the row's state_at. So a distinct item the listener
+// sent in the same millisecond as the state's source is taken as already read, and changes nothing
+// until a newer item comes. received_at is the listener's clock and a backfill's stamp the job's:
+// where the listener's runs ahead, an item sent just before the stamp can count after it and put
+// its state over GitHub's; where it runs behind, an item sent after GitHub answered can be taken as
+// older than the stamp and change nothing until a newer item comes. A row written before
+// git_pr_runs had state_at reads its run_at there, the column's default, so a close that such a
+// run missed is read only when a newer item of the pull request comes.
 func runList(items []pullItem, runs []prRun) []pullState {
 	newest := make(map[uint64]prRun, len(runs))
 	for _, run := range runs {
 		newest[run.PR] = run
 	}
-	states := map[uint64]string{}
+	states := map[uint64]pullState{}
 	for _, item := range items {
-		run, ran := newest[item.Number]
-		switch {
-		case !ran || item.ReceivedMillis > run.RunMillis:
-			states[item.Number] = item.found()
-		case run.State == "open":
-			states[item.Number] = "open"
+		if run, ran := newest[item.Number]; !ran || item.ReceivedMillis > run.StateMillis {
+			states[item.Number] = pullState{number: item.Number, state: item.found(), stateAt: time.UnixMilli(item.ReceivedMillis).UTC()}
 		}
 	}
 	for number, run := range newest {
-		if _, seen := states[number]; !seen && run.State == "open" {
-			states[number] = "open"
+		if _, applied := states[number]; !applied && run.State == "open" {
+			states[number] = pullState{number: number, state: "open", stateAt: time.UnixMilli(run.StateMillis).UTC()}
 		}
 	}
 	list := make([]pullState, 0, len(states))
 	for _, number := range slices.Sorted(maps.Keys(states)) {
-		list = append(list, pullState{number: number, state: states[number]})
+		list = append(list, states[number])
 	}
 	return list
 }
 
 // backfillList reads, from GitHub, the pull requests a repository's first run reads: each created
 // on or after gitBackfillSince, each open now, and each EVENT_JOBS_GIT_BACKFILL_PRS names. It
-// answers them with the state GitHub gives, and backfill_from: gitBackfillSince, or the creation of
-// the oldest named pull request where that is earlier.
-func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository) ([]pullState, time.Time, error) {
+// answers them with the state GitHub gives, as of at, the run's stamp: GitHub answers after the
+// stamp, so its state is as new as any item the listener sent before it. It also answers
+// backfill_from: gitBackfillSince, or the creation of the oldest named pull request where that is
+// earlier.
+func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository, at time.Time) ([]pullState, time.Time, error) {
 	recent, err := j.github.pullsCreatedSince(ctx, repo.name, gitBackfillSince)
 	if err != nil {
 		return nil, time.Time{}, err
@@ -574,7 +596,7 @@ func (j *gitFactsJob) backfillList(ctx context.Context, repo codeRepository) ([]
 	list := make([]pullState, 0, len(byNumber))
 	for _, number := range slices.Sorted(maps.Keys(byNumber)) {
 		p := byNumber[number]
-		list = append(list, pullState{number: number, state: p.found(), created: p.CreatedAt})
+		list = append(list, pullState{number: number, state: p.found(), stateAt: at, created: p.CreatedAt})
 	}
 	return list, from, nil
 }
@@ -1397,12 +1419,15 @@ type gitApprovalRow struct {
 	Dismissed    uint8  `json:"dismissed"`
 }
 
+// gitPRRunRow is an events.git_pr_runs row. StateAt is the time of the source of State, which
+// runList compares a stored item's received_at with.
 type gitPRRunRow struct {
 	Repo    string `json:"repo"`
 	PR      uint64 `json:"pr"`
 	RunAt   string `json:"run_at"`
 	HeadSHA string `json:"head_sha"`
 	State   string `json:"state"`
+	StateAt string `json:"state_at"`
 }
 
 type gitRunRow struct {

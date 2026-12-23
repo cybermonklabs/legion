@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"golang.org/x/sys/unix"
 )
 
 // writeDir changes all of the files of a run or none, in one step: with a step that fails at each
@@ -29,15 +30,13 @@ import (
 // directory that the process may not write. A link that the system refuses is no fault: the run
 // copies kept.yaml with its mode. The control changes the three files in one step and keeps each
 // other entry: the same inode for README, kept.yaml, the subdirectory and the file in it, and the
-// same target for the link. A row that needs a user who is not root, a second group or /dev/shm
-// skips where the process cannot make its state, and fails in the CI job, which makes each state
-// (skipOutsideCI).
+// same target for the link. The permission rows require the process not to be root.
 func TestWriteDirChangesAllOrNone(t *testing.T) {
 	t.Parallel()
 	files := map[string][]byte{"a.yaml": []byte("a before\n"), "b.yaml": []byte("b before\n"), "kept.yaml": []byte("kept\n")}
 	after := map[string][]byte{"a.yaml": []byte("a after\n"), "b.yaml": []byte("b after\n"), "c.yaml": []byte("c after\n"), "kept.yaml": []byte("kept\n")}
 	setUp := func(t *testing.T) (string, *specDirLock) {
-		dir := filepath.Join(t.TempDir(), "spec")
+		dir := filepath.Join(specTestScratch(t), "spec")
 		if err := os.MkdirAll(filepath.Join(dir, "notes"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -168,71 +167,65 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 		}
 		unchanged(t, dir, before, ino)
 	})
-	// A mount point whose parent the process may not write, as a spec directory mounted into a
-	// container: the line names the way out of the mount point, since a parent that the
-	// process may write would meet the refusal of the exchange next. /dev/shm is such a directory
-	// on Linux, for each user but root; writable reads it and changes nothing.
+	// A parent on another device that refuses writes gives the way out of a mount point.
+	// The fixture supplies those two kernel facts without reading the host's mount layout.
 	t.Run("a mount point whose parent the process may not write", func(t *testing.T) {
 		t.Parallel()
-		const dir = "/dev/shm"
-		mount, parent := new(syscall.Stat_t), new(syscall.Stat_t)
-		if os.Geteuid() == 0 || syscall.Stat(dir, mount) != nil || syscall.Stat(filepath.Dir(dir), parent) != nil || mount.Dev == parent.Dev || syscall.Access(filepath.Dir(dir), 2) == nil {
-			skipOutsideCI(t, dir+" is no mount point that this process may write in a parent that it may not")
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "spec")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
 		}
-		want := "print builds the directory that takes the place of " + dir + " beside it, in /dev, and this process may not write there (write /dev: permission denied): " +
+		access := func(path string, mode uint32) error {
+			if path == parent && mode == unix.W_OK {
+				return syscall.EACCES
+			}
+			return unix.Access(path, mode)
+		}
+		stat := func(path string, info *unix.Stat_t) error {
+			if err := unix.Stat(path, info); err != nil {
+				return err
+			}
+			if path == dir {
+				info.Dev++
+			}
+			return nil
+		}
+		want := "print builds the directory that takes the place of " + dir + " beside it, in " + parent + ", and this process may not write there (write " + parent + ": permission denied): " +
 			dir + " is a mount point, which print cannot put another directory in the place of: " + mountPointWayOut
-		if err := writable(dir); err == nil || err.Error() != want {
+		if err := writableWith(dir, access, stat); err == nil || err.Error() != want {
 			t.Fatalf("writable(%s): %v, want %q", dir, err, want)
 		}
 	})
-	// A directory whose group this process may give the new directory, and whose giving the system
-	// refuses, is refused with the way out: an owner that the process may not give never reaches
-	// lchown (mayGive). The process gives the parent one of its other groups and the set-group-ID
-	// bit, so the new directory takes that group and differs from the directory's, and print calls
-	// lchown, which the row fails as a system that refuses it fails it.
+	// A directory whose group this process may give the new entries, and whose giving the system
+	// refuses, is refused with the way out. The fixture gives the old entries a supplementary
+	// group that the new entries do not get automatically.
 	t.Run("a directory whose group the process may give the new entries, and the system refuses", func(t *testing.T) {
 		t.Parallel()
-		other := otherGroup(t)
-		if other < 0 {
-			return
-		}
 		dir, lock := setUp(t)
 		before, ino := entries(t, dir), inodes(t, dir, kept...)
-		parent := filepath.Dir(dir)
-		if err := os.Chown(parent, -1, other); err != nil {
-			t.Fatal(err)
+		owner := newOwnerFixture(fixtureIdentity)
+		for _, path := range []string{dir, filepath.Join(dir, "a.yaml"), filepath.Join(dir, "b.yaml"), filepath.Join(dir, "kept.yaml")} {
+			owner.giveGroup(t, path, fixtureOtherGroup)
 		}
-		if err := os.Chmod(parent, 0o755|fs.ModeSetgid); err != nil {
-			t.Fatal(err)
-		}
-		// The new directory takes the group of its parent, and each file in it the group of the new
-		// directory, so the first refusal is of the first file that print writes, a.yaml, which
-		// takes the owner and the group of the file a.yaml of dir.
-		info, err := os.Lstat(filepath.Join(dir, "a.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		st := info.Sys().(*syscall.Stat_t)
+		owner.beforeChown = func(_ string, _, _ int) error { return syscall.EPERM }
 		of := filepath.Join(dir, "a.yaml")
-		// The way out of a refusal of the group alone is refusedOwner's, read for this process.
-		_, wayOut := refusedOwner(of, -1, int(st.Gid), os.Geteuid() == 0)
-		want := "print gives the new file a.yaml the group of " + of + ", " + strconv.Itoa(int(st.Gid)) + ", and the system refused it (operation not permitted): " +
-			wayOut + ", then run print again"
-		if _, _, err := writeDir(failing(callFault{"lchown", "", syscall.EPERM}), dir, lock, files, after); err == nil || err.Error() != want {
+		want := fmt.Sprintf("print gives the new file a.yaml the group of %s, %d, and the system refused it (operation not permitted): run print as root, then run print again", of, fixtureOtherGroup)
+		if _, _, err := writeDir(owner, dir, lock, files, after); err == nil || err.Error() != want {
 			t.Fatalf("writeDir with lchown refused: %v, want %q", err, want)
 		}
 		unchanged(t, dir, before, ino)
 		// A system that gives each file its owner and refuses the new directory's gives the
 		// directory's line, and the directory is as it was.
-		held, err := os.Lstat(dir)
-		if err != nil {
-			t.Fatal(err)
+		staging := stagingPath(dir, inodeOf(t, dir))
+		owner.beforeChown = func(path string, _, _ int) error {
+			if path == staging {
+				return syscall.EPERM
+			}
+			return nil
 		}
-		dirStat := held.Sys().(*syscall.Stat_t)
-		_, wayOutDir := refusedOwner(dir, -1, int(dirStat.Gid), os.Geteuid() == 0)
-		wantDir := "print gives the new directory the group of " + dir + ", " + strconv.Itoa(int(dirStat.Gid)) + ", and the system refused it (operation not permitted): " +
-			wayOutDir + ", then run print again"
-		if _, _, err := writeDir(failing(callFault{"lchown", filepath.Base(stagingPath(dir, inode(held))), syscall.EPERM}), dir, lock, files, after); err == nil || err.Error() != wantDir {
+		wantDir := fmt.Sprintf("print gives the new directory the group of %s, %d, and the system refused it (operation not permitted): run print as root, then run print again", dir, fixtureOtherGroup)
+		if _, _, err := writeDir(owner, dir, lock, files, after); err == nil || err.Error() != wantDir {
 			t.Fatalf("writeDir with the new directory's lchown refused: %v, want %q", err, wantDir)
 		}
 		unchanged(t, dir, before, ino)
@@ -314,6 +307,25 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 	})
 }
 
+// specTestScratch keeps exchange fixtures on the test's writable filesystem, not the
+// runner's TMPDIR. Native Go tests use the normal testing temporary directory.
+func specTestScratch(t *testing.T) string {
+	t.Helper()
+	if base := os.Getenv("TEST_TMPDIR"); base != "" {
+		dir, err := os.MkdirTemp(base, "spec-check-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Error(err)
+			}
+		})
+		return dir
+	}
+	return t.TempDir()
+}
+
 // writeKilledRecord writes beside the spec directory the record that a run of print writes before
 // its exchange (writeRecord), with the text of each spec file that it read, files, for staging, the
 // directory that the test leaves there as a killed run leaves it.
@@ -343,6 +355,10 @@ type callFault struct {
 type callFS struct {
 	call func(op, path string, do func() error) error
 }
+
+func (callFS) lstat(path string) (fs.FileInfo, error) { return os.Lstat(path) }
+
+func (callFS) ownerIdentity() processIdentity { return osFileSystem{}.ownerIdentity() }
 
 func (c callFS) mkdir(path string, perm fs.FileMode) error {
 	return c.call("mkdir", path, func() error { return osFileSystem{}.mkdir(path, perm) })

@@ -612,6 +612,35 @@ func TestHealthzFailsWhileTheProxyHoldsNoIntermediate(t *testing.T) {
 	}
 }
 
+// TestHealthzFailsWhileTheHeadIsBeyondThisProcess: a pod whose profile generation, profile file or
+// configuration cannot reach the committed policy head answers GET /healthz 503 POLICY_STALE with
+// the reason Deps.PolicyReady gives, so readiness takes it out of its Services, while every other
+// route answers as it always does; a pod that can reach the head is ready.
+func TestHealthzFailsWhileTheHeadIsBeyondThisProcess(t *testing.T) {
+	t.Parallel()
+	var behind atomic.Bool
+	behind.Store(true)
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.PolicyReady = func() error {
+			if behind.Load() {
+				return errors.New("the committed policy head is of a profile generation this process cannot reach")
+			}
+			return nil
+		}
+	})
+	status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil)
+	if status != http.StatusServiceUnavailable || decode[wireError](t, body).Code != "POLICY_STALE" || !strings.Contains(string(body), "cannot reach") {
+		t.Fatalf("GET /healthz behind the head = %d %s, want 503 POLICY_STALE with the reason", status, body)
+	}
+	if status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil); status != http.StatusOK {
+		t.Fatalf("GET /v1/settings behind the head = %d %s, want the 200 it always answers", status, body)
+	}
+	behind.Store(false)
+	if status, body := ts.req(t, http.MethodGet, "/healthz", nil, nil); status != http.StatusOK {
+		t.Fatalf("GET /healthz at the head = %d %s, want 200", status, body)
+	}
+}
+
 // TestARouteDispatchCallsRefusesAnyOtherCredential pins accountAuth's own contract: no bearer, a
 // bearer that is not a ServiceAccount token, and a sound token of an account BROKER_API_ACCOUNTS
 // does not name are each refused — never silently open. An expired token and one that lives

@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// The test runners: each run is an invocation, with the files it selects from its arguments.
-
 var (
 	bunTestFile = regexp.MustCompile(`(\.|_)(test|spec)\.(c|m)?[jt]sx?$`)
 	bunValued   = map[string]bool{"--timeout": true, "--preload": true, "-t": true, "--test-name-pattern": true,
@@ -28,8 +26,6 @@ var (
 	pwDefault   = regexp.MustCompile(`\.(spec|test)\.(c|m)?[jt]sx?$`)
 )
 
-// splitFlags gives a runner's flag values and its positional words; words after a stop word are
-// dropped.
 func splitFlags(args []string, valued map[string]bool, stop map[string]bool) (map[string][]string, []string) {
 	vals := map[string][]string{}
 	var words []string
@@ -60,8 +56,6 @@ func under(d, f string) bool {
 	return d == "" || f == d || strings.HasPrefix(f, d+"/")
 }
 
-// holds says whether a word holds a value the walk cannot read: a variable name, or a parameter
-// after a $, or a hole.
 func holds(words []string) bool {
 	for _, x := range words {
 		if unread.MatchString(x) {
@@ -84,7 +78,6 @@ func (w *Walk) invocation(runner, cwd string, f frame, argv []string, files stri
 		Args: append([]string(nil), argv...), Files: files, Why: f.why})
 }
 
-// unresolvedInvocation lists a run whose selection the walk cannot read, marked not followed.
 func (w *Walk) unresolvedInvocation(runner string, f frame, cwd string, argv []string, reason string) {
 	g := f
 	g.env = nil
@@ -143,8 +136,6 @@ func (w *Walk) bunTest(args []string, here string, f frame, argv []string) {
 	w.invocation("bun test", here, f, argv, fmt.Sprintf("%d test files", len(sel)))
 }
 
-// goDirs gives the package directories that <base>/... matches: no testdata, vendor, _ or .
-// directory, and no directory of another module.
 func (w *Walk) goDirs(base string) []string {
 	modOf := func(d string) string {
 		for {
@@ -225,7 +216,6 @@ func (w *Walk) goTest(args []string, here string, f frame, argv []string, runner
 		n += len(w.goTests[d])
 	}
 	w.invocation(runner, here, f, argv, fmt.Sprintf("%d test files in %d packages", n, len(dirs)))
-	// The packages are read; which of their tests run is not, where a selecting value is unread.
 	w.Invocations[len(w.Invocations)-1].NotFollowed = holds(vals["-run"]) || holds(vals["-skip"]) || holds(vals["-tags"])
 }
 

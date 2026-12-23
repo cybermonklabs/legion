@@ -129,9 +129,10 @@ WHERE repository = `+quote(repository)+jsonRows)
 }
 
 // prRuns reads with FINAL: run_at is events.git_pr_runs' version, so each pull request's row is
-// its newest.
+// its newest. A row the job wrote before it wrote state_at reads its run_at there, the column's
+// default.
 func (s *clickhouseGitStore) prRuns(ctx context.Context, repository string) ([]prRun, error) {
-	return rowsOf[prRun](ctx, s.client, `SELECT pr, toUnixTimestamp64Milli(run_at) AS run_ms, head_sha, state
+	return rowsOf[prRun](ctx, s.client, `SELECT pr, toUnixTimestamp64Milli(state_at) AS state_ms, head_sha, state
 FROM events.git_pr_runs FINAL
 WHERE repo = `+quote(repository)+jsonRows)
 }
