@@ -141,13 +141,18 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
 // registerPlan is register_plan. It authorizes the owner (planOwner), reads the
 // document's approval for the version Dispatch has and the issue carrying it (documentOfIssue),
 // reads the plan's blocks at the version given, each task block in its place and each need as
-// the task it names (planAt, through plan.FromBlocks), and refuses with one reason for each cause
-// of a plan this release does not carry out or no release can (plan.Refusals), the first
-// plan.MostReasons of each kind named and the rest of it counted; each of those answers records
-// nothing. A plan both take is recorded as intake.PlanGiven, its needs as task ids, whose rules of
-// a later version are the workflow's, and answered with each task's needs, the tasks the version
-// added (RegisteredPlan.Added) and the act each running task stands at (RunningStep), the last two
-// of which the route reads from the store once the fact is taken (takenAt).
+// the task it names (planAt, through plan.FromBlocks), judges it with each step role no role of it
+// defines as a role whose type and model are unknown before it reads any role file
+// (plan.Deployment.Unread), adds to the
+// roles the plan defines each role its issue's repository defines for a step that names no other
+// role (withRepositoryRoles), and refuses with one reason for each cause of a plan this release
+// does not carry out or no release can, each role file that defines no role among them
+// (plan.Refusals), the first plan.MostReasons of each kind named and the rest of it counted; each
+// of those answers records nothing. A plan both take is recorded as intake.PlanGiven, its needs as
+// task ids, whose rules of a later version are the workflow's, and answered with each task's
+// needs, the tasks the version added (RegisteredPlan.Added) and the act each running task stands
+// at (RunningStep), the last two of which the route reads from the store once the fact is taken
+// (takenAt).
 //
 // The fact also carries the plan in force as the route reads it before the fact (heldAt): a later
 // version is compared with it under the fact lock, where no read of Dispatch runs, and the part,
@@ -203,20 +208,35 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// FromBlocks read each need as the task it names, so a need that names no task is Validate's,
-	// and the plan recorded and answered holds task ids, which every reader of a need reads. Both
-	// checks run, so a plan with two causes gets two reasons: what this release does not carry out
-	// yet, then what no release can, each check naming at most plan.MostReasons causes of each kind.
-	// Each judges the plan against the deployment the server is given (Options.Deployment), so a
-	// role the deployment defines is a role a step names.
-	refusals := plan.Refusals(given, s.deployment)
-	if len(refusals) > 0 {
+	held, pinned, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
+	if !ok {
+		return
+	}
+	given, unread := withPinnedRoles(given, pinned)
+	if s.repositoryRoles == nil {
+		unread = nil
+	}
+	// A refusal independent of the repository should not be masked by a failed file read.
+	// Until the files are read, their roles' types and models are unknown.
+	unreadJudged := s.deployment
+	unreadJudged.Unread = unread
+	if refusals := plan.Refusals(given, unreadJudged); len(refusals) > 0 {
 		s.writeRefusal(w, r, intake.PlanRefused(refusals))
 		return
 	}
-	held, ok := s.heldAt(w, r, req.Issue, generation, given, reference)
-	if !ok {
-		return
+	if len(unread) != 0 {
+		var roleFiles []plan.Refusal
+		var unresolved []string
+		given, roleFiles, unresolved, ok = s.withRepositoryRoles(w, r, req.Issue, given, unread)
+		if !ok {
+			return
+		}
+		readJudged := s.deployment
+		readJudged.Unread = unresolved
+		if refusals := plan.Refusals(given, readJudged, roleFiles...); len(refusals) > 0 {
+			s.writeRefusal(w, r, intake.PlanRefused(refusals))
+			return
+		}
 	}
 	if !s.factTaken(w, r, fmt.Sprintf("plan:%s:%d:%s:%d", req.Issue, generation, artifactID, req.Version),
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
@@ -231,10 +251,67 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
 }
 
+// withPinnedRoles is given with the role pinned holds of each name a step of given names, once,
+// that neither Legion (plan.IsLegionName) nor given's blocks define, where pinned holds one: a role
+// a role file gave the plan in force (heldAt), which a later version keeps, so a change of the file
+// reaches no task a later version leaves alone. unread is each other such name, in the order the
+// steps name them, whose role file withRepositoryRoles reads.
+func withPinnedRoles(given plan.Plan, pinned map[string]plan.PlanRole) (plan.Plan, []string) {
+	defined := make(map[string]bool, len(given.Roles))
+	for _, role := range given.Roles {
+		defined[role.Name] = true
+	}
+	var unread []string
+	for _, task := range given.Tasks {
+		for _, step := range task.Steps {
+			if defined[step.Role] || plan.IsLegionName(step.Role) {
+				continue
+			}
+			defined[step.Role] = true
+			if role, ok := pinned[step.Role]; ok {
+				given.Roles = append(given.Roles, role)
+				continue
+			}
+			unread = append(unread, step.Role)
+		}
+	}
+	return given, unread
+}
+
+// withRepositoryRoles is given with each role its issue's repository defines for names, the step
+// roles no role of given defines (withPinnedRoles), added to the roles the plan defines: the
+// daemon's answer (Options.RepositoryRoles), one read of at most one file for each name, so the
+// plan's distinct step roles bound the reads. The fact records such a role as one of the plan's,
+// so every later reader of the plan in force — a launch's prompt, model and App, the harness, a
+// pod's slots — takes it as a role the plan defines, judged as one by plan.Refusals. roleFiles is
+// the daemon's reason for each file that defines no role, in the order of names, and unresolved is
+// each such name, which the plan's judgment takes as a role it has not read
+// (plan.Deployment.Unread), so the refusal names the file and no role nobody defines. A read that
+// fails is answered 502 REPOSITORY_READ_FAILED and records nothing.
+func (s *server) withRepositoryRoles(w http.ResponseWriter, r *http.Request, issue string, given plan.Plan, names []string) (plan.Plan, []plan.Refusal, []string, bool) {
+	roles, refused, err := s.repositoryRoles(r.Context(), issue, names)
+	if err != nil {
+		s.logRequestFailure(r, err, "api: read the role files of an issue's repository", "issue", issue, "roles", names)
+		s.writeFailure(w, r, http.StatusBadGateway, "REPOSITORY_READ_FAILED", fmt.Sprintf(
+			"could not read the role files of %s's repository (%v); nothing was recorded: retry register_plan", issue, err))
+		return plan.Plan{}, nil, nil, false
+	}
+	var roleFiles []plan.Refusal
+	var unresolved []string
+	for _, name := range names {
+		if refusal, ok := refused[name]; ok {
+			roleFiles = append(roleFiles, refusal)
+			unresolved = append(unresolved, name)
+		}
+	}
+	given.Roles = append(given.Roles, roles...)
+	return given, roleFiles, unresolved, true
+}
+
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
 // (intake.HeldPlan), given being the version the owner gives and reference its document as
-// planAt read it. It reads the version in force, the issue_plans row of that generation
-// (versionInForce), and where given is a later version of the same document, reads the version in
+// planAt read it. It reads the plan in force, the issue_plans row of that generation and its roles
+// (planInForce), and where given is a later version of the same document, reads the version in
 // force through the path the version given was read by (planAt: dispatch.Client.PlanDocument,
 // plan.FromBlocks), for the part, the parent and the owner of each of its tasks. No other give
 // needs them: the workflow answers a give of the version in force taken, and refuses a version of
@@ -243,40 +320,68 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 // whose plan in force changed after this read (intake.HeldPlanChanged), so a give races no other.
 // A read of the record that fails is answered 500 RECORD_UNAVAILABLE and a read of Dispatch as
 // planAt answers it, each recording nothing.
-func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, bool) {
-	inForce, err := s.versionInForce(r.Context(), issue, generation)
+//
+// For the same document at the same or a later version, roles from files come from the stored
+// plan, so editing a role file cannot change an already running task. The workflow alone decides
+// whether the version in force still bars a give.
+func (s *server) heldAt(w http.ResponseWriter, r *http.Request, issue string, generation uint64, given plan.Plan, reference string) (intake.HeldPlan, map[string]plan.PlanRole, bool) {
+	stored, err := s.planInForce(r.Context(), issue, generation)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion could not read the plan in force of %s, which a later version is compared with; nothing was recorded. Give register_plan the same version again", issue))
-		return intake.HeldPlan{}, false
+		return intake.HeldPlan{}, nil, false
 	}
-	if inForce == nil || inForce.ArtifactID == "" {
-		return intake.HeldPlan{}, true
+	if stored == nil || stored.Version.ArtifactID == "" {
+		return intake.HeldPlan{}, nil, true
 	}
-	if inForce.ArtifactID != given.ArtifactID || inForce.Version >= given.Version {
-		return intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}, true
+	inForce := stored.Version
+	held := intake.HeldPlan{ArtifactID: inForce.ArtifactID, Version: inForce.Version}
+	switch {
+	case inForce.ArtifactID != given.ArtifactID || inForce.Version > given.Version:
+		return held, nil, true
+	case inForce.Version == given.Version:
+		return held, filePinned(record.PlanRoles(stored.Roles), given.Roles), true
 	}
 	read, ok := s.planAt(w, r, inForce.ArtifactID, reference, inForce.Version, issue)
 	if !ok {
-		return intake.HeldPlan{}, false
+		return intake.HeldPlan{}, nil, false
 	}
-	return intake.HeldPlanOf(read), true
+	return intake.HeldPlanOf(read), filePinned(record.PlanRoles(stored.Roles), read.Roles), true
 }
 
-// versionInForce is the version of the plan in force of issue at generation, the issue_plans row
-// of the highest version there (record.Store.Plan), read in one short read-only transaction
-// (store.ReadOnly); nil where the generation holds no plan.
-func (s *server) versionInForce(ctx context.Context, issue string, generation uint64) (*record.PlanVersion, error) {
+// filePinned is each role of recorded, the roles a plan in force records, whose name no role of
+// blocks, the roles that version's own blocks define, bears: a role a role file gave the plan, by
+// name.
+func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
+	if len(recorded) == 0 {
+		return nil
+	}
+	blockNames := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		blockNames[block.Name] = true
+	}
+	var pinned map[string]plan.PlanRole
+	for _, role := range recorded {
+		if blockNames[role.Name] {
+			continue
+		}
+		if pinned == nil {
+			pinned = make(map[string]plan.PlanRole)
+		}
+		pinned[role.Name] = role
+	}
+	return pinned
+}
+
+// planInForce is the plan in force of issue at generation (record.Store.Plan), read in one short
+// read-only transaction (store.ReadOnly); nil where the generation holds no plan.
+func (s *server) planInForce(ctx context.Context, issue string, generation uint64) (*record.StoredPlan, error) {
 	if s.pool == nil || s.records == nil {
 		return nil, errors.New("record dependencies are unavailable")
 	}
 	return store.ReadOnly(ctx, s.pool, "read the plan in force of "+issue,
-		func(ctx context.Context, tx pgx.Tx) (*record.PlanVersion, error) {
-			stored, err := s.records.Plan(ctx, tx, issue, generation)
-			if err != nil || stored == nil {
-				return nil, err
-			}
-			return &stored.Version, nil
+		func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
+			return s.records.Plan(ctx, tx, issue, generation)
 		})
 }
 

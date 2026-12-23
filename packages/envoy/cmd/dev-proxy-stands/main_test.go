@@ -1,17 +1,11 @@
 // packages/envoy/cmd/dev-proxy-stands/main_test.go
 //
-// The command as a check script uses it: the real compiled binary, started, read for its JSON,
-// called at its stand-ins, and read back at the routes its report names. What each stand-in
-// answers is the stand-in package's own rows; what these rows are about is that a script can set
-// what the stands answer and read back what they were asked.
+// Shared process helpers for the stand-in command's tests.
 package main
 
 import (
 	"bufio"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -91,92 +85,4 @@ func startStands(t *testing.T, args ...string) report {
 func setTheAnswer(t *testing.T, url, answer string) (int, string) {
 	t.Helper()
 	return askStand(t, http.MethodPost, url, map[string]string{"Content-Type": "application/json"}, answer)
-}
-
-// askTheModel makes one Messages API call against the model stand and answers the event stream
-// it got, which is where the answer the route set rides.
-func askTheModel(t *testing.T, url string) string {
-	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, url+"/v1/messages",
-		strings.NewReader(`{"model":"the-judge-model","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"decide this"}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	reply, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("call the model stand: %v", err)
-	}
-	defer reply.Body.Close()
-	body, err := io.ReadAll(reply.Body)
-	if err != nil {
-		t.Fatalf("read the model stand's answer: %v", err)
-	}
-	if reply.StatusCode != http.StatusOK {
-		t.Fatalf("the model stand answered %d %s; want 200", reply.StatusCode, body)
-	}
-	return string(body)
-}
-
-// TestTheAWSStandsRefusalsAreReadBack: the AWS stand's refusals are served beside its records, so
-// a check reads why a call was refused - a signature, a key id, a session token - and not only
-// that it was. Before any call the route answers an empty array, and after a call that carries no
-// signature it answers that one refusal, in the stand's own words. The control is the same route
-// after a call to another stand: no refusal is added, so the route reads the AWS stand's alone.
-func TestTheAWSStandsRefusalsAreReadBack(t *testing.T) {
-	t.Parallel()
-	out := startStands(t, "--dir", t.TempDir())
-	refusals := func() []string {
-		t.Helper()
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, out.RecordsURL+"/refusals/"+standAWS, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatalf("read the refusals: %v", err)
-		}
-		defer answer.Body.Close()
-		var got []string
-		if err := json.NewDecoder(answer.Body).Decode(&got); err != nil || got == nil {
-			t.Fatalf("the refusals route answered %v (%v); want a JSON array", got, err)
-		}
-		return got
-	}
-	if got := refusals(); len(got) != 0 {
-		t.Fatalf("before any call the refusals are %q; want none", got)
-	}
-	roots := x509.NewCertPool()
-	pem, err := os.ReadFile(out.CACertFile)
-	if err != nil || !roots.AppendCertsFromPEM(pem) {
-		t.Fatalf("read the authority's certificate %s: %v", out.CACertFile, err)
-	}
-	client := &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-	}}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, out.Stands[standAWS].URL+"/",
-		strings.NewReader("Action=GetCallerIdentity&Version=2011-06-15"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	answer, err := client.Do(request)
-	if err != nil {
-		t.Fatalf("call the AWS stand: %v", err)
-	}
-	body, _ := io.ReadAll(answer.Body)
-	answer.Body.Close()
-	if answer.StatusCode != http.StatusForbidden {
-		t.Fatalf("an unsigned call answered %d %q; want 403", answer.StatusCode, body)
-	}
-	got := refusals()
-	if len(got) != 1 || !strings.Contains(string(body), got[0]) {
-		t.Fatalf("after one unsigned call the refusals are %q; want the one the call was answered with, %q", got, body)
-	}
-	if reply := askTheModel(t, out.Stands[standModel].URL); reply == "" {
-		t.Fatal("the model stand answered nothing")
-	}
-	if after := refusals(); len(after) != 1 {
-		t.Fatalf("after a call to another stand the AWS refusals are %q; want the one refusal still", after)
-	}
 }

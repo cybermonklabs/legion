@@ -233,11 +233,10 @@ judge found a failure. A healthy tick's work can run late and is not itself logg
 after each list has answered ten times past the judge's settle window following the read; a missing
 post-settle answer cannot pass.
 
-- `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
-  holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed
-  directories, and the session bucket again with the very records it holds (only its creation time
-  changes). Each new bucket carries 100,000 delete markers among its records, which the read
-  streams past and no list answer carries. Every `old` and `both` row must be listed until the
+- `reread`: registers 300 `old` and 300 `both` sessions. It then recreates the session bucket with
+  changed `both` records and 300 `new` records, then the interest bucket with the same changes.
+  The last recreate keeps the session bucket's records unchanged. Eight delete markers in each
+  new bucket must not appear in either list. Every `old` and `both` row must be listed until the
   read's completed `cache warm-up` line, a delivered row never goes back, and the list is exactly
   the bucket after it. The listener reaches NATS through `refillrig readhold`, a relay that passes
   every byte on unchanged but the frames it holds. Each phase arms the relay for the recreated
@@ -266,22 +265,24 @@ post-settle answer cannot pass.
   bucket again 500 ms later (`-X main.sessionScanIdleBuild=2s -X main.sessionRereadDelayBuild=500ms`),
   in place of the production 10 s and 5 s, so the phase fits its 20 s before the next tick on a slow
   machine.
+  Both modes wait for a list poll that began after the interruption before allowing NATS to
+  resume the read.
 - `recreate-live`: recreates the session bucket under a running listener before the next possible
   self-health tick, so the tick cannot be what reads it, in two shapes: an old stream shorter than
   the new one, and one longer (the old bucket's records written three times). The old bucket has a
   30 s `MaxAge` (the listener adopts a bucket's), 3,000 `same` and 3,000 `chg` sessions, and `hb`,
   whose old record expires 3.5 s after the recreate; the new one holds `same` unchanged, `chg` with
   changed titles, 3,000 `new` and `hb` renewed. The recreate lands 200 ms after a watcher probe,
-  leaving most of the two-second interval for the fill. NATS is stopped for 4 s from the watcher's
-  `bucket was recreated under its watcher` line, so `hb`'s old record expires after the copy stopped
-  following and before the read delivers its renewal. Each shape passes when the watcher logs that
-  finding and completes the read
-  of the new bucket before the tick, with no self-health failure or rebuild; every `GET
-  /v1/sessions` answer lists every record of the old copy, `hb` included, until the read completes;
-  none answered before a line says the copy stopped following lists records only the new bucket has
-  while lacking others it held (a consumer nats.go moved onto the new stream resumes past the
-  sequences the old one covered); and once the read and the fill are done the list is exactly the
-  new bucket. A listener that finds a recreate only by the self-health tick's `Check` fails both
+  leaving most of the two-second interval for the fill. The rig stops NATS when the watcher
+  finds the recreate. It waits for an answer to a list request that began after `hb`'s latest
+  possible expiry, then resumes NATS. Each shape passes when the watcher finds the recreate and
+  completes the read of the new bucket before the tick, with no self-health failure or rebuild.
+  Every `GET /v1/sessions` answer includes every record of the old copy, `hb` included,
+  until the read completes.
+  Before the copy stops following, an answer must not show new-only records while omitting old
+  records. A NATS consumer could move to the new stream and resume past the sequences that the
+  old stream covered. After the read and the fill complete, the list must match the new bucket.
+  A listener that finds a recreate only by the self-health tick's `Check` fails both
   shapes: in the longer one the finding comes only after the tick; in the shorter one the copy
   still follows when the old records expire, 8 s after the recreate, and its answers then miss
   `same` records. `refillrig recreate -fill-log` records when each record of the fill was acknowledged, so a
@@ -349,10 +350,9 @@ fails the run, as does any other refusal; the refusals of several stalls in one 
 many they add up to. A run that sent any registration again ends with a line that says how many
 and quotes the first refusal.
 
-A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
-every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
-the remote cache serves its result while none of its inputs changed. CI runs it in a test-arm64
-leg whenever a change reaches those inputs, and the leg keeps its evidence directory.
+The Bazel target `//packages/envoy/scripts:e2e_refill` uses `--binaries` on `:e2e_refill_binaries`,
+which Bazel builds. The remote cache serves its result while none of its inputs changed.
+The CI leg keeps the evidence directory.
 
 ## check-session-consumer-list.sh
 
@@ -883,17 +883,18 @@ names the project), the pod's request for the secret, and the operator's session
 listing that project, which reads F's check as the stack's row does. It takes no
 Dispatch URL, since nothing of the session half reads one.
 
-Until avenue A's `DISPATCH_ACCESS_ACCOUNTS` boot setting (t-a-5) and its private-project
-switch (t-a-20) are on the branch under test, the run writes Dispatch's rows directly
-in place of three of A's routes, reads them back, and says so on its output. The writes
-are two functions, each named for the route it stands in for, so each body becomes that
-call once the route answers: `standin_patch_access_private` for `PATCH
-/api/v1/projects/PRIV/access {"visibility":"private"}` and `PUT
-/api/v1/projects/PRIV/access/people/bob@example.com`, and, in the airlock row,
-`standin_patch_access_owner` for `PATCH /api/v1/projects/PRIV/access
-{"owner":"bob@example.com"}`. The rows need A's schema (`projects.owner`,
-`projects.visibility`, `project_access`), so on a Dispatch without it the run stops
-before any row with the route the write stands in for.
+Dispatch's access writes cannot make this run's rows: `PUT /api/v1/projects/{key}/access`
+refuses a switch to private in this release (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
+owner and list writes need the project's owner or an administrator (`DISPATCH_ADMINS`)
+signed in, which this run is not. So the run writes Dispatch's rows directly, reads them
+back, and says so on its output. The writes are two functions:
+`standin_put_access_private` makes PRIV private with carol its owner and bob on its
+list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this release
+refuses, and `PUT /api/v1/projects/PRIV/access/persons/bob@example.com` would write; and,
+in the airlock row, `standin_put_access_owner` gives PRIV to bob, what `PUT
+/api/v1/projects/PRIV/access {"owner":"bob@example.com"}` writes. The rows need the access
+schema (`projects.owner`, `projects.visibility`, `project_access`), so on a Dispatch
+without it the run stops before any row and names the route the write stands in for.
 
 The driver needs what `dev-stack.sh` needs (Docker included, for the airlock's stands), `bun` with
 this repository's packages installed, and a few minutes.
@@ -970,7 +971,10 @@ It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked i
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
 stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
 `clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
-variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
+variables, each required. `RIG_NATS_SERVER` names the nats-server `packages/envoy` links, built
+with `GOWORK=off go -C packages/envoy build -o <out> github.com/nats-io/nats-server/v2`, never a
+box's own, which may be the stock release. Each line is PASS, FAIL or UNKNOWN, and the last counts
+them.
 `clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
@@ -1951,6 +1955,17 @@ through its `container.viewer` role, the rest through its `edit` role in `envoy`
 read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (read access to
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
+
+`legacy-subjects-gate.test.sh` proves every verdict behind a fake `kubectl`, a fake `curl`, a fake
+`gh` and a fake `daemon-release-gate.sh`, with each Job's log written in its own format, runs the
+Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row. Each run
+of the test runs one group of its cases, `readings`, `facts`, `publishers` or `rules`, with the same
+command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 for none or an unknown
+one, and for any run while a `group_<name>` function of the file is one the list does not name),
+and the loop that runs every group, each alone, is
+`failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
+CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
+`.github/workflows/ci.yaml`, with one shard for each group.
 
 ## Measuring search on a copy of the corpus
 

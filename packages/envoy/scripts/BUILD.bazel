@@ -390,7 +390,7 @@ with_tools_test(
         "FORCED_ORDER_MAY_SKIP": "TestForcedOrderACreateByStartSequenceWaitsForEveryCopyOfTheStream TestForcedOrderHoldsAVoteRequestBeforeACopyOfTheGroupJudgesIt",
         "GO_TEST_TIMEOUT": "10m",
     },
-    shard_count = 4,
+    shard_count = 9,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
     tools = ["jq"],
