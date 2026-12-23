@@ -1,5 +1,5 @@
-/** `bun e2e/tools/compare-recordings.ts <fresh>`: whether a fresh recording of every stubbed
- *  row still says what the committed one says.
+/** `bun e2e/tools/compare-recordings.ts <fresh>`: compare the Chromium stub projects' recordings
+ *  with a fresh set from the nightly job. The job does not record Firefox or WebKit.
  *
  *  The re-record job of `.github/workflows/dispatch-browser-nightly.yaml` runs it. That job
  *  points the record mode at an empty directory of its own
@@ -21,6 +21,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { chromiumStubProjectNames, stubProjectNames } from "../configurations";
 import { type Har, statusDrift } from "../stub/recording";
 import { committedRecordings, recordingsUnder } from "../stub/recordings";
 
@@ -65,7 +66,18 @@ if (directoryIdentity(fresh) === directoryIdentity(committedRecordings)) {
   process.exit(2);
 }
 
-const committedFiles = recordingsUnder(committedRecordings);
+const allCommitted = new Set(recordingsUnder(committedRecordings));
+const engines = new Set(
+  stubProjectNames.filter((project) => !chromiumStubProjectNames.includes(project))
+);
+const notRecorded = new Set<string>();
+const committedFiles = [...allCommitted].filter((name) => {
+  const project = name.slice(0, name.indexOf("/"));
+  if (!engines.has(project)) return true;
+  notRecorded.add(project);
+  return false;
+});
+for (const project of [...notRecorded].sort()) console.log(`not re-recorded: ${project}`);
 const freshFiles = recordingsUnder(fresh);
 if (committedFiles.length === 0) {
   console.error(`${committedRecordings} holds no recording, so there is nothing to compare`);
@@ -90,7 +102,7 @@ for (const name of committedFiles) {
     moved.push(`  ${name}\n    ${line}`);
   }
 }
-const uncommitted = freshFiles.filter((name) => !committedFiles.includes(name));
+const uncommitted = freshFiles.filter((name) => !allCommitted.has(name));
 
 if (moved.length === 0 && gone.length === 0 && uncommitted.length === 0) {
   console.log(
@@ -109,11 +121,10 @@ for (const name of uncommitted) {
   console.error(`  ${name}: the re-recording wrote this, and the tree holds no committed copy`);
 }
 console.error(
-  "\nThe re-recorded set is this run's `dispatch-browser-recordings` artifact. Replace " +
-    "packages/dispatch/e2e/__recordings__ with it - delete the directory first and put the " +
-    "artifact in its place - and read the diff. A copy over the directory would leave behind " +
-    "every recording named above as written by no row any more, and the next run would report " +
-    "them again.\n\nRead the recording step first, because this comparison runs even where it " +
+  "\nThe re-recorded set is this run's `dispatch-browser-recordings` artifact. Replace only " +
+    "the Chromium project directories under packages/dispatch/e2e/__recordings__, rather than " +
+    "copying over them, and read the diff. Leave the Firefox and WebKit directories in place. " +
+    "\n\nRead the recording step first, because this comparison runs even where it " +
     "failed, and a row that failed leaves one of two things. A row that threw while seeding " +
     "wrote no recording at all, so it is named above as one no row writes any more while its " +
     "committed copy is sound. A row that threw in its body wrote one all the same - record " +

@@ -140,6 +140,24 @@ bun_test(
     script = "test:harness",
 )
 
+_STUB_ENGINE_TESTS = [
+    "e2e/stub-engine-tools.test.ts",
+    "e2e/stub-engines.test.ts",
+]
+
+bun_test(
+    name = "stub_engines_test",
+    size = "small",
+    srcs = _STUB_ENGINE_TESTS,
+    bun_args = _STUB_ENGINE_TESTS,
+    data = _LANE_DATA + [
+        "//packages/contracts:dist",
+        "//packages/contracts:reads_dispatch_harness",
+    ],
+    overlay = API_GENERATED,
+    script = "test:harness",
+)
+
 bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
@@ -467,9 +485,14 @@ _HOST_BROWSER_TOOLS = [
 
 _CLOCK_BROWSER_SPECS = E2E_CLOCK_SPECS
 
+_STUB_ENGINE_SPEC = "e2e/stub-engines.stub.e2e.ts"
+
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
-    exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + ["e2e/**/*.multiprocess.e2e.ts"],
+    exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + [
+        _STUB_ENGINE_SPEC,
+        "e2e/**/*.multiprocess.e2e.ts",
+    ],
 )
 
 _STUB_BROWSER_SPECS = [
@@ -709,6 +732,80 @@ test_suite(
         1,
         _NIGHTLY_LEGS + 1,
     )
+]
+
+# Each target runs only its selected stub rows with the declared browser, libraries and fonts.
+_STUB_ENGINE_SPECS = {
+    "stub-firefox": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit-iphone": [
+        _STUB_ENGINE_SPEC,
+        "e2e/nav.stub.e2e.ts",
+    ],
+}
+
+[
+    e2e_import_closure(
+        name = project.replace("-", "_") + "_closure",
+        testonly = True,
+        srcs = [":e2e_closure_srcs"],
+        reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
+        specs = specs,
+        stack = "stub",
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
+]
+
+filegroup(
+    name = "e2e_stub_command",
+    testonly = True,
+    srcs = [
+        "e2e/run-browser-shard.sh",
+        "e2e/stub-browser-run.sh",
+        ":e2e_data",
+        "//packages/contracts:dispatch_openapi_document",
+        "//packages/contracts:dist",
+    ],
+)
+
+[
+    bun_script_test(
+        name = "e2e_" + project.replace("-", "_"),
+        size = "medium",
+        command = [
+            "e2e/run-browser-shard.sh",
+            "bash",
+            "e2e/stub-browser-run.sh",
+            "$(rlocationpath :web_dist)",
+            project,
+        ] + specs,
+        data = [
+            ":e2e_stub_command",
+            ":web_dist",
+        ] + specs + glob([
+            "e2e/__recordings__/%s/%s/**" % (
+                project,
+                spec[4:-len(".stub.e2e.ts")],
+            )
+            for spec in specs
+        ]),
+        directory = "packages/dispatch",
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        },
+        overlay = ":" + project.replace("-", "_") + "_closure",
+        tags = [
+            "browser",
+            "e2e-project:" + project,
+            # Local fallback may share the static server's default loopback port.
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        tools = ["playwright_firefox" if project == "stub-firefox" else "playwright_webkit"],
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
 ]
 
 _SEALED_BROWSER_DATA = _BUILT_DATA + [
