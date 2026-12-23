@@ -191,7 +191,7 @@ export function startFirstLoad(view: FirstLoadView, trigger: FirstLoadTrigger): 
       json += read.bytes;
       if (answered.has(read.path)) refetch += read.bytes;
       answered.add(read.path);
-      if (/^\/api\/v1\/issues\?(.*&)?project=/.test(read.path)) projectLists += 1;
+      if (/^\/api\/v[12]\/issues\?(.*&)?project=/.test(read.path)) projectLists += 1;
     }
     const readable = elementTiming && !hidden;
     const drawn =

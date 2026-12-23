@@ -14,6 +14,8 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { testBoardMoveView } from "../../__tests__/board-move-view";
+import { answerBoardReads } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -23,6 +25,7 @@ import { pick, pickNamed } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
+import { boardPageQuery } from "../../api/board-reads";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { boardMoveMutationKey } from "../../api/queries";
@@ -109,12 +112,7 @@ function renderBoard(
   initialEntry = "/projects/CORE",
   lanes?: boolean
 ) {
-  const listIssues = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    const labels = options.label ?? [];
-    return labels.length === 0
-      ? list
-      : list.filter((entry) => labels.every((label) => (entry.labels ?? []).includes(label)));
-  });
+  const { list: listIssues, requests } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tree = (edges: boolean | undefined) => (
@@ -130,6 +128,7 @@ function renderBoard(
   const view = render(tree(showEdges));
   return {
     listIssues,
+    requests,
     queryClient,
     setShowEdges(edges: boolean) {
       view.rerender(tree(edges));
@@ -166,6 +165,38 @@ test("board collapses Icebox and Done into droppable rails by default", async ()
     expect(within(board).getByRole("region", { name: "Icebox (collapsed)" })).toBeDefined();
   } finally {
     cleanup();
+  }
+});
+
+test("opening the board does not read the entire project to draw a collapsed Done rail", async () => {
+  const historical = Array.from({ length: 220 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 10}`,
+      status: "done",
+      title: `Historical card ${index + 1}`,
+    })
+  );
+  const whole = spyOn(api, "listIssues");
+  const { cleanup, requests, setShowEdges } = renderBoard({}, false, [issue(), ...historical]);
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    expect(within(board).getByRole("article", { name: "CORE-1 Plan the work" })).toBeVisible();
+    expect(within(board).getByRole("region", { name: "Done (collapsed)" })).toHaveTextContent(
+      "220"
+    );
+    expect(whole.mock.calls.filter(([params]) => params?.project === "CORE")).toEqual([]);
+    expect(
+      requests
+        .filter((params) => params.get("status") === "done")
+        .map((params) => params.get("limit"))
+    ).toEqual(["1"]);
+    expect(requests.every((params) => params.has("limit"))).toBe(true);
+    setShowEdges(true);
+    const done = await screen.findByRole("region", { name: "Done", exact: true });
+    await waitFor(() => expect(within(done).getAllByRole("article")).toHaveLength(50));
+  } finally {
+    cleanup();
+    whole.mockRestore();
   }
 });
 
@@ -221,10 +252,18 @@ test("a board card's opened labels stay open after the card moves to another col
     );
 
     act(() => {
-      queryClient.setQueryData(
-        ["issues", "project", "CORE"],
-        [issue({ labels, status: "in_progress" })]
-      );
+      const old = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
+      const updated = boardPageQuery("CORE", {}, { status: "in_progress" }).queryKey;
+      queryClient.setQueryData(old, {
+        pages: [{ items: [], limit: 50, offset: 0, total: 0 }],
+        pageParams: [0],
+      });
+      queryClient.setQueryData(updated, {
+        pages: [
+          { items: [issue({ labels, status: "in_progress" })], limit: 50, offset: 0, total: 1 },
+        ],
+        pageParams: [0],
+      });
     });
 
     await waitFor(() => expect(groupOf("In progress")).toBeTruthy());
@@ -240,27 +279,15 @@ test("a board card's opened labels stay open after the card moves to another col
 });
 
 test("board shows a shared empty state when the project has no issues", async () => {
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
-        <IssueBoard project="CORE" />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const { cleanup } = renderBoard({}, false, []);
 
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
     expect(
-      within(board).getByRole("region", { name: "Empty project board" }).textContent
-    ).toContain("No issues in this project.");
+      await within(board).findByRole("region", { name: "Empty project board" })
+    ).toHaveTextContent("No issues in this project.");
   } finally {
-    view.unmount();
-    listIssues.mockRestore();
-    getMyState.mockRestore();
+    cleanup();
   }
 });
 
@@ -304,11 +331,14 @@ function renderMoves(
   labels: readonly string[] = [],
   isVisible?: (candidate: IssueSummary) => boolean
 ) {
-  return renderHook(() => useBoardMoves("CORE", labels, isVisible), {
-    wrapper: ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    ),
-  });
+  return renderHook(
+    () => useBoardMoves("CORE", testBoardMoveView(queryClient, "CORE", labels), isVisible),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    }
+  );
 }
 
 test("a failed move rolls the board back, refetches it and tells the truth about a stale rank", async () => {
@@ -1089,7 +1119,7 @@ function articleLabels(region: HTMLElement): (string | null)[] {
     .map((node) => node.getAttribute("aria-label"));
 }
 
-const boardListKey = ["issues", "project", "CORE"] as const;
+const boardListKey = boardPageQuery("CORE", {}, { status: "todo" }).queryKey;
 
 test("a board refetch already on the wire when a card moves is dropped: the card stays where it moved and keeps focus", async () => {
   jest.useFakeTimers();
@@ -1100,11 +1130,12 @@ test("a board refetch already on the wire when a card moves is dropped: the card
     const board = await screen.findByRole("region", { name: "Project board" });
     const bravo = within(board).getByRole("article", { name: "CORE-2 Bravo" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();
+    const readsBefore = listIssues.mock.calls.length;
     listIssues.mockImplementationOnce(() => inFlight.promise);
     await act(async () => {
-      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      void queryClient.invalidateQueries({ queryKey: boardListKey, exact: true });
     });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(readsBefore + 1));
     act(() => bravo.focus());
     await user.keyboard("{Shift>}L{/Shift}");
     const inProgress = within(board).getByRole("region", { name: "In progress" });
@@ -1133,6 +1164,7 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
   const { cleanup, listIssues, queryClient } = renderBoard({}, undefined, keyboardIssues);
   try {
     const board = await screen.findByRole("region", { name: "Project board" });
+    const readsBefore = listIssues.mock.calls.length;
     const bravo = within(board).getByRole("article", { name: "CORE-2 Bravo" });
     act(() => bravo.focus());
     await user.keyboard("{Shift>}L{/Shift}");
@@ -1140,12 +1172,12 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
     await waitFor(() =>
       expect(articleLabels(inProgress)).toEqual(["CORE-2 Bravo", "CORE-4 Delta"])
     );
-    expect(listIssues).toHaveBeenCalledTimes(1);
+    expect(listIssues).toHaveBeenCalledTimes(readsBefore);
 
     await act(async () => {
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
     });
-    expect(listIssues).toHaveBeenCalledTimes(1);
+    expect(listIssues).toHaveBeenCalledTimes(readsBefore);
     expect(articleLabels(inProgress)).toEqual(["CORE-2 Bravo", "CORE-4 Delta"]);
 
     listIssues.mockResolvedValue(
@@ -1156,7 +1188,7 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
     await act(async () => {
       answer.resolve({ ...patched, key: "CORE-2", status: "in_progress" });
     });
-    await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(listIssues.mock.calls.length).toBeGreaterThan(readsBefore));
     await waitFor(() => expect(queryClient.getQueryState(boardListKey)?.fetchStatus).toBe("idle"));
     expect(articleLabels(inProgress)).toEqual(["CORE-2 Bravo", "CORE-4 Delta"]);
     expect(within(inProgress).getByRole("article", { name: "CORE-2 Bravo" })).toHaveFocus();
@@ -1167,7 +1199,7 @@ test("a board refetch asked for while a move is unanswered waits for the answer,
 });
 
 test("a card a refetch takes away from under the focus hands it to no other card", async () => {
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue(keyboardIssues);
+  const { list: listIssues } = answerBoardReads(keyboardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -1619,7 +1651,7 @@ async function pickOption(picker: "Labels", option: string): Promise<void> {
   if (trigger.getAttribute("aria-expanded") === "false") {
     await user.click(trigger);
   }
-  await user.click(screen.getByRole("option", { name: option }));
+  await user.click(await screen.findByRole("option", { name: option }));
 }
 
 function renderControlRow(
@@ -1628,12 +1660,7 @@ function renderControlRow(
   initialEntry = "/projects/CORE",
   login = "alice"
 ) {
-  const listIssues = spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
-    const labels = options.label ?? [];
-    return labels.length === 0
-      ? list
-      : list.filter((entry) => labels.every((label) => (entry.labels ?? []).includes(label)));
-  });
+  const { list: listIssues } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login });
@@ -2444,11 +2471,15 @@ test("board: asking - a list read that fails while the question is open leaves t
   try {
     const shown = await screen.findByRole("region", { name: "Project board" });
     const inFlight = Promise.withResolvers<IssueSummary[]>();
+    const readsBefore = listIssues.mock.calls.length;
     listIssues.mockImplementationOnce(() => inFlight.promise);
     await act(async () => {
-      void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      void queryClient.invalidateQueries({
+        queryKey: boardPageQuery("CORE", {}, { status: "retro" }).queryKey,
+        exact: true,
+      });
     });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listIssues).toHaveBeenCalledTimes(readsBefore + 1));
     act(() => within(shown).getByRole("article", { name: "CORE-1 Parent" }).focus());
     await user.keyboard("{Shift>}L{/Shift}");
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" });
@@ -2457,7 +2488,7 @@ test("board: asking - a list read that fails while the question is open leaves t
     await act(async () => {
       inFlight.reject(new ApiError(500, { code: "INTERNAL", error: "the list failed" }));
     });
-    await screen.findByText("Could not load board.");
+    await screen.findByText("Could not load some board columns.");
     expect(screen.getByRole("dialog", { name: "Move CORE-1 to Done?" })).toBe(question);
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
