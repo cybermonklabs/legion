@@ -552,6 +552,89 @@ func heldDuringAnotherValuesRead(t *testing.T) {
 	}
 }
 
+// watchValueGrants can model a Slack refresh that must finish its rotation even after
+// the caller stops waiting. The other row's read ends with its context.
+type watchValueGrants struct {
+	*fakeGrants
+	detached bool
+	started  chan struct{}
+	release  chan struct{}
+	reads    atomic.Int32
+}
+
+func (g *watchValueGrants) AirlockValues(ctx context.Context, id string) (map[string]requests.AirlockSecret, string, error) {
+	if g.reads.Add(1) == 1 {
+		close(g.started)
+	}
+	if g.detached {
+		<-g.release
+		return g.fakeGrants.AirlockValues(context.WithoutCancel(ctx), id)
+	}
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		detached bool
+	}{
+		{"read honours deadline", false},
+		{"read ignores deadline", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			asked := time.Now()
+			expires := asked.Add(projectaccess.CacheTTL)
+			deadline := expires.Add(watchInterval)
+			clk := clocktest.New(asked)
+			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+			client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			client.UseClock(clk.Now)
+			gate := hold.New(hold.Config{Access: client, Now: clk.Now, Clock: clk})
+			if got := gate.Decide(t.Context(), holdPerson); got.Kind != hold.Served {
+				t.Fatalf("before the hold: verdict = %v, want served", got.Kind)
+			}
+			grants := &watchValueGrants{fakeGrants: newFakeGrants(), detached: row.detached, started: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(grants.release) })
+			defer release()
+			grant := heldConnection()
+			grants.setConnection(workerPlaceholder, grant)
+			s := New(Options{Grants: grants, Hold: gate, Clock: clk})
+			interval := watchInterval - hold.DecisionBudget
+			lastServedWake := expires.Add(-time.Millisecond)
+			clk.Set(lastServedWake.Add(-interval))
+			info, chosen := carriedCall(grant)
+			type decision struct {
+				cut *cutCall
+				at  time.Time
+			}
+			cuts := make(chan decision, 1)
+			go s.watchCarried(t.Context(), info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+				cuts <- decision{cut, clk.Now()}
+			})
+			clk.AwaitArmedAt(t, "the last wake before the not-held answer expires", lastServedWake)
+			clk.Set(lastServedWake)
+			testwait.Receive(t, "the watch's own grant value read to start", (<-chan struct{})(grants.started))
+			dispatch.SetHeld(holdPerson, true)
+			clk.Set(lastServedWake.Add(interval))
+			select {
+			case got := <-cuts:
+				if got.cut.code != hold.CodeHeld || got.at.After(deadline) || grants.reads.Load() != 1 {
+					t.Fatalf("cut %+v at expires+%s after %d value reads, want one read and %s by expires+%s",
+						got.cut, got.at.Sub(expires), grants.reads.Load(), hold.CodeHeld, watchInterval)
+				}
+				t.Logf("cut %s at expires+%s", got.cut.code, got.at.Sub(expires))
+			case <-time.After(2 * time.Second):
+				clk.Set(lastServedWake.Add(25 * time.Second))
+				release()
+				got := testwait.Receive(t, "the cut after releasing the read", (<-chan decision)(cuts))
+				t.Fatalf("no cut while the value read was in progress; got %s at expires+%s, want by expires+%s",
+					got.cut.code, got.at.Sub(expires), watchInterval)
+			}
+		})
+	}
+}
+
 // TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError: the hold check of a carried call
 // (carryHold) that waits until its context ends, whose call then ends, leaves the call alone and
 // writes the hold's caller-ended line at INFO, naming the person, and no ERROR line.

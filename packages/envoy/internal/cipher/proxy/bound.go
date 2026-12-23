@@ -1173,7 +1173,8 @@ func (c *cutCall) Error() string { return c.why }
 // watchCarried checks the person first, then the grants of a carried call.
 // Once the broker's cached standing expires, a held person must be cut within
 // one watch interval. Wake early enough to finish the hold check inside that
-// interval, and give the grant reads no time past the next wake.
+// interval. Grant reads run separately, since a credential refresh can finish
+// after its caller's deadline. Only one set of reads can be in flight.
 func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) {
 	watchesPerson := s.hold != nil && info.grant.Operator != ""
 	interval := s.watch
@@ -1182,23 +1183,38 @@ func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Reques
 	}
 	timer := s.clock.NewTimer(interval)
 	defer timer.Stop()
+	var results, pending chan *cutCall
 	for {
+		var why *cutCall
+		holdCut := false
 		select {
 		case <-ctx.Done():
 			return
+		case why = <-pending:
+			pending = nil
 		case <-timer.C():
-		}
-		next := s.clock.Now().Add(interval)
-		timer.ResetAt(next)
-		var why *cutCall
-		if watchesPerson {
-			why = s.watchHold(ctx, info.grant.Operator)
-		}
-		holdCut := why != nil
-		if why == nil {
-			reads, cancel := s.clock.WithDeadline(ctx, next)
-			why = s.carryRefusal(reads, info, chosen)
-			cancel()
+			next := s.clock.Now().Add(interval)
+			timer.ResetAt(next)
+			if watchesPerson {
+				why = s.watchHold(ctx, info.grant.Operator)
+				holdCut = why != nil
+			}
+			if why == nil {
+				if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
+					why = &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
+				} else if pending == nil {
+					if results == nil {
+						// The read can finish after the watcher has returned.
+						results = make(chan *cutCall, 1)
+					}
+					pending = results
+					reads, cancel := s.clock.WithDeadline(ctx, next)
+					go func(answer chan<- *cutCall) {
+						defer cancel()
+						answer <- s.carryRefusal(reads, info, chosen)
+					}(results)
+				}
+			}
 		}
 		if why == nil {
 			continue
@@ -1234,8 +1250,8 @@ func cutJoined(cut *cutConn, c net.Conn) {
 }
 
 // carryRefusal is why the grant behind a carried call no longer carries it, and nil while it
-// does: the grant's expiry, a refused connection read, a name withheld after the call started,
-// or a slot the grant no longer releases (slotReleased). A call handled for another live grant of
+// does: a refused connection read, a name withheld after the call started, or a slot the grant
+// no longer releases (slotReleased). A call handled for another live grant of
 // the connection's enrollment (connInfo.handledBy) is held to both grants: the connection's own,
 // whose password every request on it is read by, and the one whose value it carries, whose names
 // and values the checks after the reads are about. The second read is the one every other
@@ -1252,9 +1268,6 @@ func cutJoined(cut *cutConn, c net.Conn) {
 // the operator is fixed when the enrollment is made, and even a stalled grant read must not
 // delay a hold. These reads have their own bound (grantReads), shortened by the watch's deadline.
 func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair) *cutCall {
-	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
-		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
-	}
 	if watch.Err() != nil {
 		return nil
 	}
