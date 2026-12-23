@@ -342,17 +342,22 @@ func TestARoundMovesTheSignedOffTaskBeforeTheAttestationMove(t *testing.T) {
 	}
 }
 
-func TestAWorkerReportCannotCompleteItsAcceptance(t *testing.T) {
+// A worker's report at its task's own acceptance meets no refusal: rule 4 refuses the architect's
+// report alone, and the core holds no second ACCEPTANCE_IS_SIGN_OFF on the row a report completes.
+func TestAWorkerReportCompletesItsAcceptance(t *testing.T) {
 	t.Parallel()
 	s, report := workerAcceptanceReport()
 	site, found := ReportSiteOf(s, report)
 	if !found || site.Place != 3 || site.Row.Task != "a" || site.Row.Place != 3 {
 		t.Fatalf("report site = %+v, found %t; want task a's active acceptance at place 3", site, found)
 	}
-	checkAcceptanceReportRefused(t, s, report)
+	checkAcceptanceReportTaken(t, s, report)
 }
 
-func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
+// A late report of task b, which gives the role no place, resolves through the role's run of the
+// highest entry to task a's acceptance, and is taken there as a's own worker's report is, whatever
+// phase that run recorded.
+func TestAWorkerReportCompletesAnotherTasksAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, recordedPhase := range []Phase{Accepting, Reviewing} {
 		t.Run(string(recordedPhase), func(t *testing.T) {
@@ -369,7 +374,7 @@ func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
 			if phase := reportedPhase(s, report, Implementing); phase != recordedPhase {
 				t.Fatalf("report reads phase %q, want the run's recorded %q", phase, recordedPhase)
 			}
-			checkAcceptanceReportRefused(t, s, report)
+			checkAcceptanceReportTaken(t, s, report)
 		})
 	}
 }
@@ -378,20 +383,35 @@ func workerAcceptanceReport() (State, Report) {
 	const role, worker = "acceptance", "acceptance-worker"
 	s := accepting()
 	// Public plan admission refuses an acceptance without the owner key. A stored line can
-	// still present this shape; a completed worker row must not become a sign-off.
+	// still present this shape.
 	s.Tasks[0].Line[2] = LineStep{Phase: Accepting, Role: role, Claim: worker}
 	s.Runs[1] = Run{Task: "a", Place: 3, Phase: Accepting, Role: role, Claim: worker, Entry: 1, Given: true}
 	return s, Report{Key: "worker-acceptance", Task: "a", Role: role, Claim: worker, Generation: 3, Serving: 3,
 		Entry: 1, Verdict: VerdictPass}
 }
 
-func checkAcceptanceReportRefused(t *testing.T, s State, report Report) {
+// checkAcceptanceReportTaken steps the worker's report at 300: the report is spent and completes the
+// acceptance's row of task a, and the settle's sign-off pass of the same step reads that completed
+// row as it reads the owner's sign-off (SignedOff): task a moves to its retro, owed to the
+// implementer with the reviewer's report, as signedMoved, and the worker's run of the acceptance ends
+// passed.
+func checkAcceptanceReportTaken(t *testing.T, s State, report Report) {
 	t.Helper()
 	got, effects := Step(s, NewReport(300, report))
-	want, wantEffects := signOffRefused(s, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
+	want := s
 	want.Applied = []Applied{{Key: report.Key}}
+	want.MovedAt = 300
+	want.Rows = append(slices.Clone(s.Rows), Row{Task: "a", Place: 3, Role: report.Role, Claim: report.Claim,
+		Verdict: VerdictPass, Completed: 300})
+	want.Tasks = slices.Clone(s.Tasks)
+	want.Tasks[0].At = 4
+	want.Runs = append(slices.Clone(s.Runs), run(4, Implementer, cImplementer, 1))
+	want.Owed = []Owed{{Effect: 5, Claim: cImplementer, Task: "a", Place: 4, Role: Implementer, Entry: 1}}
+	want.LastEffect = 7
+	wantEffects := signedMovedEffects()
+	wantEffects[2] = stepEnd(7, StepRecord{Task: "a", Place: 3, Role: report.Role, Claim: report.Claim, Entry: 1, Result: ResultPassed})
 	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(effects, wantEffects) {
-		t.Fatalf("worker report left tasks %s, rows %s and effects %s; want the acceptance and all starts unchanged and only %s",
-			encoded(got.Tasks), encoded(got.Rows), encoded(effects), encoded(wantEffects))
+		t.Fatalf("the worker's report left\n%s\nand emitted\n%s\nwant\n%s\nand\n%s", encoded(got), encoded(effects), encoded(want),
+			encoded(wantEffects))
 	}
 }
