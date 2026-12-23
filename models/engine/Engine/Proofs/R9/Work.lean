@@ -34,7 +34,8 @@ private theorem enqueueEither (merge : OpaqueMerge.State) (duty : DispatchDuty)
   let nextWork := { s.fleet.fleet.work with requests := put s.fleet.fleet.workRequests 5 (some duty) }
   let nextFleet := s.fleet.afterBase (.work (.enqueue 5 duty)) (s.fleet.fleet.applyWork nextWork)
   have move : TimedFleet.Step s.fleet .daemon (workEnqueue 5 duty) nextFleet :=
-    .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 5 duty ready rfl) trivial) trivial trivial
+    .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 5 duty ready rfl (by cases duty <;> first | trivial | exact fun _ absent => by cases absent))
+      trivial) trivial trivial
   have drain : Original.permitsDrainFleet s (workEnqueue 5 duty) nextFleet := by
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, id⟩ effect impossible

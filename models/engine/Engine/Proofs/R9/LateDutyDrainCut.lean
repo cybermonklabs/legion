@@ -286,6 +286,15 @@ private structure Stage (id : Nat) where
   debtKey : debt.key = lateKey
   eligible : NativeDutyDrain.eligible state.fleet 0 (.work id) = some debt
   grows : state.native.dutyDrain.growingCuts (0, 0) = some ()
+  closed : row.closed = none
+  stopped : row.stopped = none
+  pastCarried : ∀ prior < id, ∃ debt : NativeDutyDrain.Debt, debt.key = lateKey ∧
+    state.native.dutyDrain.proposals (addr prior) = some ⟨debt, .carry⟩ ∧
+    NativeDutyDrain.eligible state.fleet 0 (.work prior) = some debt
+
+  nonWorkEmpty : ∀ duty, (∀ id, duty ≠ .work id) →
+    state.native.dutyDrain.snapshots (0, 0, duty) = none ∧
+    state.native.dutyDrain.proposals (0, 0, duty) = none ∧ NativeDutyDrain.source state.fleet duty = none
 
 private def seed (merge : OpaqueMerge.State) : Stage 0 := by
   let initial := rebasedCheckBasis merge
@@ -293,7 +302,7 @@ private def seed (merge : OpaqueMerge.State) : Stage 0 := by
     results := put boundBasis.results (lateSubject 0) (some .holds) } }
   refine ⟨lateChecked merge, row, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, rfl, rfl, rfl,
     ?_, ?_, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl,
-    lateDebt initial, rfl, lateCheckIsOpen merge, rfl⟩
+    lateDebt initial, rfl, lateCheckIsOpen merge, rfl, rfl, rfl, ?_, ?_⟩
   · intro i higher
     have different : lateSubject i ≠ lateSubject 0 := fun same => by
       have eq := congrArg CheckSubject.check same
@@ -306,6 +315,12 @@ private def seed (merge : OpaqueMerge.State) : Stage 0 := by
     change put (fun _ => none) 0 (some _) i = none ∧
       put (fun _ => none) 0 (some _) i = none
     simp [put, different]
+  · intro prior impossible
+    omega
+  · intro duty notWork
+    cases duty with
+    | work id => exact (notWork id rfl).elim
+    | parent _ | refusal _ => exact ⟨rfl, rfl, rfl⟩
 
 private def nextRow (p : Stage n) : Issue :=
   { p.row with closeBasis := { p.row.closeBasis with
@@ -339,21 +354,27 @@ private theorem checkedEligible (p : Stage n) :
   · exact checkedCurrent p
   · exact ⟨_, write, rfl, p.undecided (n + 1)⟩
 
-private theorem previousStillEligible (p : Stage n) :
-    NativeDutyDrain.eligible (checked p).fleet 0 (.work n) = some p.debt := by
-  obtain ⟨source, issue, _, openDuty⟩ := NativeDutyDrain.eligibleSource p.eligible
-  have oldRow : (world (checked p)).dispatch.obligations n = (world p.state).dispatch.obligations n := by
+private theorem existingStillEligible (p : Stage n) (id : Nat) (debt : NativeDutyDrain.Debt)
+    (before : id ≤ n) (debtKey : debt.key = lateKey)
+    (eligible : NativeDutyDrain.eligible p.state.fleet 0 (.work id) = some debt) :
+    NativeDutyDrain.eligible (checked p).fleet 0 (.work id) = some debt := by
+  obtain ⟨source, issue, _, openDuty⟩ := NativeDutyDrain.eligibleSource eligible
+  have oldRow : (world (checked p)).dispatch.obligations id = (world p.state).dispatch.obligations id := by
     change put (world p.state).dispatch.obligations (n + 1)
-      (some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩) n = _
-    simp [put]
+      (some ⟨lateKey, p.state.fleet.now, p.state.fleet.now + p.state.fleet.startLimit⟩) id = _
+    simp [put, show id ≠ n + 1 by omega]
   refine NativeDutyDrain.eligibleOfSource ?_ issue ?_ ?_
-  · change ((world (checked p)).dispatch.obligations n).map _ = some p.debt
+  · change ((world (checked p)).dispatch.obligations id).map _ = some debt
     rw [oldRow]
     exact source
-  · rw [p.debtKey]
+  · rw [debtKey]
     exact checkedCurrent p
   · obtain ⟨row, found, key, undecided⟩ := openDuty
     exact ⟨row, oldRow.trans found, key, undecided⟩
+
+private theorem previousStillEligible (p : Stage n) :
+    NativeDutyDrain.eligible (checked p).fleet 0 (.work n) = some p.debt :=
+  existingStillEligible p n p.debt (Nat.le_refl _) p.debtKey p.eligible
 
 private def carried (p : Stage n) : RuleRunner.State := carryLate (checked p) n p.debt
 
@@ -361,7 +382,8 @@ private def advance (p : Stage n) : Stage (n + 1) := by
   let t := tickLate (carried p)
   have limits : t.native.limits = some {} := p.limits
   refine ⟨t, nextRow p, checkedRow p, p.key, p.active, p.revision, ?_, limits, p.quiet, p.unattached, p.untracked,
-    ?_, ?_, p.undecided, p.noSnapshot, p.noInherited, p.noDisposition, ?_, freshDebt p, rfl, checkedEligible p, p.grows⟩
+    ?_, ?_, p.undecided, p.noSnapshot, p.noInherited, p.noDisposition, ?_, freshDebt p, rfl, checkedEligible p, p.grows,
+      p.closed, p.stopped, ?_, ?_⟩
   · have configured : (carried p).native.limits = some {} := p.limits
     change ((carried p).native.captureFleet (carried p).fleet .tick t.fleet).drain.control 0 = _
     have control : (carried p).native.drain.control 0 = _ := p.control
@@ -391,6 +413,28 @@ private def advance (p : Stage n) : Stage (n + 1) := by
       exact (by omega : i ≠ n) (NativeDuties.Duty.work.inj (congrArg Prod.snd (congrArg Prod.snd same)))
     change put p.state.native.dutyDrain.proposals (addr n) (some ⟨p.debt, .carry⟩) (addr i) = none
     simpa only [put, ite_eq_right different] using p.freshProposal i (by omega)
+  · intro prior earlier
+    by_cases justCarried : prior = n
+    · subst prior
+      exact ⟨p.debt, p.debtKey, by
+        change put p.state.native.dutyDrain.proposals (addr n) (some ⟨p.debt, .carry⟩) (addr n) = _
+        simp [put], previousStillEligible p⟩
+    · obtain ⟨debt, key, carriedBefore, openBefore⟩ := p.pastCarried prior (by omega)
+      refine ⟨debt, key, ?_, existingStillEligible p prior debt (by omega) key openBefore⟩
+      have different : addr prior ≠ addr n := fun eq =>
+        justCarried (NativeDuties.Duty.work.inj (congrArg (fun a : NativeDutyDrain.Address => a.2.2) eq))
+      change put p.state.native.dutyDrain.proposals (addr n) (some ⟨p.debt, .carry⟩) (addr prior) = _
+      simpa only [put, ite_eq_right different] using carriedBefore
+  · intro duty notWork
+    obtain ⟨snapshot, proposal, absent⟩ := p.nonWorkEmpty duty notWork
+    refine ⟨snapshot, ?_, ?_⟩
+    · have different : ((0, 0, duty) : NativeDutyDrain.Address) ≠ addr n := fun eq =>
+        notWork n (congrArg (fun a : NativeDutyDrain.Address => a.2.2) eq)
+      change put p.state.native.dutyDrain.proposals (addr n) (some ⟨p.debt, .carry⟩) (0, 0, duty) = none
+      simpa only [put, ite_eq_right different] using proposal
+    · cases duty with
+      | work id => exact (notWork id rfl).elim
+      | parent _ | refusal _ => exact absent
 
 private def stage (merge : OpaqueMerge.State) : (n : Nat) → Stage n
   | 0 => seed merge
@@ -588,6 +632,307 @@ theorem growingLateTailClockRuns (merge : OpaqueMerge.State) (sender : RuleRunne
   have bound := Nat.le_max_right n (3 * deadline)
   omega
 
+private theorem lateTailRejectsConclusion (merge : OpaqueMerge.State) (sample : Nat) :
+    NeverConcludesAt (lateTailState merge sample) := by
+  let p := stage merge (sample / 3)
+  unfold lateTailState
+  split
+  · exact uncoveredRejectsConclusion _ p.limits p.control
+      (notCoveredWithFreshLate p.grows (p.noSnapshot _) (p.noInherited _) p.eligible
+        (p.freshProposal _ (Nat.le_refl _)) (p.noDisposition _))
+  · exact uncoveredRejectsConclusion _ p.limits p.control
+      (notCoveredWithFreshLate p.grows (p.noSnapshot _) (p.noInherited _) (checkedEligible p)
+        (p.freshProposal _ (Nat.le_succ _)) (p.noDisposition _))
+  · exact uncoveredRejectsConclusion _ p.limits p.control
+      (notCoveredWithFreshLate p.grows ((advance p).noSnapshot _) ((advance p).noInherited _)
+        (checkedEligible p) ((advance p).freshProposal _ (Nat.le_refl _)) ((advance p).noDisposition _))
+
+private theorem lateTailControl (merge : OpaqueMerge.State) (sample : Nat) :
+    (lateTailState merge sample).native.drain.control = (firstDrainCut merge).native.drain.control := by
+  have stages (n : Nat) : (stage merge n).state.native.drain.control = (firstDrainCut merge).native.drain.control := by
+    induction n with
+    | zero => rfl
+    | succ k ih =>
+      let p := stage merge k
+      change ((carried p).native.captureFleet (carried p).fleet .tick (tickLate (carried p)).fleet).drain.control = _
+      have configured : (carried p).native.limits = some {} := p.limits
+      simpa [RuleRunner.NativeState.captureFleet, NativeDrain.State.afterFleet, configured] using ih
+  unfold lateTailState
+  split <;> exact stages (sample / 3)
+
+private theorem offRootDrainAbsent (merge : OpaqueMerge.State) (sample issue : Nat) (different : issue ≠ 0)
+    (old target : OpaqueModeDrain.Mode) :
+    ((lateTailState merge sample).native.drain.ledger (lateTailState merge sample).fleet issue).phase ≠
+      .draining old target := by
+  have empty : (lateTailState merge sample).native.drain.control issue = none := by
+    rw [lateTailControl]
+    change put (fun _ => none) 0 (some _) issue = none
+    simp [put, different]
+  unfold NativeDrain.State.ledger
+  rw [empty]
+  cases (world (lateTailState merge sample)).dispatch.issues issue <;> intro impossible <;> cases impossible
+
+private theorem offeredConclusionPhase {s t : RuleRunner.State} {issue epoch : Nat} {e : NativeDrain.Event}
+    (same : (∃ target, e = .finishSwitch issue epoch target) ∨ e = .abortSwitch issue epoch)
+    (move : RuleRunner.Step growing s .dispatch (.drain e) t) :
+    (s.native.drain.ledger s.fleet issue).epoch = epoch ∧
+      ∃ old target, (s.native.drain.ledger s.fleet issue).phase = .draining old target := by
+  rcases same with ⟨target, rfl⟩ | rfl <;>
+    cases move <;> cases ‹NativeDrain.Step _ _ _ _ _ _› <;> exact ⟨by assumption, _, _, by assumption⟩
+
+/-- Conclusion fairness does not invent authorization. There is never a
+legal conclusion in the selected mutant's late-duty tail, at any epoch. -/
+theorem growingLateTailConclusionFair (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) :
+    DrainConclusionService (growingLateTail merge sender) := by
+  intro issue epoch n recurring
+  obtain ⟨m, _, event, output, selected, actual, _⟩ := recurring n (Nat.le_refl _)
+  have unattached : (lateTailState merge 0).modeIssue = none := rfl
+  rcases selected with ⟨target, rfl⟩ | rfl | ⟨attached, _⟩
+  · have edge : RuleRunner.Step growing (lateTailState merge m) .dispatch (.drain (.finishSwitch issue epoch target)) output := by
+      simpa only [Runner.policy, Nat.not_lt_zero, if_false] using actual
+    obtain ⟨atEpoch, old, targetMode, draining⟩ := offeredConclusionPhase (Or.inl ⟨target, rfl⟩) edge
+    by_cases root : issue = 0
+    · subst issue
+      have pinned : ((lateTailState merge m).native.drain.ledger (lateTailState merge m).fleet 0).epoch = 1 := by
+        unfold NativeDrain.State.ledger
+        rw [lateTailControl]
+        rfl
+      have generation := atEpoch.symm.trans pinned
+      subst epoch
+      exact ((lateTailRejectsConclusion merge m).1 output target edge).elim
+    · exact (offRootDrainAbsent merge m issue root old targetMode draining).elim
+  · have edge : RuleRunner.Step growing (lateTailState merge m) .dispatch (.drain (.abortSwitch issue epoch)) output := by
+      simpa only [Runner.policy, Nat.not_lt_zero, if_false] using actual
+    obtain ⟨atEpoch, old, targetMode, draining⟩ := offeredConclusionPhase (Or.inr rfl) edge
+    by_cases root : issue = 0
+    · subst issue
+      have pinned : ((lateTailState merge m).native.drain.ledger (lateTailState merge m).fleet 0).epoch = 1 := by
+        unfold NativeDrain.State.ledger
+        rw [lateTailControl]
+        rfl
+      have generation := atEpoch.symm.trans pinned
+      subst epoch
+      exact ((lateTailRejectsConclusion merge m).2 output edge).elim
+    · exact (offRootDrainAbsent merge m issue root old targetMode draining).elim
+  · change (lateTailState merge 0).modeIssue = some issue at attached
+    rw [unattached] at attached
+    cases attached
+
+private theorem storedCarryEndsOffer {s : RuleRunner.State} {id : Nat} {x : Issue}
+    {debt : NativeDutyDrain.Debt} {record : NativeDutyDrain.Disposition}
+    (key : debt.key = lateKey) (found : (world s).dispatch.issues 0 = some x) (current : x.key 0 = lateKey)
+    (closed : x.closed = none) (stopped : x.stopped = none)
+    (proposal : s.native.dutyDrain.proposals (addr id) = some ⟨debt, .carry⟩)
+    (eligible : NativeDutyDrain.eligible s.fleet 0 (.work id) = some debt)
+    (allowed : s.dutyDrainMayRecord 0 0 (.work id) record) : False := by
+  obtain ⟨_, _, _, fresh, _, _, mayRecord⟩ := allowed
+  rcases mayRecord with ⟨none, _⟩ | ⟨_, _, _, notCarry, resolved⟩
+  · rw [proposal] at none
+    cases none
+  · have openWork := (NativeDutyDrain.eligibleSource eligible).2.2.2
+    obtain ⟨_, _, _, undecided⟩ := openWork
+    have carry := NativeDutyDrain.State.resolveCarry fresh proposal
+      (by intro handled; exact handled undecided) (by
+        rintro (⟨row, present, invalid⟩ | impossible)
+        · rw [key] at present invalid
+          change (world s).dispatch.issues 0 = some row at present
+          have same := Option.some.inj (found.symm.trans present)
+          subst row
+          rcases invalid with different | closedHere | ⟨stop, stored, _⟩
+          · exact different current.symm
+          · rw [closed] at closedHere
+            cases closedHere
+          · rw [stopped] at stored
+            cases stored
+        · cases impossible) eligible
+    exact notCarry (congrArg NativeDutyDrain.Disposition.conclusion (Option.some.inj (resolved.symm.trans carry)))
+
+private theorem pastWorkNoOffer (merge : OpaqueMerge.State) (sample id : Nat) (earlier : id < sample / 3)
+    (record : NativeDutyDrain.Disposition) :
+    ¬ (lateTailState merge sample).dutyDrainMayRecord 0 0 (.work id) record := by
+  let p := stage merge (sample / 3)
+  obtain ⟨debt, key, saved, eligible⟩ := p.pastCarried id earlier
+  unfold lateTailState
+  split
+  · exact storedCarryEndsOffer key p.rowFound p.key p.closed p.stopped saved eligible
+  · exact storedCarryEndsOffer key (checkedRow p) p.key p.closed p.stopped saved
+      (existingStillEligible p id debt (by omega : id ≤ sample / 3) key eligible)
+  · have other : addr id ≠ addr (sample / 3) := fun same =>
+      (Nat.ne_of_lt earlier) (NativeDuties.Duty.work.inj (congrArg (fun a : NativeDutyDrain.Address => a.2.2) same))
+    have stillSaved : (carried p).native.dutyDrain.proposals (addr id) = some ⟨debt, .carry⟩ := by
+      change put p.state.native.dutyDrain.proposals (addr (sample / 3)) (some ⟨p.debt, .carry⟩) (addr id) = _
+      simpa only [put, ite_eq_right other] using saved
+    exact storedCarryEndsOffer key (checkedRow p) p.key p.closed p.stopped stillSaved
+      (existingStillEligible p id debt (by omega : id ≤ sample / 3) key eligible)
+
+private theorem nonWorkNoOffer (merge : OpaqueMerge.State) (sample : Nat) (duty : NativeDuties.Duty)
+    (nonWork : ∀ id, duty ≠ .work id) (record : NativeDutyDrain.Disposition) :
+    ¬ (lateTailState merge sample).dutyDrainMayRecord 0 0 duty record := by
+  let p := stage merge (sample / 3)
+  obtain ⟨snapshot, proposals, absent⟩ := p.nonWorkEmpty duty nonWork
+  have empty {s : RuleRunner.State} (snap : s.native.dutyDrain.snapshots (0, 0, duty) = none)
+      (unproposed : s.native.dutyDrain.proposals (0, 0, duty) = none)
+      (noSource : NativeDutyDrain.source s.fleet duty = none) : ¬ s.dutyDrainMayRecord 0 0 duty record := by
+    rintro ⟨_, _, _, _, _, _, ⟨_, can⟩ | ⟨_, saved, _, _⟩⟩
+    · have noCut : s.native.dutyDrain.cut s.fleet 0 .a2 0 duty = none := by
+        simp [NativeDutyDrain.State.cut, snap, NativeDutyDrain.eligible, noSource]
+      cases can <;> rw [noCut] at * <;> contradiction
+    · rw [unproposed] at saved
+      cases saved
+  unfold lateTailState
+  split
+  · exact empty snapshot proposals absent
+  · apply empty snapshot proposals
+    cases duty with
+    | work id => exact (nonWork id rfl).elim
+    | parent _ | refusal _ => exact absent
+  · have other : ((0, 0, duty) : NativeDutyDrain.Address) ≠ addr (sample / 3) := fun eq =>
+      nonWork _ (congrArg (fun a : NativeDutyDrain.Address => a.2.2) eq)
+    have stillEmpty : (carried p).native.dutyDrain.proposals (0, 0, duty) = none := by
+      change put p.state.native.dutyDrain.proposals (addr (sample / 3)) (some ⟨p.debt, .carry⟩) (0, 0, duty) = _
+      simpa only [put, ite_eq_right other] using proposals
+    apply empty snapshot stillEmpty
+    cases duty with
+    | work id => exact (nonWork id rfl).elim
+    | parent _ | refusal _ => exact absent
+
+/-- Each fixed late duty is carried once. The next outstanding duty is
+different, so it does not count as repeated availability of the earlier
+duty's reservation, epoch, and record. -/
+theorem growingLateTailDutyFair (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) (issue epoch : Nat)
+    (duty : NativeDuties.Duty) : ServicesAt (growingLateTail merge sender) .dispatch
+      (DutyDispositionSelects issue epoch duty) := by
+  intro n recurring
+  let bound := match duty with | .work id => 3 * (id + 1) | _ => 0
+  obtain ⟨m, later, event, output, ⟨record, _, offered⟩, _, _⟩ :=
+    recurring (max n bound) (Nat.le_max_left ..)
+  change (lateTailState merge m).dutyDrainMayRecord issue epoch duty record at offered
+  obtain ⟨_, _, epochAt, _, target, phase, _⟩ := offered
+  by_cases root : issue = 0
+  · subst issue
+    have installed : ((lateTailState merge m).native.drain.ledger (lateTailState merge m).fleet 0).epoch = 1 := by
+      unfold NativeDrain.State.ledger
+      rw [lateTailControl]
+      rfl
+    have first : epoch = 0 := by omega
+    subst epoch
+    cases duty with
+    | work id =>
+      have afterBound : 3 * (id + 1) ≤ m := (Nat.le_max_right n bound).trans later
+      exact (pastWorkNoOffer merge m id (by omega) record offered).elim
+    | refusal id => exact (nonWorkNoOffer merge m (.refusal id) (by intro _ impossible; cases impossible) record offered).elim
+    | parent id => exact (nonWorkNoOffer merge m (.parent id) (by intro _ impossible; cases impossible) record offered).elim
+  · exact (offRootDrainAbsent merge m issue root .a2 target phase).elim
+
+private theorem tickKeepsOrdinaryDrain (d : NativeDrain.State) (before after : TimedFleet.State) :
+    d.afterFleet before .tick after = d := by
+  unfold NativeDrain.State.afterFleet
+  have rows : (fun i =>
+      { d.rows i with effects := fun a => (NativeDrain.captureQueue d before after .tick i a).orElse
+          (fun _ => (d.rows i).effects a)
+        receipts := fun a => if NativeDrain.captureCommit before after .tick i a then
+          ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a }) = d.rows := by
+    funext i
+    have effects : (fun a => (NativeDrain.captureQueue d before after .tick i a).orElse
+        (fun _ => (d.rows i).effects a)) = (d.rows i).effects := by
+      funext a
+      obtain ⟨kind, _⟩ := a
+      cases kind <;> rfl
+    have receipts : (fun a => if NativeDrain.captureCommit before after .tick i a then
+        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a) =
+        (d.rows i).receipts := by
+      funext a
+      obtain ⟨kind, _⟩ := a
+      cases kind <;> rfl
+    rw [effects, receipts]
+  rw [rows]
+
+private theorem lateTailOrdinaryDrain (merge : OpaqueMerge.State) (sample : Nat) :
+    (lateTailState merge sample).native.drain = (readyDrainCut merge).native.drain := by
+  have stages (n : Nat) : (stage merge n).state.native.drain = (readyDrainCut merge).native.drain := by
+    induction n with
+    | zero => rfl
+    | succ k ih =>
+      let p := stage merge k
+      have configured : (carried p).native.limits.isSome = true := by simp [show (carried p).native.limits = some {} from p.limits]
+      change (if (carried p).native.limits.isSome then (carried p).native.drain.afterFleet
+        (carried p).fleet .tick (tickLate (carried p)).fleet else (carried p).native.drain) = _
+      rw [configured]
+      exact (tickKeepsOrdinaryDrain ..).trans ih
+  unfold lateTailState
+  split <;> exact stages (sample / 3)
+
+private theorem offeredFinishHasCoverage {s t : RuleRunner.State} {issue epoch target}
+    (edge : RuleRunner.Step Original s .dispatch (.drain (.finishSwitch issue epoch target)) t) :
+    s.native.drain.coveredAtSwitch s.fleet issue epoch := by
+  cases edge
+  cases ‹NativeDrain.Step _ _ _ _ _ _›
+  assumption
+
+private theorem rootOrdinaryAlreadyDisposed (merge : OpaqueMerge.State) (address : NativeDrain.Addr)
+    (effect : OpaqueModeDrain.Effect) (found : ((readyDrainCut merge).native.drain.rows 0).effects address = some effect) :
+    ∃ disposition, ((readyDrainCut merge).native.drain.rows 0).dispositions address = some disposition := by
+  obtain ⟨after, edge⟩ := (bootToReadyDrainCut merge).2.1
+  rcases (offeredFinishHasCoverage edge).2 address effect found with handled | ⟨id, _, pending, _⟩
+  · exact handled
+  · obtain ⟨res, held, same, _, _, _, unanswered, _⟩ := pending
+    change res ∈ [⟨3, lateKey, ⟨1, 0⟩, .needsGrant⟩] at held
+    obtain rfl := List.mem_singleton.mp held
+    change 3 = id at same
+    subst id
+    cases unanswered
+
+/-- The old ordinary reservation receipt was disposed before the tail;
+only late typed work is serviced there. -/
+theorem growingLateTailDispositionFair (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) :
+    DrainDispositionService (growingLateTail merge sender) := by
+  refine ⟨?_, ?_, growingLateTailDutyFair merge sender⟩
+  · intro issue epoch address source n recurring
+    obtain ⟨m, _, _, _, selected, _, _⟩ := recurring n (Nat.le_refl _)
+    obtain ⟨⟨old, target, phase⟩, _, effect, unresolved, _⟩ := selected
+    by_cases root : issue = 0
+    · subst issue
+      change ((lateTailState merge m).native.drain.rows 0).effects address = some source at effect
+      change ((lateTailState merge m).native.drain.rows 0).dispositions address = none at unresolved
+      rw [lateTailOrdinaryDrain] at effect unresolved
+      obtain ⟨disposition, written⟩ := rootOrdinaryAlreadyDisposed merge address source effect
+      rw [written] at unresolved
+      cases unresolved
+    · exact (offRootDrainAbsent merge m issue root old target phase).elim
+  · intro issue epoch source n recurring
+    obtain ⟨m, _, _, _, selected, _, _⟩ := recurring n (Nat.le_refl _)
+    have attach : (lateTailState merge m).modeIssue = some issue := selected.1
+    have unattached : (lateTailState merge m).modeIssue = none := by
+      unfold lateTailState
+      split <;> exact (stage merge (m / 3)).unattached
+    rw [unattached] at attach
+    cases attach
+
+theorem growingLateTailEventCases (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) (m : Nat) :
+    let r := growingLateTail merge sender
+    (r.owner m = .dispatch ∨ r.owner m = .daemon) ∧ r.senderEvent m = none ∧
+    ((∃ key subject value owed, r.event m = .duties (.check key subject value owed)) ∨
+      (∃ duty accepted, r.event m = .dutyDrain 0 0 duty accepted) ∨ r.event m = .fleet .tick) := by
+  dsimp only
+  constructor
+  · change (if m % 3 = 2 then Part.daemon else .dispatch) = .dispatch ∨
+      (if m % 3 = 2 then Part.daemon else .dispatch) = .daemon
+    split
+    · exact Or.inr rfl
+    · exact Or.inl rfl
+  · refine ⟨rfl, ?_⟩
+    change (∃ key subject value owed, lateTailEvent merge m = .duties (.check key subject value owed)) ∨
+      (∃ duty accepted, lateTailEvent merge m = .dutyDrain 0 0 duty accepted) ∨ lateTailEvent merge m = .fleet .tick
+    unfold lateTailEvent
+    split
+    · exact Or.inl ⟨_, _, _, _, rfl⟩
+    · exact Or.inr (Or.inl ⟨_, _, rfl⟩)
+    · exact Or.inr (Or.inr rfl)
+
+#print axioms growingLateTailEventCases
+#print axioms growingLateTailDispositionFair
+#print axioms growingLateTailDutyFair
+#print axioms growingLateTailConclusionFair
 #print axioms growingLatePrefix
 #print axioms growingLateTail
 #print axioms growingLateTailClockRuns

@@ -105,7 +105,7 @@ theorem workReplyEnabledAtOwnedStamp (s : RuleRunner.State) (id : Nat) (duty : D
   refine ⟨e, after, label, actual, urgency, ?_⟩
   change after.fleet.fleet.workReplies id ≠ none
   rw [stored, TimedFleet.afterBaseFleet]
-  cases step <;> simp [Fleet.State.applyWork, put]
+  cases step <;> simp [Fleet.State.applyWork, WorkState.refuse, put]
 
 private theorem answerKeepsModes (s : Admission.State) (res : Admission.Reservation) :
     KeepsModes s.world (s.answer res).2 := by
@@ -201,8 +201,10 @@ theorem refusedGrantReplyEnabled (s : RuleRunner.State) (id : Nat) (res : Admiss
       simp [put, refusal] at committed)
   exact ⟨e, after, label, taken, urgency, recorded.trans (congrArg some refusal)⟩
 
-private theorem unchangedWorldDoesNotCommitWork {s : RuleRunner.State} {t : TimedFleet.State} {id : Nat}
-    (same : NativeDrain.world t = world s) : CanConsume s t (workEvent id) := by
+private theorem unchangedWorkTablesDoNotCommit {s : RuleRunner.State} {t : TimedFleet.State} {id : Nat}
+    (reports : (NativeDrain.world t).dispatch.recordedReports = (world s).dispatch.recordedReports)
+    (decisions : (NativeDrain.world t).dispatch.decided = (world s).dispatch.decided) :
+    CanConsume s t (workEvent id) := by
   rintro i ⟨kind, number⟩ capture
   cases kind <;> try cases capture
   case reportAcceptance =>
@@ -211,15 +213,15 @@ private theorem unchangedWorldDoesNotCommitWork {s : RuleRunner.State} {t : Time
       of_decide_eq_true (Bool.and_eq_true_iff.mp report.1).2
     have appeared := report.2
     change ((NativeDrain.world t).dispatch.recordedReports number).any _ = true at appeared
-    rw [same, missing] at appeared
+    rw [reports, missing] at appeared
     cases appeared
   case workDecision =>
-    change (match (fleet s).workRequests id, (world s).agents.decisions number with
-      | some (.commit issue key), some d =>
-        decide (issue = i ∧ d.key.issue = i ∧ d.request = key ∧
+    change (match (fleet s).workRequests id with
+      | some (.commit obligation d) =>
+        decide (obligation = number ∧ d.key.issue = i ∧ (world s).agents.decisions number = some d ∧
           (world s).dispatch.decided number = none ∧ (NativeDrain.world t).dispatch.decided number = some d.work)
-      | _, _ => false) = true at capture
-    rw [same] at capture
+      | _ => false) = true at capture
+    rw [decisions] at capture
     split at capture
     · have facts := of_decide_eq_true capture
       cases facts.2.2.2.1.symm.trans facts.2.2.2.2
@@ -239,33 +241,45 @@ theorem settledWorkReplyEnabled (s : RuleRunner.State) (id : Nat) (duty : Dispat
   classical
   let a := (fleet s).work
   let result := if duty.effect.completed (world s) then WorkReply.committed else .preconditionFailed
-  have execute : WorkStep a .dispatch (.answer id) { a with replies := put a.replies id (some result) } := by
+  let answered := if duty.effect.completed (world s) then { a with replies := put a.replies id (some .committed) }
+    else a.refuse id duty
+  have execute : WorkStep a .dispatch (.answer id) answered := by
     by_cases done : duty.effect.completed (world s)
-    · simpa [result, done] using WorkStep.replay a id duty sent pending done
+    · simpa [answered, done] using WorkStep.replay a id duty sent pending done
     · have invalid := settled.resolve_left done
-      simpa [result, done] using WorkStep.refuse a id duty sent pending invalid.1 invalid.2
-  let target := (fleet s).applyWork { a with replies := put a.replies id (some result) }
+      simpa [answered, done] using WorkStep.refuse a id duty sent pending invalid.1 invalid.2
+  let target := (fleet s).applyWork answered
   let t := s.fleet.afterBase (.work (.answer id)) target
   have move : TimedFleet.Step s.fleet .dispatch (workEvent id) t :=
     .base s.fleet .dispatch (.work (.answer id)) target
       (.work (fleet s) .dispatch (.answer id) _ execute trivial) trivial trivial
-  have unchanged : NativeDrain.world t = world s := rfl
+  have reports : (NativeDrain.world t).dispatch.recordedReports = (world s).dispatch.recordedReports := by
+    rw [show t.fleet = target from TimedFleet.afterBaseFleet ..]
+    by_cases done : duty.effect.completed (world s) <;> simp [target, answered, a, Fleet.State.applyWork,
+      NativeDrain.world, WorkState.refuse, done]
+  have decisions : (NativeDrain.world t).dispatch.decided = (world s).dispatch.decided := by
+    rw [show t.fleet = target from TimedFleet.afterBaseFleet ..]
+    by_cases done : duty.effect.completed (world s) <;> simp [target, answered, a, Fleet.State.applyWork,
+      NativeDrain.world, WorkState.refuse, done]
   have rows : KeepsModes (world s) t.fleet.engine.world :=
-    fun i old found => ⟨old, found, rfl, rfl⟩
+    fun i old found => ⟨old, by
+      rw [show t.fleet = target from TimedFleet.afterBaseFleet ..]
+      by_cases done : duty.effect.completed (world s) <;> simpa [target, answered, a, Fleet.State.applyWork,
+        WorkState.refuse, done] using found, rfl, rfl⟩
   obtain ⟨e, after, label, taken, urgency, fleetEq⟩ :=
-    liftReply s t (.work id) move quiet mode rows (unchangedWorldDoesNotCommitWork unchanged)
+    liftReply s t (.work id) move quiet mode rows (unchangedWorkTablesDoNotCommit reports decisions)
   have found : (fleet after).workReplies id = some result := by
     change after.fleet.fleet.workReplies id = some result
     rw [fleetEq, TimedFleet.afterBaseFleet]
-    simp [target, Fleet.State.applyWork, put]
-  have worldEq : world after = world s := by
-    change NativeDrain.world after.fleet = world s
-    rw [fleetEq]
-    exact unchanged
+    by_cases done : duty.effect.completed (world s) <;>
+      simp [target, answered, result, Fleet.State.applyWork, WorkState.refuse, put, done]
   refine ⟨e, after, result, label, taken, urgency, found, ?_⟩
-  rw [worldEq]
   by_cases done : duty.effect.completed (world s)
-  · simp [result, done, WorkReplyValid]
+  · have same : world after = world s := by
+      change NativeDrain.world after.fleet = _
+      rw [fleetEq, show t.fleet = target from TimedFleet.afterBaseFleet ..]
+      simp [NativeDrain.world, target, answered, Fleet.State.applyWork, a, done]
+    simpa [same, result, done, WorkReplyValid]
   · simpa [result, done, WorkReplyValid] using settled.resolve_left done
 
 #print axioms refusedGrantReplyEnabled

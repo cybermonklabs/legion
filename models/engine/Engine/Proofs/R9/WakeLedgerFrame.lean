@@ -70,7 +70,14 @@ private theorem dutyExtendsWakeRows {s t : NativeDuties.State} {a b za zb p e}
   case finalized =>
     expose_names
     obtain ⟨asks, intent, debt⟩ := finalizationExtendsWakeRows recorded
-    exact ⟨asks, intent, fun id row stored => extendsFresh fresh.2 id row (debt id row stored)⟩
+    have unchanged (id : Nat) : (NativeDuties.world t).dispatch.obligations id =
+        (NativeDuties.world f).dispatch.obligations id := by
+      cases recorded
+      unfold NativeFinalization.recordFleet
+      split <;> rfl
+    have unused : (NativeDuties.world t).dispatch.obligations owed = none :=
+      (unchanged owed).trans fresh.2
+    exact ⟨asks, intent, fun id row stored => extendsFresh unused id row (debt id row stored)⟩
   all_goals
     expose_names
     exact ⟨extendsSelf _, extendsSelf _, extendsFresh fresh.2⟩
@@ -96,6 +103,7 @@ private theorem nativeExtendsWakeRows {s t : RuleRunner.State} {p e}
   case acceptReady | recoverReady =>
     expose_names
     cases receives
+    change WakeRowsExtend (NativeDuties.world s.fleet) (NativeDuties.world (NativeTiming.acceptReady s.fleet _ _ _))
     unfold NativeDuties.world NativeTiming.acceptReady
     split <;> exact sameWakeRows rfl rfl rfl
   case workerClock => expose_names; cases move <;> exact sameWakeRows rfl rfl rfl

@@ -54,13 +54,12 @@ private theorem fleetRetainsRegistration {s t : Fleet.State} {p e} (step : Fleet
     cases ‹WorkStep _ _ _ _› <;> first
       | exact unchangedRegistration rfl
       | contradiction
-      | exact routesRegistration (by intro impossible; cases impossible) (moveRetainsRegistration (by assumption) issue ask)
+      | (expose_names; cases duty <;> cases commit <;> exact unchangedRegistration rfl)
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> first
       | exact unchangedRegistration rfl
       | contradiction
-      | exact routesRegistration (by intro impossible; cases impossible)
-          (moveRetainsRegistration (TerminalCommit.worldMove (by assumption)) issue ask)
+      | (cases ‹TerminalCommit _ _ _› <;> exact unchangedRegistration rfl)
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> first | exact unchangedRegistration rfl | contradiction | skip
     case answer =>
@@ -96,29 +95,39 @@ private theorem dutyRetainsRegistration {s t : NativeDuties.State} {f next zi zt
   case delivery => expose_names; cases duty <;> exact unchangedRegistration rfl
   case finalized =>
     expose_names
-    have frame := finalizedRetainsRegistration recorded issue ask
-    exact frame
+    exact finalizedRetainsRegistration (wakes := wakes) recorded issue ask
+
+private theorem ordinaryRegistrationRoute {s t : TimedFleet.State} {p e}
+    (step : TimedFleet.Step s p e t) (issue ask : Nat) :
+    RetainsRegistration (NativeDuties.world s) (NativeDuties.world t) issue ask
+      (timedEvent (.fleet e) = some (wakeLabel issue)) :=
+  routesRegistration (congrArg (fun event => timedEvent (.fleet event))) (timedRetainsRegistration step issue ask)
+
+private theorem gapRegistrationRoute {s t : TimedFleet.State} {p e}
+    (step : TimedFleet.Step s p e t) (issue ask : Nat) :
+    RetainsRegistration (NativeDuties.world s) (NativeDuties.world t) issue ask
+      (timedEvent (.gap (.fleet e)) = some (wakeLabel issue)) :=
+  routesRegistration (congrArg (fun event => timedEvent (.gap (.fleet event)))) (timedRetainsRegistration step issue ask)
 
 private theorem nativeRetainsRegistration {s t : RuleRunner.State} {p e}
     (step : RuleRunner.Step Original s p e t) (issue ask : Nat) :
     RetainsRegistration (world s) (world t) issue ask (timedEvent e = some (wakeLabel issue)) := by
   cases step <;> try exact unchangedRegistration rfl
   case fleet =>
-    exact routesRegistration (fun wake => by rw [wake]; rfl)
-      (timedRetainsRegistration (Audit.originalStep (by assumption)) issue ask)
+    exact ordinaryRegistrationRoute (Audit.originalStep (by assumption)) issue ask
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-      | exact routesRegistration (fun wake => by rw [wake]; rfl) (timedRetainsRegistration (by assumption) issue ask)
+      | exact ordinaryRegistrationRoute (by assumption) issue ask
       | exact observedRetainsRegistration (by assumption) issue ask
       | (expose_names; cases mutant)
   case gap =>
     expose_names
     cases move <;> first
       | exact unchangedRegistration rfl
-      | exact routesRegistration (fun wake => by rw [wake]; rfl) (timedRetainsRegistration (by assumption) issue ask)
+      | exact gapRegistrationRoute (by assumption) issue ask
   case parent =>
     rcases ParentCapacityControls.originalMoves (by assumption) with actual | ⟨_, observed⟩
-    · exact routesRegistration (fun wake => by rw [wake]; rfl) (timedRetainsRegistration actual issue ask)
+    · exact ordinaryRegistrationRoute actual issue ask
     · exact observedRetainsRegistration observed issue ask
   case workerClock => expose_names; cases move <;> exact unchangedRegistration rfl
   case workerDueSource => expose_names; cases move <;> exact unchangedRegistration rfl

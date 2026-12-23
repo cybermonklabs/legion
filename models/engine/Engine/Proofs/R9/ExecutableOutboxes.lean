@@ -29,7 +29,7 @@ theorem pendingWorkClassifies (r : Runner Original) (b : Boundary) (progress : O
     (unanswered : (fleet (r.state n)).workReplies id = none)
     (belongs : match req with
       | .deliver report => ∃ a, (world (r.state n)).agents.reports report = some a ∧ a.key = key
-      | .commit issue req => issue = key.issue ∧ req.runEpoch = key.epoch) : ExecutableDuty r b n key := by
+      | .commit _ decision => decision.key = key) : ExecutableDuty r b n key := by
   obtain ⟨m, after, reply, sentAt, pending, recorded, valid⟩ := progress.1 n id req sent unanswered
   have written : (fleet (r.state (m + 1))).workReplies id ≠ none := by
     rw [recorded]

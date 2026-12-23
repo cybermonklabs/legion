@@ -36,11 +36,7 @@ private theorem postBaseRefusals {s : TimedFleet.State} {event : Fleet.Action} {
     (old : Supported s.refusalDuties) : Supported (s.afterBase event next).refusalDuties := by
   unfold TimedFleet.State.afterBase
   split
-  · split
-    · split
-      · exact insertSupport _ _ old
-      · exact old
-    · exact old
+  · exact insertSupport _ _ old
   · exact old
 
 private theorem timedPeripheralRows {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t)

@@ -97,6 +97,38 @@ theorem exactWakeAtSelected (r : Runner Original) (n m : Nat) (key : EscalationK
     obtain ⟨sources, dispatch, _, _, _⟩ := selectedWakeKeepsDebtAndReader r m key.issue seen
     exact ⟨by rw [sources]; exact original.1, by rw [dispatch]; exact original.2⟩
 
+/-- The first disappearance bounds a continuous episode. In particular,
+a later re-registration with the same ID cannot serve as this witness. -/
+theorem firstRegistrationEnd (r : Runner Original) (n keyCut : Nat) (key : EscalationKey) (ask : Nat)
+    (started : RegisteredWait (r.state n) key ask) (since : n ≤ keyCut)
+    (absent : ¬ RegisteredWait (r.state keyCut) key ask) :
+    ∃ m ≥ n, (∀ j, n ≤ j → j ≤ m → RegisteredWait (r.state j) key ask) ∧
+      ¬ RegisteredWait (r.state (m + 1)) key ask := by
+  let ended := ∃ m ≥ n, (∀ j, n ≤ j → j ≤ m → RegisteredWait (r.state j) key ask) ∧
+    ¬ RegisteredWait (r.state (m + 1)) key ask
+  have splitAt (offset : Nat) :
+      (∀ j, n ≤ j → j ≤ n + offset → RegisteredWait (r.state j) key ask) ∨ ended := by
+    induction offset with
+    | zero =>
+      refine Or.inl fun j lower upper => ?_
+      have same : j = n := by omega
+      subst j
+      exact started
+    | succ k ih =>
+      rcases ih with kept | done
+      · by_cases current : RegisteredWait (r.state (n + k + 1)) key ask
+        · refine Or.inl fun j lower upper => ?_
+          by_cases earlier : j ≤ n + k
+          · exact kept j lower earlier
+          · have edge : j = n + k + 1 := by omega
+            subst j
+            exact current
+        · exact Or.inr ⟨n + k, Nat.le_add_right .., kept, current⟩
+      · exact Or.inr done
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le since
+  exact (splitAt offset).resolve_left (fun all => absent (all _ since (Nat.le_refl _)))
+
+#print axioms firstRegistrationEnd
 #print axioms jointlyAvailableWakeEndsRegistration
 #print axioms exactWakeAtSelected
 

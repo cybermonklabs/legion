@@ -53,7 +53,10 @@ private theorem dutyKeepsNudges {s t : NativeDuties.State} {a b za zb p e}
     (step : NativeDuties.Step s a za p e t b zb) : KeepsNudges (NativeDuties.world a) (NativeDuties.world b) := by
   cases step <;> try exact sameNudges rfl
   case delivery => expose_names; cases duty <;> exact sameNudges rfl
-  case finalized => exact finalizationKeepsNudges (by assumption)
+  case finalized =>
+    expose_names
+    have frame := finalizationKeepsNudges recorded
+    exact frame
 
 private theorem observedKeepsNudges {s t : TimedFleet.State} {e}
     (step : AdmissionControls.DispatchObservation s e t) : KeepsNudges (NativeDuties.world s) (NativeDuties.world t) := by
@@ -77,6 +80,8 @@ private theorem nativeKeepsNudges {s t : RuleRunner.State} {p e}
     expose_names
     cases receives
     apply sameNudges
+    change (NativeDuties.world (NativeTiming.acceptReady s.fleet _ _ _)).daemon.nudged =
+      (NativeDuties.world s.fleet).daemon.nudged
     unfold NativeDuties.world NativeTiming.acceptReady
     split <;> rfl
   case workerClock => expose_names; cases move <;> exact sameNudges rfl
@@ -156,7 +161,8 @@ private theorem nudgeWrites {s t : Fleet.State} {p id}
   cases step
   cases ‹V7.Step _ _ _ _›
   cases ‹Move _ _ _ _›
-  exact ⟨by assumption, _, by simp [put]⟩
+  expose_names
+  exact ⟨by assumption, now, by simp [put]⟩
 
 private theorem nudgeAt (r : Runner Original) (n id : Nat) (nudge : Nudged r n id) :
     (world (r.state n)).daemon.nudged id = none ∧ ∃ stamp, (world (r.state (n + 1))).daemon.nudged id = some stamp := by
