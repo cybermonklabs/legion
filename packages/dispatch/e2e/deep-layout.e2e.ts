@@ -1593,7 +1593,9 @@ async function checkAsk(
               restored: await readLevels(editor),
             };
           } finally {
-            await holder?.evaluate((node) => node.remove());
+            await holder?.evaluate((node) => {
+              node.parentNode?.removeChild(node);
+            });
           }
         }
       );
