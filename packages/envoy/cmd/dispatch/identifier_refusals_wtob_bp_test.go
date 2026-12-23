@@ -1032,8 +1032,9 @@ func wtobWB65Closes(c *identifierWToBCase) bool {
 // wtobWB65Actor reports whether B's actor b stands for W's a as askCloser records the close of
 // another session's ask (api/ask_transitions.go:442-455 at B ccd91893): W's the session the
 // request acts as, B's the person, a user of the person's canonical login with that session in
-// its act (personWithAgent, api/asks.go:668-674). author, where the place shows it, is the ask's
-// author, which must be another than that session. Equal actors are not WB-65's.
+// its act, trimmed (personWithAgent, api/asks.go:668-674; actSessionFromBody, api/server.go:3057).
+// author, where the place shows it, is the ask's author, which must be another than that session.
+// Equal actors are not WB-65's.
 func wtobWB65Actor(a, b, author any) (bool, error) {
 	w, _ := a.(map[string]any)
 	r, _ := b.(map[string]any)
@@ -1046,8 +1047,8 @@ func wtobWB65Actor(a, b, author any) (bool, error) {
 	switch {
 	case r["kind"] != "user" || wtobFxText(r["id"]) != person:
 		return false, fmt.Errorf("B's actor %s is not the person %s", wtobFxShownJSON(b), person)
-	case wtobFxText(act["session"]) != session:
-		return false, fmt.Errorf("B's actor's act names session %s, not %s, the session W records", wtobFxShownJSON(act["session"]), session)
+	case wtobFxText(act["session"]) != strings.TrimSpace(session):
+		return false, fmt.Errorf("B's actor's act names session %s, not %s, the session W records, trimmed", wtobFxShownJSON(act["session"]), strings.TrimSpace(session))
 	case asker != nil && asker["kind"] == "session" && wtobFxText(asker["id"]) == session:
 		return false, errors.New("B records the person on a close of the session's own ask, which B' records as the session")
 	}
@@ -1099,12 +1100,63 @@ func wtobWB65Set(m map[string]any, path []string, v any) map[string]any {
 	return o
 }
 
+// wtobWB65Stored is the path rule that puts W's resolution actor in B's stored answer of the close
+// under the request's fresh key, its decoded JSON and its bytes, where B's actor stands for W's
+// (wtobWB65At): the keyed layer stores the answer B sent, so it holds the same actor.
+func wtobWB65Stored(author func(map[string]any) any) func(left, right any) (any, any, bool, error) {
+	actor := wtobWB65At([]string{"resolution", "actor"}, nil, author)
+	return func(left, right any) (any, any, bool, error) {
+		l, _ := left.(map[string]any)
+		r, _ := right.(map[string]any)
+		lRaw, lok := l["raw"].(identifierRawJSONBytes)
+		rRaw, rok := r["raw"].(identifierRawJSONBytes)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		_, decoded, _, err := actor(l["json"], r["json"])
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if jsonEqualExact(decoded, r["json"]) {
+			return left, right, false, nil
+		}
+		raw, err := wtobWB65StoredActor(lRaw, rRaw)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("WB-65: B's stored answer: %w", err)
+		}
+		o := maps.Clone(r)
+		o["json"], o["raw"] = decoded, identifierRawJSONBytes(raw)
+		return left, o, false, nil
+	}
+}
+
+// wtobWB65StoredActor is rRaw, B's stored answer's bytes, with W's resolution.actor bytes from
+// lRaw in place of B's, every other byte as B stored it.
+func wtobWB65StoredActor(lRaw, rRaw []byte) ([]byte, error) {
+	lResolution, err := wtobFxMemberBytes(lRaw, "resolution")
+	if err != nil {
+		return nil, err
+	}
+	lActor, err := wtobFxMemberBytes(lResolution, "actor")
+	if err != nil {
+		return nil, err
+	}
+	rResolution, err := wtobFxMemberBytes(rRaw, "resolution")
+	if err != nil {
+		return nil, err
+	}
+	if rResolution, err = wtobFxSetMemberBytes(rResolution, "actor", lActor); err != nil {
+		return nil, err
+	}
+	return wtobFxSetMemberBytes(rRaw, "resolution", rResolution)
+}
+
 // wtobWB65Answer permits, on a close WB-65 names, B's record of the person where W records the
-// session, at each place the close writes its actor: the answer's resolution, the ask row's
-// resolution (docs.AskResolution, docs/ask_row.go:136-157 at B ccd91893), the ask node's tuples'
-// who (asks.Resolved's Who, :137-138), and the ask.resolved event with what its actor's kind
-// decides (wtobWB65Event). Any other actor, an own ask's close, or a credential without the person
-// scope stays a difference.
+// session, at each place the close writes its actor: the answer's resolution and its copy stored
+// under a fresh key (wtobWB65Stored), the ask row's resolution (docs.AskResolution,
+// docs/ask_row.go:136-157 at B ccd91893), the ask node's tuples' who (asks.Resolved's Who,
+// :137-138), and the ask.resolved event with what its actor's kind decides (wtobWB65Event). Any
+// other actor, an own ask's close, or a credential without the person scope stays a difference.
 func wtobWB65Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobWB65Closes(c) {
 		return nil
@@ -1112,6 +1164,9 @@ func wtobWB65Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	author := func(image map[string]any) any { return image["author"] }
 	if wtobFxSucceeded(c.B) && len(c.B.Body) > 0 {
 		out.Paths = append(out.Paths, wtobFxPath("WB-65", "$", wtobWB65At([]string{"resolution", "actor"}, nil, author)))
+	}
+	if key, _, stored, keyed := wtobKeyRows(c); keyed && c.Origin == wtobReplayFresh && wtobFxSucceeded(c.B) && stored["response"] != nil {
+		out.Paths = append(out.Paths, wtobFxPath("WB-65", wtobKeyPath(key, "response"), wtobWB65Stored(author)))
 	}
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -1136,15 +1191,16 @@ func wtobWB65Resolved(d *identifierRequestEffectDelta) []r4TableRow {
 
 // wtobWB65Event holds the close's ask.resolved, one on each side, where B's actor stands for W's
 // (wtobWB65Actor), to what the actor's kind decides at B ccd91893: B's event notifies and W's does
-// not (events/broker.go:671); each subject B's event reaches beyond W's is a routed copy of a
-// notifying event (outbox/publisher.go:1355-1368), a copy of B's owner publish taken out of B's
-// side with its stream message; W's envelope carries the session as source_session and B's none
-// (:2021-2022); and where W's window adds the issue's issue_sessions row of the session, whose
-// trigger takes a session actor's event alone
-// (store/migrations/20261204124951_events_issue_sessions.up.sql:75-84,130-131), it is exactly
-// that row, at W's event's created_at, taken out of W's side, and B's window adds none. The
-// event's and its envelope's actor, notify and payload.resolution.actor, and its
-// published_destinations, then compare as W's.
+// not (events/broker.go:671); each subject B's event reaches beyond W's but its project-keyed one,
+// which WB-10a takes out (wtobWB10aAnswer), is a routed copy of a notifying event
+// (outbox/publisher.go:1355-1368), a copy of B's owner publish taken out of B's side with its
+// stream message; W's envelope carries the session as source_session and B's none (:2021-2022);
+// and where W's window adds the issue's issue_sessions row of the session, whose trigger takes a
+// session actor's event alone (store/migrations/20261204124951_events_issue_sessions.up.sql:75-84,
+// 130-131), it is exactly that row, at W's event's created_at, taken out of W's side, and B's
+// window adds none. The event's and its envelope's actor, notify and payload.resolution.actor then
+// compare as W's, and its published_destinations as W's once the routed copies' subjects and,
+// through WB-10a, the project-keyed one are out.
 func wtobWB65Event(w, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
 	wRows, bRows := wtobWB65Resolved(w), wtobWB65Resolved(b)
 	if len(wRows) != 1 || len(bRows) != 1 {
@@ -1174,9 +1230,11 @@ func wtobWB65Event(w, b *identifierRequestEffectDelta, out *identifierWToBRules)
 	owner := slices.IndexFunc(b.Calls["nats"], func(call map[string]any) bool {
 		return len(bDests) > 0 && call["subject"] == bDests[0] && wtobFxCallEvent(call) == id
 	})
+	_, keyed, keyedOK := wtobFxProjectSubject(bEvent, wtobFxIssueProjects(b))
+	routed := map[string]bool{}
 	var copies []int
 	for _, dest := range bDests {
-		if slices.Contains(wDests, dest) {
+		if slices.Contains(wDests, dest) || keyedOK && dest == keyed {
 			continue
 		}
 		copied := slices.IndexFunc(b.Calls["nats"], func(call map[string]any) bool { return call["subject"] == dest && wtobFxCallEvent(call) == id })
@@ -1187,6 +1245,7 @@ func wtobWB65Event(w, b *identifierRequestEffectDelta, out *identifierWToBRules)
 			return fmt.Errorf("WB-65: %w", err)
 		}
 		copies = append(copies, copied)
+		routed[dest] = true
 	}
 	if len(copies) > 0 {
 		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-65", "B's routed copies of the person's notifying ask.resolved", 1, "nats", copies, b, "nats_stream_head"))
@@ -1212,7 +1271,16 @@ func wtobWB65Event(w, b *identifierRequestEffectDelta, out *identifierWToBRules)
 				return left, right, false, nil
 			}
 			o := wtobWB65Set(r, []string{"actor"}, l["actor"])
-			o["notify"], o["published_destinations"] = l["notify"], l["published_destinations"]
+			o["notify"] = l["notify"]
+			if dests, text := wtobFxDestinations(r["published_destinations"]); !text {
+				kept := []any{}
+				for _, dest := range dests {
+					if !routed[dest] {
+						kept = append(kept, dest)
+					}
+				}
+				o["published_destinations"] = kept
+			}
 			if lResolution, _ := wtobFxMemberAt(l, "$.payload.resolution").(map[string]any); lResolution != nil {
 				o = wtobWB65Set(o, []string{"payload", "resolution", "actor"}, lResolution["actor"])
 			}
