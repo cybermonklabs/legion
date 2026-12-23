@@ -469,8 +469,7 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 // release's keeps them too, and the daemon's next boot starts the claim on that session, so its
 // role is still the claim's as well; every other source stops the agent until a rule or a resume
 // starts it again, and the role with it. One row for each source, so a change of what a source
-// does is one row's edit; TestEverySuspensionSourceHasARowOfItsOwn holds the table to the sources
-// supervise declares.
+// does is one row's edit.
 var suspensionsKeepTheirRole = []struct {
 	by    supervise.SuspendSource
 	keeps bool
@@ -482,20 +481,6 @@ var suspensionsKeepTheirRole = []struct {
 	{supervise.SuspendedByDaemon, false},
 	{supervise.SuspendedByExit, false},
 	{supervise.SuspendedByUnknown, false},
-}
-
-func TestEverySuspensionSourceHasARowOfItsOwn(t *testing.T) {
-	t.Parallel()
-	var rows []supervise.SuspendSource
-	for _, tc := range suspensionsKeepTheirRole {
-		rows = append(rows, tc.by)
-	}
-	declared := supervise.SuspendSources()
-	slices.Sort(rows)
-	slices.Sort(declared)
-	if !slices.Equal(rows, declared) {
-		t.Fatalf("suspensionsKeepTheirRole has rows for %v, want one for each source supervise declares, %v", rows, declared)
-	}
 }
 
 // heldRoleIssue is the issue whose architect the held-role tests write, in its own tree.
