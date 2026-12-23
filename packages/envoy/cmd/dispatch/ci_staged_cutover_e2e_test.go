@@ -51,6 +51,15 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	if wrote, err := delivery.RecordWindowEnvelope(t.Context(), s.database.Pool, []string{bootReadsRepo}, string(payload)); err != nil || !wrote {
 		t.Fatalf("record the window's open pull request: wrote=%t, err=%v", wrote, err)
 	}
+	// Exercise the legacy settlement writer explicitly: the fixture's fake GitHub window
+	// pass does not schedule a check read for this pull request.
+	settlement := encodedBody(t, map[string]any{
+		"kind": "checks", "repo": bootReadsRepo, "number": strconv.Itoa(pull.number), "sha": pull.head,
+		"check_runs": []map[string]any{{"name": bootReadsNameR2, "id": bootReadsRunR2, "conclusion": "success"}},
+	})
+	if wrote, err := delivery.RecordWindowEnvelope(t.Context(), s.database.Pool, []string{bootReadsRepo}, settlement); err != nil || !wrote {
+		t.Fatalf("record the window's legacy CI settlement: wrote=%t, err=%v", wrote, err)
+	}
 	process := s.start("staged CI")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	key := bootReadsPulls[0].issue
