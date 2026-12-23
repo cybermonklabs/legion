@@ -275,6 +275,7 @@ Without `attests`, or with an empty `attests` (for example, `attests=""`), its s
 A testing or review step of a task with an implementation step attests its own task after the task's last implementation step, and attests each task its `attests` lists only there too: before that step, the listed work is not in the task's head yet.
 A task with no testing or review step after its last implementation step, such as one whose steps are `tester implementer`, attests its list from every such step, as before.
 A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
+Legion refuses a plan whose `attests` names no task of the plan, as it refuses such a `needs` word; an entry that names the task itself, a task it does not need, or another issue selects nothing.
 The order of an `attests` list changes nothing, so a later version that reorders it leaves the task as it was.
 A plan registered before this release keeps what it attested: the upgrade fills the list of each task with no implementation step with the implementation tasks its needs reached.
 A later version whose block leaves out `attests` keeps a filled list, filled again from that version's needs, so a need it drops is no longer attested; an explicit `attests`, `attests=""` included, replaces it.
