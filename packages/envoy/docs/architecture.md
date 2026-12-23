@@ -749,8 +749,9 @@ holder's consumer takes it, and reports the holder's agent wake when it did not,
 on that agent subject (below, where a message on a session's agent subject is decided): a holder that read `live` at the forward but
 whose process had ended is woken. It answers `200` with the `holder` and its `holder_state`
 once the stream stored the forward. It answers `202` when no live session holds the role and the
-listener kept the message for the role's next live holder, for one hour or for the keep time
-Dispatch asked (`keep_for`, below). The 202 carries
+listener kept the message for the role's next live holder, for the default keep window
+(`roleKeepWindow`) or for the keep time its sender asked (`keep_for`, below: Dispatch's, or a
+Legion daemon's of no longer than that default). The 202 carries
 `kept: true`, `kept_reason` and `kept_until`, the end of that keep in Unix milliseconds.
 `kept_reason` is `unclaimed` when nothing claims the role, and `holder_lapsed` when the claim's
 holder is not live, which also names that holder, its `holder_state` (`unresponsive` inside the
@@ -965,8 +966,9 @@ an edge's relay socket withholds from its session, which it answers done with th
 stays the word `done`, which a relay of an earlier release acknowledges as before; a relay socket
 of an earlier release sets no header, so during a roll a frame such a socket withholds still sends
 its receipt, until the roll ends. Only a sender that asked for receipts gets one: a Legion daemon's
-role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), whose
-notice core reads them; the publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
+role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), that
+does not send `keep: false` (`sendToRole` owes a `keep: false` publish no receipt), whose notice core reads them;
+the publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
 and every later forward of the message, from a kept lane or of a takeover's copy, carries the
 mark. Each forward of such a message that Envoy tells its sender the end of
 (`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt it owes in
@@ -1036,15 +1038,17 @@ the existing HTTP shutdown budget before draining the role lane or the main clie
 work has finished reports success even when its shutdown context has also ended. If handovers are
 still running at the deadline, the listener warns and continues its bounded shutdown.
 
-Each copy is kept for one hour from the time the stream stored it, or for the keep time Dispatch
-asked (`keep_for`, below). No walk forwards a copy whose
+Each copy is kept for the default keep window (`roleKeepWindow`) from the time the stream stored
+it, or for the keep time its sender asked (`keep_for`, below: Dispatch's, or a Legion daemon's).
+No walk forwards a copy whose
 keep ended: the first walk that reads it drops it, whether or not any session holds the role, and
 counts it on `envoy_role_kept_expired_total`. When the listener kept that copy and its publish
 named a sender session, the walk sends that session a dead letter. The publish route keeps no copy
-for a publish that names none, except a role publish that names a Dispatch post or asks for a keep
-time (above), unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`, and nor does the send route for a
-send Dispatch marks with its role when no session holds the role live, except one that asks for a
-keep time. Dispatch answers for a copy that names a Dispatch post or a keep time. A copy kept all
+for a publish that names none, except a role publish under the source `dispatch` that names a
+Dispatch post or asks for a keep time (above), unless `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1`,
+and nor does the send route for a send Dispatch marks with its role when no session holds the role
+live, except one that asks for a keep time. Dispatch answers for a copy that names a Dispatch post
+or a keep time under the source `dispatch`. A copy kept all
 the same with no sender session, and not one Dispatch answers for, such as one published straight
 onto the role lane, one the compatibility setting kept, or one kept for a live holder that then did
 not take it, ends telling no one. At the end of its hour, on a delivery-mode refusal, or at a terminal key
@@ -1091,7 +1095,8 @@ the send route's for a send Dispatch marks with its role, whose role moved befor
 session that holds it live, that names a `source_session`, or that asks for a keep time
 (`keep_for`), whose target may then also be a holder that is not live. A
 sender that keeps a queue of its own and redelivers from it asks not to be kept (`keep: false` in
-the publish body) and gets the 404. The Legion daemon's notice queue does. The opt-out is the
+the publish body) and gets the 404. The Legion daemon's notice queue does for every notice but a
+kept role message, which it publishes with `keep: true` (`publishKeptToRole`). The opt-out is the
 route's alone: a message published straight onto a role lane is always kept. Dispatch's
 role-routed events do not cross the lane: the outbox keeps its own copies on the kept lane (below).
 
@@ -1100,9 +1105,9 @@ Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and a Legion daemon's
 of minutes from 1 minute to 3 hours for Dispatch and to 1 hour, Envoy's keep, for a daemon
 (`bus.ParseKeepFor`, `bus.KeptRoleWindowMax`, `roleKeepWindow`), on a role publish and on a send
 marked with a role (`listenerwire.PublishRequest.KeepFor`, `listenerwire.SendRequest.KeepFor`,
-`parseKeepFor`). The daemon's notice core keeps no message of its own: it asks Envoy to keep each
-notice for the time it waits on the notice's recipient, on a role of its own project, and names its
-own session (`legion-daemon:<P>`) as the sender. A keep time makes no publish Dispatch's own: only
+`parseKeepFor`). The daemon's notice publisher sends no `keep_for`: it holds each notice in its own
+outbox row, which retries, and names its own session (`legion-daemon:<P>`) as the sender. A keep
+time makes no publish Dispatch's own: only
 a request whose identity token proves Dispatch's principal carries source `dispatch` with it
 (`publisherSourceRefusal`).
 The route answers `403` naming `keep_for` to every other caller that carries it, with the reason

@@ -786,14 +786,15 @@ its first reading, and after GitHub no longer has the repository it read before.
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
   and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
   counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
-  merge window's reconcile and its evaluator, the evaluator's token mints among them, the conflict
-  worker's included), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's
-  reads and its writes, such as check posts and merges), `webhook_intake` (the delivery intakes),
-  `results` (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every
-  other route of the API), `rate_reading` (the reading itself) and `other` (a call whose code path
-  names no kind: the merge-state reads of `cmd/dispatch/merge_state.go` count here).
+  merge window's reconcile and its evaluator), `merge_bot` (the merge bot's reads and its writes,
+  such as check posts and merges), `webhook_intake` (the delivery intakes), `results` (the results
+  read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other route of the
+  API), `rate_reading` (the reading itself) and `other` (a call whose code path names no kind: the
+  merge-state reads of `cmd/dispatch/merge_state.go` count here). The merge window's token mints,
+  the conflict worker's among them, are signed by the App's JWT and count in `app_jwt_own` under
+  `merge_window` (below).
   `webhook_redelivery` does not appear, since the sweep calls GitHub with the App's own credential
-  alone. The merge-group cancel calls with the cancel
+  alone, and neither does `merge_group_cancel`: the merge-group cancel calls with the cancel
   App's tokens, so its calls count under the cancel App's installations, which the reading never
   prints, since it lists the primary App's installations alone; the cancel's `dispatch: merge
   group cancel request` lines carry those calls and their rate headers instead.

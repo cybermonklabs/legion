@@ -548,9 +548,10 @@ no handoff succeeds, and the request names no `source_session`, delivers no `dis
 asks for no `keep_for` under the source `dispatch`; a Legion daemon's `keep_for` is no exception.
 The error says why the listener kept nothing: no session could receive a dead letter.
 For these publishes the listener reads the holder from the leaders of the role and session buckets.
-A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
-`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` lets the listener keep such a publish from an older
-daemon and answer `202`.
+So a lagging copy of either bucket cannot cause a refusal of such a publish whose message a live holder can take.
+Every other role publish reads the holder as `GET /v1/roles/<role>` reads it (`roleSend.resolve`): a lagging copy costs a publish that is kept one pass through the role's kept lane, and can answer a `keep: false` publish, or one whose keep failed, `404` while a live holder holds the role.
+`ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1` lets the listener keep a publish that names no source
+session, from an older daemon, and answer `202`.
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.

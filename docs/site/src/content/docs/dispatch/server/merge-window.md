@@ -173,7 +173,8 @@ A refresh does not read a pull request whose reviews are unread for its approval
 Only a settlement's ask for a read of its approval check (above) reads it at a refresh.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due.
 If the queue read still fails after the applicable retries, it sets `queue_retry_at`, and no refresh reads that repository's queue before that time: `WindowReconcileInterval` later, or the end of GitHub's wait after a rate limit where that is later.
-Every complete pass reads the queue whatever `queue_retry_at` holds, and a queue read that answers clears it.
+Every complete pass reads the queue whatever `queue_retry_at` holds.
+A queue read that names every entry's pull request clears `queue_retry_at` on every row of the repository; one that answers an entry with no pull request clears it only on the rows it names as queued, but for a row whose queue move was recorded after the read began (`WindowReconcile.readQueue`).
 The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
 A direct read that finds a retained pull request closed removes its reviews, so it is read once; in a repository whose merge bot mode is not `off`, an open head row that the read's repair leaves open brings it back at each pass until the row closes.
 An open pull request gets a head row if none exists.
@@ -601,7 +602,7 @@ Second, a current repository whose decision journal (below) holds rows no pass h
 A due repository whose check-token mint fails is not judged: its pass logs its line, posts nothing, leaves its input incomplete and makes the repository due again at the mint's retry time (`Evaluator.judge`, below).
 A refused mint stores its own retry time, `merge_window_passes.mint_retry_at`, which every replica reads; `retry_at` stays the retry of the same input's publication.
 The mint is held for the wait GitHub's refusal names (`githubapp.RateLimitError`), else for the pass backoff of the mints that failed in a row, five seconds doubled at each up to a minute, counted from the moment the refusal returns, and for no longer: an App without Checks write waits the same pass backoff.
-A replica with no cached check token mints nothing before that time, changed input included; one with a cached token judges and posts changed input at once.
+A replica with no cached check token mints nothing before that time, changed input included, but for the one give-way mint of an unread gap (below); one with a cached token judges and posts changed input at once.
 A publication, a completed pass or a cached token's use neither clear nor move another replica's mint retry time: only a fresh mint's success clears it.
 Input that changes after a refused post, with no mint retry time ahead, is minted and posted by any replica at once, and only the same input waits for `retry_at`.
 At the give-way bound each unread gap gets one fresh mint through the hold: `merge_window_passes.mint_give_way_since` stores the start of the gap, the last complete read's start time or `watched_at`, whose give-way mint was tried, written under the pass's lease before the mint, so a refused one counts, its refusal sets a new mint retry time, and no replica tries another for that gap before the new time.

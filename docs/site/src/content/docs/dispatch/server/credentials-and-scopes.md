@@ -185,7 +185,7 @@ It keeps no answer after its request: it reads the writer's claims and settles o
 As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and the read deletes the entries of the unseen holds that a writer's read deletes: a lapsed hold (`delivery.Branches.unseenHeld`) and the entry of a branch it recognises as the repository's default branch (`delivery.Branches.isDefaultBranch`).
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
+For each result commit of a `before_merge` check whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`); a result of an `after_merge` or `default_branch` check makes none (`comparisonReader.prefetchCommitPulls`).
 It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads commit messages when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
@@ -193,7 +193,8 @@ It reads those messages once within the results read, however many of that read'
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no stored branch row that still stands, no merge the request learned and no unseen hold answers.
-A step at the repository's default branch makes none where the newest read of the repository failed, was refused or never named a default branch: that step answers unknown (`delivery.Branches.ApplyCommitOnBranch`).
+A step at the repository's default branch makes none where the newest read of the repository failed, was refused or never named a default branch (`delivery.Branches.ApplyCommitOnBranch`).
+Where no read ever named that branch, the step answers unknown; otherwise a stored branch row that still stands or a merge the request learned answers it, and it answers unknown where neither does.
 For a check CI proves that is due, every read reads the check runs at each open pull request head in scope, or, where none is open, at the final head of the pull request in scope that merged last.
 It follows each next page GitHub names, up to 100 pages of 100 runs.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
@@ -209,7 +210,7 @@ GitHub gives an installation at least 5,000 REST requests an hour and reports th
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour.
 An issue with two uncovered result commits where the first learns the pull request heading the second (row 2 of `TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`) makes four: two pulls reads, one read of that pull request's commit messages, and the default-branch read.
 So a poll of it every 10 seconds spends 1,440 an hour.
-A read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
+A read whose issue has 300 uncovered result commits of `before_merge` checks makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 A writer that finds no pull request headed at the commit holds the answer until Dispatch stores that head or the 12-to-24-hour deadline expires.
 This long hold requires an applied pull request delivery in the last day, a repository that is not a fork and kept its name, and no pull request from a different repository in the answer.
 Otherwise a nonempty answer holds for an hour and an empty answer holds for five minutes.
@@ -488,7 +489,8 @@ The sight gate (`internal/dispatch/api/sight.go`) holds each route to the sight 
 Under `sightUntilPrivate`, `sightOwn` and `sightDeployment`, the gate holds no row to what its caller sees; the list below says what each class holds.
 Every route states a sight class, and the server refuses to start with a route that states none.
 It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
-Every class but `sightOwn` and `sightDeployment` reads that viewer, and refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal: no request reaches a handler with a viewer nobody read.
+Every class but `sightOwn` and `sightDeployment` reads that viewer, but for a browser's request on a `sightPath` route that admits a bearer alone, which that route refuses whatever row its path names (below).
+The gate refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal, so no request whose viewer read failed reaches a handler.
 `GET /ws/doc/{room}` with no Authorization header, or a blank one, refuses a sign-in it could not read as the API refuses one: `401 NO_IDENTITY`, `503 SIGNIN_UNAVAILABLE` where the sign-in issuer cannot be reached, or `500 IDENTITY_ERROR` with no identity configured.
 Beside any other Authorization header that is not a DPoP presentation, it reads the sign-in alone and answers every failure `401 DOC_SOCKET_CREDENTIAL_REFUSED` (`refuseDocumentSocketCredential` in `internal/dispatch/api/document_socket.go`).
 A broker token that names a project writes a project's row under the project check, not the gate: its list decides the write, a write that names a private project's document by its id is held to what its person reads too, and a restricted member's token writes the projects it lists alone, so a public project it does not list answers `403 PROJECT_SCOPE`.
