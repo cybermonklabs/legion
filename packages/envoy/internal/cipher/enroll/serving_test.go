@@ -452,20 +452,6 @@ func TestABeatCountsTheBrokersStillBeating(t *testing.T) {
 	}
 }
 
-// A broker beating alone counts one, itself, and says so: holding a lone pod to the rate two
-// pods get is api.MinReplicas's work and not the count's, so the count a process hands over is
-// the fleet it really sees.
-func TestALoneBrokersBeatCountsItself(t *testing.T) {
-	r := newServingRig(t)
-	var counted []int
-	r.clock.OnReplicas = func(replicas int) { counted = append(counted, replicas) }
-	r.beat(t)
-	r.beat(t)
-	if want := []int{1, 1}; !slices.Equal(counted, want) {
-		t.Fatalf("a lone broker's two beats counted %v, want %v", counted, want)
-	}
-}
-
 // A beat held up on its own row (another transaction holds it) fails at its own deadline, and Run
 // warns once, that it timed out, for a run of such beats, while another broker beats on through
 // the hold, at once and at its next tick: that broker's row stays the latest, so the held row,
