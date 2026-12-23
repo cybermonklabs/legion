@@ -154,7 +154,9 @@ private theorem sameControlKeepsDraining {s t : NativeDrain.State} {f g : TimedF
   rw [same]
   cases present : s.control i with
   | none => cases row : (NativeDrain.world f).dispatch.issues i <;> simp [present, row] at phase
-  | some c => exact ⟨phase, rfl⟩
+  | some c =>
+    rw [present, Option.getD_some] at phase
+    exact ⟨phase, rfl⟩
 
 private theorem nativeKeepsDraining {s t : NativeDrain.State} {f g : TimedFleet.State} {p event}
     (step : NativeDrain.Step s f p event t g) (issue : Nat) {old target : Mode}
@@ -169,8 +171,8 @@ private theorem nativeKeepsDraining {s t : NativeDrain.State} {f g : TimedFleet.
     · subst issue
       first
       | (have impossible := phase.symm.trans ‹(s.ledger f i).phase = .active _›; cases impossible)
-      | (have stopped := inactive _ (by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put])
-         exact stopped.elim)
+      | exact (inactive target_1 (by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put])).elim
+      | exact (inactive old_1 (by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put])).elim
       | exact ⟨by simpa [NativeDrain.State.ledger, NativeDrain.State.setControl, put] using phase,
           by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]⟩
     · exact sameControlKeepsDraining (by

@@ -2,7 +2,7 @@ import Engine.Contracts
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
-open Engine.V6
+open Engine.V6 TimedFleet
 
 private theorem modeActionKeepsProposals (rules : Rules) (s : RuleRunner.State) (i epoch : Nat)
     (phase : OpaqueModeDrain.Phase) (action : Option (Option OpaqueModeDrain.Mode)) :
@@ -19,7 +19,7 @@ private theorem attachedKeepsProposals (rules : Rules) (s : RuleRunner.State) (i
 private theorem drainKeepsProposals (rules : Rules) (s : RuleRunner.State) (i : Nat) (f : TimedFleet.State)
     (event : NativeDrain.Event) :
     (rules.afterNativeDutyDrain s i f event).proposals = s.native.dutyDrain.proposals := by
-  cases event <;> first | rfl | exact modeActionKeepsProposals _ _ _ _ _ _
+  cases event <;> try first | rfl | exact modeActionKeepsProposals _ _ _ _ _ _
   case transfer => unfold RuleRunner.Rules.afterNativeDutyDrain; split <;> rfl
   case cancelWorkerReservation =>
     cases ‹Option Nat›
@@ -83,13 +83,13 @@ private theorem proposalFrame {rules : Rules} {s t : RuleRunner.State} {p e} (st
         subst old
         subst duty
         have exactRecord : disposition = record := by
-          simpa only [NativeDutyDrain.State.record, h, put, if_pos rfl, Option.some.injEq] using written
+          simpa [NativeDutyDrain.State.record, h, put] using written
         subst record
         refine Or.inr ⟨rfl, h, allowed, ?_⟩
         rcases allowed.2.2.2.2 with ⟨_, _, ⟨empty, _⟩ | ⟨_, _, _, notCarry, _⟩⟩
         · exact empty
         · exact (notCarry h).elim
-      · exact Or.inl (by simpa only [NativeDutyDrain.State.record, h, put, if_neg same] using written)
+      · exact Or.inl (by simpa [NativeDutyDrain.State.record, h, put, same] using written)
   all_goals apply Or.inl; rw [capturedFleetKeepsProposals] at written; exact written
 
 /-- The exact stored carry was proposed by Dispatch once. Fence, switch,
