@@ -566,18 +566,27 @@ private structure TailArm (merge : OpaqueMerge.State) (faulty : Bool) where
   ticks : ∀ n, run.owner n = .daemon ∧ run.event n = .fleet .tick ∧ run.senderEvent n = none
   fair : Temporal run
 
+private theorem atOwnClock (s : RuleRunner.State) : Settled.atClock s s.fleet.now = s := by
+  cases s
+  cases ‹TimedFleet.State›
+  rfl
+
 set_option maxHeartbeats 650000 in
 private theorem pairedRetryTails (merge : OpaqueMerge.State) :
     Nonempty (TailArm merge false × TailArm merge true) := by
-  obtain ⟨a, b, _, _, start, aRuns, bRuns, aFair, bFair⟩ :=
+  obtain ⟨a, b, scheduleStates, _, start, aRuns, bRuns, aFair, bFair⟩ :=
     Policy.pairedFairRun (retryTailPolicy merge false) (retryTailPolicy merge true) rfl 0
   have aStarts : a.state 0 = (fullPrefix merge false).state 31 := by
     have cut := (aRuns.2 0).1
-    rw [start] at cut
+    change a.state 0 = Settled.atClock (settled merge false)
+      ((settled merge false).fleet.now + scheduleStates 0) at cut
+    rw [start, Nat.add_zero, atOwnClock] at cut
     exact cut
   have bStarts : b.state 0 = (fullPrefix merge true).state 31 := by
     have cut := (bRuns.2 0).1
-    rw [start] at cut
+    change b.state 0 = Settled.atClock (settled merge true)
+      ((settled merge true).fleet.now + scheduleStates 0) at cut
+    rw [start, Nat.add_zero, atOwnClock] at cut
     exact cut
   have aMail : a.sender 0 = (fullPrefix merge false).sender 31 := (aRuns.2 0).2.1
   have bMail : b.sender 0 = (fullPrefix merge true).sender 31 := (bRuns.2 0).2.1
@@ -588,9 +597,9 @@ private theorem pairedRetryTails (merge : OpaqueMerge.State) :
   exact ⟨⟨⟨a, aRuns.1, aStarts, aMail, aTicks, aFair⟩,
     ⟨b, bRuns.1, bStarts, bMail, bTicks, bFair⟩⟩⟩
 
+set_option maxHeartbeats 650000 in
 /-- The same fitted loss input is followed by recovery or by a permanently
 off-wire cursor. Neither arm receives a retained-reply replay. -/
-set_option maxHeartbeats 650000 in
 theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) :
     r12_15_lostAnswerNoRetry { request := .dropsTimedOutRetry } := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
