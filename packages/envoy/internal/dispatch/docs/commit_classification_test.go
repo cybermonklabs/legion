@@ -79,6 +79,10 @@ type recordedLoad struct {
 	// bootstrap are the entries of an update log the wrapper opened before the wrapped load and
 	// closed once it returned: the commits the load made inside itself.
 	bootstrap []crdt.LoggedUpdate
+	// handed is whether ygo was handed, for this load, the document a socket's admission decoded
+	// (servicePersistenceAdapter.LoadDocument): its stored state was decoded before the load, so
+	// the load decodes nothing. Always false where the tree hands ygo no document, as the base's.
+	handed bool
 	// stream is the test's own update log, opened on the document once the wrapped load returned,
 	// which the test drains itself (commitStream).
 	stream *crdt.UpdateLog
@@ -1205,7 +1209,10 @@ func (row classifiedRow) checkBothTrees(t *testing.T) {
 	room := row.room
 	room.stream.checkDeliveries(t, room.record)
 	for index, loaded := range room.record.loads() {
-		if len(loaded.bootstrap) == 0 {
+		switch {
+		case loaded.handed && len(loaded.bootstrap) != 0:
+			t.Errorf("the bootstrap log of load %d holds %d entries, want none: the load was handed the document a socket's admission decoded, and decodes nothing", index+1, len(loaded.bootstrap))
+		case !loaded.handed && len(loaded.bootstrap) == 0:
 			t.Errorf("the bootstrap log of load %d holds no entry, want the load's decode of its stored state", index+1)
 		}
 		for entry, logged := range loaded.bootstrap {
@@ -1980,15 +1987,18 @@ func liveCommitRows() []liveCommitRow {
 				}
 			}
 			room.server = newTestServer(t, room.service)
-			// The socket's admission reads and renders the cold room, and offers both to the
-			// room's load, which takes them (takePreload) and renders nothing itself.
+			// The socket's admission reads, decodes and renders the cold room, and offers all three
+			// to the room's load, which takes them (takePreload) and decodes and renders nothing
+			// itself: at the head ygo is handed the admission's document (LoadDocument).
 			connectPeer(t, room.server.URL, room.artifactID, "alice")
 			room.attach(t)
-			return bootstrapRow(t, room, ids, func(t *testing.T) {
+			row := bootstrapRow(t, room, ids, func(t *testing.T) {
 				if got := renders.Load(); got != 1 {
 					t.Errorf("the socket's open rendered the document %d times, want once: the load took the admission's preload", got)
 				}
 			})
+			row.head = func(t *testing.T) { requireHandedLoad(t, room) }
+			return row
 		}},
 		{name: "a refused apply", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
@@ -2197,7 +2207,8 @@ func liveCommitRows() []liveCommitRow {
 }
 
 // bootstrapRow checks a room that has just loaded, from the store or from a socket admission's
-// preload, then makes its first commit: the load's decode is in the bootstrap log (checkBothTrees),
+// preload, then makes its first commit: the load's decode is in the bootstrap log, or, where ygo
+// was handed the admission's document, the log holds nothing (checkBothTrees),
 // and the stream holds no entry and the recorder no delivery between the load's return and that
 // commit, which is position 1 of a stream whose base is the state the load returned with.
 func bootstrapRow(t *testing.T, room *classifiedRoom, ids []string, both func(t *testing.T)) classifiedRow {
@@ -2221,6 +2232,16 @@ func bootstrapRow(t *testing.T, room *classifiedRoom, ids []string, both func(t 
 			both(t)
 		}
 	}}
+}
+
+// requireHandedLoad fails t unless the room's first load was handed the document its socket's
+// admission decoded (recordedLoad.handed), so a row that loads the room from a socket admission's
+// preload checks the bootstrap log of a load that decoded nothing.
+func requireHandedLoad(t *testing.T, room *classifiedRoom) {
+	t.Helper()
+	if loads := room.record.loads(); len(loads) == 0 || !loads[0].handed {
+		t.Error("the room's first load was not handed the document its socket's admission decoded: it decoded the stored state again")
+	}
 }
 
 // heldObserverRow is two commits with different verdicts, A inside the schema and B outside it
