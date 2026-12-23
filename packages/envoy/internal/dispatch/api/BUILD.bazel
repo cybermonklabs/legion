@@ -553,8 +553,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
@@ -564,7 +564,7 @@ go_test_part(
             "TestTheListsBufferBoundFailsEachPlantedRead",
         ]),
     ],
-    deadline = 300,
+    deadline = 60,
     shared = True,
     tags = [
         "cpu:16",
@@ -575,14 +575,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_xid_window_test",
-    size = "medium",
-    timeout = "moderate",
+    size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
         "^TestXidWindow.*$$",
     ],
-    deadline = 300,
+    deadline = 60,
     env = dict(
         _API_ENV,
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
@@ -625,6 +625,7 @@ go_test_part(
 go_test_part(
     name = "api_norace_counted_test",
     size = "small",
+    timeout = "short",
     of = "api_norace_test",
     args = [
         "-test.run",
