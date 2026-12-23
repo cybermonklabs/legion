@@ -29,8 +29,8 @@ import (
 )
 
 type v87Claim struct {
-	Token, State, Session, Role, Tree, Issue string
-	Generation                               uint64
+	Token, State, Session, Role, Issue string
+	Generation                         uint64
 }
 
 type v87Snapshot struct {
@@ -229,8 +229,8 @@ func assertV87ClaimContinuity(t *testing.T, earlier, current []v87Claim, boundar
 			t.Fatalf("v87 lost earlier claim %s at %s", old.Token, boundary)
 		}
 		now := current[i]
-		if old.Issue != now.Issue || old.Tree != now.Tree || old.Session != "" && old.Session != now.Session {
-			t.Fatalf("v87 changed the issue, tree or recorded session of earlier claim %s at %s", old.Token, boundary)
+		if old.Issue != now.Issue || old.Session != "" && old.Session != now.Session {
+			t.Fatalf("v87 changed the issue or recorded session of earlier claim %s at %s", old.Token, boundary)
 		}
 	}
 }
@@ -313,7 +313,7 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object('token', token, 'state', state, 'session', session,
-		'role', role, 'tree', tree, 'issue', issue, 'generation', generation) order by token), '[]'),
+		'role', role, 'issue', issue, 'generation', generation) order by token), '[]'),
 		(select array_agg(version order by applied_at desc, version desc) from schema_version)
 		from claims where lower(project) = lower($1)`, project).Scan(&raw, &s.Versions); err != nil {
 		t.Fatalf("read v87 claims and schema versions: %v", err)

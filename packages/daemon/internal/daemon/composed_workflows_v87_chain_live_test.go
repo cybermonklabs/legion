@@ -171,7 +171,7 @@ func assertV87EarlyRows(t *testing.T, out earlyV87Databases) []json.RawMessage {
 	}
 	var claims []json.RawMessage
 	if err := conn.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object('token', token, 'state', state, 'session', session,
-		'generation', generation, 'role', role, 'tree', tree, 'issue', issue) order by token), '[]'::jsonb)
+		'generation', generation, 'role', role, 'issue', issue) order by token), '[]'::jsonb)
 		from claims where lower(project) = lower($1)`, out.project).Scan(&claims); err != nil {
 		t.Fatal(err)
 	}
