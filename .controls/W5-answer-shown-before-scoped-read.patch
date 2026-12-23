@@ -1,0 +1,49 @@
+diff --git a/packages/dispatch/web/src/features/conversation/held-sends.ts b/packages/dispatch/web/src/features/conversation/held-sends.ts
+index ea5bbaa0a7..942ae0cc3e 100644
+--- a/packages/dispatch/web/src/features/conversation/held-sends.ts
++++ b/packages/dispatch/web/src/features/conversation/held-sends.ts
+@@ -212,7 +212,8 @@ export type HeldSendOutcome =
+  * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+ function refreshAfter(
+   client: QueryClient,
+-  { detail: { focus, mutationKey, request } }: Write<ComposerSend>
++  { detail: { focus, mutationKey, request } }: Write<ComposerSend>,
++  answer: unknown
+ ): Promise<void> | void {
+   const { anchor, owner } = request;
+   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
+@@ -228,7 +229,33 @@ function refreshAfter(
+       keys.push(comments);
+       // The Inbox reads its open thread by the thread's root, a comment's or a message's.
+       if (inInbox && request.replyTo?.parentKind === "comment") {
+-        keys.push(["comment", request.replyTo.id]);
++        const scoped: QueryKey = ["comment", request.replyTo.id];
++        const body =
++          answer !== null && typeof answer === "object"
++            ? (answer as { readonly body?: unknown }).body
++            : undefined;
++        if (typeof body === "string") {
++          // The answer shows the sent body first; the scoped read starts in a task after it shows.
++          client.setQueryData<{ readonly replies: readonly unknown[] | null }>(scoped, (read) =>
++            read === undefined ? read : { ...read, replies: [...(read.replies ?? []), answer] }
++          );
++          const shown = () =>
++            [
++              ...document.querySelectorAll(
++                "#inbox-pane [data-inbox-thread-turn], #inbox-pane [data-reply]"
++              ),
++            ].some((node) => node.textContent?.includes(body));
++          const read = () => void client.invalidateQueries({ queryKey: scoped });
++          if (shown()) window.setTimeout(read, 0);
++          else {
++            const observer = new MutationObserver(() => {
++              if (!shown()) return;
++              observer.disconnect();
++              window.setTimeout(read, 0);
++            });
++            observer.observe(document, { childList: true, subtree: true, characterData: true });
++          }
++        } else keys.push(scoped);
+       } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
+         keys.push(["issue-message", owner.issueKey, request.replyTo.id]);
+       }

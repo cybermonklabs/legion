@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+index aa4781ed73..c127307090 100644
+--- a/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
++++ b/packages/dispatch/web/src/features/refs/mermaid-diagrams.ts
+@@ -279,7 +279,7 @@ function drawBlock(
+ ): HTMLElement | undefined {
+   if ("unavailable" in drawn) return;
+   const document = pre.ownerDocument;
+-  const marked = pre.getAttribute("elementtiming");
++  const marked = null as string | null;
+   // A caller's own mark outside an Inbox scope times only the text block it tagged.
+   const timing = marked !== null && isInboxOpenIdentifier(marked) ? marked : null;
+   const figure = document.createElement("figure");

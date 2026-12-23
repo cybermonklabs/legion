@@ -1,0 +1,11 @@
+--- a/packages/dispatch/scripts/expert-path/expert-path-inbox-open.ts
++++ b/packages/dispatch/scripts/expert-path/expert-path-inbox-open.ts
+@@ -100,7 +100,7 @@
+         : "bound"
+       : mark.render === "element"
+         ? "native"
+-        : mark.elementTiming === "unsupported"
++        : mark.elementTiming !== "supported"
+           ? "unsupported"
+           : "missing";
+   return {

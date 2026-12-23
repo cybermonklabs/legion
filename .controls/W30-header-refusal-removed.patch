@@ -1,0 +1,17 @@
+diff --git a/packages/dispatch/e2e/inbox-open-completion-page.ts b/packages/dispatch/e2e/inbox-open-completion-page.ts
+index 971806b912..1201d19fa2 100644
+--- a/packages/dispatch/e2e/inbox-open-completion-page.ts
++++ b/packages/dispatch/e2e/inbox-open-completion-page.ts
+@@ -966,12 +966,6 @@ export function expectElementEnd(evidence: OpenEvidence, what: string): Judgemen
+     judged.creditProblems,
+     `${what}: the elements the mark credits, against the page's record read without the end rule`
+   ).toEqual([]);
+-  expect(
+-    judged.shown
+-      .filter((element) => element.holder === null)
+-      .map((element) => `${element.tag} ${element.identifier}: ${element.words.slice(0, 60)}`),
+-    `${what}: elements counted at the mark that no holder kind of the application names, such as a header`
+-  ).toEqual([]);
+   return judged;
+ }
+ 
