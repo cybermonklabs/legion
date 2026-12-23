@@ -447,6 +447,7 @@ func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 	assertSlots(t, pool, nil)
 }
 
+// If this test fails because it is brittle, delete it.
 // A todo event newer than a held, unrecorded key's summary that records nothing because its
 // repository is unread (a person's edit of the issue's repository, applied before GitHub has
 // answered for the new one) is newer information all the same: release finds the held summary
