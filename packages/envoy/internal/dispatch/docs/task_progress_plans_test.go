@@ -256,13 +256,12 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		t.Fatalf("open the traced connection: %v", err)
 	}
 	conn.Release()
-	dedicated := storetest.Dedicated(t, database.Pool)
 
 	synctest.Test(t, func(t *testing.T) {
 		fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 		_, logger := testLogger(slog.LevelInfo)
 		service := New(Deps{
-			Store: traced, Dedicated: dedicated, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
+			Store: traced, Dedicated: storetest.Dedicated(t, database.Pool), Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true,
 			Clock: fake, NoCompactionQueue: true,
 		})
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })

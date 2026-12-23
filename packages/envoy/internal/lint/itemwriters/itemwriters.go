@@ -113,9 +113,7 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough: those
 // that take it in a transaction they open are rows of the lock table, which proves it by holding it
 // (item_row_owner_lock_test.go). Those that write inside a transaction their caller opened rest on
-// the lock that caller took, which no test here or there drives; the gap map (itemRowLockNoRow,
-// item_writer_census_test.go) names each with why. TestTheLockTablePlacesEveryWriterTheCensusNames
-// keeps every entry in one of the two.
+// the lock that caller took, which no test here or there drives.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables

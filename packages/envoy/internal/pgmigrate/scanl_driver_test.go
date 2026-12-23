@@ -155,8 +155,7 @@ func migrationTexts(t *testing.T, dir, prefix string) []driverText {
 func driverTexts(t *testing.T) (texts []driverText, migrations, statements, alphabetTexts int) {
 	t.Helper()
 	dispatchTexts := migrationTexts(t, driverMigrations, "")
-	// The store held 612 when this was written: fewer than 600 is a directory this test no
-	// longer reads, not a store that lost its migrations.
+	// 600 or fewer is a directory this test no longer reads, not a store that lost its migrations.
 	if len(dispatchTexts) <= 600 {
 		t.Fatalf("%s holds %d migrations, and the test reads more than 600: its path is no longer the store's migrations", driverMigrations, len(dispatchTexts))
 	}
