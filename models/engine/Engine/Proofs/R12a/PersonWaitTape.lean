@@ -260,14 +260,16 @@ private theorem noWaitingArchitect (merge : OpaqueMerge.State) : ¬ LiveOrReplac
     rcases live with h | h <;> cases h
   · simp [same] at found
 
-private def replacementStarted (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := unattended merge
+private def architectPendingFrom (s : RuleRunner.State) (id : SessionId) : RuleRunner.State :=
   let w := world s
   let f := { s.fleet with
     fleet := { fleet s with engine := { (fleet s).engine with world := { w with
-      daemon := { w.daemon with attempts := put w.daemon.attempts 4 (some ⟨key, .architect, .pending⟩) } } } }
-    starts := put s.fleet.starts 4 (some ⟨key, .architect, s.fleet.now + s.fleet.startLimit⟩) }
-  { s with fleet := f, native := s.native.captureFleet s.fleet (.start key 4) f }
+      daemon := { w.daemon with attempts := put w.daemon.attempts id (some ⟨key, .architect, .pending⟩) } } } }
+    starts := put s.fleet.starts id (some ⟨key, .architect, s.fleet.now + s.fleet.startLimit⟩) }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.start key id) f }
+
+private def replacementStarted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  architectPendingFrom (unattended merge) 4
 
 theorem registeredWaitReplaced (merge : OpaqueMerge.State) :
     RuleRunner.Step { fleet := .replacesPersonWait } (unattended merge) .daemon
@@ -590,15 +592,17 @@ private def replacementTicket : StartClock := ⟨key, .architect, 1⟩
 
 private def replacementPending : Attempt := ⟨key, .architect, .pending⟩
 
-private def replacementSent (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := replacementStarted merge
+private def architectSentFrom (s : RuleRunner.State) (id : SessionId) : RuleRunner.State :=
   let f := fleet s
   let w := world s
-  let delivered := { w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 4 (some key) } }
+  let delivered := { w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox id (some key) } }
   let next := { s.fleet with
     fleet := { f with engine := { f.engine with world := delivered } }
-    sent := put s.fleet.sent 4 (some ()) }
-  { s with fleet := next, native := s.native.captureFleet s.fleet (.send 4) next }
+    sent := put s.fleet.sent id (some ()) }
+  { s with fleet := next, native := s.native.captureFleet s.fleet (.send id) next }
+
+private def replacementSent (merge : OpaqueMerge.State) : RuleRunner.State :=
+  architectSentFrom (replacementStarted merge) 4
 
 theorem replacementSendStep (merge : OpaqueMerge.State) :
     RuleRunner.Step LaunchProfile.replacedWait.rules (replacementStarted merge) .daemon
@@ -650,11 +654,14 @@ private def replacementBuffered (merge : OpaqueMerge.State) : RuleRunner.State :
   let s := replacementSent merge
   { s with native := s.native.ingest s.fleet.now (.ready 4) }
 
-private def replacementRuntime (s : RuleRunner.State) : World :=
+private def architectRuntime (s : RuleRunner.State) (id : SessionId) : World :=
   let w := world s
   { w with daemon := { w.daemon with
-    attempts := put w.daemon.attempts 4 (some { replacementPending with phase := .running })
-    architectAuthority := put w.daemon.architectAuthority key (some 4) } }
+    attempts := put w.daemon.attempts id (some { replacementPending with phase := .running })
+    architectAuthority := put w.daemon.architectAuthority key (some id) } }
+
+private def replacementRuntime (s : RuleRunner.State) : World :=
+  architectRuntime s 4
 
 def replacementRunning (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := replacementBuffered merge
@@ -775,7 +782,9 @@ private theorem completedWaitNoWorker (choice : UnansweredChoice) (merge : Opaqu
       have exactAttempt : (⟨key, .architect, .running⟩ : Attempt) = attempt := Option.some.inj stored
       subst attempt
       decide
-    · exact baseWaitNoWorker (choice := .keeps) (merge := merge) (by simpa only [put, ite_eq_right same] using stored)
+    · apply baseWaitNoWorker (choice := .keeps) (merge := merge)
+      change waitingAttempts id = some attempt
+      simpa only [put, ite_eq_right same] using stored
 
 def unansweredTail (choice : UnansweredChoice) (merge : OpaqueMerge.State) : Runner choice.profile.rules where
   state n := StopContinuation.clockSample (completedWait choice merge) ((completedWait choice merge).fleet.now + n)
@@ -784,7 +793,7 @@ def unansweredTail (choice : UnansweredChoice) (merge : OpaqueMerge.State) : Run
   event _ := .fleet .tick
   senderEvent _ := none
   valid n := by
-    simpa only [Nat.not_lt_zero, ite_false, Nat.add_assoc] using
+    simpa only [Nat.not_lt_zero, ite_false, ← Nat.add_assoc] using
       StopContinuation.unstampedClockTick choice.profile.rules (completedWait choice merge) _
         (by cases choice <;> rfl) (by cases choice <;> rfl) rfl {} (by cases choice <;> rfl)
         (by cases choice <;> rfl) (by cases choice <;> rfl)
@@ -840,7 +849,7 @@ local macro "check_wait_wire" : tactic =>
   `(tactic| simp [unansweredAt, UnansweredChoice.takes, unansweredScript, nativeInputAt, Input.isNativeIntake,
     timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand, e, FiniteInputs.launchVerdictLabel] <;>
     first | (intro entry typed same; subst entry <;> exact typed) |
-    exact ⟨6, by decide, rfl⟩ | exact ⟨18, by decide, rfl⟩)
+    exact ⟨6, by decide, by rfl⟩ | exact ⟨18, by decide, by rfl⟩)
 
 local macro "prove_wait_wire" : tactic =>
   `(tactic| (normalize_wait_wire; constructor <;> check_wait_wire))
@@ -895,7 +904,7 @@ theorem unansweredFits (choice : UnansweredChoice) (merge : OpaqueMerge.State) :
     exact unansweredWire choice merge n early
   · obtain ⟨k, rfl⟩ : ∃ k, n = 20 + k := ⟨n - 20, by omega⟩
     have silent : unansweredAt choice (20 + k) = none := by
-      simp [unansweredAt, unansweredScriptLate (by omega)]
+      simp [unansweredAt, unansweredScriptLate (n := 20 + k) (by omega)]
     simpa [unansweredRun, unansweredTail] using FiniteInputs.tickPoint (unansweredAt choice) silent
 
 #print axioms unansweredFits
@@ -994,11 +1003,19 @@ theorem unansweredMatchedPrefix (choice : UnansweredChoice) (merge : OpaqueMerge
       (unansweredRun .keeps merge).senderEvent n = (unansweredRun choice merge).senderEvent n) := by
   constructor
   · intro n early
-    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-      first | (cases choice <;> exact ⟨rfl, rfl⟩) | omega
+    have near : n ≤ 20 := by omega
+    have before : n < 17 := by omega
+    have shared : n < 14 := by omega
+    have branch : n ≤ 13 := early
+    cases choice <;> simp [unansweredRun, FairContinuation.Prefix.join, completedWaitPrefix,
+      completedWaitState, settledUnansweredPrefix, settledUnansweredState, unansweredPrefix, near, before, shared, branch]
   · intro n early
-    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
-      first | (cases choice <;> exact ⟨rfl, rfl, rfl⟩) | omega
+    have near : n < 20 := by omega
+    have before : n < 17 := by omega
+    have shared : n < 14 := by omega
+    cases choice <;> simp [unansweredRun, FairContinuation.Prefix.join, completedWaitPrefix,
+      settledUnansweredPrefix, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
+      unansweredPrefix, near, before, shared, early]
 
 #print axioms unansweredCausal
 #print axioms unansweredMatchedArrivals
@@ -1125,5 +1142,298 @@ theorem completedWaitCarry (choice : UnansweredChoice) (merge : OpaqueMerge.Stat
 
 #print axioms completedWaitNoChoice
 #print axioms completedWaitCarry
+
+def answeredProfile (bad : Bool) : LaunchProfile := if bad then .droppedWake else .original
+
+private def afterAnsweredWake (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  if bad then wakeStutter merge else woke merge
+
+def answeredPrefix (merge : OpaqueMerge.State) (bad : Bool) : FairContinuation.Prefix (answeredProfile bad).rules 15 where
+  state n := if n ≤ 14 then waitState merge n else afterAnsweredWake merge bad
+  sender _ := {}
+  owner := waitOwner
+  event := waitEvent
+  senderEvent _ := none
+  valid n within := by
+    by_cases early : n < 14
+    · simpa only [show n ≤ 14 by omega, show n + 1 ≤ 14 by omega, ite_true]
+        using waitSharedStep merge (answeredProfile bad) n early
+    · have last : n = 14 := by omega
+      subst n
+      cases bad
+      · exact ⟨(nativeWakeFork merge).1, rfl, Or.inr (Or.inl trivial)⟩
+      · exact ⟨(nativeWakeFork merge).2.1, rfl, Or.inr (Or.inl trivial)⟩
+
+theorem answeredCut (merge : OpaqueMerge.State) (bad : Bool) :
+    CurrentWait ((answeredPrefix merge bad).state 14) key 3 ∧
+    (fleet ((answeredPrefix merge bad).state 14)).hasAdmittedSlot key ∧
+    (world ((answeredPrefix merge bad).state 14)).dispatch.personAnswers 3 = some () ∧
+    ¬ LiveOrReplacing (world ((answeredPrefix merge bad).state 14)) key := by
+  have original := (nativeRegisteredWait merge).2.2.2.2.2
+  exact ⟨original.1, original.2.1, rfl, noWaitingArchitect merge⟩
+
+theorem answeredForkOutcome (merge : OpaqueMerge.State) :
+    (world ((answeredPrefix merge false).state 15)).daemon.personWaits 0 = none ∧
+    (fleet ((answeredPrefix merge false).state 15)).hasAdmittedSlot key ∧
+    (world ((answeredPrefix merge true).state 15)).daemon.personWaits 0 = some 3 :=
+  (nativeWakeFork merge).2.2
+
+theorem answeredPrefixMatched (merge : OpaqueMerge.State) :
+    (∀ n ≤ 14, (answeredPrefix merge false).state n = (answeredPrefix merge true).state n ∧
+      (answeredPrefix merge false).sender n = (answeredPrefix merge true).sender n) ∧
+    (∀ n < 14, (answeredPrefix merge false).owner n = (answeredPrefix merge true).owner n ∧
+      (answeredPrefix merge false).event n = (answeredPrefix merge true).event n ∧
+      (answeredPrefix merge false).senderEvent n = (answeredPrefix merge true).senderEvent n) := by
+  constructor
+  · intro n early
+    simp [answeredPrefix, early]
+  · intro _ _
+    exact ⟨rfl, rfl, rfl⟩
+
+#print axioms answeredPrefix
+#print axioms answeredCut
+#print axioms answeredForkOutcome
+#print axioms answeredPrefixMatched
+
+def answeredRelaunchId (bad : Bool) : SessionId := if bad then 5 else 4
+
+def answeredRelaunch (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  architectPendingFrom (afterAnsweredWake merge bad) (answeredRelaunchId bad)
+
+theorem answeredRelaunchStep (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (answeredProfile bad).rules (afterAnsweredWake merge bad) .daemon
+      (.fleet (.start key (answeredRelaunchId bad))) (answeredRelaunch merge bad) := by
+  let s := afterAnsweredWake merge bad
+  let id := answeredRelaunchId bad
+  let t := answeredRelaunch merge bad
+  have unblocked : ¬ (world s).openPersonWait key := by
+    rintro ⟨askId, payload, accepted, _, _, unanswered⟩
+    cases bad
+    · cases accepted
+    · have same : 3 = askId := Option.some.inj accepted
+      subst askId
+      cases unanswered
+  have absent : (world s).daemon.attempts id = none := by cases bad <;> rfl
+  have noIncumbent : ¬ LiveOrReplacing (world s) key := by
+    cases bad <;> exact noWaitingArchitect merge
+  have slot : (fleet s).hasAdmittedSlot key := by cases bad <;> exact openSlot merge
+  have nowReady : (0 : Nat) ≤ s.fleet.now := Nat.zero_le _
+  have ready : TimedFleet.Step s.fleet .daemon (.start key id) t.fleet := by
+    refine .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ key id row 0 ?_ rfl (Or.inl rfl)
+      (List.mem_cons_self ..) absent unblocked (Nat.le_refl _)) trivial ⟨⟨0, rfl⟩, slot⟩) nowReady noIncumbent ?_ ?_
+    all_goals cases bad <;> rfl
+  have drain : (answeredProfile bad).rules.permitsDrainFleet s (.start key id) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.start key id) t.fleet .original
+    refine ⟨fun _ issue stored => ⟨issue, stored, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, target⟩ stamp queued
+      cases kind <;> try cases queued
+      have selected : (decide (id = target ∧ key.issue = i ∧ s.fleet.starts target = none) &&
+          (t.fleet.starts target).any (fun ticket => decide (ticket.key = key))) = true := by
+        change (if decide (id = target ∧ key.issue = i ∧ s.fleet.starts target = none) &&
+          (t.fleet.starts target).any (fun ticket => decide (ticket.key = key)) then _ else none) = some stamp at queued
+        split at queued
+        · assumption
+        · cases queued
+      have ⟨sameId, sameIssue, _⟩ := of_decide_eq_true (Bool.and_eq_true_iff.mp selected).1
+      subst target
+      change 0 = i at sameIssue
+      subst i
+      cases bad <;> cases Option.some.inj queued <;>
+        exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
+    · rintro _ ⟨kind, _⟩ absent
+      cases kind <;> cases absent
+  have permits : (answeredProfile bad).rules.permitsNativeFleet s (.start key id) t.fleet := by
+    cases bad <;> exact ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl,
+      Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known⟩
+  exact .fleet s (.native ready) (by intro _ missing; cases bad <;> cases missing)
+    (by cases bad <;> rfl) trivial (Or.inl (by cases bad <;> rfl)) permits drain
+
+#print axioms answeredRelaunchStep
+
+def answeredRelaunchSent (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  architectSentFrom (answeredRelaunch merge bad) (answeredRelaunchId bad)
+
+theorem answeredRelaunchSendStep (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (answeredProfile bad).rules (answeredRelaunch merge bad) .daemon
+      (.fleet (.send (answeredRelaunchId bad))) (answeredRelaunchSent merge bad) := by
+  let s := answeredRelaunch merge bad
+  let id := answeredRelaunchId bad
+  let t := answeredRelaunchSent merge bad
+  have pending : s.fleet.pending id replacementTicket := by cases bad <;> exact ⟨rfl, rfl, rfl⟩
+  have send : TimedFleet.Step s.fleet .daemon (.send id) t.fleet :=
+    .send _ _ replacementTicket _ pending (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ id replacementPending row (by cases bad <;> rfl) rfl (by cases bad <;> rfl)
+        (by cases bad <;> rfl)) rfl) trivial ⟨0, by cases bad <;> rfl⟩)
+  have drain : (answeredProfile bad).rules.permitsDrainFleet s (.send id) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.send id) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, by cases bad <;> rfl, by cases bad <;> rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, target⟩ stamp queued
+      cases kind <;> try cases queued
+      by_cases atId : target = id
+      · subst target
+        by_cases atIssue : i = 0
+        · subst i
+          cases bad <;> cases Option.some.inj queued <;>
+            exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
+        · have prior : (NativeDrain.world s.fleet).daemon.attempts id = some replacementPending := by cases bad <;> rfl
+          cases saved : (s.native.drain.rows i).effects (.start, id) with
+          | none => simp [NativeDrain.captureQueue, prior, saved] at queued
+          | some _ => simp [NativeDrain.captureQueue, prior, saved, replacementPending, key, Ne.symm atIssue] at queued
+      · simp [NativeDrain.captureQueue, atId] at queued
+    · rintro i ⟨kind, target⟩ taken
+      cases kind <;> try cases taken
+      have atId : target = id := by
+        by_cases same : target = id
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at taken
+      subst target
+      have atIssue : i = 0 := by
+        cases bad <;> change decide (0 = i ∧ some key = some key) = true at taken
+        all_goals exact (of_decide_eq_true taken).1.symm
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect stored
+      cases bad <;> cases Option.some.inj stored <;>
+        exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  have native : (answeredProfile bad).rules.permitsNativeFleet s (.send id) t.fleet := by
+    cases bad <;> refine ⟨trivial, trivial, fun attempt found => ?_⟩
+    all_goals cases Option.some.inj found
+    all_goals exact ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero _ _ _ rfl⟩
+  exact .fleet s (.native send) (by intro _ impossible; cases bad <;> cases impossible)
+    (by cases bad <;> rfl) (Or.inl (by cases bad <;> rfl)) (Or.inl (by cases bad <;> rfl)) native drain
+
+private def answeredRelaunchBuffered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := answeredRelaunchSent merge bad
+  { s with native := s.native.ingest s.fleet.now (.ready (answeredRelaunchId bad)) }
+
+def answeredArchitectRunning (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := answeredRelaunchBuffered merge bad
+  let id := answeredRelaunchId bad
+  let next := NativeTiming.acceptReady s.fleet id replacementTicket (architectRuntime s id)
+  { s with fleet := next, native := { s.native.captureFleet s.fleet (.connected id) next with pendingInput := none } }
+
+theorem answeredRelaunchReadySteps (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (answeredProfile bad).rules (answeredRelaunchSent merge bad) .daemon
+      (.ingress (.ready (answeredRelaunchId bad))) (answeredRelaunchBuffered merge bad) ∧
+    RuleRunner.Step (answeredProfile bad).rules (answeredRelaunchBuffered merge bad) .daemon
+      (.acceptReady (answeredRelaunchId bad)) (answeredArchitectRunning merge bad) ∧
+    (world (answeredArchitectRunning merge bad)).currentArchitect key (answeredRelaunchId bad) := by
+  let s := answeredRelaunchBuffered merge bad
+  let id := answeredRelaunchId bad
+  let t := answeredArchitectRunning merge bad
+  have received : Move (world s) .daemon (.receiveRunning id) (architectRuntime s id) :=
+    .receiveRunning _ id replacementPending row (by cases bad <;> rfl) rfl
+      (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+  have drain : (answeredProfile bad).rules.permitsDrainFleet s (.connected id) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.connected id) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, by cases bad <;> rfl, by cases bad <;> rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ absent
+      cases kind <;> cases absent
+    · rintro i ⟨kind, target⟩ taken
+      cases kind <;> try cases taken
+      have atId : target = id := by
+        by_cases same : target = id
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at taken
+      subst target
+      have atIssue : i = 0 := by
+        cases bad <;> change decide (0 = i ∧ some ({ replacementPending with phase := .running }) =
+          some ({ replacementPending with phase := .running })) = true at taken
+        all_goals simpa [eq_comm] using taken
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect stored
+      cases bad <;> cases Option.some.inj stored <;>
+        exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  refine ⟨.ingress _ _ (by cases bad <;> rfl), ?_, ?_⟩
+  · refine .acceptReady _ id replacementTicket (architectRuntime s id) (by cases bad <;> rfl)
+      (by cases bad <;> exact ⟨rfl, rfl, rfl⟩) (by cases bad <;> rfl) ?_
+      (by cases bad <;> (change 0 < 1; decide)) received (by intro _ missing; cases bad <;> cases missing) drain
+    cases bad <;> exact ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (Rules.permitsEpochZero _ _ _ rfl)⟩
+  · cases bad <;> exact ⟨rfl, rfl⟩
+
+#print axioms answeredRelaunchSendStep
+#print axioms answeredRelaunchReadySteps
+
+def answeredDutyTaken (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := answeredArchitectRunning merge bad
+  let actor := answeredRelaunchId bad
+  let duties := { s.native.duties with reads := put s.native.duties.reads (.work 7, actor) (some key) }
+  { s with native := s.native.captureDutyInput duties s.native.finalization (.work 7) actor s.fleet.now }
+
+private def answeredOwed : OwedRecord := ⟨key, 0, 1⟩
+
+theorem answeredDutyTakeStep (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (answeredProfile bad).rules (answeredArchitectRunning merge bad) .daemon
+      (.dutyInput (.work 7) (answeredRelaunchId bad)) (answeredDutyTaken merge bad) := by
+  let s := answeredArchitectRunning merge bad
+  let t := answeredDutyTaken merge bad
+  let actor := answeredRelaunchId bad
+  have delivered : NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon
+      (.delivery (.work 7) actor) t.native.duties t.fleet t.native.finalization :=
+    .delivery _ _ _ _ _ key ⟨answeredOwed, by cases bad <;> rfl, rfl, by cases bad <;> rfl⟩
+      ⟨row, by cases bad <;> rfl, rfl, Or.inl rfl⟩
+      (answeredRelaunchReadySteps merge bad).2.2 ⟨by cases bad <;> rfl, trivial⟩
+  have reader : s.nativeDutyReader key (.work 7) actor := by
+    cases bad <;> exact Or.inl ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+  exact .dutyInput _ (.deliver delivered) (by intro _ impossible; cases bad <;> cases impossible)
+    (s.intakeOfReader _ _ _ reader)
+
+private def answeredRequest : V3.RequestKey := ⟨0, 0⟩
+private def answeredWork : V3.WorkRequest := ⟨0, 6⟩
+private def answeredDecision (bad : Bool) : AuthoredDecision :=
+  ⟨0, answeredRelaunchId bad, key, 0, answeredRequest, answeredWork⟩
+
+def answeredDecisionAuthored (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := answeredDutyTaken merge bad
+  let w := world s
+  update s (.workDecided 7) { w with agents := {
+    w.agents with decisions := put w.agents.decisions 7 (some (answeredDecision bad)) } }
+
+theorem answeredDecisionStep (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (answeredProfile bad).rules (answeredDutyTaken merge bad) .agent
+      (.fleet (e (.workDecided 7))) (answeredDecisionAuthored merge bad) := by
+  let s := answeredDutyTaken merge bad
+  let t := answeredDecisionAuthored merge bad
+  let act : Fleet.Action := .engine (.engine (.workDecided 7))
+  have auth : (world s).decisionMayCommit (answeredDecision bad) row :=
+    ⟨rfl, rfl, rfl, rfl, (answeredRelaunchReadySteps merge bad).2.2⟩
+  have core : Move (world s) .agent (.workDecided 7) (world t) :=
+    .decideWork _ 7 answeredOwed row (answeredDecision bad)
+      (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl) auth (by cases bad <;> rfl)
+  have fstep : Fleet.Step s.fleet.fleet .agent act t.fleet.fleet :=
+    .engine _ _ _ _ (.engine _ _ _ _ core rfl) trivial trivial
+  have guard : (answeredProfile bad).rules.permitsDrainFleet s (.base act) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.base act) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ stamp captured
+      cases kind <;> try cases captured
+      have authoredHere : (decide (7 = id ∧ (world s).agents.decisions id = none) &&
+          ((world t).agents.decisions id).any (fun d => decide (d.key.issue = i))) = true := by
+        change (if (decide (7 = id ∧ (world s).agents.decisions id = none) &&
+          ((world t).agents.decisions id).any (fun d => decide (d.key.issue = i))) then _ else none) =
+          some stamp at captured
+        split at captured
+        · assumption
+        · cases captured
+      have numbered : 7 = id := by
+        by_cases same : 7 = id
+        · exact same
+        · simp [same] at authoredHere
+      subst id
+      have here : i = 0 := by
+        cases bad <;> change decide (0 = i) = true at authoredHere
+        all_goals exact (of_decide_eq_true authoredHere).symm
+      subst i
+      cases bad <;> cases Option.some.inj captured <;>
+        exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  exact .fleet s (.native (.base _ _ _ _ fstep trivial trivial))
+    (by intro _ impossible; cases bad <;> cases impossible) (by cases bad <;> rfl)
+    trivial (Or.inl (by cases bad <;> rfl)) (by cases bad <;> exact ⟨trivial, trivial⟩) guard
+
+#print axioms answeredDutyTakeStep
+#print axioms answeredDecisionStep
 
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
