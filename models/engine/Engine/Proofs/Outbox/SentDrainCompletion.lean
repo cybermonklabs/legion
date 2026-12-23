@@ -13,39 +13,47 @@ private def FailureEvent (f : TimedFleet.State) (id : SessionId) (event : TimedF
   (event = .timeout id ∧ result = .timedOut f.now) ∨
   (event = .runtimeRefused id ∧ result = .runtimeRefused f.now)
 
-private theorem failedHandlerWrites {s t : RuleRunner.State} {p e id result}
-    (move : RuleRunner.Step Original s p e t)
-    (seen : ∃ event, timedEvent e = some event ∧ FailureEvent s.fleet id event result) :
-    t.fleet.results id = some result := by
-  obtain ⟨event, label, failure⟩ := seen
-  have writes {f g : TimedFleet.State} {p event result} (move : TimedFleet.Step f p event g)
-      (failure : FailureEvent f id event result) : g.results id = some result := by
-    rcases failure with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases move <;> simp [put]
-  cases move <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at label
-  case fleet => subst event; exact writes (Audit.originalStep (by assumption)) failure
-  case admission =>
-    subst event
-    cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
-    | native actual => exact writes actual failure
-    | observed actual => rcases failure with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases actual
-    | _ => contradiction
-  case parent =>
-    subst event
-    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
-    · exact writes actual failure
-    · rcases failure with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> cases observed
-  case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at label
-    subst event
-    exact writes (by assumption) failure
-  case acceptReady | recoverReady => subst event; rcases failure with ⟨bad, _⟩ | ⟨bad, _⟩ <;> cases bad
-  case dutyInput => cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at label
-  case duties =>
-    cases ‹NativeDuties.Event› <;> simp [timedEvent, NativeDuties.Event.timedEvent] at label
-    cases ‹NativeDuties.Duty› <;> simp at label
+private def PlainExit (id : SessionId) (event : TimedFleet.Event) : Prop :=
+  event = .timeout id ∨ event = .runtimeRefused id ∨ event = .retire id
+
+private theorem exitRoute {label : RuleRunner.Event} {id : SessionId} {e : TimedFleet.Event}
+    (plain : PlainExit id e) (seen : timedEvent label = some e) : label = .fleet e ∨ label = .gap (.fleet e) := by
+  cases label <;> try contradiction
+  case fleet e => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
+  case gap e =>
+    cases e <;> try contradiction
+    exact Or.inr (congrArg (fun action => RuleRunner.Event.gap (.fleet action)) (Option.some.inj seen))
+  case acceptReady => rcases plain with rfl | rfl | rfl <;> cases seen
+  case recoverReady => rcases plain with rfl | rfl | rfl <;> cases seen
+  case dutyInput duty attempt => cases duty <;> rcases plain with rfl | rfl | rfl <;> cases seen
+  case duties event =>
+    rcases plain with rfl | rfl | rfl <;>
+      (cases event <;> try cases seen; cases ‹NativeDuties.Duty› <;> cases seen)
   case eligibility =>
-    rcases failure with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp [RuleRunner.EligibilityVerdict.event] at label
-  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+    rcases plain with rfl | rfl | rfl <;>
+      simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+
+private theorem nativePlainExit {s t : RuleRunner.State} {p label e id}
+    (move : RuleRunner.Step Original s p label t) (seen : timedEvent label = some e) (plain : PlainExit id e) :
+    TimedFleet.Step s.fleet p e t.fleet := by
+  rcases exitRoute plain seen with rfl | rfl
+  · cases move with
+    | fleet => exact Audit.originalStep (by assumption)
+    | admission =>
+      cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
+      | native actual => exact actual
+      | observed actual => rcases plain with rfl | rfl | rfl <;> cases actual
+      | _ => contradiction
+    | parent =>
+      rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
+      · exact actual
+      · rcases plain with rfl | rfl | rfl <;> cases observed
+    | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+  · cases move
+    case gap =>
+      cases ‹GapControls.Step _ _ _ _ _›
+      assumption
+    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem failedAtWrites (r : Runner Original) (n id : Nat) (event : TimedFleet.Event) (result : StartResult)
     (seen : Seen r n event) (failure : FailureEvent (timed (r.state n)) id event result) :
@@ -55,7 +63,9 @@ private theorem failedAtWrites (r : Runner Original) (n id : Nat) (event : Timed
     change timedEvent (r.event n) = _ at seen
     rw [wrong] at seen
     cases seen)
-  exact failedHandlerWrites (by simpa only [Runner.policy, ite_self] using step) ⟨event, seen, failure⟩
+  have plain : PlainExit id event := failure.elim (fun h => Or.inl h.1) (fun h => Or.inr (Or.inl h.1))
+  have actual := nativePlainExit (by simpa only [Runner.policy, ite_self] using step) seen plain
+  rcases failure with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases actual <;> simp [put]
 
 private theorem timedRetireEnded {s t : TimedFleet.State} {p id ticket}
     (move : TimedFleet.Step s p (.retire id) t) (pending : s.pending id ticket) :
@@ -65,35 +75,16 @@ private theorem timedRetireEnded {s t : TimedFleet.State} {p id ticket}
   cases ‹V7.Step _ _ _ _›
   cases ‹Move _ _ _ _›
   expose_names
-  cases Option.some.inj (found.symm.trans pending.2.2)
+  have known : (NativeDrain.world s).daemon.attempts id = some a := by assumption
+  have same : a = ⟨ticket.key, ticket.role, .pending⟩ := Option.some.inj (known.symm.trans pending.2.2)
+  subst a
   simp [NativeDrain.world, put]
 
 private theorem seenRetireEnded {s t : RuleRunner.State} {p label id ticket}
     (move : RuleRunner.Step Original s p label t) (seen : timedEvent label = some (.retire id))
     (pending : s.fleet.pending id ticket) :
     (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
-  cases move <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
-  case fleet => subst_vars; exact timedRetireEnded (Audit.originalStep (by assumption)) pending
-  case admission =>
-    subst_vars
-    cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
-    | native actual => exact timedRetireEnded actual pending
-    | observed actual => cases actual
-    | _ => contradiction
-  case parent =>
-    subst_vars
-    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
-    · exact timedRetireEnded actual pending
-    · cases observed
-  case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> simp at seen
-    exact timedRetireEnded (by assumption) pending
-  case dutyInput => cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at seen
-  case duties =>
-    cases ‹NativeDuties.Event› <;> simp [timedEvent, NativeDuties.Event.timedEvent] at seen
-    cases ‹NativeDuties.Duty› <;> simp at seen
-  case eligibility => simp [RuleRunner.EligibilityVerdict.event] at seen
-  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+  exact timedRetireEnded (nativePlainExit move seen (Or.inr (Or.inr rfl))) pending
 
 private theorem negativeExitIsEnded (r : Runner Original) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
@@ -120,16 +111,19 @@ private theorem negativeExitIsEnded (r : Runner Original) {limits : Limits}
     · have step := r.nativeStepAt n _ older (by intro _ bad; cases bad)
       obtain ⟨_, attempt, _, found, _, _, _, after⟩ := step.retireOlderEffect
       cases Option.some.inj (found.symm.trans pending.2.2)
+      change (r.state (n+1)).fleet.fleet.engine.world.daemon.attempts id = _
       rw [after]
       exact (NativeTiming.retireOlderExactly _ _ _).1
     · have raw := r.nativeStepAt n _ applied (by intro _ bad; cases bad)
       have move : RuleRunner.Step Original (r.state n) (r.owner n) (.applyStop stop) (r.state (n+1)) :=
         by simpa only [Runner.policy, ite_self] using raw
       change (r.state (n+1)).fleet.fleet.engine.world.daemon.attempts id = _
-      rw [move.appliesStopReceipt.2.2.1, NativeTiming.applyStopExactly _ _ _ _ pending.2.2, if_pos retires]
+      rw [move.appliesStopReceipt.2.2.1, NativeTiming.applyStopExactly _ _ _ _ pending.2.2, ite_eq_left retires]
     · have step := (r.nativeStepAt n _ cancelled (by intro _ bad; cases bad)).drainEffect
-      obtain ⟨_, _, _, _, ⟨_, _, _, unsent, _⟩, _, _⟩ := step.cancelledStartExactly
-      cases unsent.symm.trans sent
+      obtain ⟨_, _, _, _, ⟨other, before, _⟩, _, ended, _, _⟩ := step.cancelledStartExactly
+      have same : other = ticket := Option.some.inj (before.1.symm.trans pending.1)
+      subst other
+      exact ended
 
 private theorem exactSettlementOpensCompletion (r : Runner Original) (input : InputTrace)
     (limits : Limits) (cfg : (r.state 0).native.limits = some limits)
