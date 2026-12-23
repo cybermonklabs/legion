@@ -1,5 +1,5 @@
 import Engine.Proofs.Outbox.ReceiptEpoch
-import Engine.Proofs.Outbox.GrantActiveReply
+import Engine.Proofs.Outbox.QueueEpoch
 import Engine.Proofs.R9A.SendOrigin
 
 namespace Engine.V7.Contracts.Proofs.Outbox
