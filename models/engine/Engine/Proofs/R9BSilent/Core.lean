@@ -47,4 +47,7 @@ import Engine.Proofs.R9BSilent.CompetingDeparture
 import Engine.Proofs.R9BSilent.FirstNudgeInstall
 import Engine.Proofs.R9BSilent.DrainFenceOrigin
 import Engine.Proofs.R9BSilent.NudgeOnwardStamps
-import Engine.Proofs.R9BSilent.SilentReplacement
+import Engine.Proofs.R9BSilent.ActualOrdinaryDeparture
+import Engine.Proofs.R9BSilent.DepartureProgress
+import Engine.Proofs.R9BSilent.PastTerminalKeys
+import Engine.Proofs.R9BDrain.TerminalClassify
