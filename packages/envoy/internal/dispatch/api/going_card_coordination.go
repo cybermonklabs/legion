@@ -29,7 +29,7 @@ func shortCardPerson(author model.Actor) string {
 	}
 }
 
-const shortCardStopQuery = `select coalesce(
+var shortCardStopQuery = `select coalesce(
   (select coalesce(e.data->>'code', $2) from going_events e
      where e.request_id = r.id and e.name in (` + graphstore.TerminalFrameNamesSQL + `)),
   case when exists (select 1 from going_requests newer where newer.card_person = r.card_person
