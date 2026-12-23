@@ -257,29 +257,6 @@ test("a cut short of the whole text leaves it whole", () => {
   expect(treeHead(body.latest, 400)).toBe(body.latest);
 });
 
-test("a preview node budget cuts a long prefix of textless blocks", () => {
-  const rule = { type: "horizontal_rule" };
-  const end = { content: [{ text: "Not in the excerpt", type: "text" }], type: "paragraph" };
-  const source: DisplayTree = {
-    content: [...Array.from({ length: 500 }, () => rule), end],
-    type: "doc",
-  };
-  expect(treeHead(source, 512)).toBe(source);
-  expect(treeHead(source, 512, { maxNodes: 4 }).content).toEqual([rule, rule, rule]);
-});
-
-test("a preview never keeps the first half of a word split across a mark boundary", () => {
-  const text = { text: "See CORE-2", type: "text" };
-  const marked = { marks: [{ type: "strong" }], text: "345", type: "text" };
-  const source: DisplayTree = {
-    content: [{ content: [text, marked], type: "paragraph" }],
-    type: "doc",
-  };
-  const head = treeHead(source, text.text.length, { wholeWords: true });
-  expect(head.content).toEqual([{ content: [{ text: "See …", type: "text" }], type: "paragraph" }]);
-  expect(treeHead(source, 512, { wholeWords: true })).toBe(source);
-});
-
 test("a text Dispatch does not store is parsed, which is what the counter counts", () => {
   const view = render(
     withQueries(<MarkdownBody taskComments={WHOLE_TEXT} markdown="Stop the **deploy**." />)

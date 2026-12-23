@@ -21,7 +21,9 @@ exports_files([
     "webkit-runtime.lock.json",
 ])
 
-# A pinned Bazel query supplies the fixture's positive and negative file-membership graphs.
+# A pinned Bazel query supplies the fixture's positive and negative file-membership graphs. The
+# sandbox has no network, so that Bazel reads its own default module graph from the pinned registry
+# (@downloader_config_registry, as //.github/actions/setup-bazel:downloader_config_test does).
 # The remaining cases exercise the inventory reader's checks of wrappers and lock inputs:
 # a wrapper and its ci-inner test pass; an inner without manual, one tagged manual alone that a
 # wrapper holds, one no test holds in its data, one only another inner holds, and one that sets an
@@ -43,7 +45,12 @@ tool_harness_test(
         "bazel_patterns.py",
         "test-inventory.sh",
         "//.github/scripts:test-lib.sh",
+        "@downloader_config_registry//:registry",
+        "@downloader_config_registry//:registry.json",
     ],
+    env = {
+        "INVENTORY_REGISTRY_ANCHOR": "$(rlocationpath @downloader_config_registry//:registry.json)",
+    },
     tools = ["bazel"],
 )
 
