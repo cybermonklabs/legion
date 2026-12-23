@@ -131,26 +131,43 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 	t.Parallel()
 	const current = "first-sessions-current-proof"
 	for _, row := range []struct {
-		name, proof, hash string
-		want              int
+		name, proof, hash, principal, code string
+		status, registryStatus             int
+		keyless                            bool
 	}{
-		{"another session on the same key", "second-sessions-proof", moveProofHash(current), http.StatusForbidden},
-		{"current registration", current, moveProofHash(current), http.StatusCreated},
-		{"old proof after re-registration", current, moveProofHash("new-proof"), http.StatusForbidden},
-		{"missing proof", "", moveProofHash(current), http.StatusForbidden},
-		{"missing hash", current, "", http.StatusForbidden},
+		{name: "another session on the same key", proof: "second-sessions-proof", hash: moveProofHash(current), code: "NOT_AUTHOR", status: 403},
+		{name: "current registration", proof: current, hash: moveProofHash(current), status: 201},
+		{name: "old proof after re-registration", proof: current, hash: moveProofHash("new-proof"), code: "NOT_AUTHOR", status: 403},
+		{name: "missing proof", hash: moveProofHash(current), code: "NOT_AUTHOR", status: 403},
+		{name: "missing hash", proof: current, code: "NOT_AUTHOR", status: 403},
+		{name: "keyless person", proof: current, keyless: true, code: "NOT_AUTHOR", status: 403},
+		{name: "keyless service", proof: current, principal: "service:build-runner", keyless: true, code: "SESSION_MOVE_NON_PERSON", status: 403},
+		{name: "unsupported principal", proof: current, principal: "oidc:build-runner", keyless: true, code: "NOT_AUTHOR", status: 403},
+		{name: "unanswered leader read", proof: current, registryStatus: 503, code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "no live registration", proof: current, registryStatus: 404, code: "NOT_AUTHOR", status: 403},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			box := newBrokerCaller(t)
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession ||
+					r.URL.Query().Get("view") != "live-move-registration" {
 					http.NotFound(w, r)
 					return
 				}
-				WriteJSON(w, http.StatusOK, map[string]string{
-					"session_id": brokerTestSession, "state": "live", "key_thumbprint": box.jkt, "proof_hash": row.hash,
-				})
+				if row.registryStatus != 0 {
+					http.Error(w, "no live registration evidence", row.registryStatus)
+					return
+				}
+				principal := row.principal
+				if principal == "" {
+					principal = "person:" + brokerTestPerson
+				}
+				info := map[string]string{"session_id": brokerTestSession, "registration_principal": principal, "proof_hash": row.hash}
+				if !row.keyless {
+					info["key_thumbprint"] = box.jkt
+				}
+				WriteJSON(w, http.StatusOK, info)
 			}))
 			t.Cleanup(listener.Close)
 			issuer := newServiceTokenIssuer(t)
@@ -169,10 +186,10 @@ func TestSessionMoveReservationRequiresCurrentRegistrationProof(t *testing.T) {
 			if row.proof != "" && strings.Contains(reserved.Body.String(), row.proof) {
 				t.Fatal("response contains the registration proof")
 			}
-			if row.want == http.StatusForbidden {
-				requireRefused(t, reserved, row.want, "NOT_AUTHOR")
+			if row.code != "" {
+				requireRefused(t, reserved, row.status, row.code)
 			} else {
-				requireTaken(t, "the current registration reserves its move", reserved, row.want)
+				requireTaken(t, "the current registration reserves its move", reserved, row.status)
 			}
 		})
 	}
@@ -196,6 +213,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 		{name: "stopped matching owner", stoppedPerson: "sami@theorem.dev", label: "sami", status: 200},
 		{name: "stopped foreign owner", stoppedPerson: "sami@theorem.dev", label: "bob", code: "NOT_AUTHOR", status: 403},
 		{name: "released registration", state: "gone", principal: "oidc:registered-source", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
+		{name: "unresponsive registration", state: "unresponsive", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "absent registration", label: "sami", code: "ENVOY_UNAVAILABLE", status: 503},
 		{name: "live service registration", state: "live", principal: "service:system:serviceaccount:agent-sessions:agent-session", label: "sami", code: "SESSION_MOVE_NON_PERSON", status: 403},
 		{name: "stopped service registration", stoppedNonPerson: true, label: "sami", code: "SESSION_MOVE_NON_PERSON", status: 403},
@@ -218,7 +236,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 					return
 				}
 				if r.URL.Query().Get("view") == "stopped-move-owner" {
-					if tc.state != "" || tc.registryStatus != 0 {
+					if tc.state == "live" && tc.principal != "" || tc.registryStatus != 0 {
 						t.Error("only a not-found live read may use the stopped owner's view")
 					}
 					if tc.stoppedStatus == http.StatusServiceUnavailable {
@@ -235,16 +253,21 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 					})
 					return
 				}
+				if r.URL.Query().Get("view") != "live-move-registration" {
+					t.Error("assignment did not ask for the live move registration view")
+					http.NotFound(w, r)
+					return
+				}
 				if tc.registryStatus != 0 {
 					http.Error(w, "session read did not answer", tc.registryStatus)
 					return
 				}
-				if tc.state == "" {
+				if tc.state != "live" || tc.principal == "" {
 					http.NotFound(w, r)
 					return
 				}
 				WriteJSON(w, http.StatusOK, map[string]string{
-					"session_id": brokerTestSession, "state": tc.state, "registration_principal": tc.principal,
+					"session_id": brokerTestSession, "registration_principal": tc.principal,
 				})
 			}))
 			t.Cleanup(listener.Close)
@@ -499,7 +522,7 @@ func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
 			return
 		}
 		WriteJSON(w, http.StatusOK, map[string]string{
-			"session_id": brokerTestSession, "state": "live", "key_thumbprint": caller.jkt,
+			"session_id": brokerTestSession, "registration_principal": "person:" + brokerTestPerson, "key_thumbprint": caller.jkt,
 		})
 	}))
 	t.Cleanup(listener.Close)
@@ -540,12 +563,13 @@ func TestASessionMoveReservationIsBoundToTheLiveRegistrationsKey(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession ||
+					r.URL.Query().Get("view") != "live-move-registration" {
 					http.NotFound(w, r)
 					return
 				}
 				WriteJSON(w, http.StatusOK, map[string]string{
-					"session_id": brokerTestSession, "state": "live", "key_thumbprint": row.registered,
+					"session_id": brokerTestSession, "registration_principal": "person:" + brokerTestPerson, "key_thumbprint": row.registered,
 					"proof_hash": moveProofHash(proof),
 				})
 			}))
@@ -606,9 +630,17 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 		}
 		key, _ := registered.Load(id)
 		thumbprint, _ := key.(string)
-		WriteJSON(w, http.StatusOK, map[string]string{
-			"session_id": id, "state": state, "key_thumbprint": thumbprint, "proof_hash": moveProofHash(proof),
-		})
+		answer := map[string]string{"session_id": id, "state": state}
+		if r.URL.Query().Get("view") == "live-move-registration" {
+			if state != "live" {
+				http.NotFound(w, r)
+				return
+			}
+			delete(answer, "state")
+			answer["registration_principal"] = "person:" + brokerTestPerson
+			answer["key_thumbprint"], answer["proof_hash"] = thumbprint, moveProofHash(proof)
+		}
+		WriteJSON(w, http.StatusOK, answer)
 	}))
 	t.Cleanup(listener.Close)
 	issuer := newServiceTokenIssuer(t)

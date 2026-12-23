@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registrationProofStore } from "./registration-proof";
 
-test("another process's newer registration survives a delayed reply and old-process cleanup", async () => {
+const bucket = "2026-01-01T00:00:00Z";
+
+test("a restarted process reads the newer proof and rejects an older reply", async () => {
   const home = mkdtempSync(join(tmpdir(), "registration-order-"));
   const previous = process.env.HOME;
   process.env.HOME = home;
@@ -15,23 +17,21 @@ test("another process's newer registration survives a delayed reply and old-proc
   const newer = "N".repeat(43);
   try {
     const old = registrationProofStore();
-    old.begin(session)("A".repeat(43), 1n);
-    const delayed = old.begin(session);
+    old.record(session, "A".repeat(43), { revision: 1n, bucket });
     const isolated = Bun.spawn(
       [
         process.execPath,
         "-e",
         `import { registrationProofStore } from ${JSON.stringify(fileURLToPath(new URL("./registration-proof.ts", import.meta.url)))};
-       registrationProofStore().begin(${JSON.stringify(session)})(${JSON.stringify(newer)}, 3n);`,
+       registrationProofStore().record(${JSON.stringify(session)}, ${JSON.stringify(newer)}, { revision: 3n, bucket: ${JSON.stringify(bucket)} });`,
       ],
       { stderr: "inherit", env: { ...process.env, HOME: home } }
     );
     expect(await isolated.exited).toBe(0);
     expect(readFileSync(path, "utf8") === newer).toBe(true);
-    delayed("B".repeat(43), 2n);
+    old.record(session, "B".repeat(43), { revision: 2n, bucket });
     expect(readFileSync(path, "utf8") === newer).toBe(true);
-    old.clear(session);
-    expect(readFileSync(path, "utf8") === newer).toBe(true);
+    expect(registrationProofStore().current(session)).toBe(newer);
   } finally {
     if (previous === undefined) delete process.env.HOME;
     else process.env.HOME = previous;
@@ -39,7 +39,7 @@ test("another process's newer registration survives a delayed reply and old-proc
   }
 });
 
-test("cleanup excludes a replacement process between reading and unlinking a proof", () => {
+test("an ordered proof removal excludes a replacement process until the file is unlinked", () => {
   const home = mkdtempSync(join(tmpdir(), "registration-cleanup-"));
   const previous = process.env.HOME;
   process.env.HOME = home;
@@ -52,7 +52,7 @@ test("cleanup excludes a replacement process between reading and unlinking a pro
         "-e",
         `import { registrationProofStore } from ${JSON.stringify(fileURLToPath(new URL("./registration-proof.ts", import.meta.url)))};
          try {
-           registrationProofStore().begin(${JSON.stringify(session)})("replacement", 2n);
+           registrationProofStore().record(${JSON.stringify(session)}, "replacement", { revision: 3n, bucket: ${JSON.stringify(bucket)} });
          } catch (error) {
            if (error.message !== "the registration proof lock is unavailable") throw error;
            process.exitCode = 42;
@@ -62,7 +62,7 @@ test("cleanup excludes a replacement process between reading and unlinking a pro
     ).exitCode;
   try {
     const old = registrationProofStore();
-    old.begin(session)("old", 1n);
+    old.record(session, "old", { revision: 1n, bucket });
     const unlink = fs.rmSync;
     let overlapped: number | undefined;
     const intercepted = spyOn(fs, "rmSync").mockImplementation((target, options) => {
@@ -70,7 +70,7 @@ test("cleanup excludes a replacement process between reading and unlinking a pro
       return unlink(target, options);
     });
     try {
-      old.clear(session);
+      old.record(session, undefined, { revision: 2n, bucket });
     } finally {
       intercepted.mockRestore();
     }
@@ -96,14 +96,16 @@ test("an overlapping reply from the old bucket cannot overwrite a reset revision
   const secondBucket = "2026-01-01T00:00:00.000000001Z";
   try {
     const old = registrationProofStore();
-    old.begin(session)("old", 100n, firstBucket);
-    const delayed = old.begin(session);
+    old.record(session, "old", { revision: 100n, bucket: firstBucket });
     const replacement = registrationProofStore();
-    replacement.begin(session)("current", 2n, secondBucket);
-    delayed("stale", 101n, firstBucket);
+    replacement.record(session, "current", { revision: 2n, bucket: secondBucket });
+    old.record(session, "stale", { revision: 101n, bucket: firstBucket });
     expect(readFileSync(path, "utf8")).toBe("current");
-    replacement.begin(session)("next", 3n, secondBucket);
+    replacement.record(session, "next", { revision: 3n, bucket: secondBucket });
     expect(readFileSync(path, "utf8")).toBe("next");
+    replacement.record(session, undefined, { revision: 4n, bucket: secondBucket });
+    old.record(session, "stale", { revision: 3n, bucket: secondBucket });
+    expect(fs.existsSync(path)).toBe(false);
   } finally {
     if (previous === undefined) delete process.env.HOME;
     else process.env.HOME = previous;
@@ -119,11 +121,9 @@ test("a reply from a newer bucket replaces an overlapping reply with a higher re
   const path = join(home, ".omp", "agent", "envoy-proofs", session);
   try {
     const store = registrationProofStore();
-    const olderReply = store.begin(session);
-    const newerReply = store.begin(session);
-    olderReply("old", 101n, "2026-01-01T00:00:00Z");
+    store.record(session, "old", { revision: 101n, bucket });
     expect(readFileSync(path, "utf8")).toBe("old");
-    newerReply("current", 2n, "2026-01-01T00:00:00.000000001Z");
+    store.record(session, "current", { revision: 2n, bucket: "2026-01-01T00:00:00.000000001Z" });
     expect(readFileSync(path, "utf8")).toBe("current");
   } finally {
     if (previous === undefined) delete process.env.HOME;

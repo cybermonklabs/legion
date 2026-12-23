@@ -251,15 +251,6 @@ type Session struct {
 	// such a listener answers with is one it holds live, so reading it as anything else would
 	// retire working sessions during a rollout.
 	State string `json:"state"`
-	// KeyThumbprint is the RFC 7638 thumbprint of the DPoP key of the credential the session last
-	// registered on, which the listener answers Dispatch's own principal alone, and "" for a
-	// session that registered on no such key or a listener that answers none. A session move's
-	// reservation is held to it (api's createSessionMove). No answer of Dispatch's carries it.
-	KeyThumbprint string `json:"-"`
-	// ProofHash is returned only by the listener to Dispatch and never in Dispatch's JSON.
-	ProofHash string `json:"-"`
-	// RegistrationPrincipal is the live registration's recorded principal, visible only to Dispatch.
-	RegistrationPrincipal string `json:"-"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -296,10 +287,6 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Capabilities: info.Capabilities,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
-		// The listener answers it to Dispatch's own principal alone (listenerwire.SessionInfo).
-		KeyThumbprint:         info.KeyThumbprint,
-		ProofHash:             info.ProofHash,
-		RegistrationPrincipal: info.RegistrationPrincipal,
 	}
 	session.normalize(sessionID)
 	return session
@@ -1064,6 +1051,31 @@ func (c *Client) Session(ctx context.Context, sessionID string) (Session, error)
 // exactly Session's.
 func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) (Session, error) {
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
+}
+
+// LiveMoveRegistration reads the leader's evidence for a move. A 404 gives no live evidence;
+// an unanswered read is not a 404 and cannot trigger a stopped-owner lookup.
+func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (listenerwire.LiveMoveRegistration, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "?view="+listenerwire.LiveMoveRegistrationView)
+	if err != nil {
+		return listenerwire.LiveMoveRegistration{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.LiveMoveRegistration{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.LiveMoveRegistration{}, unavailableGetStatus(response, route)
+	}
+	var registration listenerwire.LiveMoveRegistration
+	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
+		return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: decode live move registration: %v", ErrUnavailable, err)
+	}
+	if registration.SessionID == sessionID && registration.RegistrationPrincipal != "" {
+		return registration, nil
+	}
+	return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: invalid live move registration", ErrUnavailable)
 }
 
 // StoppedMoveOwner reads the owner only for a first assignment after the live record is gone.

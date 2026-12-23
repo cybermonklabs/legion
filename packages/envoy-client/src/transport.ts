@@ -11,6 +11,7 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
+  normalizeSubscriptionTopic,
 } from "@legion/contracts";
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
@@ -21,7 +22,10 @@ import { credentialDeadline, type RequestCredential } from "./bearer";
 import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { machineID, machineLabel } from "./machine";
+import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
+
+export { isTaskSubagentAddress, taskSubagentAddress } from "./task-subagent-address";
 
 /** What names the listener's URL in a text where the URL does not parse (`requestForText`). The
  *  configuration refuses such a URL before a client is made (`envoy-config.ts`). */
@@ -203,7 +207,12 @@ const ErrorWireSchema = z.object({
   // (`registerWithRelay` drops exactly those and registers the rest); 503 `repositories_unknown`
   // (it could not read which repositories those projects hold, so every topic is kept and the
   // heartbeat asks again) and 403 `token_not_admitted` (the token itself is not one the edge
-  // admits, on any of its routes), neither of which names a topic or drops one. A send or a
+  // admits, on any of its routes), neither of which names a topic or drops one. Any other listener
+  // holds a broker token to the private projects it names: 403 `topic_not_in_project` for a topic
+  // of a private project the token does not name, or a wildcard reaching one, named in `refused`
+  // as the edge's; 403 `role_not_in_project` for a claim or read of such a project's role; and
+  // 503 `private_projects_unknown` (it cannot read which projects are private, so it acts for no
+  // project the token does not name; `Retry-After: 1`). A send or a
   // publish: 429 `sender_rate_limited` (its agent session sent faster than the listener lets one
   // session send, so this message was not stored; `retry_after_seconds` says when it can be sent
   // again).
@@ -463,10 +472,12 @@ export type DeliveryAnswer = z.infer<typeof DeliveryAnswerWireSchema>;
  */
 export type SubscribeResult = Interest & {
   readonly delivery: DeliveryAnswer;
+  readonly subagentDirect?: true;
   readonly registrationProof?: string;
-  readonly registrationProofRevision?: bigint;
-  readonly registrationProofBucket?: string;
+  readonly registrationProofOrder?: RegistrationProofOrder;
 };
+
+export type RegistrationProofOrder = Readonly<{ revision: bigint; bucket: string }>;
 
 /** Where a session's stream sequence was up to: what a new consumer may be seeded from. */
 export interface ResumePoint {
@@ -522,7 +533,18 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
       `the listener gave ${interest.session_id} no consumer: it ${said}, and a session receives only what its own consumer holds`
     );
   }
-  const result: SubscribeResult = { ...interest, delivery: delivery.data };
+  const capability =
+    typeof body === "object" && body !== null && "subagent_direct" in body
+      ? body.subagent_direct
+      : undefined;
+  if (capability !== undefined && typeof capability !== "boolean") {
+    throw new Error("the listener answered an invalid subagent_direct capability");
+  }
+  const result: SubscribeResult = {
+    ...interest,
+    delivery: delivery.data,
+    ...(capability === true ? { subagentDirect: true } : {}),
+  };
   if (hasRegistrationProof(body)) {
     const proof = body.registration_proof;
     if (typeof proof === "string" && /^[A-Za-z0-9_-]{43}$/.test(proof)) {
@@ -530,28 +552,41 @@ export function parseSubscribeAnswer(body: unknown): SubscribeResult {
       Object.defineProperty(result, "registrationProof", { value: proof });
     }
   }
-  if (typeof body === "object" && body !== null && "registration_proof_revision" in body) {
+  if (
+    typeof body === "object" &&
+    body !== null &&
+    "registration_proof_revision" in body &&
+    "registration_proof_bucket" in body
+  ) {
     const revision = body.registration_proof_revision;
-    if (typeof revision === "string" && /^(0|[1-9][0-9]{0,19})$/.test(revision)) {
-      Object.defineProperty(result, "registrationProofRevision", { value: BigInt(revision) });
-    }
-  }
-  if (typeof body === "object" && body !== null && "registration_proof_bucket" in body) {
     const bucket = body.registration_proof_bucket;
-    if (typeof bucket === "string" && /^[^\r\n]{1,128}$/.test(bucket)) {
-      Object.defineProperty(result, "registrationProofBucket", { value: bucket });
+    if (
+      typeof revision === "string" &&
+      /^(0|[1-9][0-9]{0,19})$/.test(revision) &&
+      typeof bucket === "string" &&
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(bucket)
+    ) {
+      const sequence = BigInt(revision);
+      if (sequence <= 0xffff_ffff_ffff_ffffn) {
+        Object.defineProperty(result, "registrationProofOrder", {
+          value: { revision: sequence, bucket },
+        });
+      }
     }
   }
   return result;
 }
 
 // Keep only structured listener refusals, never a raw excerpt or a success a proxy gave a different status.
-function registrationRefusal(body: string): string {
+function registrationRefusal(body: string, proof: string | undefined): string {
   try {
     const raw: unknown = JSON.parse(body);
     if (!hasRegistrationProof(raw)) {
       const refusal = ErrorWireSchema.safeParse(raw);
-      if (refusal.success) return JSON.stringify(refusal.data);
+      if (refusal.success) {
+        const safe = JSON.stringify(refusal.data);
+        if (!proof || !safe.includes(proof)) return safe;
+      }
     }
   } catch {
     // A malformed body is not a listener refusal.
@@ -664,6 +699,8 @@ export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
   readonly topics: readonly string[];
+  /** The caller already expanded its topics and removed individual entries it no longer follows. */
+  readonly exactTopics?: boolean;
   /** Always 0: the listener refuses a registration whose port is above 0, naming the field. */
   readonly port: number;
   readonly title: string;
@@ -682,6 +719,8 @@ export type SubscribeInput = {
    * it, and a deregistration carrying it deletes only an entry that is this instance's.
    */
   readonly clientInstanceID?: string;
+  /** The session's current proof, to keep it on this key or prove continuity after a key change. */
+  readonly registrationProof?: string;
   /** The plugin this session registers through (its npm package name) and that plugin's build,
    * sent on every registration so the listener's session list shows which build each session
    * runs. */
@@ -711,6 +750,12 @@ export function newClientInstanceID(): string {
 export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
+  /** The caller already expanded the topics and removed entries another subscriber still uses. */
+  readonly exactTopics?: boolean;
+  /** Canonical names and their exact short keys from this session's registry row. */
+  readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
+  /** Verbatim registry keys to remove without adding their full names. */
+  readonly exactShortKeys?: Iterable<string> | undefined;
   /**
    * The client instance handing these interests back: the same id its registration carries
    * ({@link SubscribeInput.clientInstanceID}). The listener frees only the role claims that
@@ -729,17 +774,24 @@ export type UnsubscribeInput = {
 };
 
 /**
- * The concrete subjects a registration carries for each topic: a `<base>.>` wildcard, and its
- * base as a subject of its own, since `<base>.>` matches nothing published on the base itself.
+ * The concrete subjects a registration carries for each topic, using the listener's canonical
+ * spelling: a `<base>.>` wildcard and its base, since `<base>.>` matches nothing on the base.
  * The base is carried whether or not the stream subjects this build was compiled with capture it:
  * the listener judges that on a fresh read of the deployed stream's subjects, which a newer build
  * may have widened, and keeps a base nothing captures yet in the session's row and consumer filter
  * with a warning (`registrationTopics` in `stream-topics.ts`).
+ * Configuration readers may keep the user's spelling; validation still checks the wire subject.
  */
-export function expandSubscriptionTopics(topics: readonly string[]): readonly string[] {
+export function expandSubscriptionTopics(
+  topics: readonly string[],
+  options?: { readonly preserveSpelling?: boolean }
+): readonly string[] {
+  const preserveSpelling = options?.preserveSpelling === true;
   const expanded = new Set<string>();
-  for (const topic of topics) {
-    const base = topic.endsWith(".>") ? topic.slice(0, -2) : undefined;
+  for (const supplied of topics) {
+    const wireTopic = normalizeSubscriptionTopic(supplied);
+    const topic = preserveSpelling ? supplied : wireTopic;
+    const base = wireTopic.endsWith(".>") ? wireTopic.slice(0, -2) : undefined;
     if (base === undefined || base.includes("*") || base.includes(">")) {
       expanded.add(topic);
       continue;
@@ -750,7 +802,7 @@ export function expandSubscriptionTopics(topics: readonly string[]): readonly st
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );
     }
-    expanded.add(base);
+    expanded.add(preserveSpelling ? supplied.slice(0, -2) : base);
     expanded.add(topic);
   }
   return [...expanded];
@@ -1289,6 +1341,7 @@ export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => 
 type RequestOptions = {
   readonly timeoutMs?: number;
   readonly retry?: boolean;
+  readonly registrationProof?: string;
   /** An earlier attempt of the same logical call may have taken effect. */
   readonly afterUnanswered?: boolean;
   /** Called for each attempt that got no answer, or a 5xx or a 408 (`mayHaveReachedServer`) other
@@ -1453,6 +1506,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // the credential's own words (a pending registration names its session).
       if (unminted !== undefined && deadline.aborted) return { notSent: unminted };
       if (refusedByStop()) return { stopping: true };
+      if (unminted !== undefined && credential?.allowAnonymousFallback === false) {
+        return { notSent: unminted };
+      }
       // A trade still under way when the credential's share ended is a credential on its way,
       // not one this machine lacks or the broker refused: a process's first trade, or the first
       // after its token lapsed, can take a little over a share (a person's trade renews their
@@ -1577,13 +1633,14 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         // which can echo the request back: the error names it in one redacted line with the
         // tokens this client presents, and a redirect, which is never followed (`attemptOnce`),
         // by the origin it pointed at (`EnvoyApiError`).
-        const redacted = tokens();
+        const proof = options.registrationProof;
+        const redacted = proof ? [...tokens(), proof] : tokens();
         const error = new EnvoyApiError(
           {
             method: init.method ?? "GET",
             url: shown(url),
             status: response.status,
-            responseBody: call === "subscribe" ? registrationRefusal(body) : body,
+            responseBody: call === "subscribe" ? registrationRefusal(body, proof) : body,
           },
           {
             tokens: redacted,
@@ -1639,7 +1696,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
     dir: input.directory,
-    topics: expandSubscriptionTopics(input.topics),
+    ...(input.registrationProof === undefined ? {} : { registration_proof: input.registrationProof }),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
     port: input.port,
     title: input.title,
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
@@ -1676,12 +1734,25 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
+    const topics = input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics);
+    let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
+    // An empty exact-only removal must not become a deregistration.
+    if (topics.length === 0 && shortKeys?.size === 0) return;
+    if (input.shortRegistryKeys !== undefined) {
+      for (const topic of topics) {
+        const key = input.shortRegistryKeys.get(topic);
+        if (key !== undefined) {
+          shortKeys ??= new Set();
+          shortKeys.add(key);
+        }
+      }
+    }
     await post(
       call,
       "/v1/interests/unsubscribe",
       {
         session_id: input.sessionID,
-        topics: expandSubscriptionTopics(input.topics),
+        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
         // The process handing the interests back, omitted when the caller names none so an
         // older listener sees an unchanged body. The listener frees the role claims naming
         // this process and no others, and forces none.
@@ -1705,7 +1776,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           subscribeBody(input),
           // Bind the request to the session named in the body. Keep a bus-outage 503 if a
           // later attempt gets no answer or a 5xx that gives no reason.
-          { actingSession: input.sessionID, busUnansweredStands: true }
+          {
+            actingSession: input.sessionID,
+            busUnansweredStands: true,
+            registrationProof: input.registrationProof,
+          }
         ),
         "POST",
         "/v1/interests/subscribe",
@@ -1714,7 +1789,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       try {
         return parseSubscribeAnswer(body);
       } catch (error) {
-        if (hasRegistrationProof(body))
+        if (input.registrationProof !== undefined || hasRegistrationProof(body))
           throw new Error("the listener gave an unreadable registration answer");
         throw error;
       }
@@ -1730,6 +1805,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       ),
     send: async (input) => {
       const idempotencyKey = input.idempotencyKey ?? crypto.randomUUID();
+      const sourceSessionID = input.sourceSessionID;
+      const actingSession = sourceSessionID
+        ? (taskSubagentOwner(sourceSessionID) ?? sourceSessionID)
+        : undefined;
       // An attempt the listener may have acted on keeps the send unconfirmed, whatever a later
       // attempt got: a first attempt can store the message and lose its answer, and the retry
       // then find the target gone. A last attempt that reached no route of the listener (its
@@ -1766,9 +1845,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             onNotSent: () => {
               notSent = true;
             },
-            ...(input.sourceSessionID === undefined || input.sourceSessionID === ""
-              ? {}
-              : { actingSession: input.sourceSessionID, readsKeyTaken: true }),
+            ...(actingSession === undefined ? {} : { actingSession, readsKeyTaken: true }),
           }
         );
         // A 2xx whose body does not parse is the listener's word that cannot be read. An answer

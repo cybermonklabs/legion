@@ -5,10 +5,8 @@ package api
 // (refs.ProjectRepositories), which the secrets broker holds the repositories of a GitHub
 // credential to (its client is internal/cipher/projectrepos). The list names a private project's
 // repositories, so only a verified service-account token whose subject and issuer an entry of
-// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (readsProjectRepositories). While the setting
-// lists any entry, a verified service-account token is accepted as a listed entry on this route and
-// nowhere else: every route of the table, and the live socket, refuses any other as a credential
-// Dispatch does not know (serviceTokenActor, decideServiceToken).
+// DISPATCH_PROJECT_REPOSITORY_READERS names reads it (listsServiceAccount). A separate
+// list lets the watch record session moves without giving it repository-reader access.
 
 import (
 	"context"
@@ -29,21 +27,15 @@ import (
 // projectRepositoriesPattern is the route's pattern under /api/v2.
 const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
-// projectRepositoriesRoute is the route's one mount, by the name routeName gives a request's
-// route: the only route a service-account token is accepted on while a reader is listed.
+// projectRepositoriesRoute is the route's mount, as routeName names it.
 const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
 
-// errServiceTokenOffItsRoute is serviceTokenActor's refusal, while a reader is listed, of a
-// verified service-account token that is not a listed entry on projectRepositoriesRoute: the
-// answer a bearer Dispatch does not know gets, so the token reads as no credential at all. It is
-// one value, which decideServiceToken knows it by.
+// errServiceTokenOffItsRoute is the same refusal as for a bearer Dispatch does not know.
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
-// ServiceSubject is one entry of a list of the verified service-account tokens a route admits, as
-// cmd/dispatch reads DISPATCH_PROJECT_REPOSITORY_READERS: the subject a token carries, and the name
-// DISPATCH_OIDC_ISSUER gives the issuer that signed it, empty for its one bare issuer URL. A
-// subject is one service account only beside its issuer: two trusted clusters can each run a
-// service account of one name, and a token matches the entry only when both are its own.
+// ServiceSubject identifies a verified service account by subject and issuer name. The issuer
+// name is empty for one bare issuer URL. Both fields must match, since two trusted clusters can
+// each run a service account of the same name.
 type ServiceSubject struct {
 	Issuer, Subject string
 }
@@ -57,12 +49,8 @@ type serviceSubjectList struct {
 
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
-// serviceSubjectLists are the lists of verified service-account tokens this server admits, a row
-// for each list setting: DISPATCH_PROJECT_REPOSITORY_READERS at projectRepositoriesRoutes, and
-// DISPATCH_SESSION_MOVE_CONSUMERS at sessionMoveWatchRoutes. Another list setting is a row of its
-// own, its entries read by cmd/dispatch's serviceSubjects.
 func (s *server) serviceSubjectLists() [2]serviceSubjectList {
-	return [2]serviceSubjectList{
+	return [...]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
 		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
 	}
@@ -100,8 +88,9 @@ func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer,
 // That refusal is the one answer it writes; every other outcome, another refusal included, is the
 // route's to answer as it always was. While no list names an entry, or for a request presenting
 // no JWT-shaped bearer, it resolves nothing. The paths the router mounts outside the table
-// (/healthz, /livez, /metrics, /auth/*, the dashboard) read no bearer, so this does not reach them; the
-// live socket resolves its caller through serviceTokenActor, which refuses such a token there.
+// (/healthz, /livez, /readyz, /metrics, /auth/*, the dashboard) read no bearer, so this does not
+// reach them; the live socket resolves its caller through serviceTokenActor, which refuses such a
+// token there.
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) {
@@ -131,11 +120,10 @@ func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 // (projectrepos.readAnswer); refs.ProjectRepositories answers an empty list, never nil.
 type projectRepositories struct {
 	Project      string   `json:"project" description:"The project's key, as the path names it."`
-	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
+	Repositories []string `json:"repositories" nullable:"false" description:"Each repository an issue of the project resolves to, of any status (the issue's own, else the nearest one above it in its project, else the project's default), and the repository of each pull request attributed to one of those issues or linked from one, but a pull request of a fork's parent that Dispatch read through the fork, which adds the parent by no attribution. Each owner/name is in lower case and appears once, sorted byte by byte; the list is empty where none is found."`
 }
 
-// projectRepositoryReaderRefusal is the route's refusal of a caller that readsProjectRepositories
-// does not admit.
+// projectRepositoryReaderRefusal is the route's refusal of a caller the readers list does not admit.
 var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
 
 // getProjectRepositories answers GET /api/v2/access/projects/{key}/repositories. A caller that
@@ -151,7 +139,7 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if !readsProjectRepositories(caller, s.deps.ProjectRepositoryReaders) {
+	if !listsServiceAccount(caller, s.deps.ProjectRepositoryReaders) {
 		writeError(w, r, apicode.ProjectRepositoryReaderRequired, "only a verified service-account token whose subject and issuer "+
 			"an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories")
 		return
@@ -186,17 +174,10 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
-// readsProjectRepositories is the route's caller rule: a verified service-account token, as
-// serviceTokenActor resolves it (a Service, no Owner and model.Credential.ServiceAccount set),
-// whose subject and issuer (model.Credential.ServiceAccountIssuer) an entry of readers names.
-// Every other caller is refused whatever service it names: a person's sign-in, a personal token,
-// the shared agent token, a session's broker token, the broker token of an account entry that
-// names no person and no project, which the covered repositories admit (provesServiceAlone) and
-// whose service is the account the entry lists, a subject readers may hold for its verified token,
-// and the token of a listed subject that another trusted issuer signed.
-func readsProjectRepositories(caller model.Actor, readers []ServiceSubject) bool {
+// listsServiceAccount requires the verified credential class and an exact subject and issuer match.
+func listsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
 		return false
 	}
-	return slices.Contains(readers, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return slices.Contains(subjects, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }

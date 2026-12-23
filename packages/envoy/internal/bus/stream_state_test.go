@@ -14,6 +14,33 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestStreamStateUnchanged(t *testing.T) {
+	t.Parallel()
+	base := StreamState{Created: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), FirstSeq: 2, LastSeq: 5, Msgs: 3}
+	otherZone := base
+	otherZone.Created = base.Created.In(time.FixedZone("other", 3600))
+	rows := []struct {
+		name  string
+		state StreamState
+		want  bool
+	}{
+		{"same", base, true},
+		{"same instant in another zone", otherZone, true},
+		{"created", StreamState{Created: base.Created.Add(time.Second), FirstSeq: 2, LastSeq: 5, Msgs: 3}, false},
+		{"first sequence", StreamState{Created: base.Created, FirstSeq: 3, LastSeq: 5, Msgs: 3}, false},
+		{"last sequence", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 6, Msgs: 3}, false},
+		{"messages", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 2}, false},
+		{"unrelated metadata", StreamState{Created: base.Created, FirstSeq: 2, LastSeq: 5, Msgs: 3, Name: "other", MaxAge: time.Hour, FromLeader: true}, true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if got := base.Unchanged(row.state); got != row.want {
+				t.Errorf("Unchanged(%+v) = %t, want %t", row.state, got, row.want)
+			}
+		})
+	}
+}
+
 // streamReadBehindALostOne bounds a create that joins the stream's state behind a read the server
 // never answers: the overlap bound, a create's few round trips and room for a loaded test
 // machine, and inside the 3.5 s store budget of the registration that makes it. It has no room
@@ -53,7 +80,7 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 		_, err := consumers.StreamID(ctx)
 		answered <- err
 	}()
-	awaitRelaySent(t, relay, 1, "the session consumers' read of the stream", answered)
+	testnats.AwaitSent(t, relay, 1, "the session consumers' read of the stream", answered)
 	return consumers, relay
 }
 
@@ -79,9 +106,9 @@ func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, 
 // out of that budget and answered 503. The server's store is in memory (lostStreamRead), so the
 // bound holds B's wait behind A's read and the create's own calls, not the node's disk under the
 // consumer's files the server writes.
+//
+//nolint:paralleltest // the create must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
-	// Not parallel: the create must answer within streamReadBehindALostOne (1 s), a wall-clock
-	// bound.
 	consumers, _ := lostStreamRead(t)
 
 	took, err := ensureFresh(consumers, "ses_create_behind_a_lost_read")
@@ -100,9 +127,9 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 // stream state read per create would send ten. The server's store is in memory (lostStreamRead),
 // so each create's bound holds its wait behind A's read and its own calls, not the node's disk
 // under the ten consumers' files the server writes.
+//
+//nolint:paralleltest // each create of the burst must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
-	// Not parallel: each create of the burst must answer within streamReadBehindALostOne (1 s), a
-	// wall-clock bound.
 	const burst = 10
 	consumers, relay := lostStreamRead(t)
 

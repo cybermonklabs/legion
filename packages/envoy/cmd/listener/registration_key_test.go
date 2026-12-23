@@ -14,8 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const (
@@ -124,6 +128,171 @@ func TestBrokerRegistrationReplacesKeyOnTakeover(t *testing.T) {
 	}
 }
 
+func TestBrokerHeartbeatKeepsItsProofWithoutKnownSessionWrites(t *testing.T) {
+	c := newQuietCauseCase(t, causeRigConfig{})
+	s := newCauseSession(t, "stable_proof", "notifications.team.stable-proof")
+	s.caller = &ciphertoken.Caller{
+		Session: s.id, Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson,
+		KeyThumbprint: "stable-heartbeat-key",
+	}
+	first := c.register(t, s, "first registration", wantFullPath)
+	var proof string
+	if err := json.Unmarshal(registrationKeyFields(t, []byte(first.raw))["registration_proof"], &proof); err != nil || proof == "" {
+		t.Fatalf("first registration did not issue a proof: %v", err)
+	}
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	s.body = s.body.with("registration_proof", proof)
+	for range 3 {
+		answer, _ := requireHeartbeatRequests(t, c, s, "unchanged heartbeat with its current proof", unchangedHeartbeatRequests(s.id, nil, nil))
+		fields := registrationKeyFields(t, []byte(answer.raw))
+		if fields["registration_proof"] != nil || fields["registration_proof_revision"] != nil || fields["registration_proof_bucket"] != nil {
+			t.Error("the unchanged heartbeat returned proof fields")
+		}
+	}
+}
+
+func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.T) {
+	for _, changeKey := range []bool{false, true} {
+		name := "between heartbeats"
+		if changeKey {
+			name = "after a key change with continuity"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newRegistrationKeyRig(t)
+			if !changeKey {
+				startListenerDelivery(t, rig.deps)
+			}
+			const origin = "https://dispatch.example"
+			const path = "/api/v2/session-moves"
+			const sandbox = "019a0000-1234-7000-8000-000000000003"
+			first, next := rig.caller, rig.caller
+			if changeKey {
+				next = ciphertokentest.NewCaller(t)
+			}
+			const firstToken, nextToken = "stable-first-box", "stable-next-box"
+			for token, caller := range map[string]*ciphertokentest.Caller{firstToken: first, nextToken: next} {
+				claims := sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT())
+				claims.Machine = "box@project.iam.gserviceaccount.com"
+				rig.broker.Says(token, claims)
+			}
+			register := func(caller *ciphertokentest.Caller, token, proof string) map[string]json.RawMessage {
+				t.Helper()
+				body := mustJSON(t, map[string]any{
+					"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
+					"delivery":           map[string]any{"consumer": true, "epoch": "stable-proof"},
+					"registration_proof": proof,
+				})
+				answer := httptest.NewRecorder()
+				rig.handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token, string(body)))
+				requireStatus(t, answer, http.StatusOK, "register the source")
+				return registrationKeyFields(t, answer.Body.Bytes())
+			}
+			readProof := func(fields map[string]json.RawMessage) string {
+				t.Helper()
+				var proof string
+				if err := json.Unmarshal(fields["registration_proof"], &proof); err != nil || proof == "" {
+					t.Fatalf("registration did not issue a proof: %v", err)
+				}
+				return proof
+			}
+			proof := readProof(register(first, firstToken, ""))
+			heartbeat := register(next, nextToken, proof)
+			reservingToken := nextToken
+			if changeKey {
+				replacement := readProof(heartbeat)
+				if replacement == proof {
+					t.Fatal("the replacement key did not receive a fresh proof")
+				}
+				const machineToken = "stable-machine-login"
+				machine := ciphertokentest.NewCaller(t)
+				claims := sessionAnswer(registrationKeySession, "", machine.JKT())
+				claims.Service = "test-box-fleet"
+				rig.broker.Says(machineToken, claims)
+				machineProof := readProof(register(machine, machineToken, replacement))
+				stopped := httptest.NewRecorder()
+				rig.handler.ServeHTTP(stopped, brokerTokenRequest(t, machine, http.MethodDelete,
+					"/v1/sessions/"+registrationKeySession, machineToken, ""))
+				requireStatus(t, stopped, http.StatusOK, "the source process stops during the machine login")
+				awaitConsumerDeletes(t, rig.deps.consumers, "the replacement process starts")
+				next, reservingToken = ciphertokentest.NewCaller(t), "stable-restarted-box"
+				person := sessionAnswer(registrationKeySession, "ada@example.com", next.JKT())
+				person.Machine = "box@project.iam.gserviceaccount.com"
+				rig.broker.Says(reservingToken, person)
+				proof = readProof(register(next, reservingToken, machineProof))
+			}
+			handler, account := dispatchsListener(t, rig.deps, rig.routes)
+			listener := httptest.NewServer(handler)
+			t.Cleanup(listener.Close)
+			verifier := listenerBrokerTokensOver(t, rig.broker.Server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
+				o.Origins = []string{origin}
+			}).verifier.Load()
+			dispatch, _ := roleRouteDispatchMux(t, migratedDispatchDatabase(t), listener.URL, rig.deps.client, func(in *dispatchapi.DepsInput) {
+				presentAccountToken(in, account)
+				in.BrokerTokens = verifier
+				in.SessionMoveConsumers = []dispatchapi.ServiceSubject{{Subject: "system:serviceaccount:agent-sessions:watch"}}
+			})
+			body := mustJSON(t, map[string]string{"sandbox_uid": sandbox, "registration_proof": proof})
+			signed := next.Signed(t, http.MethodPost, origin+path, reservingToken)
+			req := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(string(body)))
+			req.Header = signed.Header.Clone()
+			req.Header.Set("Content-Type", "application/json")
+			answer := httptest.NewRecorder()
+			dispatch.ServeHTTP(answer, req)
+			requireStatus(t, answer, http.StatusCreated, "the source's proof reserves its move")
+			if !changeKey {
+				following := register(next, nextToken, proof)
+				if heartbeat["registration_proof"] != nil || following["registration_proof"] != nil {
+					t.Error("neither heartbeat surrounding the reservation should rotate the proof")
+				}
+			}
+		})
+	}
+}
+
+func TestOrdinaryDispatchRegistryLookupReadsNoMoveEvidence(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	registerWithKey(t, rig, rig.caller, "registry-read-count-token")
+	dispatch, tokenFile := dispatchsListener(t, rig.deps, rig.routes)
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := rig.deps.client.Connection()
+	wire := watchCauseWire(t, conn.ConnectedUrl(), "$JS.API.STREAM.MSG.GET.>")
+	wire.follows = []causeWireConn{{"listener registry connection", conn.PublishMsg}}
+	read := func(query string) map[string]int {
+		t.Helper()
+		from := wire.sync(t)
+		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+query, nil)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		answer := httptest.NewRecorder()
+		dispatch.ServeHTTP(answer, req)
+		wire.sync(t)
+		requireStatus(t, answer, http.StatusOK, query)
+		if strings.HasPrefix(query, "?include=") {
+			fields := registrationKeyFields(t, answer.Body.Bytes())
+			for _, field := range []string{"key_thumbprint", "proof_hash", "registration_principal"} {
+				if _, present := fields[field]; present {
+					t.Errorf("an ordinary registry lookup returned %s", field)
+				}
+			}
+		}
+		requests, _ := heartbeatRequests(t, wire, from, "")
+		return requests
+	}
+	entryRead := "leader read " + testnats.KVSubject(bus.SessionBucket, registrationKeySession)
+	evidenceRead := "leader read " + testnats.KVSubject(bus.KnownSessionBucket, registrationKeySession)
+	for _, query := range []string{"?include=unresponsive", "?include=unresponsive,stopped"} {
+		if got := read(query); got[entryRead] != 0 || got[evidenceRead] != 0 {
+			t.Fatalf("ordinary Dispatch registry lookup %s made %d session and %d known-session leader reads; want neither", query, got[entryRead], got[evidenceRead])
+		}
+	}
+	// The move lookup must make both reads, proving the probe can see them on this connection.
+	if got := read("?view=live-move-registration"); got[entryRead] != 1 || got[evidenceRead] != 1 {
+		t.Fatalf("move lookup made %d session and %d known-session leader reads; want one each", got[entryRead], got[evidenceRead])
+	}
+}
+
 func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	registerWithKey(t, rig, rig.caller, "source-box-token")
@@ -153,7 +322,7 @@ func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T)
 	}
 	requireRegistryKey := func(want string) {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession, nil)
+		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+"?view=live-move-registration", nil)
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
 		answer := httptest.NewRecorder()
 		dispatch.ServeHTTP(answer, req)
@@ -175,6 +344,22 @@ func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T)
 	requireRegistryKey(replacement.JKT())
 }
 
+func TestLiveMoveRegistrationRetriesWhenTheKnownRecordCannotBeRead(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	registerWithKey(t, rig, rig.caller, "registry-unconfirmed-token")
+	deps := *rig.deps
+	deps.known = nil
+	useDispatchPrincipal(&deps, rigDispatchPrincipal)
+	req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+"?view=live-move-registration", nil)
+	req = req.WithContext(withVerifiedPrincipal(req.Context(), rigDispatchPrincipal))
+	answer := httptest.NewRecorder()
+	sessionEntryHandler(&deps).ServeHTTP(answer, req)
+	requireStatus(t, answer, http.StatusServiceUnavailable, "an unavailable store is not missing proof")
+	if got := answer.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
+	}
+}
+
 func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registry-session-token"
@@ -184,7 +369,7 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Dispatch's account token: %v", err)
 	}
-	path := "/v1/registry/" + registrationKeySession
+	path := "/v1/registry/" + registrationKeySession + "?view=live-move-registration"
 	for _, row := range []struct {
 		name    string
 		handler http.Handler
@@ -201,14 +386,15 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 			}
 			answer := httptest.NewRecorder()
 			row.handler.ServeHTTP(answer, row.request)
-			requireStatus(t, answer, http.StatusOK, "get the live session")
-			raw, present := registrationKeyFields(t, answer.Body.Bytes())["key_thumbprint"]
 			if row.want == "" {
-				if present {
-					t.Errorf("response includes restricted key_thumbprint: %s", raw)
+				requireStatus(t, answer, http.StatusForbidden, "refuse a caller other than Dispatch")
+				if _, present := registrationKeyFields(t, answer.Body.Bytes())["key_thumbprint"]; present {
+					t.Error("refusal includes a restricted key thumbprint")
 				}
 				return
 			}
+			requireStatus(t, answer, http.StatusOK, "get the live move registration")
+			raw, present := registrationKeyFields(t, answer.Body.Bytes())["key_thumbprint"]
 			var key string
 			if !present {
 				t.Fatalf("response omits key_thumbprint, want %q", row.want)
@@ -324,9 +510,16 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registration-proof-token"
-	register := func() (proof, hash string) {
+	rig.broker.Says(token, sessionAnswer(registrationKeySession, "ada@example.com", rig.caller.JKT()))
+	register := func(title string) (proof, hash string) {
 		t.Helper()
-		answer := registerWithKey(t, rig, rig.caller, token)
+		body := mustJSON(t, map[string]any{
+			"session_id": registrationKeySession, "topics": []string{registrationKeyTopic}, "title": title,
+			"delivery": map[string]any{"consumer": true, "epoch": "registration-key"},
+		})
+		answer := httptest.NewRecorder()
+		rig.handler.ServeHTTP(answer, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", token, string(body)))
+		requireStatus(t, answer, http.StatusOK, "write a full registration")
 		if err := json.Unmarshal(registrationKeyFields(t, answer.Body.Bytes())["registration_proof"], &proof); err != nil {
 			t.Fatal("registration did not return its proof")
 		}
@@ -351,11 +544,11 @@ func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 			t.Fatal("known-session record did not store only the SHA-256 hash of the proof")
 		}
 	}
-	first, firstHash := register()
+	first, firstHash := register("first title")
 	checkStored(first, firstHash)
-	second, secondHash := register() // Same credentials and interests, still a new registration.
+	second, secondHash := register("changed title")
 	if first == second {
-		t.Fatal("identical registrations returned the same proof")
+		t.Fatal("a full registration did not rotate the proof")
 	}
 	checkStored(second, secondHash)
 	answer := rig.send(t, token, "/v1/interests/unsubscribe",
@@ -381,6 +574,7 @@ func TestRegistrationProofRequiresKeyContinuity(t *testing.T) {
 		rig.broker.Says(token, claims)
 		data, err := json.Marshal(map[string]any{
 			"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
+			"title":              token,
 			"delivery":           map[string]any{"consumer": true, "epoch": "continuity"},
 			"registration_proof": proof,
 		})
@@ -390,6 +584,9 @@ func TestRegistrationProofRequiresKeyContinuity(t *testing.T) {
 		answer := httptest.NewRecorder()
 		rig.handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token, string(data)))
 		requireStatus(t, answer, http.StatusOK, "register with a replacement key")
+		if proof != "" && (strings.Contains(answer.Body.String(), proof) || strings.Contains(rig.logs.String(), proof)) {
+			t.Fatal("listener answered or logged the submitted proof")
+		}
 		var returned string
 		if raw := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; raw != nil {
 			if err := json.Unmarshal(raw, &returned); err != nil {
@@ -399,7 +596,7 @@ func TestRegistrationProofRequiresKeyContinuity(t *testing.T) {
 		return returned
 	}
 	first := register(rig.caller, "first-box", "")
-	fresh := register(rig.caller, "first-box", "")
+	fresh := register(rig.caller, "first-box-updated", "")
 	if first == "" || fresh == "" || first == fresh {
 		t.Fatal("same key did not rotate its proof")
 	}
@@ -412,6 +609,7 @@ func TestRegistrationProofRequiresKeyContinuity(t *testing.T) {
 	}{
 		{"second box without proof", "first-box", ""},
 		{"second box with old proof", "first-box", fresh},
+		{"unrecognized proof canary", "first-box", "Z_registration_proof_request_canary_123456"},
 		{"unattested person pod without proof", "unattested-person-pod", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -461,7 +659,7 @@ func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/v1/registry/" + registrationKeySession
+	path := "/v1/registry/" + registrationKeySession + "?view=live-move-registration"
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
 	for _, row := range []struct {
@@ -477,7 +675,11 @@ func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			answer := httptest.NewRecorder()
 			row.handler.ServeHTTP(answer, row.request)
-			requireStatus(t, answer, http.StatusOK, "read the live registry")
+			wantStatus := http.StatusOK
+			if row.want == "" {
+				wantStatus = http.StatusForbidden
+			}
+			requireStatus(t, answer, wantStatus, "read the live move registration")
 			fields := registrationKeyFields(t, answer.Body.Bytes())
 			if string(fields["proof_hash"]) != row.want || fields["registration_proof"] != nil {
 				t.Fatal("registry did not restrict the current hash to Dispatch or exposed the proof")

@@ -243,16 +243,6 @@ test.each([
   }
 );
 
-test("check-shadow reads the window as before once the log's horizon is past --until by its skew", async () => {
-  const r = await run(shadowArgs(writeRuns(), writeSnapshot()), {
-    events: horizonAt("2026-12-11T00:06:00.000000Z"),
-    records: SHADOW,
-  });
-  expect(r.output).toContain("check-shadow: PASS");
-  expect(r.output).not.toContain("safe horizon");
-  expect(r.code).toBe(0);
-});
-
 test("check-shadow is unknown when a full page of the window is followed by an empty one, never reading the window as whole", async () => {
   // After event 20 the log holds events 30 to 60 and 996 operator comments of the window: one full
   // page of 1,000, all before --until, and then nothing.

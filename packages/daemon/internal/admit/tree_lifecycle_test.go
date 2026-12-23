@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -23,10 +24,10 @@ func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.
 	ctx := context.Background()
 	const tree = "LEGION-W"
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -48,7 +49,7 @@ func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.
 	}
 
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", tree, 1); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", tree, 1); err != nil {
 			t.Fatal(err)
 		}
 	})

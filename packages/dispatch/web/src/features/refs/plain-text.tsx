@@ -160,20 +160,39 @@ function publishedAnswer(
     : undefined;
 }
 
-/** What a line's own reads answer it, and what the page published, read as one lookup. */
+/** What a caller's own read already answered for a line's references, by reference: a name, or
+ *  `null` for one it answered that reads as the words its author wrote - one nothing answers to,
+ *  or one the reader may not see. A reference it holds nothing for is read as every other is. */
+export type SeededNames = ReadonlyMap<string, ReferenceName | null>;
+
+/** What the page published for one reference (`publishedAnswer`), and where it published nothing
+ *  what the caller's own read answered (`SeededNames`): the page's answer stands over the seed. */
+function pageAnswer(
+  address: string,
+  route: DispatchReferenceRoute,
+  known: KnownReferences,
+  seed: SeededNames | undefined
+): ReferenceName | null | undefined {
+  const published = publishedAnswer(address, route, known);
+  return published === undefined ? seed?.get(address) : published;
+}
+
+/** What a line's own reads answer it, what the page published, and what its caller's read
+ *  answered, read as one lookup. */
 interface NameLookup {
   readonly known: KnownReferences;
   readonly names: ReferenceNameLookup;
   readonly onName: NameReport;
+  readonly seed: SeededNames | undefined;
 }
 
 /** The names a line reads its references by (`useReferenceNames`): a view over what the page
- *  published and what the line's own reads answered, made anew only where either changes, which
- *  copies neither. Each reference is looked up in what the page published once for each view,
- *  however often the projection asks for it. The page's answer stands over a read of one's own:
- *  a reference the page names now, or waits on its read for, is the page's alone, whatever an
- *  earlier read of its own answered. */
-function useNameLookup(): NameLookup {
+ *  published, what the caller's read answered (`seed`) and what the line's own reads answered,
+ *  made anew only where any changes, which copies none. Each reference is looked up in what the
+ *  page published once for each view, however often the projection asks for it. The page's answer
+ *  stands over a read of one's own: a reference the page names now, or waits on its read for, is
+ *  the page's alone, whatever an earlier read of its own answered; and so is one the seed answers. */
+function useNameLookup(seed?: SeededNames): NameLookup {
   const known = useKnownReferences();
   const [read, setRead] = useState<ReadonlyMap<string, ReferenceName>>(NO_NAMES);
   const onName = useCallback<NameReport>((address, name) => {
@@ -205,39 +224,39 @@ function useNameLookup(): NameLookup {
           const route = parseNodeReference(reference);
           published.set(
             reference,
-            route === undefined ? undefined : publishedAnswer(reference, route, known)
+            route === undefined ? undefined : pageAnswer(reference, route, known, seed)
           );
         }
         const answer = published.get(reference);
         return answer === undefined ? read.get(reference) : (answer ?? undefined);
       },
     };
-  }, [known, read]);
-  return { known, names, onName };
+  }, [known, read, seed]);
+  return { known, names, onName, seed };
 }
 
-/** The own reads of every reference among `addresses` the page answers nothing for
- *  (`publishedAnswer`), mounted in what this answers, which draws nothing and which the caller
- *  mounts wherever it draws. Each read takes its role by `issue`, the issue the record holding
- *  the addresses is on (`RecordIssue`). The reads are keyed on the references themselves, never
- *  on the array: a caller answers a fresh one every time it runs, and reading the same
+/** The own reads of every reference among `addresses` the page and the caller's read answer
+ *  nothing for (`pageAnswer`), mounted in what this answers, which draws nothing and which the
+ *  caller mounts wherever it draws. Each read takes its role by `issue`, the issue the record
+ *  holding the addresses is on (`RecordIssue`). The reads are keyed on the references themselves,
+ *  never on the array: a caller answers a fresh one every time it runs, and reading the same
  *  references again for it would never settle. */
 function useOwnNameReads(
   addresses: readonly string[],
   issue: string | undefined,
-  { known, onName }: NameLookup
+  { known, onName, seed }: NameLookup
 ): ReactNode {
   const addressKey = addresses.join("\n");
   const unread = useMemo(() => {
     const own = new Set<string>();
     for (const address of addressKey === "" ? [] : addressKey.split("\n")) {
       const route = parseNodeReference(address);
-      if (route !== undefined && publishedAnswer(address, route, known) === undefined) {
+      if (route !== undefined && pageAnswer(address, route, known, seed) === undefined) {
         own.add(address);
       }
     }
     return [...own].join("\n");
-  }, [addressKey, known]);
+  }, [addressKey, known, seed]);
   return useMemo(
     () => (
       // The host every read sits in: an element that can hold no markup, so a body drawn under
@@ -287,6 +306,10 @@ export interface PlainHeadlineOptions {
   readonly issue?: string | undefined;
   /** The most characters the line holds; the whole text where it is left out. */
   readonly max?: number;
+  /** What the caller's own read already answered for the text's references (`SeededNames`), which
+   *  the line reads them by rather than reading each itself: the priorities listing answers each
+   *  description's (`description_references`). */
+  readonly names?: SeededNames;
   /** The record the text is, whose document's question map names a `#id` in it, as a rendered
    *  body of the same record names one (`useTextReferences`); a line of no named record reads a
    *  `#id` as written. */
@@ -340,11 +363,12 @@ export function usePlainHeadline(
     firstLine = false,
     issue,
     max = Number.POSITIVE_INFINITY,
+    names: seed,
     source,
     taskComments,
   }: PlainHeadlineOptions
 ): { reads: ReactNode; text: MarkdownHeadline | undefined } {
-  const lookup = useNameLookup();
+  const lookup = useNameLookup(seed);
   const [asksQuestions, setAsksQuestions] = useState(false);
   // Asked once the projection says the line holds a `#id`, which is after it mounted
   // (`useReferenceQuery`): the map of the document `source`'s text belongs to, the one read every
@@ -387,6 +411,7 @@ export function PlainText({
   children,
   markdown,
   max = Number.POSITIVE_INFINITY,
+  names,
   source,
   surface,
   taskComments,
@@ -397,6 +422,8 @@ export function PlainText({
   children: (text: string | undefined) => ReactNode;
   markdown: string | undefined;
   max?: number;
+  /** What the caller's own read answered for the text's references (`PlainHeadlineOptions`). */
+  names?: SeededNames;
   /** The record the text is (`PlainHeadlineOptions`). */
   source?: TextSource;
   /** The row of the reading list this line is drawn on (`PlainHeadlineOptions`). */
@@ -407,7 +434,13 @@ export function PlainText({
    *  Dispatch does not store, whose `markdown` is parsed instead. */
   tree?: DisplayTree;
 }): ReactNode {
-  const { reads, text } = usePlainHeadline(tree, markdown, { max, source, surface, taskComments });
+  const { reads, text } = usePlainHeadline(tree, markdown, {
+    max,
+    names,
+    source,
+    surface,
+    taskComments,
+  });
   return (
     <>
       {reads}

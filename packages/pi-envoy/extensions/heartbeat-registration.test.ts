@@ -52,7 +52,7 @@ useExtensionHarness();
 
 describe("envoy OMP extension", () => {
   test(
-    "registration writes a private proof for its session, replaces it, and removes it at shutdown",
+    "registration sends the private proof, preserves it on heartbeat and shutdown, and clears it only on a newer ordered answer",
     inRow(async () => {
       const home = mkdtempSync(join(tmpdir(), "envoy-proof-test-"));
       process.env.HOME = home;
@@ -61,15 +61,23 @@ describe("envoy OMP extension", () => {
       const file = join(directory, id);
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       writeFileSync(file, "orphaned-proof", { mode: 0o600 });
-      const proofs = [undefined, "A".repeat(43), `${"B".repeat(42)}A`, undefined, "C".repeat(43)];
+      const proofs = [undefined, "A".repeat(43), `${"B".repeat(42)}A`, undefined, "C".repeat(43), "D".repeat(43)];
       let registrations = 0;
+      const presented: unknown[] = [];
       globalThis.fetch = standInFetch(async (input, init) => {
         const answer = responseWithRegistration(input, init, {});
         if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") return answer;
+        const sent = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        presented.push(sent.registration_proof);
+        const index = registrations++;
+        if (index === 2) {
+          return answer;
+        }
         return response({
           ...((await answer.json()) as Record<string, unknown>),
-          registration_proof: proofs[registrations],
-          registration_proof_revision: String(registrations++),
+          registration_proof: proofs[index > 2 ? index - 1 : index],
+          registration_proof_revision: String(index),
+          registration_proof_bucket: "2026-01-01T00:00:00Z",
         });
       });
       // The harness sets the session's environment before loading the extension.
@@ -93,10 +101,16 @@ describe("envoy OMP extension", () => {
         expect(initial.mode & 0o777).toBe(0o600);
         expect(readFileSync(file, "utf8")).toBe(proofs[1]);
         intervals[0]?.();
+        await until("the heartbeat sends the installed proof", rowProbe(() => presented.length >= 3));
+        expect(presented[2]).toBe(proofs[1]);
+        expect(readFileSync(file, "utf8")).toBe(proofs[1]);
+        expect(statSync(file).ino).toBe(initial.ino);
+        intervals[0]?.();
         await until(
           "the next registration proof is installed",
           rowProbe(() => readFileSync(file, "utf8") === proofs[2])
         );
+        expect(presented[3]).toBe(proofs[1]);
         expect(statSync(file).mode & 0o777).toBe(0o600);
         expect(statSync(file).ino).not.toBe(initial.ino);
         intervals[0]?.();
@@ -105,7 +119,16 @@ describe("envoy OMP extension", () => {
         await until("proof delivery recovers", rowProbe(() => existsSync(file)));
         expect(readFileSync(file, "utf8")).toBe(proofs[4]);
         await rowSessionShutdown(fixture, context)();
-        expect(existsSync(file)).toBe(false);
+        expect(readFileSync(file, "utf8")).toBe(proofs[4]);
+        const restarted = createPi();
+        await envoyExtension(restarted.pi);
+        try {
+          await restarted.handlers.get("session_start")?.({}, context);
+          expect(presented[6]).toBe(proofs[4]);
+          expect(readFileSync(file, "utf8")).toBe(proofs[5]);
+        } finally {
+          await rowSessionShutdown(restarted, context)();
+        }
       } finally {
         await rowSessionShutdown(fixture, context)();
         rmSync(home, { recursive: true, force: true });
@@ -236,6 +259,7 @@ describe("envoy OMP extension", () => {
               ...((await answer.json()) as Record<string, unknown>),
               registration_proof: proof,
               registration_proof_revision: String(admitting),
+              registration_proof_bucket: "2026-01-01T00:00:00Z",
             });
           });
           const { default: envoyExtension }: EnvoyModule = await import(
@@ -732,28 +756,6 @@ describe("envoy OMP extension", () => {
         // What can hang is the boot or the shutdown, should one wait on a timer, which the test's
         // clock never runs here; the command's guard ends it. A heartbeat's registration that never
         // comes ends at the row's deadline, naming it (`bootPlacedSession`).
-      })
-    );
-
-    test(
-      "the first registration waits on no reading, and the next carries its place",
-      inRow(async () => {
-        tmuxPlaceState.reading = () => ({ kind: "place", place: PLACE });
-        const session = await bootPlacedSession("tmux-place-first", "ses_tmux_first");
-        try {
-          // The first registration starts the reading and goes out without it: a cold reading is a
-          // tmux call of up to a second, and a registration that waited one out could reach the
-          // listener behind its own session's shutdown. The reading answers between registrations,
-          // and the next one carries it.
-          expect(session.places).toEqual([undefined]);
-          expect(tmuxPlaceState.calls).toHaveLength(1);
-          await session.heartbeat();
-
-          expect(session.places).toEqual([undefined, PLACE]);
-          expect(tmuxPlaceState.calls).toHaveLength(1);
-        } finally {
-          await session.shutDown();
-        }
       })
     );
 

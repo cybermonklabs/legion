@@ -74,13 +74,15 @@ func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 }
 
 // seedsPlanIn writes a later version of the root's plan at generation 1 in tx beside the task of
-// today's line it stands on (seedAt): task a of steps words, running at its first step.
+// today's line it stands on (seedAt): task a of steps words, running at its first step and needing
+// that task, so a is the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks): a plan of two such tasks is held, and the boot opens no run of it.
 func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
-		Place: stepPlace(1)}
+		Place: stepPlace(1), Needs: []string{defaultTask}}
 	roles := plan.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, role := range words {

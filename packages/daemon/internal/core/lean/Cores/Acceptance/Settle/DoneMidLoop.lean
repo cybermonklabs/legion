@@ -3,10 +3,11 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A pass that makes a task done mid-loop with its attestation incomplete is no settle
 
-doc.go:651-652 makes done "each task whose attestation is complete"; doc.go:551 makes a task done past its last place
-by its own move; doc.go:562-569 make done, before the merge's gate is read at a task's move, each task whose
-attestation is then complete. `AttestRule`'s last clause states that bound for every task of the output
-(`SettleAttest.DoneOrigin`): a task done at the end and not in the input was made done in one of those three ways.
+doc.go "To settle the attestations" makes done "each task whose attestation is complete"; doc.go "To move on" makes a
+task done past its last place by its own move; doc.go "The merge's gate opens" makes done, before the merge's gate is
+read at a task's move, each task whose attestation is then complete. `AttestRule`'s last clause states that bound for
+every task of the output (`SettleAttest.DoneOrigin`): a task done at the end and not in the input was made done in one
+of those three ways.
 
 `midCase`: `x` passed, its own head not proved by a read, so its attestation is not complete; `y` waits for
 attestation at its last place, its row completed, on a line with no merge, so it moves on and no gate is read. The

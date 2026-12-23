@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -25,7 +24,6 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,20 +158,31 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.EnvoyUnavailable, "Dispatch cannot verify that the session is live")
 		return
 	}
-	session, err := s.deps.Envoy.Session(ctx, actor.ID)
+	session, err := s.deps.Envoy.LiveMoveRegistration(ctx, actor.ID)
 	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
 		writeError(w, r, apicode.EnvoyUnavailable, "Dispatch cannot verify that the session is live")
 		return
 	}
-	if err != nil || session.SessionID != actor.ID || session.State != dispatchenvoy.StateLive {
+	if err != nil {
 		writeError(w, r, apicode.NotAuthor, "the session must be live to reserve the move of its id")
+		return
+	}
+	if _, err := liveMoveOwner(session.RegistrationPrincipal); err != nil {
+		switch {
+		case errors.Is(err, errSessionMoveNonPerson):
+			writeError(w, r, apicode.SessionMoveNonPerson, err.Error())
+		case errors.Is(err, errSessionMoveUnsupportedPrincipal):
+			writeError(w, r, apicode.NotAuthor, err.Error())
+		default:
+			writeError(w, r, apicode.EnvoyUnavailable, err.Error())
+		}
 		return
 	}
 	// The live process itself, not only its name: the key this request's token is bound to must be
 	// the key the session's current Envoy registration was made with. A second box of the same
 	// person, another key on the same box, and the box's old token once a pod registered under the
 	// id each present another key.
-	if presented := ciphertoken.PresentedThumbprint(r); presented == "" || session.KeyThumbprint != presented {
+	if presented := actor.Credential.KeyThumbprint; presented == "" || session.KeyThumbprint != presented {
 		writeError(w, r, apicode.NotAuthor, "this request's credential is not bound to the key the session's current Envoy "+
 			"registration was made with, so it is not the live session")
 		return
@@ -226,15 +235,6 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	WriteJSON(w, http.StatusCreated, answer)
-}
-
-// consumesSessionMoves admits only a verified service-account token whose subject and issuer
-// an entry of consumers names. A session's broker token is not a consumer.
-func consumesSessionMoves(caller model.Actor, consumers []ServiceSubject) bool {
-	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
-		return false
-	}
-	return slices.Contains(consumers, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }
 
 // Take the session lock in its own statement so the next read sees its holder's commit.
@@ -345,7 +345,7 @@ func (s *server) requireSessionMoveWatch(w http.ResponseWriter, r *http.Request)
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	if !consumesSessionMoves(caller, s.deps.SessionMoveConsumers) {
+	if !listsServiceAccount(caller, s.deps.SessionMoveConsumers) {
 		writeError(w, r, apicode.SessionMoveConsumerRequired, "only a verified service-account token listed in "+
 			"DISPATCH_SESSION_MOVE_CONSUMERS can record or read a session move assignment")
 		return false
@@ -382,7 +382,7 @@ func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, session
 	if s.deps.Envoy == nil {
 		return "", errSessionMoveRegistry
 	}
-	registration, err := s.deps.Envoy.Session(ctx, sessionID)
+	registration, err := s.deps.Envoy.LiveMoveRegistration(ctx, sessionID)
 	if errors.Is(err, dispatchenvoy.ErrNotFound) {
 		owner, err := s.deps.Envoy.StoppedMoveOwner(ctx, sessionID)
 		if err != nil {
@@ -399,10 +399,14 @@ func (s *server) initialSessionMoveOwner(ctx context.Context, tx pgx.Tx, session
 		}
 		return "", errSessionMoveRegistry
 	}
-	if err != nil || registration.SessionID != sessionID || registration.State != dispatchenvoy.StateLive {
+	if err != nil {
 		return "", errSessionMoveRegistry
 	}
-	kind, name, tagged := strings.Cut(registration.RegistrationPrincipal, ":")
+	return liveMoveOwner(registration.RegistrationPrincipal)
+}
+
+func liveMoveOwner(principal string) (string, error) {
+	kind, name, tagged := strings.Cut(principal, ":")
 	if !tagged || kind == "" || strings.IndexFunc(kind, unicode.IsSpace) >= 0 || strings.TrimSpace(name) == "" {
 		return "", errSessionMoveRegistry
 	}

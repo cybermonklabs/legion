@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -22,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>] [--placement-wait <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, but in fresh consumer-name mode no
@@ -47,7 +48,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     store's name, kind, owner, byte and message limits, age, copies and durables.
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
-    holds a static topology user's nkey seed. Exactly one credential file is required.
+    holds a static topology user's nkey seed. apply also takes --google-audience for a Google
+    service identity token from the metadata server. Choose exactly one credential.
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
   --placement-wait bounds apply's wait on those answers, from its first such answer; past it
@@ -81,15 +83,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	switch word {
 	case "-h", "-help", "--help":
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s", usageText)
 		return 0
 	case "list":
 		return list(args[1:], stdout, stderr)
 	case "apply", "check":
 	default:
 		// A seed pasted as a word must never be repeated in a usage error.
-		fmt.Fprintln(stderr, "envoy-infra topology: the subcommand is apply, check or list")
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "envoy-infra topology: the subcommand is apply, check or list\n")
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	program := "envoy-infra topology " + word
@@ -98,16 +100,20 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
+	var googleAudience string
+	if word == "apply" {
+		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
+	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s: %s\n", program, problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(stderr, usageText)
+			stderrf(stderr, "%s", usageText)
 			return 0
 		}
 		// flag's own error quotes rejected words and values, which may hold a credential.
@@ -116,7 +122,17 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	if flags.NArg() > 0 {
 		return usage("it takes no words after its flags")
 	}
-	if (*tokenFile == "") == (*seedFile == "") {
+	googleAudience = strings.TrimSpace(googleAudience)
+	credentials := 0
+	for _, value := range [...]string{*tokenFile, *seedFile, googleAudience} {
+		if value != "" {
+			credentials++
+		}
+	}
+	if credentials != 1 {
+		if word == "apply" {
+			return usage("exactly one of --token-file, --seed-file and --google-audience is required")
+		}
 		return usage("exactly one of --token-file and --seed-file is required, not both or neither")
 	}
 	if *servers == "" {
@@ -153,9 +169,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 			cancel(err)
 		}
 	})
-	conn, err := awaitAdmission(work, *servers, *tokenFile, *seedFile, *admitWait, stderr, handler)
+	reader := natscred.ServiceFile(*tokenFile, "--token-file")
+	if googleAudience != "" {
+		reader = natscred.ServiceGoogle(googleAudience, "--google-audience")
+	}
+	conn, err := awaitAdmission(work, *servers, *seedFile, reader, *admitWait, stderr, handler)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: connect: %v\n", program, err)
+		stderrf(stderr, "%s: connect: %v\n", program, err)
 		return 1
 	}
 	defer conn.Close()
@@ -163,9 +183,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 			return reconcile.Apply(ctx, conn, topology.Declared(), names)
 		})
+		var printErr error
 		for _, change := range changes {
-			fmt.Fprintln(stdout, change.String())
+			if _, printErr = fmt.Fprintln(stdout, change.String()); printErr != nil {
+				break
+			}
 		}
+		printOutputError(stderr, program, "the changes it made", printErr)
 		if err != nil {
 			printErrors(stderr, program, requestError(work, err))
 			return 1
@@ -173,12 +197,20 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 0
 	}
 	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
+	var printErr error
 	for _, difference := range differences {
-		fmt.Fprintln(stdout, difference.String())
+		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
+			break
+		}
 	}
-	for _, consumer := range owed {
-		fmt.Fprintln(stdout, consumer.String())
+	if printErr == nil {
+		for _, consumer := range owed {
+			if _, printErr = fmt.Fprintln(stdout, consumer.String()); printErr != nil {
+				break
+			}
+		}
 	}
+	printOutputError(stderr, program, "the differences and owed consumers it found", printErr)
 	if err != nil {
 		printErrors(stderr, program, requestError(work, err))
 		return 1
@@ -191,7 +223,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 
 // connect reads the chosen credential on each attempt. File errors name the flag and system
 // reason, never the path: a pasted token or seed may have been given where the path belongs.
-func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Conn, error) {
+func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
 		nats.Timeout(10 * time.Second), nats.MaxReconnects(0), handler}
 	if seedFile != "" {
@@ -204,7 +236,7 @@ func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Co
 		}
 		options = append(options, credential)
 	} else {
-		token, err := natscred.ServiceFile(tokenFile, "--token-file").Read()
+		token, err := reader.Read()
 		if err != nil {
 			return nil, err
 		}
@@ -215,7 +247,7 @@ func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Co
 
 // awaitAdmission retries only the server's authorization refusals, every ten seconds, until
 // wait passes. A cancelled context interrupts the wait without another connection attempt.
-func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
+func awaitAdmission(ctx context.Context, servers, seedFile string, reader natscred.TokenReader, wait time.Duration, stderr io.Writer, handler nats.Option) (*nats.Conn, error) {
 	end := time.Now().Add(wait)
 	ended := func(err error) error {
 		return fmt.Errorf("admission wait of %s ended; last refusal: %w", wait, err)
@@ -224,14 +256,14 @@ func awaitAdmission(ctx context.Context, servers, tokenFile, seedFile string, wa
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		conn, err := connect(servers, tokenFile, seedFile, handler)
+		conn, err := connect(servers, seedFile, reader, handler)
 		if err == nil {
 			return conn, nil
 		}
 		if !authorizationRefusal(err) {
 			return nil, err
 		}
-		fmt.Fprintf(stderr, "%s refused: %v\n", time.Now().Format(time.RFC3339Nano), err)
+		stderrf(stderr, "%s refused: %v\n", time.Now().Format(time.RFC3339Nano), err)
 		if wait == 0 {
 			return nil, err
 		}
@@ -330,7 +362,7 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 			}
 			pause, until = min(pause, end.Sub(now)), end.Format(time.RFC3339Nano)
 		}
-		fmt.Fprintf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, until)
+		stderrf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, until)
 		ended := c.Sleep(ctx, pause)
 		if ended == nil {
 			// Sleep can report its timer when ctx ended at the same moment.
@@ -366,5 +398,19 @@ func printErrors(w io.Writer, program string, err error) {
 		}
 		return
 	}
-	fmt.Fprintf(w, "%s: %v\n", program, err)
+	stderrf(w, "%s: %v\n", program, err)
+}
+
+// printOutputError reports a line stdout refused and leaves the exit code alone, since the code
+// says what was applied or found whether or not the lines were read.
+func printOutputError(stderr io.Writer, program, what string, err error) {
+	if err != nil {
+		stderrf(stderr, "%s: could not print %s: %v\n", program, what, err)
+	}
+}
+
+// stderrf drops a failed write: stderr is where a failure is reported, so it has nowhere else to
+// go, and the exit code still carries the outcome.
+func stderrf(stderr io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(stderr, format, args...)
 }

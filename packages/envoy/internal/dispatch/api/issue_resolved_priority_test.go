@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -182,13 +183,13 @@ func readResolved(t *testing.T, handler http.Handler, key string) model.Issue {
 
 // listResolved is GET /api/v1/issues?<query> as it answers a person at a browser. A query that
 // names no status lists the issues of every status.
-func listResolved(t *testing.T, handler http.Handler, query string) []model.IssueSummary {
+func listResolved(t *testing.T, handler http.Handler, query string) []displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues?%s: status=%d body=%s", query, response.Code, response.Body.String())
 	}
-	return decodeBody[[]model.IssueSummary](t, response)
+	return decodeBody[[]displaymodel.IssueSummary](t, response)
 }
 
 // requireReadsResolved fails unless the single read and the listing of the issue's project each
@@ -1007,12 +1008,12 @@ func (rig *legionStatusRig) publishSeedRoles(t *testing.T, seed resolvedSeed) {
 // of M0's claim, and by B's architect, which a rule that counts another role, the claim or an
 // architect further up lets write. A new issue of the second project under M0 writes by M0's
 // architect and is refused by another session. With the project's proven-sessions setting on, M0's
-// architect named on the shared token is refused, and a broker token that proves that session
-// writes. A create with its own priority 1 under M0 writes and reads 1, and a credential that holds
-// p0 and no role writes. Under a parent in a private project the credential does not name, the
-// create answers what it answers today, a missing parent's 400 PARENT_INPUT; under a public child of
-// a private project's P0 root, the broker token that names the public project alone is refused 403
-// naming p0, since the check reads the chain whole.
+// architect named on the shared token is refused. A broker token that proves that session writes
+// only when the daemon published the holder. A create with its own priority 1 under M0 writes and
+// reads 1, and a credential that holds p0 and no role writes. Under a parent in a private project
+// the credential does not name, the create answers what it answers today, a missing parent's 400
+// PARENT_INPUT; under a public child of a private project's P0 root, the broker token that names
+// the public project alone is refused 403 naming p0, since the check reads the chain whole.
 func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testServerOptions{})
@@ -1085,10 +1086,22 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 		proven := newResolvedRig(t, testServerOptions{})
 		seed := proven.freshSeed(t)
 		proven.publishSeedRoles(t, seed)
+		legacy := proven.personIssue(t, map[string]any{"priority": 0}).Key
+		requireTaken(t, "shared token publishes the legacy parent's architect before the switch", putRoleHoldersAs(t, proven.handler, legacy, map[string]any{
+			"actor": daemonSessionOf(brokerTestProject), "holders": []issueRoleHolder{architectOf(architectOfM0)},
+		}), http.StatusOK)
 		requireTaken(t, "a person turns the proven-sessions setting on", proven.asPerson(t, http.MethodPut, "/api/v1/projects/"+brokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 		t.Run("M0's architect named on the shared token", func(t *testing.T) {
 			title, response := proven.fileChild(t, proven.credential(t, legionSharedToken).send, brokerTestProject, seed.m0, architectOfM0, nil)
 			requireP0Refusal(t, response)
+			requireNoIssueTitled(t, proven.brokerTokenRig, title)
+		})
+		t.Run("a proven session named as architect only by the shared token", func(t *testing.T) {
+			title, response := proven.fileChild(t, proven.provenSession(t, architectOfM0).send, brokerTestProject, legacy, "", nil)
+			requireP0Refusal(t, response)
+			if _, reason := refusalOf(t, response); !strings.Contains(reason, "daemon must republish "+legacy) {
+				t.Errorf("refusal %q does not tell the daemon to republish %s", reason, legacy)
+			}
 			requireNoIssueTitled(t, proven.brokerTokenRig, title)
 		})
 		t.Run("a broker token that proves M0's architect", func(t *testing.T) {

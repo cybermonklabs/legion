@@ -144,6 +144,10 @@ func (r refusingRecorder) RecordSuite(context.Context, contracts.CIObservation) 
 	return r.refuse("suite")
 }
 
+func (r refusingRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+	return nil, r.refuse("held")
+}
+
 func postGitHub(t *testing.T, handler http.Handler, event, delivery, body string) {
 	t.Helper()
 	postGitHubExpecting(t, handler, event, delivery, body, http.StatusOK)
@@ -301,4 +305,8 @@ func (p *failAfter) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	}
 	p.published++
 	return nil
+}
+
+func (p *failAfter) MaxPayload(ctx context.Context) (int64, bool) {
+	return p.inner.MaxPayload(ctx)
 }

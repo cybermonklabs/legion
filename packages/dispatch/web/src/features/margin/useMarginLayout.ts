@@ -13,6 +13,10 @@ export interface MarginLayout {
   /** Whether the wrapper takes column width at `xl`: the route has a margin and it is not
    *  collapsed. Details takes a separate path, and CSS chooses the breakpoint. */
   columnShown: boolean;
+  /** Whether the margin draws at all: as the new issue page's Details, below the compact width,
+   *  or on a route with a margin. `Margin.tsx` draws nothing where it does not, and the shell
+   *  mounts the margin, and fetches its code, only once it does (`MarginColumn.tsx`). */
+  draws: boolean;
   /** The new issue page's Details drawer, where the shell draws that page's frame; undefined on
    *  every other page, where the margin is the column it has always been. */
   drawer: MarginDrawer | undefined;
@@ -48,6 +52,7 @@ export function useMarginLayout({
   const desktopMargin = drawer === undefined && !isCompactViewport && hasMargin;
   return {
     columnShown: hasMargin && !collapsed,
+    draws: drawer !== undefined || isCompactViewport || hasMargin,
     drawer,
     hasMargin,
     isCompactViewport,

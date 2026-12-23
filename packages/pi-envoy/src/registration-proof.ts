@@ -1,8 +1,10 @@
+import type { RegistrationProofOrder } from "@legion/envoy-client/transport";
 import { dlopen, FFIType } from "bun:ffi";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -74,73 +76,47 @@ function replace(path: string, contents: string): void {
   }
 }
 
-// The move launcher reads only the raw proof file. The private sidecar keeps the bucket identity
-// and revision even after cleanup, so in-flight replies cannot undo a newer registration.
+// Keep the raw proof across a restart or session switch so the next process can prove continuity.
+// The revision sidecar prevents delayed replies from restoring a superseded proof.
 export function registrationProofStore() {
-  let held: { sessionID: string; path: string; proof: string } | undefined;
-  let started = 0;
-  let latest: { sessionID: string; request: number; through: number } | undefined;
+  let held: { sessionID: string; proof: string } | undefined;
   return {
-    clear(sessionID: string): void {
-      const owned = held;
-      if (owned?.sessionID !== sessionID) return;
-      withProofLock(owned.path, () => {
-        if (read(owned.path) === owned.proof) rmSync(owned.path, { force: true });
-      });
-      held = undefined;
+    current(sessionID: string): string | undefined {
+      if (held?.sessionID === sessionID) return held.proof;
+      const path = proofPath(sessionID);
+      if (!existsSync(path)) return undefined;
+      const proof = withProofLock(path, () => read(path));
+      return proof !== undefined && /^[A-Za-z0-9_-]{43}$/.test(proof) ? proof : undefined;
     },
-    begin(
-      sessionID: string
-    ): (proof: string | undefined, revision: bigint | undefined, bucket?: string) => void {
+    record(
+      sessionID: string,
+      proof: string | undefined,
+      { revision, bucket }: RegistrationProofOrder
+    ): void {
       const path = proofPath(sessionID);
       const watermark = `${path}.revision`;
-      const request = ++started;
-      let before: { proof: string | undefined; revision: string | undefined };
-      try {
-        before = withProofLock(path, () => ({ proof: read(path), revision: read(watermark) }));
-      } catch (error) {
-        // A local file failure must not prevent the session's registration.
-        return () => {
-          throw error;
-        };
-      }
-      return (proof, revision, bucket) =>
-        withProofLock(path, () => {
-          const saved = read(watermark);
-          const current = read(path);
-          const replaced = before.revision !== saved || before.proof !== current;
-          const overlapped = latest?.sessionID === sessionID && request <= latest.through;
-          const olderRequest = latest?.sessionID === sessionID && request < latest.request;
-          if (revision !== undefined && saved !== undefined) {
-            const separator = saved.indexOf("\n");
-            const savedBucket = separator < 0 ? undefined : saved.slice(0, separator);
-            const savedRevision = BigInt(saved.slice(separator + 1));
-            if (savedBucket !== bucket) {
-              if (savedBucket === undefined) {
-                if (replaced || overlapped) return;
-              } else {
-                // The server uses UTC RFC3339Nano creation times. Drop the final Z so an
-                // exact second sorts before the same second with a fractional part.
-                if (bucket === undefined || bucket.slice(0, -1) <= savedBucket.slice(0, -1))
-                  return;
-              }
-            } else if (
-              (bucket !== undefined || replaced || overlapped) &&
-              revision <= savedRevision
-            )
-              return;
-          } else if (replaced || olderRequest) return;
-          if (revision !== undefined)
-            replace(watermark, bucket === undefined ? String(revision) : `${bucket}\n${revision}`);
-          if (proof === undefined) {
-            rmSync(path, { force: true });
-            if (held?.sessionID === sessionID) held = undefined;
+      withProofLock(path, () => {
+        const saved = read(watermark);
+        const separator = saved?.indexOf("\n") ?? -1;
+        if (saved !== undefined && separator >= 0) {
+          const savedBucket = saved.slice(0, separator);
+          if (bucket === savedBucket) {
+            if (revision <= BigInt(saved.slice(separator + 1))) return;
           } else {
-            replace(path, proof);
-            held = { sessionID, path, proof };
+            // A bucket's UTC creation time ends in Z. Omit it so a whole second sorts
+            // before the fractional times in that second.
+            if (bucket.slice(0, -1) <= savedBucket.slice(0, -1)) return;
           }
-          latest = { sessionID, request, through: started };
-        });
+        }
+        replace(watermark, `${bucket}\n${revision}`);
+        if (proof === undefined) {
+          rmSync(path, { force: true });
+          if (held?.sessionID === sessionID) held = undefined;
+        } else {
+          replace(path, proof);
+          held = { sessionID, proof };
+        }
+      });
     },
   };
 }

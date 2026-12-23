@@ -155,6 +155,36 @@ describe("EnvoyClient", () => {
     });
   });
 
+  test("posts both wire subjects for a configured short team wildcard", async () => {
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.team.bridge", "notifications.team.bridge.>"],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: ["team.bridge.>"],
+      port: 0,
+      title: "Envoy QA",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(recorded.requests).toHaveLength(1);
+    expect(await recorded.requests[0]?.json()).toHaveProperty("topics", [
+      "notifications.team.bridge",
+      "notifications.team.bridge.>",
+    ]);
+  });
+
   test("a subscription without a client instance id carries no client_instance_id", async () => {
     const recorded = recordFetch([
       jsonResponse({
@@ -397,6 +427,62 @@ describe("EnvoyClient", () => {
     ).toThrow(/answered delivery mode consumer/);
   });
 
+  test("registration proof ordering requires a bucket and revision even when the proof is absent", () => {
+    const answer = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const bucket = "2026-01-01T00:00:00.000000001Z";
+    const revision = "9007199254740993";
+    for (const order of [
+      {},
+      { registration_proof_revision: revision },
+      { registration_proof_bucket: bucket },
+      { registration_proof_revision: "x", registration_proof_bucket: bucket },
+      { registration_proof_revision: revision, registration_proof_bucket: "" },
+    ]) {
+      const result = parseSubscribeAnswer({ ...answer, ...order });
+      expect(Object.hasOwn(result, "registrationProofRevision")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofBucket")).toBe(false);
+      expect(Object.hasOwn(result, "registrationProofOrder")).toBe(false);
+    }
+    const result = parseSubscribeAnswer({
+      ...answer,
+      registration_proof_revision: revision,
+      registration_proof_bucket: bucket,
+    });
+    const order = Object.getOwnPropertyDescriptor(result, "registrationProofOrder");
+    expect(order?.value).toEqual({ revision: 9007199254740993n, bucket });
+    expect(order?.enumerable).toBe(false);
+    expect(result.registrationProof).toBeUndefined();
+  });
+
+  test("a registration sends its current proof without exposing an echoed refusal", async () => {
+    const proof = "P".repeat(43);
+    const recorded = recordFetch([Response.json({ error: `invalid proof ${proof}` }, { status: 403 })]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const error = await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+      registrationProof: proof,
+    }).catch((thrown: unknown) => thrown);
+    expect(await recorded.requests[0]?.json()).toMatchObject({ registration_proof: proof });
+    expect(error).toBeInstanceOf(EnvoyApiError);
+    if (error instanceof EnvoyApiError) {
+      expect(error.message).not.toContain(proof);
+      expect(error.details.responseBody).not.toContain(proof);
+    }
+  });
+
   test("expands a concrete trailing wildcard for subscribe and unsubscribe", async () => {
     const wildcard = "notifications.github.example-org.example-repo.pr.42.>";
     const base = "notifications.github.example-org.example-repo.pr.42";
@@ -424,6 +510,42 @@ describe("EnvoyClient", () => {
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
+    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
+    expect(await recorded.requests[1]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [base, wildcard],
+    });
+  });
+
+  test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
+    const short = "github.acme.widgets.pr.7.>";
+    const wildcard = "notifications.github.acme.widgets.pr.7.>";
+    const base = "notifications.github.acme.widgets.pr.7";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: [base, wildcard],
+        delivery: CONSUMER,
+      }),
+      new Response("ok"),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const interest = await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [short],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
+
+    expect(interest.topics).toEqual([base, wildcard]);
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
@@ -3809,17 +3931,26 @@ describe("an envelope that carries the role field", () => {
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
   });
 
-  // Commit 9d258a95ea added `role` to `EnvelopeSchema` and changed nothing else in it, so the
-  // schema without that key is the one every build released before it parses with, and the one a
-  // send's and a publish's answer extend there (`EnvelopeResponseSchema`, `PublishResponseSchema`).
-  // `z.object` strips a key it does not name, and `.extend` keeps that.
-  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
-    const released = EnvelopeSchema.omit({ role: true });
+  // The builds released before `role` also predate the source dedupe key and GitHub body fields.
+  // Their `z.object` strips each key it does not name, including in send and publish answers.
+  test("released builds (EnvelopeSchema before role) drop later keys and read every earlier key", () => {
+    const released = EnvelopeSchema.omit({
+      role: true,
+      source_dedupe_key: true,
+      github_event: true,
+      github_body: true,
+      github_body_omitted: true,
+    });
     const read = released.parse(withRole);
+    const { source_dedupe_key, github_event, github_body, github_body_omitted, ...earlier } =
+      withoutRole;
 
+    expect([source_dedupe_key, github_event, github_body, github_body_omitted]).not.toContain(
+      undefined
+    );
     expect("role" in read).toBe(false);
     expect(read).toEqual(released.parse(withoutRole));
-    expect(read).toEqual(withoutRole);
+    expect(read).toEqual(earlier);
   });
 
   /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */

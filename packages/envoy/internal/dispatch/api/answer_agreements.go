@@ -103,8 +103,9 @@ func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 // write leaves it. act is the act of the request that writes it (actingPerson), whose personal
 // token and session the mark records as its maker (agreementMaker). An agent's mark or unmark
 // (act names a personal token or a session) over login's own browser mark writes nothing, and
-// answers that mark. An ask that does not exist is 404 NOT_FOUND; an event that records none of
-// the ask's answers (answerEventsQuery) is 409 ANSWER_NOT_FOUND; an answer the ask no longer holds
+// answers that mark. An ask that does not exist, or that the request's caller does not read
+// (hidesID), is 404 NOT_FOUND; an event that records none of the ask's answers
+// (answerEventsQuery) is 409 ANSWER_NOT_FOUND; an answer the ask no longer holds
 // (answerIsCurrent, the rule GET /api/v1/me/answers decides `current` by) is 409
 // ANSWER_NOT_CURRENT. Each writes nothing.
 //
@@ -114,6 +115,9 @@ func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 // that comes after waits for this transaction. The lock is taken by the ask's owner as its row
 // names it, read before the lock, as transitionAskTx reads it.
 func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *model.ActorAct, askID string, eventID int64, agreed bool) (answerAgreement, error) {
+	if hidesID(ctx, askID) {
+		return answerAgreement{}, errorf(apicode.NotFound, "no ask %s", askID)
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return answerAgreement{}, err

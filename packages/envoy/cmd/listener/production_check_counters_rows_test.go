@@ -223,9 +223,17 @@ func runRecordCounterRows(t *testing.T) {
 			if strings.HasPrefix(row.name, "edge prune") {
 				// A fresh repository answer names none of acme/left. All of these interests
 				// leave in the empty-row case, including the wildcard that kept its filter small.
+				// The wildcard is the repository's, notifications.github.acme.left.>, and each
+				// literal topic is under a kind, pr, as every subject of GitHub's lane is: the
+				// consumer follows the wildcard as the filters of each kind but ci, and the
+				// kind's filter covers the literals, so the filter stays small.
 				github := make([]string, len(topics))
 				for index, topic := range topics {
-					github[index] = strings.Replace(topic, "notifications.team.merged_counter", "notifications.github.acme.left", 1)
+					under := "notifications.github.acme.left.pr"
+					if index == 0 {
+						under = "notifications.github.acme.left"
+					}
+					github[index] = strings.Replace(topic, "notifications.team.merged_counter", under, 1)
 				}
 				if _, err := r.harness.registry.Remove(testwait.Context(t), id, nil, store.RoleReleaseAuthority{}, nil); err != nil {
 					t.Fatal(err)

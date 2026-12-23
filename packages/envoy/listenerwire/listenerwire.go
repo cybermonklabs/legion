@@ -594,13 +594,6 @@ type SessionInfo struct {
 	// reads an absent field as "this registration names no process" rather than as the empty
 	// string.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	// KeyThumbprint names the proof key the live session last registered with. Only Dispatch
-	// can read it, and only in the full GET /v1/registry/<id> response.
-	KeyThumbprint string `json:"key_thumbprint,omitempty"`
-	// ProofHash is the SHA-256 of that registration's proof, visible only to Dispatch.
-	ProofHash string `json:"proof_hash,omitempty"`
-	// RegistrationPrincipal comes from the live registration at the bucket leader and is visible only to Dispatch.
-	RegistrationPrincipal string `json:"registration_principal,omitempty"`
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
@@ -621,6 +614,18 @@ type StoppedSessionInfo struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
+}
+
+// LiveMoveRegistrationView asks for registration evidence only Dispatch may read.
+const LiveMoveRegistrationView = "live-move-registration"
+
+// LiveMoveRegistration is evidence read from a confirmed live registration.
+// A keyless credential can record its principal but holds no proof evidence.
+type LiveMoveRegistration struct {
+	SessionID             string `json:"session_id"`
+	KeyThumbprint         string `json:"key_thumbprint,omitempty"`
+	ProofHash             string `json:"proof_hash,omitempty"`
+	RegistrationPrincipal string `json:"registration_principal,omitempty"`
 }
 
 // StoppedMoveOwnerView asks for the stopped session's authenticated owner for its first move.
@@ -731,7 +736,7 @@ type InterestRow struct {
 type SubscribeRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	Dir       string `json:"dir,omitempty"`
-	// RegistrationProof authorizes a box registration to replace a different recorded key.
+	// RegistrationProof proves continuity for a registration whose key changes.
 	RegistrationProof string `json:"registration_proof,omitempty"`
 	// Topics are the topics the session follows. Absent and empty decode to different values, nil
 	// and the empty list, so the field is written whatever it holds and the listener reads the
@@ -808,7 +813,8 @@ type SubscribeResponse struct {
 	Warnings []string `json:"warnings,omitempty"`
 	// Delivery is the session's delivery, present whenever the registration carried a delivery
 	// object.
-	Delivery *DeliveryAnswer `json:"delivery,omitempty"`
+	Delivery       *DeliveryAnswer `json:"delivery,omitempty"`
+	SubagentDirect bool            `json:"subagent_direct,omitempty"`
 	// RegistrationProof is returned only to the broker-authenticated session that registered.
 	RegistrationProof string `json:"registration_proof,omitempty"`
 	// RegistrationProofRevision orders overlapping registration replies from the same bucket.

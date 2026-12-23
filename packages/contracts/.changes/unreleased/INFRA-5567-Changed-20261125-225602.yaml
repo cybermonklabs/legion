@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The comment on `DISPATCH_READ_ONLY_TOKEN` says that Dispatch's document socket
+  (`GET /ws/doc/{room}`) refuses a read-only token that the secrets broker issued with this code
+  too. It also says that a read-only personal token with no sign-in beside it gets
+  `401 DOC_SOCKET_CREDENTIAL_REFUSED` there, as every personal token does. The comment on
+  `DISPATCH_AS_OF_TOKEN_NOT_SERVED` names the document socket beside `GET /ws/live`. No value
+  changes.
+
+  The description of `GET /api/v1/whoami` names `GET /ws/doc/{room}` among the routes that refuse
+  a read-only token that carries a cut.
+time: 2026-11-25T22:56:02Z
+custom:
+  Issue: INFRA-5567
