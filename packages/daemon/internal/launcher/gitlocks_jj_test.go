@@ -20,7 +20,6 @@ import (
 // workspace whose lock a live process holds stays refused. Every other row of this package plants
 // a lock beside a clone's bookkeeping and reads what the pass decided about that file; these two
 // read what a role's own tool does before and after the pass, which is the whole of what a wedged
-// clone costs an issue: jj cannot use the workspace until the index lock goes away.
 //
 // The clone is built in the same jj shape as an issue pod's workspace-init provision makes: a
 // checkout-less clone, jj's import of every commit, sparse patterns cleared, the snapshot
@@ -133,8 +132,6 @@ func newJJCloneUnder(t *testing.T, root string) *jjClone {
 }
 
 // blocked fails the row unless jj refuses the workspace on the index lock, and answers what it
-// printed: exit 1 identifying the worktree's index lock. The whole output is returned rather than
-// only the match, because it is what an operator reads in a pod and each row
 // logs it (`go test -v`).
 func (c *jjClone) blocked(when string) string {
 	c.t.Helper()
