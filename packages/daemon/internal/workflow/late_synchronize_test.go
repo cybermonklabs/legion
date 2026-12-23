@@ -18,12 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// namedSync is a synchronize from a listener that sends its before and its sender.
 func namedSync(before, head, sender string, at time.Time) intake.Fact {
 	return intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Before: before, Sender: sender, HeadSHA: head, UpdatedAt: at}
 }
 
-// sentPush is a push by sender, the account the push's webhook names.
 func sentPush(before, after, sender string) intake.Fact {
 	push := pushedFromTo(before, after, sender).(intake.Push)
 	push.Sender = sender
@@ -118,7 +116,6 @@ func TestASynchronizesSenderPicksItsPushInTheWorkflow(t *testing.T) {
 	}
 }
 
-// probePullRequest reads the pull request back.
 func probePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest

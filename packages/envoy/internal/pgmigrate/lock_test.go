@@ -1126,8 +1126,8 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	if want := "after 3 attempts: "; !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("error %q does not start with %q", err, want)
 	}
-	if timedOut.Timeout != FirstLockTimeout {
-		t.Errorf("timedOut.Timeout = %v, want FirstLockTimeout (%v), not LockTimeout", timedOut.Timeout, FirstLockTimeout)
+	if timedOut.Timeout != 2*time.Second {
+		t.Errorf("first lock timeout = %v, want 2s", timedOut.Timeout)
 	}
 	if !timedOut.FirstLock {
 		t.Errorf("timedOut.FirstLock = false, want true")
@@ -1377,6 +1377,151 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 			}
 			if !slices.Equal(locked, want) {
 				t.Errorf("the runner's first lock took SHARE UPDATE EXCLUSIVE on the tables %v, want %v (%v)", locked, want, row.want)
+			}
+		})
+	}
+}
+
+func TestTheFirstLockHonorsAlterTableOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	holder := connect(t, ctx, url)
+	if _, err := holder.Exec(ctx, `
+		create schema rls_first_lock;
+		create table rls_first_lock.parent (version integer) partition by range (version);
+		create table rls_first_lock.child partition of rls_first_lock.parent for values from (1) to (2)`); err != nil {
+		t.Fatal(err)
+	}
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx)
+	if _, err := held.Exec(ctx, `lock table only rls_first_lock.child in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["search_path"] = "rls_first_lock,public"
+	runner, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close(ctx)
+	locking := Locking{Timeout: 250 * time.Millisecond, Clock: clocktest.New(time.Unix(0, 0).UTC())}
+	const only = `alter table only rls_first_lock.parent enable row level security;`
+	run := func(sql string) error {
+		t.Helper()
+		tx, err := runner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := locking.Exec(ctx, tx, Migration{Version: 1, Name: "0001_parent.up.sql", SQL: sql}, nil); err != nil {
+			return err
+		}
+		if sql == only {
+			// PostgreSQL reports the preparatory lock and the ALTER's own lock separately.
+			var modes []string
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(mode order by mode), '{}')
+				from pg_locks
+				where pid = pg_backend_pid() and locktype = 'relation' and granted
+				  and relation = 'rls_first_lock.parent'::regclass
+				  and mode in ('AccessExclusiveLock', 'ShareUpdateExclusiveLock')`).Scan(&modes); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"AccessExclusiveLock", "ShareUpdateExclusiveLock"}; !slices.Equal(modes, want) {
+				t.Errorf("ONLY migration parent lock modes = %v, want %v", modes, want)
+			}
+		}
+		return nil
+	}
+
+	for _, control := range []string{
+		`alter table parent enable row level security;`,
+		only + ` alter table parent add column note text;`,
+		`alter table only parent enable row level security; alter table rls_first_lock.parent add column note text;`,
+		`alter table only (rls_first_lock.parent) detach partition rls_first_lock.child;`,
+	} {
+		// The mixed names resolve to one parent; its recursive touch must win in
+		// either sort order. DETACH keeps recursion despite its ONLY keyword.
+		err := run(control)
+		var refusal *LockTimeoutError
+		if !errors.As(err, &refusal) || !refusal.FirstLock {
+			t.Fatalf("control %q: got %v, want a first-lock timeout on the held child", control, err)
+		}
+	}
+	if err := run(only); err != nil {
+		t.Errorf("ONLY policy change on parent waited for the held child: %v", err)
+	}
+}
+
+func TestTheFirstLockResolvesQuotedRelations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	setup := connect(t, ctx, url)
+	if _, err := setup.Exec(ctx, `
+		create schema quoted_first_lock;
+		create table quoted_first_lock.parent (id integer);
+		create table quoted_first_lock."Foo" (x integer) partition by range (x);
+		create table quoted_first_lock."Foo_child" partition of quoted_first_lock."Foo" for values from (1) to (2);
+		create table quoted_first_lock.foo (x integer);`); err != nil {
+		t.Fatal(err)
+	}
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["search_path"] = "quoted_first_lock,public"
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	for _, tc := range []struct {
+		name, sql     string
+		relations     []string
+		wantFirstLock []string
+	}{
+		{
+			name:          "quoted_column_before_alter",
+			sql:           `CREATE TABLE scratch ("alter table " integer); ALTER TABLE "parent" ADD COLUMN note text;`,
+			relations:     []string{"parent"},
+			wantFirstLock: []string{"parent"},
+		},
+		{
+			name:          "recursive_touch_of_mixed_case_parent",
+			sql:           `ALTER TABLE ONLY "Foo" ENABLE ROW LEVEL SECURITY; CREATE INDEX ON "Foo" (x);`,
+			relations:     []string{`"Foo"`, `"Foo_child"`, "foo"},
+			wantFirstLock: []string{"Foo", "Foo_child"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			migration := Migration{Version: 1, Name: "0001_quoted.up.sql", SQL: tc.sql}
+			if err := (Locking{}).Exec(ctx, tx, migration, nil); err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if err := tx.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by names.ord), '{}')
+				from unnest($1::text[]) with ordinality as names(name, ord)
+				join pg_class c on c.oid = to_regclass(names.name)
+				join pg_locks l on l.relation = c.oid
+				where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+				  and l.mode = 'ShareUpdateExclusiveLock'`, tc.relations).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.wantFirstLock) {
+				t.Errorf("preparatory locks on %v = %v, want %v", tc.relations, got, tc.wantFirstLock)
 			}
 		})
 	}

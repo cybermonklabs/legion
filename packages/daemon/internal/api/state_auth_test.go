@@ -19,15 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stateReadPaths is every route the read authorization guards: the whole state, its observed view
-// (Dispatch's read) and one issue's record (a role's read_record).
 var stateReadPaths = []string{"/legion/v1/state", "/legion/v1/state?view=observed", "/legion/v1/issues/LEGION-208/record"}
 
-// testStateToken is the read-only bearer a daemon of these tests gives Dispatch's whole read.
 const testStateToken = "state-reader-bearer-for-tests"
 
-// countedSource is a state source that counts its reads, so a refusal is shown to come before the
-// state is read at all.
 type countedSource struct {
 	fakeSource
 	reads *atomic.Int32
@@ -43,9 +38,6 @@ func (c countedSource) ObservedState(ctx context.Context, tx pgx.Tx) (State, []s
 	return c.fakeSource.ObservedState(ctx, tx)
 }
 
-// stateReadServer is a daemon of project testProject whose operator bearer is testOperatorToken
-// and whose read-only bearer is stateToken ("" for none), answering a state that records one
-// issue, and the counter of its state reads.
 func stateReadServer(stateToken string, opts Options) (http.Handler, *atomic.Int32) {
 	reads := &atomic.Int32{}
 	state := State{Issues: map[string]Issue{"LEGION-208": {Key: "LEGION-208"}}}
@@ -57,7 +49,6 @@ func stateReadServer(stateToken string, opts Options) (http.Handler, *atomic.Int
 	return NewServer("127.0.0.1", 0, base).Handler, reads
 }
 
-// readState is a GET of path on handler with header.
 func readState(handler http.Handler, path string, header http.Header) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	for name, values := range header {
@@ -68,8 +59,6 @@ func readState(handler http.Handler, path string, header http.Header) *httptest.
 	return recorder
 }
 
-// readerHeader is the Authorization header of token, beside a Legion-Claim naming claim where it
-// is set.
 func readerHeader(token string, claim claim.Token) http.Header {
 	header := http.Header{"Authorization": {"Bearer " + token}}
 	if claim != "" {
@@ -78,9 +67,6 @@ func readerHeader(token string, claim claim.Token) http.Header {
 	return header
 }
 
-// operatorRead is a GET of target carrying the operator's bearer (testOperatorToken), as `legion
-// state` asks: what a test of the state's shape asks with, since every state read presents a
-// credential (stateReader) and the shape is the same for every credential.
 func operatorRead(target string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
@@ -102,8 +88,6 @@ func TestStateReadsRefuseACallerWithoutACredentialOfThisDaemon(t *testing.T) {
 				want   int
 			}{
 				{"no credential", nil, http.StatusForbidden},
-				// A plugin of the release before states its own contract and sends no credential: the
-				// contract it states chooses the shape it would be served and never whether it is.
 				{"a plugin of the contract before this entry, with no credential", http.Header{pluginContractHeader: {strconv.Itoa(entryNumber(stateReadCredentialContract) - 1)}}, http.StatusForbidden},
 				{"an empty bearer", http.Header{"Authorization": {"Bearer "}}, http.StatusForbidden},
 				{"the operator token without its scheme", http.Header{"Authorization": {testOperatorToken}}, http.StatusForbidden},
@@ -191,10 +175,7 @@ func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 		}
 	}
 
-	// The planner's process is launched again and its session registers again, which issues it a
-	// new secret: the first one is revoked.
 	h.registered(h.relaunch(planner), "ses_planner")
-	// The controller registers again: its first secret is revoked.
 	h.registeredController(h.mintedSecret(), "ses_controller_again")
 	for _, path := range stateReadPaths {
 		for name, header := range map[string]http.Header{
@@ -254,8 +235,6 @@ func TestPodReleaseRecordsAnswerOnlyAStateReader(t *testing.T) {
 	}
 }
 
-// heldMint is a controller store whose capability mint, which POST /legion/v1/controller/secret
-// makes under controllerMu, waits until release closes; entered closes once a mint is waiting.
 type heldMint struct {
 	ControllerStore
 	entered, release chan struct{}

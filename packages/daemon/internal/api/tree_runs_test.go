@@ -25,17 +25,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// treeRunsProject is the Dispatch project the roots below are recorded under, and treeRunsNow the
-// instant the state is projected at.
 const treeRunsProject = "LEGION"
 
-// treeRunsOperator is the operator bearer of this file's daemon, which its state read presents.
 const treeRunsOperator = "tree-runs-operator-bearer"
 
 var treeRunsNow = time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 
-// projectedState is the daemon's own state source over a real store: the state the projection
-// builds in the route's own snapshot, with no claim, as the daemon's source answers it.
 type projectedState struct{}
 
 func (projectedState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
@@ -108,16 +103,11 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 				return err
 			}
 		}
-		// Every one of the five trees once opened, and none has been cleaned up: the lingering
-		// tree, the parked one and the re-admitted one stand open from the run that ended, which
-		// is why the lifecycle alone would call each of them running.
 		for _, tree := range []string{running, lingering, readmitted, answered, parked} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
 		}
-		// The running root and the answered one hold the slots they took when the daemon started
-		// them; the answered root keeps its own through the wait (record.KeepsSlot).
 		for i, key := range []string{running, answered} {
 			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: i, AdmittedAt: treeRunsNow.Add(-2 * time.Hour)}); err != nil {
 				return err
@@ -150,8 +140,6 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 		t.Fatalf("decode the state %s: %v", recorder.Body, err)
 	}
 
-	// The two roots the line holds are the line's: a test of a root waiting in the line that
-	// found it in no line would prove nothing of that case.
 	for _, key := range []string{readmitted, answered} {
 		if body.Issues[key].WaitingLine == nil {
 			t.Fatalf("%s stands in no place of the waiting line in %s; this test proves nothing of a root that waits there", key, recorder.Body)

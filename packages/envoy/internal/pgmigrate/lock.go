@@ -747,6 +747,9 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	qualified := make([]string, len(tables))
 	for i, table := range tables {
 		qualified[i] = table.Qualified
+		if table.Only {
+			qualified[i] = "only " + qualified[i]
+		}
 	}
 	lock := "lock table " + strings.Join(qualified, ", ") + " in share update exclusive mode"
 	err = l.watchExec(ctx, tx.Conn(), LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}, signIn, false, func(ctx context.Context) error {

@@ -20,11 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// cmdCacheToken is the bearer token the cache command's tests hand the cache, and the fetch's
-// present.
 const cmdCacheToken = "cache-token-of-acme-widgets"
 
-// writeCacheToken is a file, outside the issue volume and TMPDIR, holding body.
 func writeCacheToken(t *testing.T, body string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "cache-token")
@@ -34,7 +31,6 @@ func writeCacheToken(t *testing.T, body string) string {
 	return file
 }
 
-// cacheArgs are a cache pod's container's: the volume's root, and an address of the test's own.
 func (v *issueVolume) cacheArgs() []string {
 	return []string{"cache", "--repo", winitRepo, "--root", v.root, "--listen", "127.0.0.1:0"}
 }
@@ -63,7 +59,6 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			says: func(*issueVolume) string { return `--repo "../x" has a ".." segment` },
 		},
 		{
-			// --repo is read first: the root and the token are wrong too.
 			name: "a bad --repo, before every other input",
 			args: func(*issueVolume) []string { return []string{"cache", "--repo", "acme", "--root", "cache"} },
 			env:  func(t *testing.T, v *issueVolume) { delete(v.env, "LEGION_PROVISION_TOKEN_FILE") },
@@ -232,9 +227,6 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 	var health repocache.Health
-	// The reads of /healthz and the wait for one that says ready share one bound, taken here from
-	// testwait.Remaining: a /healthz that takes the connection and never answers fails the row by
-	// name, where a request with no bound would hang it to go test's alarm.
 	wait := testwait.Remaining(t)
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
 	defer readyCancel()
@@ -262,13 +254,10 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	if main := v.git(t, "--git-dir="+filepath.Join(v.root, "acme", "widgets.git"), "log", "-1", "--format=%s", "refs/heads/main"); main != "seed" {
 		t.Fatalf("the cache's main is %q, want the remote's", main)
 	}
-	// The first fill reads GitHub's HEAD and then fetches its branch, each with the credential; a
-	// refresh the cache began since does the same.
 	credential := logLines(t, v.credentialLog)
 	if len(credential) < 2 {
 		t.Fatalf("GitHub was reached with %q, want at least the first fill's read of GitHub's HEAD and its fetch", credential)
 	}
-	// Each record is the token file's path, a space, and what it held: the path may hold a space.
 	for _, line := range credential {
 		tokenFile, held := line, ""
 		if i := strings.LastIndexByte(line, ' '); i >= 0 {
@@ -289,11 +278,8 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	}
 }
 
-// cmdTestBucket is the placeholder bucket the cache command's bucket test points the cache at.
 const cmdTestBucket = "example-legion-packs"
 
-// cacheGet is GET url, presenting bearer where it is not empty, within ctx: the status, the
-// headers and the body read whole.
 func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -382,11 +368,6 @@ func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 	}
 }
 
-// requireBucketManifest fails the test unless body is a /packs manifest of the volume's cache
-// clone: the test bucket; refs that hold main at the planted commit and name no other branch, as
-// the narrowed clone holds them; and every pack and index of the clone, each pack with its index,
-// each under the repository's lowercase prefix with the size and SHA-256 of the clone's own file.
-// It answers the manifest's objects.
 func requireBucketManifest(t *testing.T, v *issueVolume, body []byte, planted string) []workspace.PackObject {
 	t.Helper()
 	var manifest workspace.PackManifest

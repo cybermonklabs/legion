@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The ancestor these tests rest LEGION-208's spec step on (dispatch://INFRA-3320, R1), its primary
-// document, and Dispatch's time of the person's approval of its version 3.
 const (
 	basisAncestor = "LEGION-100"
 	basisDoc      = "artifact-100"
@@ -28,18 +26,14 @@ const (
 
 var basisApprovedAt = time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)
 
-// basisEngineNow is the clock of testEngine: the daemon's own time of every registration here.
 var basisEngineNow = time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
 
-// approvedBasis is a person's approval of version 3 of LEGION-100's primary document, as
-// register_gate records it: no registration time, which the engine stamps.
 func approvedBasis() *record.GateBasis {
 	return &record.GateBasis{Issue: basisAncestor, ArtifactID: basisDoc, Version: 3, Approval: record.EventMark{Seq: 40, At: basisApprovedAt},
 		Approver: "user:alice", Serves: []string{"dispatch://LEGION-100/spec#b-r1@v3", "dispatch://LEGION-100/spec#b-r2@v3"},
 		Reason: "LEGION-208 delivers r1 and part of r2 of LEGION-100.", Session: "session-architect"}
 }
 
-// pendingBasis is LEGION-100's version 4 with its approval request ask-100 open on the person.
 func pendingBasis() *record.GateBasis {
 	basis := approvedBasis()
 	basis.Version, basis.Approval, basis.Approver = 4, record.EventMark{}, ""
@@ -48,15 +42,11 @@ func pendingBasis() *record.GateBasis {
 	return basis
 }
 
-// onBasis is the registration of version 4 of LEGION-208's primary document on basis, whose read
-// began at since and found the root's own approval request ask-spec open on the person.
 func onBasis(basis *record.GateBasis, since int64) intake.GateRegistered {
 	return intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, DispatchVersion: 4, Since: record.EventMark{Seq: since},
 		RequestAsk: "ask-spec", Basis: basis, ViewOf: basisAncestor}
 }
 
-// seedLiveAncestor records LEGION-100 as the root of a tree of its own that runs, so a notice keyed
-// by it reaches its architect.
 func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -65,9 +55,6 @@ func seedLiveAncestor(t *testing.T, pool *pgxpool.Pool) {
 	seedTreeLifecycle(t, pool, basisAncestor)
 }
 
-// seedAncestorOnTheBacklog records LEGION-100 as a move to the backlog leaves a root (workflow's
-// leave, beginLinger): at phase done with its tree lingering, and with the status Dispatch showed,
-// backlog. R1 counts such an ancestor as not accepted.
 func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	until := basisEngineNow.Add(time.Hour)
@@ -76,7 +63,6 @@ func seedAncestorOnTheBacklog(t *testing.T, pool *pgxpool.Pool) {
 		Rank: "T", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}, phase.Done)
 }
 
-// pendingSeeds is every pending-basis seed the outbox holds for issue, in order.
 func pendingSeeds(t *testing.T, pool *pgxpool.Pool, issue string) []record.PendingBasisSeed {
 	t.Helper()
 	var seeds []record.PendingBasisSeed
@@ -90,8 +76,6 @@ func pendingSeeds(t *testing.T, pool *pgxpool.Pool, issue string) []record.Pendi
 	return seeds
 }
 
-// The message a registration on an approved basis posts on the root (R2): its first line, by which
-// a reader counts such messages, then one fact to a line, and the architect's reason quoted.
 const basisOpenedBody = "Design gate opened on an ancestor's approval.\n" +
 	"\n" +
 	"- The step is spec.\n" +
@@ -249,9 +233,6 @@ func TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused(t *testing.T) {
 	refusedRegistrationLeftNothing(t, pool, "register-on-basis")
 }
 
-// refusedRegistrationLeftNothing fails t unless the registration refused under the event id event
-// left nothing of the root behind: no gate row, no mirrored request, no outbox row, no mark of the
-// event and no view fact.
 func refusedRegistrationLeftNothing(t *testing.T, pool *pgxpool.Pool, event string) {
 	t.Helper()
 	if gates := gatesOf(t, pool, gatedRoot); len(gates) != 0 {
@@ -732,8 +713,6 @@ func TestACatchUpStatesAStepOnABasisAsItStands(t *testing.T) {
 				t.Fatalf("the catch-up states %#v, want the one spec step", gates)
 			}
 			got := gates[0]
-			// Dispatch's time of the approval is compared as an instant: the notice crossed the
-			// outbox as JSON.
 			if got.Basis != nil && tc.want.Basis != nil {
 				if !got.Basis.ApprovedAt.Equal(tc.want.Basis.ApprovedAt) {
 					t.Fatalf("the catch-up names the approval at %s, want %s", got.Basis.ApprovedAt, tc.want.Basis.ApprovedAt)
