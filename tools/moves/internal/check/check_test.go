@@ -47,13 +47,11 @@ type repo struct {
 	main string
 }
 
-// newRepo is a repository whose main is the base every Go move here starts from.
 func newRepo(t *testing.T) repo {
 	t.Helper()
 	return newRepoOf(t, baseFiles())
 }
 
-// newRepoOf is a repository whose main holds files.
 func newRepoOf(t *testing.T, files map[string]string) repo {
 	t.Helper()
 	dir := testrepo.Init(t, files)
@@ -73,7 +71,6 @@ func loaded(t *testing.T, x repo, head string) manifest.Loaded {
 	return m
 }
 
-// commitOn commits tree on parents and returns the commit.
 func commitOn(t *testing.T, x repo, tree string, parents ...string) string {
 	t.Helper()
 	c, err := x.r.CommitTree(context.Background(), nil, tree, parents, "commit\n")
@@ -83,7 +80,6 @@ func commitOn(t *testing.T, x repo, tree string, parents ...string) string {
 	return c
 }
 
-// edit is tree with each file of files set to its content.
 func edit(t *testing.T, x repo, tree string, files map[string]string) string {
 	t.Helper()
 	ctx := context.Background()

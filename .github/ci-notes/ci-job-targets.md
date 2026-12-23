@@ -324,7 +324,9 @@ The base is the commit the change merges onto, not an older branch-point commit 
 The quality report's `pr-title` job runs that same writer independently over the same pull-request merge commit and reads its own `base.txt`.
 It needs no selection artifact or job output; the report does not delay selection or the legs.
 A main dispatch must supply `migration-base`.
-The clone gate reads `inputs.migration-base` from the event payload as well, so a bypass run compares the pushed change's baseline with the commit before the push.
+The bypass checker uses the newest started full bypass run's head if it is an ancestor of the push's head, or the commit before the push otherwise.
+Queued and cancelled runs do not count, so the next run's range includes the commits of a replaced run.
+The clone gate reads the same `inputs.migration-base` from the event payload.
 Each leg exports the result as `LEGION_BASE_SHA` and points origin/main there for tests that read that ref.
 A leg chooses no base of its own: `ci-leg.sh validate` checks that `base.txt`'s commit is in the leg's checkout and is an ancestor of the leg's HEAD, and fails the leg by name otherwise.
 Main can move between `targets` and a leg, and on a merge group whose group ahead merged in between, main's merge base with the group's head is that group's head: a leg that recomputed the base would compare with a newer commit than the one `targets` selected with, and run 49732616412 failed every leg that way.
@@ -370,8 +372,9 @@ A cancelled run ends in about a minute: no job of it starts after the cancel, an
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
-A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
-GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
+A full dispatch of main uses `ci-main`; dispatches of main that name a job share a group per job, such as `ci-main-test-browser`.
+Within each group, a newer run may replace a waiting run but does not cancel a running one.
+A merge group keys on its commit and is not cancelled; schedules and the merge bot's staging push each key on their run id.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
 A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the train starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.

@@ -70,6 +70,14 @@ go_library(
     }),
 )
 
+filegroup(
+    name = "postgres_locale",
+    srcs = select({
+        "@platforms//cpu:aarch64": ["@postgresql_aarch64//:locale"],
+        "@platforms//cpu:x86_64": ["@postgresql_x86_64//:locale"],
+    }),
+)
+
 go_test(
     name = "launcher_test",
     size = "large",  # keep
@@ -144,23 +152,17 @@ go_test(
         "workspaceread_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":launcher"],
-    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
-    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
-    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
-    # the socket's own; the runner's HOME is short. linux-sandbox mounts that HOME read-only
-    # (.bazelrc), and these tests write under it (namespaceScratch, and TestMain's fixtureenv.Guard
-    # its links to the real git and jj in HOME's .cache), so this target runs outside the sandbox.
-    env_inherit = ["HOME"],  # keep
+    env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     tags = [
-        "no-sandbox",
         "requires-userns",
         "x86_64",
     ],  # keep
@@ -169,6 +171,8 @@ go_test(
     # //bazel/postgres, so no leg installs one. The pod's watchman's test runs the watchman the
     # worker image pins, first on PATH, as the launcher finds it in a pod.
     tools = [
+        "git",
+        "jj",
         "postgresql_server",
         "watchman",
     ],  # keep
@@ -236,10 +240,7 @@ go_test_part(
     ],
     data = [":listed_go_srcs"],
     deadline = 900,
-    # It lays out no role, so it needs no HOME of the runner's, which linux-sandbox mounts
-    # read-only: it takes the HOME .bazelrc gives, its $TEST_TMPDIR, where TestMain's
-    # fixtureenv.Guard writes its links to the real git and jj, as claudebridge_test does.
-    env_inherit = [],
+    env = {},
     tags = [
         "no-test-services",
         "requires-userns",
