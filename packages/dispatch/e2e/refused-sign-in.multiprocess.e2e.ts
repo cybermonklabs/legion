@@ -53,13 +53,15 @@ test("a held personal token works again after its owner signs in", async ({ brow
   await expect(inbox).toBeVisible();
 
   await page.goto("/settings");
-  await page.getByLabel("Token label").fill("Laptop agent");
+  await page.getByRole("button", { name: "New token", exact: true }).click();
+  const newToken = page.getByRole("dialog", { name: "New token" });
+  await newToken.getByLabel("Label", { exact: true }).fill("Laptop agent");
   const minted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
       new URL(response.url()).pathname === "/api/v1/me/agent-tokens"
   );
-  await page.getByRole("button", { name: "New token" }).click();
+  await newToken.getByRole("button", { name: "Create token", exact: true }).click();
   const mint = await minted;
   expect(mint.status(), "the mint of alice's token in Settings").toBe(201);
   const { token } = (await mint.json()) as { token: string };
@@ -74,13 +76,18 @@ test("a held personal token works again after its owner signs in", async ({ brow
 
   await refuseRefresh(oidcSignIn.person);
   await ageConfirmation(oidcSignIn.person, 2 * hourMs);
-  expect(
-    await whoamiWith(token),
-    "alice's token once the issuer refused her refresh and her confirmation is two hours old"
-  ).toMatchObject({
+  // Dating the confirmation directly does not drop either process's five-second
+  // credential cache; allow the proxy's next reads to observe the aged confirmation.
+  const held = {
     body: { code: "MEMBERSHIP_HELD", error: expect.stringContaining("sign in to Dispatch again") },
     status: 401,
-  });
+  };
+  await expect
+    .poll(() => whoamiWith(token), {
+      message: "the proxy refuses alice's token after the issuer refuses her refresh",
+      timeout: 10_000,
+    })
+    .toMatchObject(held);
 
   // The issuer serves the refresh token of the sign-in she completes after the refusal.
   const again = page.waitForResponse(isCallback);
@@ -88,7 +95,12 @@ test("a held personal token works again after its owner signs in", async ({ brow
   expect((await again).status(), "/auth/callback of her sign-in after the refusal").toBe(302);
   await expect(page).toHaveURL(new URL("/settings", baseUrl).href);
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-  expect(await whoamiWith(token), "alice's token after she signed in again").toMatchObject(works);
+  await expect
+    .poll(() => whoamiWith(token), {
+      message: "the same token works again after alice signs in",
+      timeout: 10_000,
+    })
+    .toMatchObject(works);
 
   await context.close();
 });
