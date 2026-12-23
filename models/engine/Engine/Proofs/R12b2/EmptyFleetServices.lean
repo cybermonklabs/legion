@@ -2,6 +2,8 @@ import Engine.Proofs.R12b2.ClockPolicy
 
 namespace Engine.V7.Contracts.Proofs.R12b2
 
+set_option linter.unusedSimpArgs false
+
 open Engine.V6 TimedFleet FairContinuation
 
 /-- The issue table and its mode can stay populated. These are the exact
@@ -80,11 +82,11 @@ private theorem noDaemonBase {f : TimedFleet.State} (empty : NoQueuedFleetWork f
     cases action <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
     case enqueue =>
       cases move
-      cases ‹V7.Step _ _ _ _› <;> first
-        | (obtain ⟨key, time, found⟩ : ∃ key time, f.fleet.engine.eligibleSince key = some time := ⟨_, _, by assumption⟩
-           rw [empty.noEligibleSince] at found; cases found)
-        | (obtain ⟨key, retry, found⟩ : ∃ key retry, f.fleet.engine.retries key = some retry := ⟨_, _, by assumption⟩
-           rw [empty.noRetry] at found; cases found)
+      cases ‹V7.Step _ _ _ _› <;> expose_names
+      · rw [empty.noEligibleSince] at queued
+        cases queued
+      · rw [empty.noRetry] at recorded
+        cases recorded
     case engine event =>
       cases event <;> try simp [DaemonFleetNeed, DaemonHandler] at selected
       case wakePersonWait =>
@@ -144,7 +146,8 @@ private theorem noDispatchBase {f : TimedFleet.State} (empty : NoQueuedFleetWork
   case work action =>
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     cases move
-    cases ‹WorkStep _ _ _ _› <;> expose_names <;> rw [empty.noWork] at sent <;> cases sent
+    cases ‹WorkStep _ _ _ _› <;> expose_names <;>
+      have impossible := (empty.noWork id).symm.trans sent <;> cases impossible
   case terminal action =>
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     cases move
@@ -164,15 +167,13 @@ private theorem noDispatchBase {f : TimedFleet.State} (empty : NoQueuedFleetWork
       cases found
     all_goals
       cases move
-      cases ‹V7.Step _ _ _ _› <;> first
-        | (obtain ⟨key, d, found⟩ : ∃ key d, f.fleet.engine.pending key = some d := ⟨_, _, by assumption⟩
-           rw [empty.noPending] at found; cases found)
-        | (obtain ⟨key, d, found⟩ : ∃ key d, f.fleet.engine.parentChoices key = some d := ⟨_, _, by assumption⟩
-           rw [empty.noParentChoice] at found; cases found)
-        | (obtain ⟨key, d, found⟩ : ∃ key d, f.fleet.engine.decisions key = some d := ⟨_, _, by assumption⟩
-           rw [empty.noParentDecision] at found; cases found)
-        | (obtain ⟨key, found⟩ : ∃ key, (f.fleet.engine.owed key).isSome := ⟨_, by assumption⟩
-           rw [empty.noOwed] at found; cases found)
+      cases ‹V7.Step _ _ _ _› <;> expose_names <;> first
+        | (rw [empty.noPending] at pending; cases pending)
+        | (rw [empty.noParentChoice] at sent; cases sent)
+        | (rw [empty.noParentDecision] at decided; cases decided)
+        | (rw [empty.noOwed] at received; cases received)
+        | (rw [empty.noPending] at sent; cases sent)
+        | (rw [empty.noPending] at found; cases found)
 
 theorem noNeededDispatchFleetStep {f t : TimedFleet.State} (empty : NoQueuedFleetWork f)
     {e : TimedFleet.Event} (move : TimedFleet.Step f .dispatch e t) : ¬ DispatchFleetNeed e := by
@@ -229,28 +230,36 @@ private theorem noSelectedTimed {v s t e event p} (empty : NoQueuedNativeWork s)
     · rcases handler with ⟨rfl, wanted⟩ | ⟨rfl, wanted⟩
       · exact noNeededDaemonFleetStep empty.toNoQueuedFleetWork actual wanted
       · exact noNeededDispatchFleetStep empty.toNoQueuedFleetWork actual wanted
-    all_goals rcases handler with ⟨_, impossible⟩ | ⟨_, impossible⟩ <;> cases impossible
+    all_goals rcases handler with ⟨_, impossible⟩ | ⟨_, impossible⟩ <;>
+      change False ∨ False at impossible <;> exact impossible.elim id id
   cases move
   all_goals try exact raw ⟨_, rfl⟩
-  all_goals try simp only [timedEvent, RuleRunner.Event.capturedFleet,
-    NativeDuties.Event.timedEvent, Option.none_ne_some] at label
+  all_goals try (change (none : Option TimedFleet.Event) = some event at label; cases label)
   case gap => expose_names; rw [empty.noGap] at tracked; cases tracked
-  case acceptReady => cases Option.some.inj label; rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
-  case recoverReady => cases Option.some.inj label; rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
+  case acceptReady =>
+    cases Option.some.inj label
+    rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;>
+      change False ∨ False at no <;> exact no.elim id id
+  case recoverReady =>
+    cases Option.some.inj label
+    rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;>
+      change False ∨ False at no <;> exact no.elim id id
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> simp [timedEvent, RuleRunner.Event.capturedFleet] at label
-    subst event
-    rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
+    cases ‹NativeDuties.Duty› <;> try (change (none : Option TimedFleet.Event) = some event at label; cases label)
+    cases Option.some.inj label
+    rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;>
+      change False ∨ False at no <;> exact no.elim id id
   case duties =>
-    cases ‹NativeDuties.Event› <;> try simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label
-    · cases ‹NativeDuties.Duty› <;> simp [NativeDuties.Event.timedEvent] at label
-      subst event
-      rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
-    all_goals subst event; rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
+    cases ‹NativeDuties.Event›
+    case delivery => cases ‹NativeDuties.Duty›
+    all_goals try (change (none : Option TimedFleet.Event) = some event at label; cases label)
+    all_goals cases Option.some.inj label
+    all_goals rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;>
+      change False ∨ False at no <;> exact no.elim id id
   case eligibility =>
-    have same := Option.some.inj label
-    subst event
-    rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;> cases no
+    cases Option.some.inj label
+    rcases handler with ⟨_, no⟩ | ⟨_, no⟩ <;>
+      change False ∨ False at no <;> exact no.elim id id
 
 theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWork s)
     {part selects} (need : NativeNeed part selects) (sender : RuleRunner.SenderState) :
@@ -317,7 +326,9 @@ theorem noNeededNativeStep {v} (s : RuleRunner.State) (empty : NoQueuedNativeWor
     cases move
     case duties =>
       cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›; expose_names
-      exact Option.noConfusion ((empty.noOutcome key).symm.trans recorded.recordEffects.2.1)
+      have impossible : (none : Option _) = some result :=
+        (empty.noOutcome key).symm.trans recorded.recordEffects.2.1
+      cases impossible
     case dropFinalization => contradiction
     case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
   | publishFinal key result =>

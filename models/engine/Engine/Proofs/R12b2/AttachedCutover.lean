@@ -779,6 +779,87 @@ theorem auditedOpaqueStaleStart (merge : OpaqueMerge.State) : r12_26_oldQueuedSt
 #print axioms auditedOpaqueStaleStart
 #print axioms indexedOpaqueStaleStart
 
+private def opaqueRecoveredCut (merge : OpaqueMerge.State) : RuleRunner.State := reboot (crash (fenced merge))
+
+private def opaqueRecoveryState (fault : Bool) (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => bootState merge
+  | 1 => created merge
+  | 2 => queued merge
+  | 3 => fenced merge
+  | 4 => crash (fenced merge)
+  | 5 => opaqueRecoveredCut merge
+  | 6 => if fault then finish (opaqueRecoveredCut merge) else cancel (opaqueRecoveredCut merge)
+  | _ => if fault then followingTick (finish (opaqueRecoveredCut merge)) else finish (cancel (opaqueRecoveredCut merge))
+
+private def opaqueRecoveryEvent (fault : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet create
+  | 1 => .mode (.queue oldStart)
+  | 2 => .mode (.fence .a1)
+  | 3 => .mode .crash
+  | 4 => .mode .boot
+  | 5 => if fault then .mode (.finishSwitch 1 .a1) else .mode (.dispose 8 .cancelled)
+  | _ => if fault then .fleet .tick else .mode (.finishSwitch 1 .a1)
+
+private def opaqueRecoveryOwner (fault : Bool) : Nat → Part
+  | 1 => .daemon
+  | n => if fault && n == 6 then .daemon else .dispatch
+
+private theorem recoveryEdges (merge : OpaqueMerge.State) (n : Nat) (inside : n < 7) :
+    ComposedStep Original (opaqueRecoveryState false merge n) {} (opaqueRecoveryOwner false n)
+        (opaqueRecoveryEvent false n) none (opaqueRecoveryState false merge (n + 1)) {} ∧
+    ComposedStep recoveryFault (opaqueRecoveryState true merge n) {} (opaqueRecoveryOwner true n)
+        (opaqueRecoveryEvent true n) none (opaqueRecoveryState true merge (n + 1)) {} := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n
+  · exact ⟨⟨createStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨createStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨queueStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨queueStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨fenceStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨fenceStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨crashStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨crashStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨bootStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨bootStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨recoveredCancel merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨skippedFinish merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · have keeps : (finish (opaqueRecoveredCut merge)).keepsMode (finish (opaqueRecoveredCut merge)).fleet := by
+      intro issue attached
+      have same := Option.some.inj attached
+      subst issue
+      exact ⟨_, rfl, rfl, rfl⟩
+    exact ⟨⟨recoveredFinish merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨attachedTick _ keeps rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · omega
+
+private def originalOpaqueRecoveryPrefix (merge : OpaqueMerge.State) : Prefix Original 7 :=
+  ⟨opaqueRecoveryState false merge, fun _ => {}, opaqueRecoveryOwner false, opaqueRecoveryEvent false,
+    fun _ => none, fun n inside => (recoveryEdges merge n inside).1⟩
+
+private def mutantOpaqueRecoveryPrefix (merge : OpaqueMerge.State) : Prefix recoveryFault 7 :=
+  ⟨opaqueRecoveryState true merge, fun _ => {}, opaqueRecoveryOwner true, opaqueRecoveryEvent true,
+    fun _ => none, fun n inside => (recoveryEdges merge n inside).2⟩
+
+/-- Both arms reach the same real crash and reboot at the cut. The original
+needs a disposition at sample 5; the mutant finishes there without one. -/
+theorem indexedOpaqueCrashDrain (merge : OpaqueMerge.State) :
+    ∃ (good : Prefix Original 7) (bad : Prefix recoveryFault 7),
+      (∀ n ≤ 5, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
+      (∀ n < 5, good.owner n = bad.owner n ∧ good.event n = bad.event n ∧ good.senderEvent n = bad.senderEvent n) ∧
+      good.state 0 = bootState merge ∧
+      bad.event 3 = .mode .crash ∧ bad.event 4 = .mode .boot ∧
+      (bad.state 5).modeIssue = some 0 ∧ (bad.state 5).mode.process = .recovered ∧
+      (bad.state 5).mode.effects 8 = some oldStart ∧ (bad.state 5).mode.dispositions 8 = none ∧
+      good.event 6 = .mode (.finishSwitch 1 .a1) ∧ (good.state 6).mode.dispositions 8 = some .cancelled ∧
+      bad.event 5 = .mode (.finishSwitch (bad.state 5).mode.epoch .a1) ∧ (bad.state 6).mode.dispositions 8 = none := by
+  refine ⟨originalOpaqueRecoveryPrefix merge, mutantOpaqueRecoveryPrefix merge, ?_, ?_, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · intro n early
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl⟩ | omega
+  · intro n early
+    rcases n with _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+
+#print axioms indexedOpaqueCrashDrain
+
 #print axioms bootedNativeRecoveryDrain
 
 #print axioms bootedOpaqueStaleStart
