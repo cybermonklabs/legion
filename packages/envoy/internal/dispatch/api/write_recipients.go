@@ -117,9 +117,6 @@ func (w *writeRecipientWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the writer this one
-// names recipients for, so a handler's flush reaches the connection and a request its client
-// closed is logged as one.
 func (w *writeRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func wantsWriteRecipients(r *http.Request) bool {

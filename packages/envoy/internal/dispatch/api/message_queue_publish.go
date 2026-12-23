@@ -93,25 +93,15 @@ func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
 	return contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
 }
 
-// AgentPublishRecorder is the AgentPublisher of a test process that has no NATS: the browser
-// suite runs Dispatch with DISPATCH_NATS_DISABLED=1 and its test hooks on, and reads what this
-// process queued through GET /api/v1/messages/_test/queued. It stores an envelope once per subject
-// and dedupe key and reports a repeat as a duplicate, as the stream does for an envelope it
-// already holds. It records in this process's memory alone, so a test reads it from the process
-// that queued the message.
 type AgentPublishRecorder struct {
 	mu        sync.Mutex
 	envelopes []contracts.Envelope
 }
 
-// NewAgentPublishRecorder returns a recorder that holds nothing yet.
 func NewAgentPublishRecorder() *AgentPublishRecorder {
 	return &AgentPublishRecorder{}
 }
 
-// PublishReportingDuplicateWithin records envelope, or reports it a duplicate of one recorded on
-// the same subject under the same dedupe key. A ctx that has ended records nothing, as a publish
-// whose ctx has ended sends nothing.
 func (r *AgentPublishRecorder) PublishReportingDuplicateWithin(ctx context.Context, envelope contracts.Envelope) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -127,7 +117,6 @@ func (r *AgentPublishRecorder) PublishReportingDuplicateWithin(ctx context.Conte
 	return false, nil
 }
 
-// Published answers every envelope recorded so far, oldest first.
 func (r *AgentPublishRecorder) Published() []contracts.Envelope {
 	r.mu.Lock()
 	defer r.mu.Unlock()

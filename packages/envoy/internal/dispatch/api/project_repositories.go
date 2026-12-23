@@ -22,12 +22,6 @@ const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositori
 
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
-// ServiceSubject is one entry of a list of the verified service-account tokens a route admits, as
-// cmd/dispatch reads DISPATCH_PROJECT_REPOSITORY_READERS and DISPATCH_ACCESS_ACCOUNTS: the subject
-// a token carries, and the name DISPATCH_OIDC_ISSUER gives the issuer that signed it, empty for its
-// one bare issuer URL. A subject is one service account only beside its issuer: two trusted
-// clusters can each run a service account of one name, and a token matches the entry only when
-// both are its own.
 type ServiceSubject struct {
 	Issuer, Subject string
 }

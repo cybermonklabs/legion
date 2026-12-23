@@ -18,27 +18,6 @@ const (
 	searchItemsWorkerRetryMax = time.Minute
 )
 
-// RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
-// it drains the queue 20261201082432's triggers fill (store.DrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap, and
-// drains again at once while a batch comes back full, until ctx ends. A statement that queued a row
-// notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
-// every commit that appends an event does, so the worker also wakes on events that queued nothing:
-// each pass first reads whether the queue holds a row (store.SearchItemsQueued), which takes no
-// lock, and drains only where it does. Between passes it sends no statement. The boot registers
-// wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
-// hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
-// process while the hub had no connection are drained then. The boot starts it in every process
-// (cmd/dispatch/startup_store_loops.go).
-//
-// It takes no lease. Each batch takes, first in its own transaction, the one advisory lock every
-// writer of search_items takes, the fill's batches too (store's lockSearchItemsQuery), so two
-// processes' workers and the fill write the table one batch at a time, and each batch reads the
-// live tables only once it holds the lock.
-//
-// A read or a batch that fails is logged and the queue rows stay, since they go only with a
-// batch's commit, and the worker tries again after searchItemsWorkerRetry; ctx ending is how the
-// loop stops and is no failure.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store, wake <-chan struct{}) {
 	duty.RunWoken(ctx, searchItemsWorker(database, wake, clock.Real()))
 }
@@ -84,22 +63,6 @@ const searchItemsFillLease = "search-items-fill"
 
 const searchItemsFillRetry = 5 * time.Minute
 
-// RunSearchItemsFill makes store.FillSearchItems' pass under searchItemsFillLease, and keeps
-// trying for that lease until the fill's record reads done, whichever process finishes it. The boot
-// starts it in the background (cmd/dispatch/startup_store_loops.go); this is the lease around it.
-//
-// Its loop is runLeasedFill's (api/leased_fill.go), for the reasons given there:
-// duty.Exclusive makes one attempt, so the process that skipped tries again every
-// searchItemsFillRetry, jittered; duty's loops tick for ever and gate on a period, and a pass made
-// once in the life of a release has no period. A failure is logged and the process serves on,
-// refusing a search of the present until a later try finishes the fill (searchItemsReady); ctx
-// ending is no failure. The one failure it stops on for good is the fill's record not being there
-// to read (store.ErrSearchItemsFillGone, progressRowGone): waiting brings neither the row nor its
-// table back.
-//
-// store.Store.FillSearchItems resumes from its saved position under the worker's transaction
-// lock. It starts every pass and every kind at one item so a worker need not wait behind an
-// unmeasured batch.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
 }

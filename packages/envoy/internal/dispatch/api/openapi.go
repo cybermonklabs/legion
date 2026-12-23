@@ -1,16 +1,3 @@
-// openapi.go emits the OpenAPI 3.1 documents of the Dispatch HTTP API from the route table and the
-// Go types each of its routes takes and answers (INFRA-1406): one document per version of the API,
-// /api/v1's from the route declarations and the Go types each states as its Shape, and /api/v2's
-// from the query, body and answer types each /api/v2 routeRow declares (dispatch://INFRA-4071, R6).
-// It is the one generator between the
-// server and its clients: the dashboard's and the CLI's TypeScript types are rendered from the
-// documents this file writes, so a route the table grows reaches them without anyone hand-writing
-// a type for it, and a shape that changes cannot quietly disagree with the handler that answers it.
-//
-// Nothing here reads the database or opens a listener, as WriteRouteIndex needs neither: the table
-// with its test hooks in and reflection over the Go types its routes name are the whole input.
-// `envoy-dispatch openapi` writes both ignored aggregates and their committed
-// per-path/component entries; --check holds those entries to the emitter.
 package api
 
 import (
@@ -34,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// OpenAPIDocumentPath and OpenAPIV2DocumentPath are the ignored aggregate outputs,
-// from the repository root. Their committed entries live in the directories
-// with the same names without .json.
 const (
 	OpenAPIDocumentPath   = "packages/contracts/schemas/dispatch-openapi.json"
 	OpenAPIV2DocumentPath = "packages/contracts/schemas/dispatch-openapi-v2.json"
@@ -48,20 +32,12 @@ const openAPISessionParameter = "the session the caller's credential acts for, w
 	"credential proved none; a credential that proved a session is refused a parameter naming " +
 	"another (403 ACTOR_SESSION_MISMATCH)"
 
-// OpenAPIFile is one document `envoy-dispatch openapi` writes: its version,
-// aggregate output path, and bytes.
 type OpenAPIFile struct {
 	Version int
 	Path    string
 	Bytes   []byte
 }
 
-// RenderOpenAPI renders the OpenAPI 3.1 document of each version of the API, /api/v1's first,
-// each of every route that version mounts with its test hooks in, two spaces to the level and a
-// newline at its end. Two runs on one tree write identical bytes: every map it walks is sorted
-// and every list it writes is the table's own order. Both are rendered in one call because the
-// emitter's own tables serve both, and a row of them is stale only
-// when neither document reads it.
 func RenderOpenAPI() ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments()
 	if err != nil {

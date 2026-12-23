@@ -36,12 +36,6 @@ const (
 	defineSelectionMax  = 500
 )
 
-// DefineBound limits the request context used for Define's reads, model call, transaction,
-// listener send and answer read. A stalled transaction must not keep a Define and its key for
-// the keyed layer's ten-minute bound (contracts.IdempotencyRunLimit). Post-commit side-question
-// settlement deliberately uses postContext instead: the request's deadline must not prevent the
-// record of a confirmed delivery or a failed send from being written. A test process may shorten
-// it (Deps.DefineBound).
 const DefineBound = 150 * time.Second
 
 func (s *server) defineBound() time.Duration {

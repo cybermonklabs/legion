@@ -304,7 +304,6 @@ var goingToolRoutes = map[string][]goingtools.Route{
 	}},
 }
 
-// GoingRoute is one row of the server's table an action writes, as the catalogue serves it.
 type GoingRoute struct {
 	Method  string `json:"method"`
 	Pattern string `json:"pattern"`
@@ -315,8 +314,6 @@ type GoingRoute struct {
 	body         map[string]any
 }
 
-// GoingAction is one action an agent may propose: a dispatch tool that writes, with the
-// description and the arguments the tool spec itself states.
 type GoingAction struct {
 	Action      string               `json:"action"`
 	Description string               `json:"description"`
@@ -326,8 +323,6 @@ type GoingAction struct {
 	Example     json.RawMessage      `json:"example"`
 }
 
-// GoingCatalogue is every action an agent may propose, read whole, at the rows of one version of
-// the API.
 type GoingCatalogue struct {
 	actions   []GoingAction
 	byAction  map[string]int
@@ -335,12 +330,10 @@ type GoingCatalogue struct {
 	actionsV2 []goingActionV2
 }
 
-// Actions is the catalogue in the order the tool specs state the tools.
 func (c GoingCatalogue) Actions() []GoingAction {
 	return c.actions
 }
 
-// Lookup is the action that name holds, and whether the catalogue holds one at all.
 func (c GoingCatalogue) Lookup(name string) (GoingAction, bool) {
 	index, held := c.byAction[name]
 	if !held {
@@ -381,9 +374,6 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-// BuildGoingCatalogue is the /api/v1 catalogue of the server's own route table, with no test
-// hooks: what `envoy-dispatch` serves and what a caller outside a request builds. register builds
-// the server's two from the table it mounts.
 func BuildGoingCatalogue() (GoingCatalogue, error) {
 	return buildGoingCatalogue((&server{}).routes(), apiV1)
 }
@@ -540,17 +530,10 @@ func goingActionsV2(catalogue GoingCatalogue) []goingActionV2 {
 	return actions
 }
 
-// GoingDoer is the one thing a caller needs of an HTTP client, so a test watches what was sent
-// and whether anything was sent at all.
 type GoingDoer interface {
 	Do(*http.Request) (*http.Response, error)
 }
 
-// GoingCaller performs an action an agent already chose. It holds the catalogue to the proposal
-// before it builds anything: an action the catalogue does not hold, a call the action's schema
-// refuses, and a call no row of the action takes, each answer an error of their own with no
-// request made. A call that names an argument only the dispatch command performs is answered
-// 400 GOING_INPUT, also with no request made (Do).
 type GoingCaller struct {
 	Catalogue GoingCatalogue
 	BaseURL   string
@@ -559,9 +542,6 @@ type GoingCaller struct {
 	Doer      GoingDoer
 }
 
-// GoingUnknownActionError is the refusal of an action the catalogue does not hold. It is the
-// caller's own error, raised before any request: there is nothing to send, since nothing names
-// what to send it to. List is the route that lists every action of that catalogue.
 type GoingUnknownActionError struct {
 	Action string
 	List   string
@@ -578,8 +558,6 @@ func (c GoingCatalogue) list() string {
 	return goingCataloguePath
 }
 
-// GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
-// before any request for the same reason.
 type GoingArgumentError struct {
 	Action string
 	Reason string
@@ -589,21 +567,6 @@ func (e GoingArgumentError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Action, e.Reason)
 }
 
-// Do performs one catalogue action with the arguments given: the action's first row the call
-// fills (chooseGoingRoute) takes its path from the arguments its placeholders name, and every
-// other argument becomes the request's JSON body, beside the row's fixed body part where it has
-// one. Nothing is sent until the catalogue holds the action and the tool's own schema accepts the
-// call. An argument naming a document by slug is the caller's to resolve to the id a row's path
-// takes. Every action of the catalogue writes, so every request Do sends names the caller's Run,
-// where it has one.
-//
-// On the /api/v2 catalogue an argument that picks among an action's rows (WhenArgument) is sent
-// to none of them: the row it picked, its method and its fixed body, already says what the
-// argument said. The /api/v1 rows are sent every argument their
-// path does not take, as they always were.
-//
-// remove_external_link is CLI-only: that command reads, filters and fences the remaining set.
-// The catalogue refuses it with 400 before any request instead of forwarding an ignored field.
 func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string]any) (*http.Response, error) {
 	entry, held := c.Catalogue.Lookup(action)
 	if !held {

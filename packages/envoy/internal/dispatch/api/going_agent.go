@@ -33,8 +33,6 @@ const (
 	goingCallSlots      = 16
 )
 
-// AgentListener serves the agent/v1 socket. Only the supervisor and the agent it
-// launches receive the connection secret. The run store owns leases and their deadlines.
 type AgentListener struct {
 	s          *server
 	dir        string

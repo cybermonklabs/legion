@@ -119,8 +119,6 @@ func memberValue(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// String names what the rule holds a request to, for its refusal: `state answered`, `the member
-// asked_of`, `waiting_on=me`.
 func (rule authorityRule) String() string {
 	switch {
 	case rule.Where.In == partQuery && rule.Absent:

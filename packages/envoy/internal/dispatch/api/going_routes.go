@@ -35,11 +35,6 @@ const goingStreamPoll = 200 * time.Millisecond
 
 const goingStreamGrace = 5 * time.Second
 
-// Answerer generates one answer from what Dispatch holds. It is declared here, with the one
-// method the server calls, rather than taken as *going.Answerer, so a test injects a fake
-// through Deps without an HTTP service behind it; nil is a deployment with no model configured
-// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_* unset), where a run is still recorded and its stream
-// carries the error frame contracts.GoingErrorNoModelConfigured.
 type Answerer interface {
 	Run(ctx context.Context, request going.Request, emit func(going.Event) error) error
 }

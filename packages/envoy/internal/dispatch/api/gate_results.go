@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// GateReader reads a pull request's Dispatch readiness facts outside the API's routes: the
-// newest plan's acceptance:owner steps and the Verification document's before_merge checks.
-// It keeps the API server's GitHub read-through bounds across calls.
 type GateReader struct {
 	s          *server
 	worker     *conflicts.Client
@@ -36,20 +33,10 @@ type gateContentsToken struct {
 	expires time.Time
 }
 
-// NewGateReader reads through deps and the same conflict worker that the window uses.
 func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 	return &GateReader{s: &server{deps: deps}, worker: worker}
 }
 
-// ResultsAt reads the issue's acceptance and the checks that apply to the pull request at head.
-// It uses the stored pull request heads to place checks, with the open heads in repo taken from
-// the issue's explicit claims (gateOpenHeads), and fails an applicable check if the requested head
-// is not the stored open head. A missing stored pull request is an error.
-// CI checks use the window snapshot rather than a GitHub check-run listing. CIHeads counts the
-// heads a listing read would have selected, including when a later read fails.
-// A pull request needs its own acceptance at head or across only merges of the base.
-// For a Legion pull request, every owner acceptance step the newest plan names must pass too.
-// A failed read returns an error, which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 	if !commitid.Valid(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of "+commitid.Words)

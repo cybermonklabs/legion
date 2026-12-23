@@ -63,8 +63,6 @@ const (
 
 const ciRunCompleted = "completed"
 
-// ResultsCaller separates an API route's CI results reads from its other GitHub calls. A caller
-// that already has a narrower kind, such as the merge bot, keeps that kind.
 const ResultsCaller = "results"
 
 var ciOKEvidenceEndText = contracts.CIOKEvidenceEnd.Format(time.RFC3339)

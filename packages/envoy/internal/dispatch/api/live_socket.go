@@ -100,9 +100,6 @@ func randomLiveSocketAge() time.Duration {
 	return contracts.LiveSocketMinAge + rand.N(contracts.LiveSocketMaxAge-contracts.LiveSocketMinAge)
 }
 
-// Send queues frame for the page without blocking. A full queue answers false and closes the
-// socket with 1013, since a page that far behind reads a delta of what changed since sooner by
-// resuming than by reading every frame it missed.
 func (socket *liveSocket) Send(frame any) bool {
 	select {
 	case socket.queue <- frame:
