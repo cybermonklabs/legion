@@ -101,6 +101,7 @@ import {
   InboxLegacyConflictError,
   type InboxNotifier,
   InboxNotTakenError,
+  InboxRowUnsavedError,
   type InboxTakenReport,
   InboxUnansweredError,
   inboxLineUUID,
@@ -866,6 +867,12 @@ export interface UserTurnRouter {
    *  (`ChannelDeliveryPath.markWaitingPersonMessages`'s `finish`). A host whose Sends never reach a
    *  bridge has none. */
   lateWatched?(messageId: string): readonly string[]
+  /** Answers a Send of the message `messageId` whose Stop mark's cannot-tell reply already posted,
+   *  where a later Stop's bridge removed its line untaken (`reason`, the bridge's words): with the
+   *  reply that says the Legion bridge withdrew it (`bridgeWithdrewReply`), the attempt then
+   *  settled refused, since Dispatch keeps no late withdrawal. Returns whether such a Send, the
+   *  message's only one, stands; its reply posts after. A host with no bridge has none. */
+  withdrawnLate?(messageId: string, reason: string): boolean
   /** Posts the error reply of the person's Send `delivery` names (`GIVEN_UP_REPLIES`), whose frame
    *  the relay or the Legion bridge gave up after the bridge's last answer of its line named Claude
    *  Code's lasting drop `drop` of it, and records that Dispatch holds the attempt's outcome. It posts
@@ -1265,6 +1272,71 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     options.log?.(
       `recorded the handoff of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch in ${Date.now() - started} ms`,
     )
+  }
+
+  /** Records in Dispatch that a session keeping records hands the Send of the attempt `key` names
+   *  to its host, before it does, so a gone session's Send reads as handed over and not yet known,
+   *  not as never handed over. A clear this session still owes of an earlier offer's record goes
+   *  first, so that it never undoes this one, and the record waits until Dispatch has it. It
+   *  resolves once Dispatch holds the record; a refusal rejects, and the frame comes again with
+   *  nothing written. A Dispatch whose router answers `404 NO_ROUTE` serves no handoff route: the
+   *  Send is handed over with none, stderr says so once, and no record is asked for until
+   *  `HANDOFF_ROUTE_RECHECK_MS` after that answer (`handoffRouteServed`). */
+  const recordHandoffByRecords = async (records: RecordTurnState, key: string): Promise<void> => {
+    const attempt = parseAttemptKey(key)
+    if (attempt === undefined) return
+    if (records.owedHandoffClears().includes(key) && !(await clearHandoff(records, key))) {
+      throw new Error(
+        `the handoff record of attempt ${attempt.attempt} of message ${attempt.messageId} still owes Dispatch its clear, so no new record is made`,
+      )
+    }
+    if (!handoffRouteServed()) return
+    const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+    if (dispatch === undefined) throw new Error("Dispatch is not configured to record a handoff")
+    try {
+      await dispatch.recordMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
+        actor: { kind: "session", id: options.sessionId() },
+      })
+    } catch (error) {
+      if (!handoffRouteAbsent(error)) throw error
+      if (handoffRouteAbsentAt === undefined) {
+        warn(
+          `Dispatch has no route for a Send's handoff record (its build is older than this plugin's), so each person's Send is handed over with none, and the route is asked again after ${HANDOFF_ROUTE_RECHECK_MS / 60_000} minutes: ${messageFor(error)}`,
+        )
+      }
+      handoffRouteAbsentAt = state.now()
+      return
+    }
+    handoffRouteAbsentAt = undefined
+  }
+
+  /** Clears at Dispatch the handoff record of the attempt `key` names, whose host refused its write
+   *  having written nothing after no write that may have written (`nothingWritten`), so a gone
+   *  session's Send reads "Not delivered" again, and answers whether Dispatch has the clear. One
+   *  that does not land is owed (`RecordTurnState.oweHandoffClear`), and a later pass, or the next
+   *  offer's record, asks again. A Dispatch with no handoff route holds no record to clear. */
+  const clearHandoff = async (records: RecordTurnState, key: string): Promise<boolean> => {
+    const attempt = parseAttemptKey(key)
+    if (attempt === undefined) return true
+    try {
+      const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+      if (dispatch === undefined) throw new Error("Dispatch is not configured to clear a handoff")
+      await dispatch.clearMessageDeliveryHandoff(attempt.messageId, attempt.attempt, {
+        actor: { kind: "session", id: options.sessionId() },
+      })
+    } catch (error) {
+      if (!handoffRouteAbsent(error)) {
+        warn(
+          `could not clear the handoff record of attempt ${attempt.attempt} of message ${attempt.messageId} in Dispatch, which a later pass asks again: ${messageFor(error)}`,
+        )
+        records.oweHandoffClear(key)
+        return false
+      }
+    }
+    await records.handoffCleared(key).catch((error: unknown) => {
+      warn(`could not save the cleared handoff record of attempt ${key}: ${messageFor(error)}`)
+    })
+    return true
   }
 
   /** Takes the bridge's `transcript_unread` receipts line of the reserved attempt `hold` names, as
@@ -2102,9 +2174,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   /** Records a person's Send's take, or posts its write receipt: every path of this router that
-   *  does either goes through here. `write` is a call of the state that can save a native write
-   *  (`recordNativeWrite`, `settleNativeWrite`), or a take or receipt shown apart from it
-   *  (`ShownWrite`). The caller gets the call's own outcome.
+   *  does either for a Send it writes goes through here, and the takes a proved write leaves are
+   *  recorded from here (`takeWrittenEvidence`). A command's and a BTW's final reply record the
+   *  take of their message beside that reply (`answer`, `runBtw`). `write` is a call of the state
+   *  that can save a native write (`recordNativeWrite`, `settleNativeWrite`), or a take or receipt
+   *  shown apart from it (`ShownWrite`). The caller gets the call's own outcome.
    *  - A call of the state is waited for, and once it settles, resolved or rejected, each take the
    *    state kept for a write it proved is recorded (`takeWrittenEvidence`). The state keeps a
    *    take only once the save of a proved write lands, and a rejection after that, as a receipt
@@ -2502,22 +2576,22 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         warn(`could not save attempt ${key} back to reserved: ${messageFor(error)}`)
       })
     /** Keeps the record of this Send handed where its write ended with an answer after which
-     *  something of it may have been written (`nothingWritten`), so no frame hands it over again:
-     *  a Stop that covered it leaves it unknown, whose cannot-tell reply waits for its bound, and
-     *  any other is saved as one the mod's failure may have written where `wrote` says so
-     *  (`RecordTurnState.writeFailed`). */
-    const keepHanded = async (records: RecordTurnState, wrote: WriteClass): Promise<void> => {
+     *  something of it may have been written (`nothingWritten`), so no frame hands it over again
+     *  and its cannot-tell stands: a Stop that covered it leaves it unknown, whose cannot-tell
+     *  reply waits for its bound, and any other is saved as one a write may have written
+     *  (`RecordTurnState.writeFailed`), this one's or an earlier offer's. */
+    const keepHanded = async (records: RecordTurnState): Promise<void> => {
       if (records.coveredByStop(key)) {
         await records.coverUnanswered(key).catch((saveError: unknown) => {
           warn(`could not save attempt ${key} unknown after a Stop: ${messageFor(saveError)}`)
         })
-      } else if (wrote === "maybe") {
-        await records.writeFailed(key).catch((saveError: unknown) => {
-          warn(
-            `could not save that the mod may have written attempt ${key}: ${messageFor(saveError)}`,
-          )
-        })
+        return
       }
+      await records.writeFailed(key).catch((saveError: unknown) => {
+        warn(
+          `could not save that a write may have written attempt ${key}: ${messageFor(saveError)}`,
+        )
+      })
     }
     /** Posts the reply `post` makes of this attempt's refusal, saved owed before it
      *  (`RecordTurnState.oweRefusal`), and records it posted once in this process
@@ -2541,15 +2615,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
      *  which wrote nothing of this offer, has waited for every Stop in flight (`stopsSettled`). The
      *  write still holds the Send while it waits, so a Stop that takes covers it and its answer
      *  names nothing of it; the Stop's answer never waits for the refusal. Where no earlier offer
-     *  may have written either (`nothing`), the refusal is saved first
-     *  (`RecordTurnState.writeRefused`), so a restart in the wait still settles the Send failed
-     *  once beside the Stop's saved cover. */
+     *  may have written either (`nothing`), the handoff record's clear at Dispatch is the first
+     *  call (`clearHandoff`), and the refusal is saved next (`RecordTurnState.writeRefused`),
+     *  holding the clear owed where it did not land, so a restart in the wait still settles the
+     *  Send failed once beside the Stop's saved cover. */
     const refusalCovered = async (
       records: RecordTurnState,
       nothing: boolean,
       drop?: InboxDrop,
     ): Promise<boolean> => {
       if (nothing) {
+        await clearHandoff(records, key)
         await records.writeRefused(key, drop).catch((saveError: unknown) => {
           warn(`could not save attempt ${key} refused: ${messageFor(saveError)}`)
         })
@@ -2619,6 +2695,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (frame !== "hand-over" && frame !== "card") {
           throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
         }
+        // Dispatch records the handoff before the handed save, so a record that fails leaves the
+        // record reserved and nothing written. A card makes none: Dispatch shows it as a card.
+        if (frame === "hand-over") await recordHandoffByRecords(records, key)
         // Where only its words tie a row to the Send, the handed record keeps their digest, so a
         // restart still counts the Send among the Sends of those words in flight (`lateAnswered`).
         await records.handOver(
@@ -2711,10 +2790,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         let recovered = false
         /** The reason of a prompt the session dropped having written nothing. */
         let dropped = undefined as string | undefined
-        /** A drop after which something of the Send may have been written, and what it wrote. */
-        let keptDrop = undefined as
-          | { readonly error: unknown; readonly wrote: WriteClass }
-          | undefined
+        /** A drop after which something of the Send may have been written. */
+        let keptDrop = undefined as { readonly error: unknown } | undefined
         const started = await begin((expected) => {
           writingSends.add(expected)
           return session.deliver({
@@ -2722,6 +2799,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             ...(envelope?.event_id === undefined ? {} : { eventId: envelope.event_id }),
             messageId: turn.messageId,
             text: turn.body,
+            recorded: (modRecord) => state.modRecorded(key, modRecord),
             recordRecovered: async (uuid) => {
               forgetRow(expected)
               recovered = true
@@ -2743,7 +2821,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               const wrote = modWriteClass(error)
               if (!nothingWritten(state.record(key), wrote)) {
                 forgetRow(expected)
-                keptDrop = { error, wrote }
+                keptDrop = { error }
                 return
               }
               dropped = messageFor(error)
@@ -2755,12 +2833,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         try {
           row = await started.writing
         } catch (error) {
-          // A mod that answered late may have written the row, so the Send stays handed and no
-          // Stop withdraws it by this session's own record. One a Stop covered while it wrote is
-          // left unknown, and stays awaiting a row of its words as a prompt the mod took does, so a
-          // row of them held while it wrote can still go to it; any other stays among the Sends of
-          // its words in flight, late, before its write's end decides the rows held for them, and
-          // one a later Stop leaves unknown awaits a row of them from then (`coverHanded`).
+          // A mod that answered late may have written the row, so the Send stays handed, saved as
+          // one whose write ended unanswered (`RecordTurnState.writeUnanswered`), and no Stop
+          // withdraws it by this session's own record. One a Stop covered while it wrote is left
+          // unknown, and stays awaiting a row of its words as a prompt the mod took does, so a row
+          // of them held while it wrote can still go to it; any other stays among the Sends of its
+          // words in flight, late, before its write's end decides the rows held for them, and one a
+          // later Stop leaves unknown awaits a row of them from then (`coverHanded`).
           const late = error instanceof ModRequestUnansweredError
           if (late && state.coveredByStop(key)) {
             const marking = state.coverUnanswered(key).catch((saveError: unknown) => {
@@ -2774,6 +2853,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             forgetRow(started.expected)
             rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
             endWrite(started.expected)
+            await state.writeUnanswered(key).catch((saveError: unknown) => {
+              warn(`could not save attempt ${key} unanswered: ${messageFor(saveError)}`)
+            })
             throw error
           }
           const wrote = modWriteClass(error)
@@ -2782,7 +2864,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           endWrite(started.expected)
           if (!nothing) {
-            await keepHanded(state, wrote)
+            await keepHanded(state)
             throw error
           }
           if (covered) {
@@ -2801,7 +2883,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         }
         if (keptDrop !== undefined) {
           endWrite(started.expected)
-          await keepHanded(state, keptDrop.wrote)
+          await keepHanded(state)
           throw keptDrop.error
         }
         if (dropped !== undefined) {
@@ -2869,6 +2951,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         try {
           outcome = await started.writing
         } catch (error) {
+          // The bridge took the line, so Claude Code has the Send: its take stands, the write
+          // still holds it so no Stop withdraws it, and until the bridge's settled line saves its
+          // row the Send shows taken with its row unsaved, whose written receipt then replaces it.
+          if (error instanceof InboxRowUnsavedError && state.kind === "receipt") {
+            warn(messageFor(error))
+            state.uncover(key)
+            takeByAnswer()
+            await bridgeTake(state, key, bridgeWritten)
+            void syncedWrite({ report: { reason: "row_unsaved" }, delivery }).catch(
+              (reportError: unknown) => warn(replyWarning(delivery.id, reportError)),
+            )
+            for (const address of pictures.shown) shownPictures.add(address)
+            return "taken"
+          }
           // The bridge gave no native-write proof: it held the Send back for an earlier release's
           // row or line of its message, refused it unwritten at the pre-snapshot bound, or wrote
           // it without a confirming transcript read. No frame of the attempt hands it over again,
@@ -2924,6 +3020,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             (paneWordsTake && error instanceof InboxNotTakenError)
           // A bridge's refusal wrote nothing of this offer, but an earlier one may have.
           const drop = error instanceof InboxDropError ? error.drop : undefined
+          let refused = false
           let nothing = false
           let covered = false
           if (
@@ -2931,6 +3028,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             !unanswered &&
             !(error instanceof InboxLegacyConflictError)
           ) {
+            refused = true
             nothing = nothingWritten(state.record(key), "nothing")
             covered = await refusalCovered(state, nothing, drop)
           }
@@ -2944,9 +3042,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           endWrite(started.expected)
           if (unanswered) {
             // No Stop may withdraw the Send by this session's own record: a record stays handed,
-            // and beside a bridge that takes receipts the state notes the line as written. One a
-            // Stop covered while its line waited is left unknown, resting on its line's own row
-            // where the bridge writes it under the attempt's id.
+            // saved as one whose write ended unanswered, and beside a bridge that takes receipts
+            // the state notes the line as written. One a Stop covered while its line waited is
+            // left unknown, resting on its line's own row where the bridge writes it under the
+            // attempt's id.
             if (state.coveredByStop(key)) {
               await state
                 .coverUnanswered(key, inboxRows === "attempt" ? started.expected.uuid : undefined)
@@ -2956,11 +3055,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   )
                 })
             } else if (state.kind === "receipt") state.lineUnanswered(key, waitSince)
-          } else if (state.kind === "record" && covered) {
-            if (!nothing) {
-              await keepHanded(state, "nothing")
-              throw error
+            else {
+              await state.writeUnanswered(key).catch((saveError: unknown) => {
+                warn(`could not save attempt ${key} unanswered: ${messageFor(saveError)}`)
+              })
             }
+          } else if (state.kind === "record" && refused && !nothing) {
+            await keepHanded(state)
+          } else if (state.kind === "record" && covered) {
             await settleCovered(state, drop)
             return "refused"
           } else {
@@ -3598,6 +3700,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     actorId: string,
     attempts: () => readonly string[],
   ): Promise<void> => {
+    // A clear a refusal's own call left owed is asked again until Dispatch has it.
+    for (const key of records.owedHandoffClears()) {
+      await actOnAttempt(key, () => clearHandoff(records, key))
+    }
     const missing = new Set<string>()
     const walk = (keys: () => readonly string[]): Promise<void> =>
       recoverReservations({
@@ -4707,6 +4813,28 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return [...lateWrites.values()]
         .filter((late) => late.messageId === messageId && !late.row && !late.take)
         .map((late) => late.key)
+    },
+    withdrawnLate(messageId, reason) {
+      if (state.kind !== "record") return false
+      const marked = state.attemptsOf(messageId).filter((key) => {
+        const record = state.record(key)
+        return record?.state === "cannot-tell" && record.cause === "unknown" && record.posted
+      })
+      const [key] = marked
+      const attempt = key === undefined ? undefined : parseAttemptKey(key)
+      if (marked.length !== 1 || key === undefined || attempt === undefined) return false
+      const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
+      void writes.track(
+        actOnAttempt(key, async () => {
+          await state.oweWithdrawnLate(key)
+          await errorReplyRecorded(target, bridgeWithdrewReply(reason), () =>
+            recordAnswerPosted(state, key, { state: "refused" }),
+          )
+        }).catch((error: unknown) => {
+          warn(replyWarning(attempt.messageId, error))
+        }),
+      )
+      return true
     },
     answerGivenUp(delivery, drop) {
       if (receiptBridge) return answerGivenUpByReceipts(delivery, drop)

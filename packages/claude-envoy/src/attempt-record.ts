@@ -4,6 +4,7 @@
 // disagree about one attempt. A session whose bridge takes receipts keeps no records: that bridge's
 // journal decides what reached Claude Code (`receiptTurnState` in `./user-turn-state`), and its
 // frame reads `decide` from the facts it keeps beside each receipt (`ReceiptFacts`).
+import type { ModRecordState } from "../hooks/mod-protocol"
 import type { InboxDrop } from "./legion-inbox"
 
 /** What an attempt came to, as its record saves it. Each state is saved before the act it permits:
@@ -53,7 +54,8 @@ export type RowNaming = (typeof ROW_NAMINGS)[number]
  *  - `refused`: the latest write was refused having written nothing, and no write may have written
  *    unseen.
  *  - `unknown`: a write may have written unseen: it ended unanswered, or a restart cut it short.
- *  - `failed`: the mod answered a write with a failure after which it may have written.
+ *  - `failed`: a host answered a write with a failure after which it may have written, or refused
+ *    a later write after one that may have written.
  *  No later write or refusal takes back `unknown` or `failed`, since the write they name may still
  *  have run. */
 export const WRITE_HISTORIES = ["open", "refused", "unknown", "failed"] as const
@@ -75,8 +77,8 @@ export type WriteClass = "nothing" | "maybe"
  *  - `unguarded`: a Send handed over that no guard keeps from being written twice: in a pane whose
  *    bridge takes no receipts and writes no row under the attempt's own id, one handed over before
  *    a restart, or, live, a lone Send of its words whose row did not come by its bound; and a Send
- *    the mod answered with a failure after which it may have written (`wrote` `failed`). No row
- *    can ever move it to written, so the answer is final in practice.
+ *    with a write that may have written though its host answered (`wrote` `failed`). No row can
+ *    ever move it to written, so the answer is final in practice.
  *  - `same-words`: a Send of a group of Sends of the same words in flight whose rows did not all
  *    come by the group's end: no row can say whose it is, so the answer is final, and a row that
  *    comes after it gives no receipt. */
@@ -138,6 +140,10 @@ interface RecordFields {
   readonly since?: number
   /** What the hosts answered of the Send's writes so far, kept as `since` is. */
   readonly wrote?: WriteHistory
+  /** For a Send the mod answered a write of: whether its write-once record of the Send's Envoy
+   *  event saved (`ModRecordState`), as its answer said; an answer that names none reads as
+   *  `unsaved`. */
+  readonly modRecord?: ModRecordState
   /** An earlier release saved the record, with no guarantee that its handed save was durable
    *  before the write: a reserved record it saved may have had a write its record does not show.
    *  This release saves every other record as one whose handed save was. */
