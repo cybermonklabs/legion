@@ -421,6 +421,97 @@ theorem lateSourceExitsThroughExactLegacyCAS (merge : OpaqueMerge.State) (b : Bo
       (world (r.state 11)).currentArchitect key 3 ∧ LateDutyCutover r b 11 key duty :=
   ⟨execution merge, firstAtLateCheck merge, ⟨rfl, rfl⟩, lateExit merge b⟩
 
+private theorem clockWorld (merge : OpaqueMerge.State) (n : Nat) :
+    world (clockTail merge n) = world (switched merge) := by
+  induction n with
+  | zero => rfl
+  | succ n same => exact same
+
+private theorem noDutyInput (n attempt : Nat) : tapeEvent n ≠ .dutyInput duty.native attempt := by
+  by_cases early : n < 16
+  · rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (intro known; cases known) | omega
+  · simp [tapeEvent, early]
+
+private theorem noDutyDrain (n old : Nat) (record : NativeDutyDrain.Disposition) :
+    tapeEvent n ≠ .dutyDrain key.issue old duty.native record := by
+  by_cases early : n < 16
+  · rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | (intro known; cases known) | omega
+  · simp [tapeEvent, early]
+
+private theorem noReplacement (merge : OpaqueMerge.State) (n : Nat) (later : 11 ≤ n) :
+    DutyOpen (tape merge n) key duty ∧
+      ∃ x, (world (tape merge n)).dispatch.issues 0 = some x ∧
+        x.key 0 = key ∧ x.closed = none ∧ x.stopped = none := by
+  by_cases early : n < 16
+  · have cut : n = 11 ∨ n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 := by omega
+    rcases cut with rfl | rfl | rfl | rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, _, rfl, rfl, rfl, rfl⟩
+  · have same : world (tape merge n) = world (switched merge) := by
+      unfold tape
+      rw [if_neg early, clockWorld]
+    change (∃ d, (world (tape merge n)).dispatch.obligations 4 = some d ∧ d.key = key ∧
+      (world (tape merge n)).dispatch.decided 4 = none) ∧ _
+    rw [same]
+    exact ⟨⟨_, rfl, rfl, rfl⟩, _, rfl, rfl, rfl, rfl⟩
+
+private theorem readerEndsOnce (merge : OpaqueMerge.State) (n : Nat) (later : 12 ≤ n) :
+    ¬ (world (tape merge n)).currentArchitect key 3 := by
+  have same : (world (tape merge n)).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ := by
+    by_cases early : n < 16
+    · have cut : n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 := by omega
+      rcases cut with rfl | rfl | rfl | rfl <;> rfl
+    · unfold tape
+      rw [if_neg early, clockWorld]
+      rfl
+  intro active
+  cases same.symm.trans active.2
+
+/-- None of the old three outcomes describes this installed duty. The new
+branch recognizes the actual covered installation. This is a statement
+control, not a refutation of the fair-run theorem. -/
+theorem lateSourceRejectsOldDeliveryOutcomes (merge : OpaqueMerge.State) (input : InputTrace) :
+    let r := execution merge
+    let b := project r input
+    ¬ DeliveryOutcome r b 11 key duty ∧ ¬ DepartedDuty r b 11 key duty 3 ∧
+      ¬ DutyModeDisposition r 11 key duty := by
+  let r := execution merge
+  let b := project r input
+  have noRead (m attempt : Nat) : ¬ ReadDuty r b m duty key attempt :=
+    fun read => noDutyInput m attempt read.2.2.1
+  refine ⟨?_, ?_, ?_⟩
+  · rintro (⟨h, _, attempt, approved, _⟩ | ⟨m, later, receipt | replaced | closed⟩)
+    · exact noRead h attempt approved.1
+    · obtain ⟨attempt, _, accounted⟩ := receipt
+      exact noRead m attempt accounted.1
+    · obtain ⟨x, stored, invalid⟩ := replaced
+      obtain ⟨_, y, found, same, notClosed, notStopped⟩ := noReplacement merge m later
+      have exactRow := Option.some.inj (found.symm.trans stored)
+      subst x
+      rcases invalid with closed | ⟨stop, stopped, _⟩ | changed
+      · cases notClosed.symm.trans closed
+      · cases notStopped.symm.trans stopped
+      · exact changed same.symm
+    · exact closed (noReplacement merge m later).1
+  · rintro ⟨m, later, reader, _, _, _, _, owes | ⟨fresh, _, reader'⟩ | ⟨ask, registration, _⟩⟩
+    all_goals
+      have exactCut : m = 11 := by
+        apply Classical.byContradiction
+        intro different
+        exact readerEndsOnce merge m (by omega) reader
+      subst m
+    · obtain ⟨_, _, _, _, inactive, _⟩ := owes.2.2
+      cases inactive
+    · have same : 3 = fresh := Option.some.inj reader'.1
+      subst fresh
+      cases reader'.2
+    · obtain ⟨_, _, _, absent, _⟩ := registration
+      cases absent
+  · rintro ⟨old, _, _, m, _, _, _, record, taken, _⟩
+    exact noDutyDrain m old record taken
+
+#print axioms lateSourceRejectsOldDeliveryOutcomes
+
 #print axioms lateSourceExitsThroughExactLegacyCAS
 
 #print axioms firstLateCheckBeforeLegacyInstall
