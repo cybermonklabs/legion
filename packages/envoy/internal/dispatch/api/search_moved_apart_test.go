@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -264,6 +265,11 @@ func apartAnswer(answer displaymodel.SearchResponse) string {
 // and no index walked).
 func TestTheMovedPostsArmReadsEachProjectApart(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	phase := func(name string) {
+		t.Logf("phase %s: %s", name, time.Since(phaseStart).Round(time.Millisecond))
+		phaseStart = time.Now()
+	}
 	const reader, hidden = "MREAD", "MHIDE"
 	next := apartCone()
 	bodyVector := next()
@@ -300,12 +306,15 @@ func TestTheMovedPostsArmReadsEachProjectApart(t *testing.T) {
 	hiddenIssue := createInteractionIssue(t, rig.handler, hidden, "Vault gear", "Notes of the vault.").Key
 	seedMember(t, rig.database, rig.deps, "bob", "full", "")
 	makeProjectPrivate(t, rig.database, rig.deps, hidden)
+	phase("server and projects")
 
 	body := baseIssueMessage(t, rig.database, rig.issue, "alice", "The bobcat crossed the survey line at dawn.")
 	embedMovedPostAs(t, rig.database, body, embed.BedrockModel, reader, bodyVector)
 	apartSeedPosts(t, rig.database, rig.issue, reader, 1, readable)
 	rig.copyDone(t)
+	phase("the reader's project's seeds and copy")
 	rig.indexPass(t)
+	phase("the reader's index pass")
 	readerIndex := readMovedIndex(t, rig.database, reader)
 	if !readerIndex.usable {
 		t.Errorf("%s, above the bound, holds %+v after the index pass, want a valid index", reader, readerIndex)
@@ -352,9 +361,12 @@ func TestTheMovedPostsArmReadsEachProjectApart(t *testing.T) {
 		return answers, walks
 	}
 	alone, aloneWalks := round("the reader's project alone")
+	phase("the round of the reader's project alone")
 
 	apartSeedPosts(t, rig.database, hiddenIssue, hidden, 1+apartReadable, hiddenVectors)
+	phase("the second project's seeds")
 	rig.indexPass(t)
+	phase("the second project's index pass")
 	if index := readMovedIndex(t, rig.database, hidden); !index.usable {
 		t.Errorf("%s, above the bound, holds %+v after the index pass, want a valid index", hidden, index)
 	}
@@ -362,6 +374,7 @@ func TestTheMovedPostsArmReadsEachProjectApart(t *testing.T) {
 		t.Errorf("the reader's index is %+v after the second project's posts, want it as it was: %+v", index, readerIndex)
 	}
 	beside, besideWalks := round("beside the second project")
+	phase("the round beside the second project")
 	for _, query := range queries {
 		for _, atCut := range []bool{false, true} {
 			at := key{query, atCut}
@@ -390,4 +403,5 @@ func TestTheMovedPostsArmReadsEachProjectApart(t *testing.T) {
 		t.Errorf("%s: the executed plan walks %v, want no index of the moved posts", what, scans)
 	}
 	requireFoundByMeaning(t, what, answer, body)
+	phase("the default-bound read")
 }
