@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -83,7 +83,7 @@
+ 	if h.state == StateEnded || h.closePending {
+ 		return 0, false, ErrEnded
+ 	}
+-	if h.isChild || h.oneTurn {
++	if h.oneTurn {
+ 		return 0, false, ErrNotRewindable
+ 	}
+ 	if b.HeadSeq != h.seq {

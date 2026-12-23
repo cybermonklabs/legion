@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
 +++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
-@@ -85,11 +85,6 @@
-       "test": "TestLean_noLostInput"
+@@ -123,11 +123,6 @@
+       "test": "TestLean_rewindWithdrawsStarting"
      },
      {
 -      "name": "AgentSession.state_get_put",

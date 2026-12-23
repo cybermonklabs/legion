@@ -349,6 +349,9 @@ type execLog struct {
 	hold func(key string) bool
 	// started, when set, is told of each tool_started as it commits, before its tool runs.
 	started func(call string, epoch, seq int64)
+	// A schedule may hold an already-dispatched store request independently of caller cancellation.
+	heldWriteContext context.Context
+	heldWriteDone    func()
 }
 
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
@@ -356,6 +359,10 @@ func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
 func (l *execLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	for _, ev := range evs {
 		if key := "write/" + callOf(ev); ev.Kind == event.KindToolStarted && l.held(key) {
+			if l.heldWriteContext != nil {
+				ctx = l.heldWriteContext
+				defer l.heldWriteDone()
+			}
 			if err := l.gate.wait(ctx, key); err != nil {
 				return nil, err
 			}
@@ -674,6 +681,50 @@ type front struct {
 }
 
 var simOwner = event.Person("test-owner@example.com")
+
+type sessionRole string
+
+const (
+	sourceRole sessionRole = "P"
+	forkRole   sessionRole = "F"
+	childRole  sessionRole = "K"
+)
+
+func (w *simWorld) join(role sessionRole, sid uuid.UUID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.sessions == nil {
+		w.sessions = make(map[uuid.UUID]sessionRole)
+	}
+	w.sessions[sid] = role
+}
+
+func (w *simWorld) role(sid uuid.UUID) sessionRole {
+	if sid == w.sid {
+		return sourceRole
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.sessions[sid]
+}
+
+func (w *simWorld) owns(sid uuid.UUID) bool { return w.role(sid) != "" }
+
+func (f *front) forkAt(source uuid.UUID, seq int64, cwd string) uuid.UUID {
+	f.t.Helper()
+	req := acp.UnstableForkSessionRequest{SessionId: acp.SessionId(source.String()), Cwd: cwd, McpServers: []acp.McpServer{}}
+	if err := req.Meta.Set(legionacp.KeyCursor, fmt.Sprintf("after:%d", seq)); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := req.Meta.Set(legionacp.KeyWorkspace, "shared"); err != nil {
+		f.t.Fatal(err)
+	}
+	fork, err := f.client.conn.UnstableForkSession(f.ctx, req)
+	if err != nil {
+		f.t.Fatalf("fork %s at %d: %v", source, seq, err)
+	}
+	return uuid.MustParse(string(fork.SessionId))
+}
 
 func newFront(t *testing.T, log *gatewayLog, executorName string) *front {
 	t.Helper()

@@ -21,6 +21,11 @@ go_library(
     ],
 )
 
+exports_files(
+    ["testdata/slice-a-state.bin"],
+    visibility = ["//packages/daemon/internal/core/agentsession:__pkg__"],
+)
+
 go_test(
     name = "leancopy_test",
     size = "small",  # keep

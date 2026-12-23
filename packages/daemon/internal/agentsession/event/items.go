@@ -3,6 +3,7 @@ package event
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 )
 
 // OpenResponsesVersion is the version of Open Responses whose items the bodies hold.
@@ -13,18 +14,20 @@ const OpenResponsesVersion = "2026-04-24"
 // "anthropic:thinking", in the same fields. Opaque provider data that has no field here stays in
 // the model reply's raw output, which is replayed only to the same API kind and model.
 type Item struct {
-	Type             ItemType `json:"type"`
-	ID               string   `json:"id,omitempty"`
-	Status           string   `json:"status,omitempty"`
-	Role             Role     `json:"role,omitempty"`
-	Phase            string   `json:"phase,omitempty"`
-	Content          Parts    `json:"content,omitempty"`
-	CallID           string   `json:"call_id,omitempty"`
-	Name             string   `json:"name,omitempty"`
-	Arguments        string   `json:"arguments,omitempty"`
-	Output           Parts    `json:"output,omitempty"`
-	Summary          Parts    `json:"summary,omitempty"`
-	EncryptedContent string   `json:"encrypted_content,omitempty"`
+	Type             ItemType      `json:"type"`
+	ID               string        `json:"id,omitempty"`
+	Status           string        `json:"status,omitempty"`
+	Role             Role          `json:"role,omitempty"`
+	Phase            string        `json:"phase,omitempty"`
+	Content          Parts         `json:"content,omitempty"`
+	CallID           string        `json:"call_id,omitempty"`
+	Name             string        `json:"name,omitempty"`
+	Arguments        string        `json:"arguments,omitempty"`
+	Output           Parts         `json:"output,omitempty"`
+	Summary          Parts         `json:"summary,omitempty"`
+	EncryptedContent string        `json:"encrypted_content,omitempty"`
+	ReplayFor        *ReplayTarget `json:"replay_for,omitempty"`
+	Tools            *[]string     `json:"tools,omitempty"`
 }
 
 // ItemType is an item's type.
@@ -36,7 +39,31 @@ const (
 	ItemFunctionCallOutput ItemType = "function_call_output"
 	ItemReasoning          ItemType = "reasoning"
 	ItemCompaction         ItemType = "compaction"
+	ItemToolsAllowed       ItemType = "legion:tools_allowed"
 )
+
+// ReplayTarget names the provider, API and model to which a copied opaque item may be replayed.
+type ReplayTarget struct {
+	Provider string `json:"provider"`
+	API      string `json:"api"`
+	Model    string `json:"model"`
+}
+
+// ToolsAllowed records a tool withdrawal; an empty list withdraws every tool.
+func ToolsAllowed(names []string) Item {
+	tools := slices.Clone(names)
+	if tools == nil {
+		tools = []string{}
+	}
+	return Item{Type: ItemToolsAllowed, Tools: &tools}
+}
+
+func (i Item) AllowedTools() (names []string, ok bool) {
+	if i.Type != ItemToolsAllowed || i.Tools == nil {
+		return nil, false
+	}
+	return *i.Tools, true
+}
 
 // Role is a message's role.
 type Role string

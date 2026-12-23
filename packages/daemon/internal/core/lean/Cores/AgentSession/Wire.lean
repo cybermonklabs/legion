@@ -105,16 +105,23 @@ instance : Wire ToolCall where
     pure (⟨id, placement⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
-instance : Wire State where
-  put x rest := Wire.put x.seq <| Wire.put x.parent <| Wire.put x.turn <| Wire.put x.phase <|
-    Wire.put x.code <| Wire.put x.endedBy <| Wire.put x.step <| Wire.put x.calling <|
-    Wire.put x.cancel <|
-    Wire.put x.started <| Wire.put x.taken <| Wire.put x.joined <| Wire.put x.waiting <|
-    Wire.put x.calls <|
-    Wire.put x.floor <|
-    Wire.put x.compacting <| Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <|
-    Wire.put x.endCode <| Wire.put x.lost rest
+instance : Wire RewindReq where
+  put x rest := Wire.put x.seq <| Wire.put x.to rest
   get bs := do
+    let (q, bs) ← Wire.get bs
+    let (t, bs) ← Wire.get bs
+    pure (⟨q, t⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+private def putStatePrefix (x : State) (rest : List UInt8) : List UInt8 :=
+  Wire.put x.seq <| Wire.put x.parent <| Wire.put x.turn <| Wire.put x.phase <|
+  Wire.put x.code <| Wire.put x.endedBy <| Wire.put x.step <| Wire.put x.calling <|
+  Wire.put x.cancel <| Wire.put x.started <| Wire.put x.taken <| Wire.put x.joined <|
+  Wire.put x.waiting <| Wire.put x.calls <| Wire.put x.floor <| Wire.put x.compacting <|
+  Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <| Wire.put x.endCode <|
+  Wire.put x.lost rest
+
+private def getStatePrefix [CountReader] (bs : List UInt8) : Option (State × List UInt8) := do
     let (seq, bs) ← Wire.get (α := Int64) bs
     let (parent, bs) ← Wire.get bs
     let (turn, bs) ← Wire.get bs
@@ -137,15 +144,38 @@ instance : Wire State where
     let (endCode, bs) ← Wire.get bs
     let (lost, bs) ← Wire.get bs
     pure (⟨seq, parent, turn, phase, code, endedBy, step, calling, cancel, started, taken, joined,
-      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
+      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost, false, [],
+      false, []⟩, bs)
+
+private def getRewindFields [CountReader] (s : State) (bs : List UInt8) : Option (State × List UInt8) := do
+  let (oneTurn, bs) ← Wire.get bs
+  let (rewinds, bs) ← Wire.get bs
+  let (rewindWriting, bs) ← Wire.get bs
+  let (reappending, bs) ← Wire.get bs
+  pure ({ s with oneTurn, rewinds, rewindWriting, reappending }, bs)
+
+/-- The checkpoint's original format has no rewind fields; only the end of the value can
+disambiguate that from the extension. -/
+def getCheckpointState [CountReader] (bs : List UInt8) : Option (State × List UInt8) := do
+  let (s, rest) ← getStatePrefix bs
+  if rest.isEmpty then pure (s, rest) else getRewindFields s rest
+
+instance : Wire State where
+  put x rest := putStatePrefix x <| Wire.put x.oneTurn <| Wire.put x.rewinds <|
+    Wire.put x.rewindWriting <| Wire.put x.reappending rest
+  get bs := do
+    let (s, bs) ← getStatePrefix bs
+    getRewindFields s bs
+  get_put x rest := by
+    cases x
+    simp [putStatePrefix, getStatePrefix, getRewindFields, bind, Option.bind]
 
 /-- A constructor's number, written as an `Int64` in front of its fields. -/
 def tag (n : Int64) (rest : List UInt8) : List UInt8 := Wire.put n rest
 
 instance : Wire Event where
   put x rest := match x with
-    | .opened p => tag 0 <| Wire.put p rest
+    | .opened p o => tag 0 <| Wire.put p <| Wire.put o rest
     | .input q w => tag 1 <| Wire.put q <| Wire.put w rest
     | .turnStarted q t => tag 2 <| Wire.put q <| Wire.put t rest
     | .reply q t k c f u => tag 3 <| Wire.put q <| Wire.put t <| Wire.put k <| Wire.put c <|
@@ -165,11 +195,15 @@ instance : Wire Event where
     | .compactFailed => tag 16 rest
     | .closeRequested q => tag 17 <| Wire.put q rest
     | .limitReached t => tag 18 <| Wire.put t rest
+    | .rewindRequested q t => tag 19 <| Wire.put q <| Wire.put t rest
+    | .rewound q r k c a => tag 20 <| Wire.put q <| Wire.put r <| Wire.put k <|
+        Wire.put c <| Wire.put a rest
   get bs := match Wire.get (α := Int64) bs with
     | some (i, bs) =>
       if i = 0 then do
         let (p, bs) ← Wire.get bs
-        pure (.opened p, bs)
+        let (o, bs) ← Wire.get bs
+        pure (.opened p o, bs)
       else if i = 1 then do
         let (q, bs) ← Wire.get bs
         let (w, bs) ← Wire.get bs
@@ -240,6 +274,17 @@ instance : Wire Event where
       else if i = 18 then do
         let (t, bs) ← Wire.get bs
         pure (.limitReached t, bs)
+      else if i = 19 then do
+        let (q, bs) ← Wire.get bs
+        let (t, bs) ← Wire.get bs
+        pure (.rewindRequested q t, bs)
+      else if i = 20 then do
+        let (q, bs) ← Wire.get bs
+        let (r, bs) ← Wire.get bs
+        let (k, bs) ← Wire.get bs
+        let (c, bs) ← Wire.get bs
+        let (a, bs) ← Wire.get bs
+        pure (.rewound q r k c a, bs)
       else none
     | none => none
   get_put x rest := by cases x <;> simp [tag, bind, Option.bind]
@@ -256,9 +301,10 @@ instance : Wire Effect where
     | .attach c => tag 7 <| Wire.put c rest
     | .endTurn c i b => tag 8 <| Wire.put c <| Wire.put i <| Wire.put b rest
     | .compact m b => tag 9 <| Wire.put m <| Wire.put b rest
-    | .endSession c => tag 10 <| Wire.put c rest
+    | .endSession c r => tag 10 <| Wire.put c <| Wire.put r rest
     | .publishChildEnd p => tag 11 <| Wire.put p rest
     | .compactSkipped r => tag 12 <| Wire.put r rest
+    | .rewind r t c => tag 13 <| Wire.put r <| Wire.put t <| Wire.put c rest
   get bs := match Wire.get (α := Int64) bs with
     | some (i, bs) =>
       if i = 0 then do
@@ -301,13 +347,19 @@ instance : Wire Effect where
         pure (.compact m b, bs)
       else if i = 10 then do
         let (c, bs) ← Wire.get bs
-        pure (.endSession c, bs)
+        let (r, bs) ← Wire.get bs
+        pure (.endSession c r, bs)
       else if i = 11 then do
         let (p, bs) ← Wire.get bs
         pure (.publishChildEnd p, bs)
       else if i = 12 then do
         let (r, bs) ← Wire.get bs
         pure (.compactSkipped r, bs)
+      else if i = 13 then do
+        let (r, bs) ← Wire.get bs
+        let (t, bs) ← Wire.get bs
+        let (c, bs) ← Wire.get bs
+        pure (.rewind r t c, bs)
       else none
     | none => none
   get_put x rest := by cases x <;> simp [tag, bind, Option.bind]
@@ -362,6 +414,9 @@ instance : Mark Call where
 instance : Mark ToolCall where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.placement⟩
 
+instance : Mark RewindReq where
+  mark p x := ⟨Mark.mark (p + 1) x.seq, Mark.mark (p + 2) x.to⟩
+
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.seq, Mark.mark (p + 2) x.parent, Mark.mark (p + 3) x.turn,
     Mark.mark (p + 4) x.phase, Mark.mark (p + 5) x.code, Mark.mark (p + 6) x.endedBy,
@@ -370,12 +425,13 @@ instance : Mark State where
     Mark.mark (p + 13) x.waiting, Mark.mark (p + 14) x.calls,
     Mark.mark (p + 15) x.floor, Mark.mark (p + 16) x.compacting, Mark.mark (p + 17) x.method,
     Mark.mark (p + 18) x.coversTo, Mark.mark (p + 19) x.session, Mark.mark (p + 20) x.endCode,
-    Mark.mark (p + 21) x.lost⟩
+    Mark.mark (p + 21) x.lost, Mark.mark (p + 22) x.oneTurn, Mark.mark (p + 23) x.rewinds,
+    Mark.mark (p + 24) x.rewindWriting, Mark.mark (p + 25) x.reappending⟩
 
 /-- A constructor's fields are marked as a record's: its first field at `p + 1`. -/
 instance : Mark Event where
   mark p
-    | .opened a => .opened (Mark.mark (p + 1) a)
+    | .opened a o => .opened (Mark.mark (p + 1) a) (Mark.mark (p + 2) o)
     | .input q w => .input (Mark.mark (p + 1) q) (Mark.mark (p + 2) w)
     | .turnStarted q t => .turnStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) t)
     | .reply q t k c f u => .reply (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) k)
@@ -397,6 +453,9 @@ instance : Mark Event where
     | .compactFailed => .compactFailed
     | .closeRequested q => .closeRequested (Mark.mark (p + 1) q)
     | .limitReached t => .limitReached (Mark.mark (p + 1) t)
+    | .rewindRequested q t => .rewindRequested (Mark.mark (p + 1) q) (Mark.mark (p + 2) t)
+    | .rewound q r k c a => .rewound (Mark.mark (p + 1) q) (Mark.mark (p + 2) r)
+        (Mark.mark (p + 3) k) (Mark.mark (p + 4) c) (Mark.mark (p + 5) a)
 
 instance : Mark Effect where
   mark p
@@ -410,9 +469,10 @@ instance : Mark Effect where
     | .attach c => .attach (Mark.mark (p + 1) c)
     | .endTurn c i b => .endTurn (Mark.mark (p + 1) c) (Mark.mark (p + 2) i) (Mark.mark (p + 3) b)
     | .compact m b => .compact (Mark.mark (p + 1) m) (Mark.mark (p + 2) b)
-    | .endSession c => .endSession (Mark.mark (p + 1) c)
+    | .endSession c r => .endSession (Mark.mark (p + 1) c) (Mark.mark (p + 2) r)
     | .publishChildEnd a => .publishChildEnd (Mark.mark (p + 1) a)
     | .compactSkipped r => .compactSkipped (Mark.mark (p + 1) r)
+    | .rewind r t c => .rewind (Mark.mark (p + 1) r) (Mark.mark (p + 2) t) (Mark.mark (p + 3) c)
 
 /-! ## Each instance's law, by name -/
 

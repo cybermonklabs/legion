@@ -1,0 +1,47 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/read.go
++++ b/packages/daemon/internal/agentsession/sessionlog/read.go
+@@ -101,7 +101,7 @@
+ 			return err
+ 		}
+ 		snap.countStoreRead(count)
+-		if snap.Checkpoint != nil {
++		if snap.Checkpoint != nil && !lacksReplayOfRewind(snap.Checkpoint) {
+ 			at, _ := slices.BinarySearchFunc(tail, snap.Checkpoint.Seq, func(e event.Event, seq int64) int {
+ 				return cmp.Compare(e.Seq, seq)
+ 			})
+@@ -133,6 +133,11 @@
+ 	return snap, nil
+ }
+ 
++func lacksReplayOfRewind(ev *event.Event) bool {
++	cp, err := event.Decode[event.Checkpoint](ev.Body)
++	return err == nil && cp.Method == event.MethodRewind
++}
++
+ func (s *Snapshot) countStoreRead(read storeRead) {
+ 	s.BytesRead += read.bytes
+ 	s.Rows += read.rows
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -165,8 +165,8 @@
+ 		if h.closePending {
+ 			return 0, false, ErrClosing
+ 		}
+-		if !slices.Contains(h.pendingRewinds, r.RequestSeq) || len(r.Reappended) != 0 ||
+-			!samePendingInputs(h.pendingInputs, r.ClearedInputs) {
++		if slices.Contains(h.pendingRewinds, r.RequestSeq) && (len(r.Reappended) != 0 ||
++			!samePendingInputs(h.pendingInputs, r.ClearedInputs)) {
+ 			return 0, false, fmt.Errorf("%w: rewind checkpoint must name a pending request and exactly the pending inputs", ErrWriter)
+ 		}
+ 		var target int64
+--- a/packages/daemon/internal/agentsession/sessionlog/migrations/20261221185252_fork_rewind.up.sql
++++ b/packages/daemon/internal/agentsession/sessionlog/migrations/20261221185252_fork_rewind.up.sql
+@@ -42,7 +42,7 @@
+ insert into checkpoint_index (session_id, seq, method, covers_to_seq)
+     select session_id, seq, coalesce(body ->> 'method', ''), coalesce((body ->> 'covers_to_seq')::bigint, 0)
+     from events where kind = 'checkpoint';
+-create unique index checkpoint_index_rewind on checkpoint_index (session_id, rewind_request_seq)
++create index checkpoint_index_rewind on checkpoint_index (session_id, rewind_request_seq)
+     where rewind_request_seq is not null;
+ create index sessions_fork on sessions (fork_session) where fork_session is not null;
+ 

@@ -1,11 +1,10 @@
 import Cores.AgentSession.Step
 
 /-!
-# `AgentSession.Props`: the eight properties, each of any step, accept or admit
+# `AgentSession.Props`: properties of the step, accept and admit functions
 
 Each property takes the function it holds of, so a planted fault (`Faults/`) can state that its
-faulted function breaks it, and `Proofs` that the copy's own holds it. The words are those of the
-plan's contract.
+faulted function breaks it, and `Proofs` can show that the copy holds it.
 -/
 
 namespace AgentSession
@@ -18,10 +17,15 @@ def Event.reports : Event → String → Bool
 
 def Event.isCheckpoint : Event → Bool
   | .checkpoint .. => true
+  | .rewound .. => true
   | _ => false
 
 def Event.isRecovered : Event → Bool
   | .recovered .. => true
+  | _ => false
+
+def Event.isRewound : Event → Bool
+  | .rewound .. => true
   | _ => false
 
 /-- The inputs the session still holds: those that started the turn (`started`), those a reply's
@@ -43,17 +47,20 @@ def listsAt (s : State) : Event → List Int64
     if !s.lost && decide (s.seq < q) && s.phase != .idle && t == s.turn then
       endListed (if s.phase == .ending then s else settleInputs s code)
     else []
+  | .rewound q _ _ cleared _ =>
+    if !s.lost && decide (s.seq < q) then s.waiting.filter cleared.contains else []
   | _ => []
 
-/-- `noLostInput`: a committed wake input is listed by exactly one `turn_ended` or still held.
-(1) After any event but `Recovered`, the inputs the session holds, and the one the event admits,
-are the inputs its `turn_ended` lists and the ones it still holds: no input is dropped, listed
-twice or invented. (2) Every `EndTurn` lists what its code's rule lists: the inputs that started
-the turn and those a reply's request held, and those a later model call took unless the turn ends
-on its cost limit or the session is closing, when they wait again. -/
+/-- `noLostInput`: after any event but `Recovered`, held and admitted inputs equal listed and
+still-held inputs, counting multiplicity. `EndTurn` lists the inputs due under its code's rule.
+`Rewind` lists exactly the waiting inputs, and `Rewound` removes exactly those the record lists.
+The copies named by a rewind are admitted by their own input events. -/
 def NoLostInput (st : State → Event → State × List Effect) : Prop :=
-  (∀ s e, e.isRecovered = false →
-    pending s ++ admits s e = listsAt s e ++ pending (st s e).1) ∧
+  ((∀ s e, e.isRecovered = false →
+    (pending s ++ admits s e).Perm (listsAt s e ++ pending (st s e).1)) ∧
+   (∀ s e r t c, .rewind r t c ∈ (st s e).2 → c = (st s e).1.waiting) ∧
+   (∀ s q r k c a, s.lost = false → s.seq < q →
+      (st s (.rewound q r k c a)).1.waiting = s.waiting.filter (fun i => !c.contains i))) ∧
   (∀ s e code ins by_, .endTurn code ins by_ ∈ (st s e).2 → ins = endListed (st s e).1)
 
 /-- A status that shows the call started: started, marked may-have-run, or done. -/
@@ -114,7 +121,64 @@ def CancelKillsRunning (st : State → Event → State × List Effect) : Prop :=
       (st s (.cancelRequested q)).1.cancel ≠ .none) ∧
   (∀ (s : State) (e : Event) (id : String), s.cancel ≠ .none → .runTool id ∉ (st s e).2) ∧
   (∀ (s : State) (e : Event), s.cancel ≠ .none →
-      (st s e).1.cancel ≠ .none ∨ ∃ t ins, (st s e).2 = [.startTurn t ins])
+    (st s e).1.cancel ≠ .none ∨ ∃ t ins, (st s e).2 = [.startTurn t ins])
+
+/-- `continuesTurn`: running a tool, calling the model, or starting a different turn. -/
+def Effect.continuesTurn (turn : Int64) : Effect → Bool
+  | .runTool _ | .callModel _ _ => true
+  | .startTurn t _ => t != turn
+  | _ => false
+
+/-- `rewindStopsTurn`: a rewind of a starting or running turn kills every call that may have
+a process and leaves a standing cancel. A queued rewind bars tool runs, model calls and starts
+of a different turn. -/
+def RewindStopsTurn (st : State → Event → State × List Effect) : Prop :=
+  (∀ s q t, s.lost = false → s.seq < q → s.session = .active → s.parent = "" →
+    s.oneTurn = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.rewindRequested q t)).2) ∧
+    (∀ id, .runTool id ∉ (st s (.rewindRequested q t)).2) ∧
+    (st s (.rewindRequested q t)).1.cancel ≠ .none) ∧
+  (∀ s e, s.rewinds ≠ [] → ∀ x ∈ (st s e).2, x.continuesTurn s.turn = false)
+
+/-- `rewindWithdrawsStarting`: when no turn start has committed, an eligible rewind withdraws
+that turn without giving back its number or dropping the inputs it held. -/
+def RewindWithdrawsStarting (st : State → Event → State × List Effect) : Prop :=
+  ∀ s q t, s.lost = false → s.seq < q → s.session = .active → s.parent = "" →
+    s.oneTurn = false → s.phase = .starting →
+    let (after, effects) := st s (.rewindRequested q t)
+    after.phase = .idle ∧ after.turn = s.turn ∧ after.cancel ≠ .none ∧ after.calling = false ∧
+      after.started = [] ∧ after.taken = [] ∧ after.joined = [] ∧ after.waiting = pending s ∧
+      (∀ x ∈ effects, (∃ id, x = .killTool id) ∨ ∃ request target inputs, x = .rewind request target inputs)
+
+/-- `rewindOnlyWhenIdle`: a rewind write requires an idle turn, no open calls or compaction,
+and no outstanding copies from a previous rewind. -/
+def RewindOnlyWhenIdle (st : State → Event → State × List Effect) : Prop :=
+  ∀ s e r t c, .rewind r t c ∈ (st s e).2 →
+    let after := (st s e).1
+    after.phase = .idle ∧ after.compacting = false ∧
+      (∀ call ∈ after.calls, call.status = .done) ∧
+      after.reappending = [] ∧ after.rewindWriting = true
+
+/-- `rewoundDropsAbandoned`: a rewind checkpoint advances the floor, removes the listed waiting
+inputs and records the copies still to be read. -/
+def RewoundDropsAbandoned (st : State → Event → State × List Effect) : Prop :=
+  ∀ s q r k c a, s.lost = false → s.seq < q →
+    let after := (st s (.rewound q r k c a)).1
+    k ≤ after.floor ∧ after.waiting = s.waiting.filter (fun i => !c.contains i) ∧
+      after.reappending = a
+
+/-- `oneTurnEnds`: a one-turn root ends its session instead of taking another turn. -/
+def OneTurnEnds (st : State → Event → State × List Effect) : Prop :=
+  ∀ s q code, s.lost = false → s.seq < q → s.phase ≠ .idle →
+    s.session = .active → s.parent = "" → s.oneTurn = true →
+    (st s (.turnEnded q s.turn code)).2 = [.endSession code]
+
+/-- `endedHasNoPendingRewind`: committing a session's end leaves no pending rewind or input copy. -/
+def EndedHasNoPendingRewind (st : State → Event → State × List Effect) : Prop :=
+  ∀ s q code, s.lost = false → s.seq < q → s.session = .ending →
+    let after := (st s (.sessionEnded q code)).1
+    after.rewinds = [] ∧ after.rewindWriting = false ∧ after.reappending = [] ∧
+      (after.session = .closed ∨ after.session = .publishing)
 
 /-- A result cannot advance the turn while another call is open. The last result ends the turn
 `done` by the turn-ending call, without another model call. -/
@@ -164,7 +228,8 @@ def AckAfterCommit (adm : Entry → Ack) : Prop :=
   ∀ e, (adm e).seq = e.seq ∧ (adm e).dup = e.dup
 
 /-- `noStaleWrite`: a fenced write commits exactly under the head's epoch before its lease
-expires: never with a lower (or any other) epoch, never at or after `expiresAt`. -/
+expires: never with a lower (or any other) epoch, never at or after `expiresAt`.
+For a task child creation or delivery, the head is the parent's lease row, not the child's. -/
 def NoStaleWrite (acc : Head → Write → Int64 → Bool) : Prop :=
   ∀ h w now, acc h w now = true ↔ (w.epoch = h.epoch ∧ now < h.expiresAt)
 

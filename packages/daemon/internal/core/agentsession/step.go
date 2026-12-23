@@ -1,5 +1,7 @@
 package agentsession
 
+import "slices"
+
 // Step applies one event to the state and answers the next state and the effects, in the order the
 // driver carries them out.
 func Step(s State, e Event) (State, []Effect) {
@@ -9,6 +11,7 @@ func Step(s State, e Event) (State, []Effect) {
 	switch e := e.(type) {
 	case Opened:
 		s.Parent = e.Parent
+		s.OneTurn = e.OneTurn
 		return s, nil
 	case LeaseLost:
 		s.Lost = true
@@ -51,7 +54,11 @@ func Step(s State, e Event) (State, []Effect) {
 	case TurnEnded:
 		return turnEnded(s, e)
 	case Checkpoint:
-		return checkpoint(s, e), nil
+		return maybeRewind(checkpoint(s, e))
+	case RewindRequested:
+		return rewindRequested(s, e)
+	case Rewound:
+		return rewound(s, e)
 	case SessionEnded:
 		return sessionEnded(s)
 	case ChildEndPublished:
@@ -95,6 +102,10 @@ func seqOf(e Event) int64 {
 		return e.Seq
 	case Checkpoint:
 		return e.Seq
+	case RewindRequested:
+		return e.Seq
+	case Rewound:
+		return e.Seq
 	case SessionEnded:
 		return e.Seq
 	case ChildEndPublished:
@@ -111,15 +122,18 @@ func advance(s State, seq int64) State {
 }
 
 func input(s State, e Input) (State, []Effect) {
+	s.Reappending = removeInputs(s.Reappending, []int64{e.Seq})
 	if !e.Wake || s.Session != SessionOpen {
-		return s, nil
+		return maybeRewind(s)
 	}
-	waiting := appendInt(s.Waiting, e.Seq)
+	s.Waiting = appendInt(s.Waiting, e.Seq)
+	if len(s.Rewinds) != 0 {
+		return maybeRewind(s)
+	}
 	if s.Phase != Idle {
-		s.Waiting = waiting
 		return s, nil
 	}
-	return startTurn(s, waiting)
+	return startTurn(s, s.Waiting)
 }
 
 // startTurn starts a turn with inputs, and with every input the state still holds, so a turn
@@ -151,6 +165,9 @@ func turnStarted(s State, e TurnStarted) (State, []Effect) {
 }
 
 func callModel(s State) (State, []Effect) {
+	if len(s.Rewinds) != 0 {
+		return s, nil
+	}
 	s.Step++
 	s.Calling = true
 	s.Joined = concatInts(s.Joined, s.Waiting)
@@ -225,7 +242,7 @@ func toolPlanned(s State, e ToolPlanned) (State, []Effect) {
 	if !hasStatus(s.Calls, e.Call, Planning) {
 		return s, nil
 	}
-	run := s.Cancel == CancelNone && mayRun(s.Calls, e.Call)
+	run := s.Cancel == CancelNone && len(s.Rewinds) == 0 && mayRun(s.Calls, e.Call)
 	s.Calls = mapCalls(s.Calls, func(c Call) Call {
 		if c.ID == e.Call && c.Status == Planning {
 			c.Status = Planned
@@ -346,6 +363,8 @@ func cancelApplied(s State, e CancelApplied) (State, []Effect) {
 // closeRequested cancels an open turn as a cancel does and ends the session when the turn ends,
 // at once when no turn is open.
 func closeRequested(s State) (State, []Effect) {
+	s.RewindWriting = false
+	s.Reappending = nil
 	if s.Session != SessionOpen {
 		return s, nil
 	}
@@ -364,7 +383,18 @@ func endSessionClosed(s State) (State, []Effect) {
 	s.Session = SessionEnding
 	s.EndCode = CodeClosed
 	// The session takes no more turns, so a pending input starts none; the log keeps it.
-	return s, []Effect{EndSession{Code: CodeClosed}}
+	return s, []Effect{endSessionEffect(s)}
+}
+
+func endSessionEffect(s State) EndSession {
+	e := EndSession{Code: s.EndCode}
+	if s.EndCode == CodeClosed && len(s.Rewinds) != 0 {
+		e.RefusedRewinds = make([]int64, len(s.Rewinds))
+		for i, request := range s.Rewinds {
+			e.RefusedRewinds[i] = request.Seq
+		}
+	}
+	return e
 }
 
 // limitReached asks to stop the starting or running turn that reached its cost limit: it emits the
@@ -417,11 +447,14 @@ func turnEnded(s State, e TurnEnded) (State, []Effect) {
 	if s.Session == SessionClosing {
 		return endSessionClosed(s)
 	}
-	if s.Parent != "" && s.Session == SessionOpen {
+	if (s.Parent != "" || s.OneTurn) && s.Session == SessionOpen {
 		s.Session = SessionEnding
 		s.EndCode = e.Code
 		// A pending input starts no turn of an ending session; the log keeps it.
 		return s, []Effect{EndSession{Code: e.Code}}
+	}
+	if len(s.Rewinds) != 0 {
+		return maybeRewind(s)
 	}
 	if len(s.Waiting) > 0 {
 		return startTurn(s, s.Waiting)
@@ -446,10 +479,102 @@ func checkpoint(s State, e Checkpoint) State {
 	return s
 }
 
+func rewindRequested(s State, e RewindRequested) (State, []Effect) {
+	if s.Session != SessionOpen || s.Parent != "" || s.OneTurn {
+		return s, nil
+	}
+	rewinds := make([]RewindReq, len(s.Rewinds)+1)
+	copy(rewinds, s.Rewinds)
+	rewinds[len(s.Rewinds)] = RewindReq{Seq: e.Seq, To: e.To}
+	s.Rewinds = rewinds
+	switch s.Phase {
+	case Starting:
+		// A rewind fences turn_started. Keep the number and a standing cancel
+		// until the next turn starts, but do not re-emit a cancel for this idle turn.
+		s.Phase = Idle
+		s.Cancel = Cancelled
+		s.Calling = false
+		s.Waiting = slices.Concat(s.Started, s.Taken, s.Joined, s.Waiting)
+		s.Started, s.Taken, s.Joined = nil, nil, nil
+		var effects []Effect
+		for _, id := range killList(s.Calls) {
+			effects = append(effects, KillTool{Call: id})
+		}
+		return appendRewind(s, effects)
+	case Running:
+		return stopTurn(s, CodeCancelled)
+	}
+	return maybeRewind(s)
+}
+
+func canRewind(s State) bool {
+	return len(s.Rewinds) != 0 && len(s.Reappending) == 0 && s.Phase == Idle &&
+		!s.Compacting && s.Session == SessionOpen && !anyOpen(s.Calls)
+}
+
+func rewindEffect(s State) Rewind {
+	r := s.Rewinds[0]
+	return Rewind{Request: r.Seq, To: r.To, Cleared: s.Waiting}
+}
+
+func maybeRewind(s State) (State, []Effect) {
+	if s.RewindWriting || !canRewind(s) {
+		return s, nil
+	}
+	s.RewindWriting = true
+	return s, []Effect{rewindEffect(s)}
+}
+
+func rewound(s State, e Rewound) (State, []Effect) {
+	s = checkpoint(s, Checkpoint{CoversTo: e.CoversTo})
+	s.Waiting = removeInputs(s.Waiting, e.Cleared)
+	s.Reappending = e.Reappended
+	s.Code = CodeDone
+	s.EndedBy = ""
+	if len(s.Rewinds) != 0 && s.Rewinds[0].Seq == e.Request {
+		s.Rewinds = s.Rewinds[1:]
+		if len(s.Rewinds) == 0 {
+			s.Rewinds = nil
+		}
+		s.RewindWriting = false
+	}
+	return maybeRewind(s)
+}
+
+func removeInputs(inputs, listed []int64) []int64 {
+	if len(inputs) == 0 || len(listed) == 0 {
+		return inputs
+	}
+	if slices.Equal(inputs, listed) {
+		return nil
+	}
+	var kept []int64
+	for i, seq := range inputs {
+		if slices.Contains(listed, seq) {
+			if kept == nil {
+				kept = make([]int64, 0, len(inputs)-1)
+				kept = append(kept, inputs[:i]...)
+			}
+		} else if kept != nil {
+			kept = append(kept, seq)
+		}
+	}
+	if kept == nil {
+		return inputs
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
 func sessionEnded(s State) (State, []Effect) {
 	if s.Session != SessionEnding {
 		return s, nil
 	}
+	s.Rewinds = nil
+	s.RewindWriting = false
+	s.Reappending = nil
 	if s.Parent == "" {
 		s.Session = SessionClosed
 		return s, nil
@@ -464,10 +589,14 @@ func compactFailed(s State) (State, []Effect) {
 	s.Compacting = false
 	s.Method = ""
 	s.CoversTo = 0
-	return stopTurn(s, CodeContextOverflow)
+	s, effects := stopTurn(s, CodeContextOverflow)
+	return appendRewind(s, effects)
 }
 
 func contextFull(s State, method string) (State, []Effect) {
+	if len(s.Rewinds) != 0 {
+		return s, []Effect{CompactSkipped{Reason: ReasonRewinding}}
+	}
 	if s.Compacting {
 		return s, nil
 	}
@@ -560,7 +689,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 			case c.Status == Started:
 				calls[i].Status = Marking
 				callEffects = append(callEffects, MarkMayHaveRun{Call: c.ID})
-			case s.Cancel == CancelNone && mayRun(s.Calls, c.ID):
+			case s.Cancel == CancelNone && len(s.Rewinds) == 0 && mayRun(s.Calls, c.ID):
 				callEffects = append(callEffects, RunTool{Call: c.ID})
 			}
 		case Marking:
@@ -583,7 +712,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	}
 	effects = append(effects, callEffects...)
 	switch {
-	case s.Phase == Running && s.Calling:
+	case s.Phase == Running && s.Calling && len(s.Rewinds) == 0:
 		effects = append(effects, CallModel{Turn: s.Turn, Step: s.Step})
 	case s.Phase == Ending:
 		effects = append(effects, EndTurn{Code: s.Code, Inputs: concatInts(s.Started, s.Taken),
@@ -598,11 +727,19 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	}
 	switch s.Session {
 	case SessionEnding:
-		effects = append(effects, EndSession{Code: s.EndCode})
+		effects = append(effects, endSessionEffect(s))
 	case SessionPublishing:
 		effects = append(effects, PublishChildEnd{Parent: s.Parent})
 	}
-	return s, effects
+	if s.RewindWriting && canRewind(s) {
+		return s, append(effects, rewindEffect(s))
+	}
+	return appendRewind(s, effects)
+}
+
+func appendRewind(s State, effects []Effect) (State, []Effect) {
+	s, rewind := maybeRewind(s)
+	return s, append(effects, rewind...)
 }
 
 // killList is each call a cancel kills: those that may have a process.

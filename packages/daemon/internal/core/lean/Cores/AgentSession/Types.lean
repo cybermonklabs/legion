@@ -65,6 +65,11 @@ structure ToolCall where
   placement : Placement
 deriving DecidableEq, Repr, Inhabited
 
+structure RewindReq where
+  seq : Int64
+  to : Int64
+deriving DecidableEq, Repr, Inhabited
+
 structure State where
   seq : Int64
   parent : String
@@ -87,10 +92,14 @@ structure State where
   session : SessionState
   endCode : TurnCode
   lost : Bool
+  oneTurn : Bool := false
+  rewinds : List RewindReq := []
+  rewindWriting : Bool := false
+  reappending : List Int64 := []
 deriving DecidableEq, Repr, Inhabited
 
 inductive Event where
-  | opened (parent : String)
+  | opened (parent : String) (oneTurn : Bool := false)
   | input (seq : Int64) (wake : Bool)
   | turnStarted (seq turn : Int64)
   | reply (seq turn step : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
@@ -109,6 +118,8 @@ inductive Event where
   | compactFailed
   | closeRequested (seq : Int64)
   | limitReached (turn : Int64)
+  | rewindRequested (seq to : Int64)
+  | rewound (seq request coversTo : Int64) (cleared reappended : List Int64)
 deriving DecidableEq, Repr, Inhabited
 
 inductive Effect where
@@ -122,9 +133,10 @@ inductive Effect where
   | attach (call : String)
   | endTurn (code : TurnCode) (inputs : List Int64) (endedBy : String)
   | compact (method : String) (coversTo : Int64)
-  | endSession (code : TurnCode)
+  | endSession (code : TurnCode) (refusedRewinds : List Int64 := [])
   | publishChildEnd (parent : String)
   | compactSkipped (reason : String)
+  | rewind (request to : Int64) (cleared : List Int64)
 deriving DecidableEq, Repr, Inhabited
 
 structure Head where

@@ -31,12 +31,18 @@ type rig struct {
 	log  *sessionlog.PG
 	g    *Gateway
 	logs logBuffer
+	dsn  string
 
 	mu     sync.Mutex
 	epochs map[uuid.UUID]int64
 }
 
 const testOwner = "test-owner@example.com"
+
+const (
+	forkDefinitionOrigin = "/driver/agents/default.md"
+	forkDefinitionBody   = "---\nmodel: test\n---\nDefinition fixture.\n"
+)
 
 type logBuffer struct {
 	mu sync.Mutex
@@ -66,7 +72,8 @@ func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *
 	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
-	log, err := sessionlog.Open(ctx, testdb.Database(t, "legion_gateway"), cfg)
+	dsn := testdb.Database(t, "legion_gateway")
+	log, err := sessionlog.Open(ctx, dsn, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +82,7 @@ func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *
 		t.Fatal(err)
 	}
 	r := &rig{t: t, ctx: ctx, log: log, epochs: map[uuid.UUID]int64{}}
+	r.dsn = dsn
 	var gatewayLog Log = log
 	if wrap != nil {
 		gatewayLog = wrap(r, log)
@@ -176,22 +184,39 @@ func (r *rig) write(sid uuid.UUID, evs ...event.Event) []int64 {
 		}
 		return seqs
 	}
-	r.mu.Lock()
-	epoch, ok := r.epochs[sid]
-	if !ok {
-		var err error
-		if epoch, err = r.log.Acquire(r.ctx, sid, "test-driver"); err != nil {
-			r.mu.Unlock()
-			r.t.Fatal(err)
-		}
-		r.epochs[sid] = epoch
-	}
-	r.mu.Unlock()
+	epoch := r.driverEpoch(sid)
 	seqs, err := r.log.Write(r.ctx, sid, epoch, evs...)
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	return seqs
+}
+
+func (r *rig) driverEpoch(sid uuid.UUID) int64 {
+	r.t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	epoch, ok := r.epochs[sid]
+	if !ok {
+		var err error
+		if epoch, err = r.log.Acquire(r.ctx, sid, "test-driver"); err != nil {
+			r.t.Fatal(err)
+		}
+		r.epochs[sid] = epoch
+	}
+	return epoch
+}
+
+// pinForkSource records a deployment definition when the test writes the source's events without a driver.
+func (r *rig) pinForkSource(sid uuid.UUID) {
+	r.t.Helper()
+	digest, err := r.log.PutAgentDefinition(r.ctx, "default", []byte(forkDefinitionBody))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.log.RecordAgentDefinition(r.ctx, sid, r.driverEpoch(sid), forkDefinitionOrigin, digest); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *rig) startTurn(sid uuid.UUID, turn int, inputs ...int64) {
@@ -278,6 +303,7 @@ type client struct {
 	mu      sync.Mutex
 	updates []acp.SessionNotification
 	ends    []legionacp.TurnEnded
+	rewinds map[string]int64
 	changed chan struct{}
 }
 
@@ -449,6 +475,23 @@ func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) err
 }
 
 func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method == "_dev.theorem.legion/rewound" {
+		var n struct {
+			SessionID string `json:"sessionId"`
+			Seq       int64  `json:"seq"`
+		}
+		if err := json.Unmarshal(params, &n); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if c.rewinds == nil {
+			c.rewinds = make(map[string]int64)
+		}
+		c.rewinds[n.SessionID] = n.Seq
+		c.mu.Unlock()
+		c.signal()
+		return nil, nil
+	}
 	if method != legionacp.MethodTurnEnded {
 		return nil, acp.NewMethodNotFound(method)
 	}
@@ -461,6 +504,12 @@ func (c *client) HandleExtensionMethod(_ context.Context, method string, params 
 	c.mu.Unlock()
 	c.signal()
 	return nil, nil
+}
+
+func (c *client) rewoundAt(sid uuid.UUID) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rewinds[sid.String()]
 }
 
 func (c *client) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {

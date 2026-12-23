@@ -1,0 +1,23 @@
+input 1 wake
+turn_started 2 1
+reply 3 1 1 final none
+turn_ended 4 1 done
+input 5 wake
+turn_started 6 2
+reply 7 2 1 final none
+turn_ended 8 2 done
+input 9 quiet
+input 10 wake
+cancel_requested 11
+rewind_requested 12 9
+cancel_applied 13 3 cancelled
+recovered live exited missing
+rewound 14 12 13 cleared 10 reappended 15
+input 15 wake
+turn_started 16 4
+reply 17 4 1 more none "t4s1_note" driver
+tool_planned 18 "t4s1_note"
+tool_started 19 "t4s1_note"
+tool_result 20 "t4s1_note" ok
+reply 21 4 2 final none
+turn_ended 22 4 done

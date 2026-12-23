@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/legion.go
++++ b/packages/daemon/internal/agentsession/gateway/legion.go
+@@ -103,7 +103,7 @@
+ 			return nil, err
+ 		}
+ 		return c.rewind(ctx, actor, p, envelope.Meta)
+-	case legionacp.MethodBTW:
++	case legionacp.MethodBTW + "-disabled":
+ 		var p legionacp.BTWParams
+ 		if err := decodeParams(params, &p); err != nil {
+ 			return nil, err

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
@@ -76,6 +77,31 @@ func generateValid(src source, length int) run {
 	return draw(&gen{src: src, valid: true}, length)
 }
 
+func TestValidGeneratorRewinds(t *testing.T) {
+	copies := 0
+	for seed := seedBase; seed < seedBase+seedCount; seed++ {
+		run := generateValid(seeded(seed), runLength)
+		var lastCheckpoint int64
+		for i, e := range run.events {
+			r, ok := e.(agentsession.Rewound)
+			if !ok || r.Seq <= lastCheckpoint {
+				continue
+			}
+			lastCheckpoint = r.Seq
+			for j, seq := range r.Reappended {
+				copies++
+				if i+1+j >= len(run.events) || run.events[i+1+j] != (agentsession.Input{Seq: seq, Wake: true}) {
+					t.Fatalf("seed %d: checkpoint %d has no contiguous wake copy %d", seed, r.Seq, seq)
+				}
+			}
+		}
+	}
+	if copies == 0 {
+		t.Fatal("no generated valid rewind reappended an input")
+	}
+	t.Logf("checked %d copies committed with their rewind checkpoint", copies)
+}
+
 func draw(g *gen, length int) run {
 	if g.src.intn(3) == 0 {
 		g.add(agentsession.Opened{Parent: g.pick("", "parent-1", "père")})
@@ -87,16 +113,17 @@ func draw(g *gen, length int) run {
 }
 
 type gen struct {
-	src     source
-	valid   bool
-	stopped bool
-	start   agentsession.State
-	s       agentsession.State
-	seq     int64
-	calls   int
-	owed    []agentsession.Effect
-	events  []agentsession.Event
-	logged  []bool
+	src         source
+	valid       bool
+	stopped     bool
+	start       agentsession.State
+	s           agentsession.State
+	seq         int64
+	calls       int
+	owed        []agentsession.Effect
+	afterCopies []agentsession.Effect
+	events      []agentsession.Event
+	logged      []bool
 }
 
 // isLogEvent says that an event of e's type stands for a log record, as a replay feeds it; the
@@ -144,6 +171,14 @@ func (g *gen) feed(e agentsession.Event, logged bool) {
 	g.logged = append(g.logged, logged)
 	next, effects := agentsession.Step(g.s, e)
 	g.s = next
+	if g.valid && g.s.Seq < g.seq {
+		g.afterCopies = append(g.afterCopies, effects...)
+		return
+	}
+	if len(g.afterCopies) != 0 {
+		effects = append(g.afterCopies, effects...)
+		g.afterCopies = nil
+	}
 	for _, effect := range effects {
 		if g.valid && synchronous(effect) {
 			switch g.src.intn(12) {
@@ -170,7 +205,9 @@ func (g *gen) gatewayInput() {
 	case 4:
 		g.add(agentsession.CloseRequested{Seq: g.nextSeq()})
 	default:
-		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
+		if len(g.s.Rewinds) == 0 {
+			g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
+		}
 	}
 }
 
@@ -222,7 +259,9 @@ func (g *gen) next() {
 		g.owed = slices.Delete(slices.Clone(g.owed), i, i+1)
 		g.answer(e)
 	case choice < 13:
-		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
+		if !g.valid || len(g.s.Rewinds) == 0 {
+			g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
+		}
 	case choice == 13 && g.src.intn(4) == 0:
 		g.add(agentsession.LimitReached{Turn: g.s.Turn})
 	case choice == 13 && g.src.intn(12) == 0:
@@ -247,8 +286,13 @@ func (g *gen) next() {
 	case choice == 18 && g.src.intn(8) == 0:
 		g.add(agentsession.LeaseLost{})
 		g.stopped = g.valid
+	case choice == 19 && (!g.valid || (g.s.Seq > 0 && g.s.Session == agentsession.SessionOpen &&
+		g.s.Parent == "" && !g.s.OneTurn)):
+		g.add(agentsession.RewindRequested{Seq: g.nextSeq(), To: g.s.Seq})
 	default:
-		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: true})
+		if !g.valid || len(g.s.Rewinds) == 0 {
+			g.add(agentsession.Input{Seq: g.nextSeq(), Wake: true})
+		}
 	}
 }
 
@@ -317,6 +361,22 @@ func (g *gen) answer(e agentsession.Effect) {
 			return
 		}
 		g.add(agentsession.Checkpoint{Seq: g.nextSeq(), CoversTo: e.CoversTo})
+	case agentsession.Rewind:
+		if g.valid && (!g.s.RewindWriting || len(g.s.Rewinds) == 0 || g.s.Rewinds[0].Seq != e.Request) {
+			return
+		}
+		checkpoint := agentsession.Rewound{Seq: g.nextSeq(), Request: e.Request, CoversTo: g.s.Seq,
+			Cleared: e.Cleared}
+		if g.valid {
+			// The log writes the copies in the checkpoint transaction, before any other writer.
+			for range e.Cleared {
+				checkpoint.Reappended = append(checkpoint.Reappended, g.nextSeq())
+			}
+		}
+		g.add(checkpoint)
+		for _, seq := range checkpoint.Reappended {
+			g.add(agentsession.Input{Seq: seq, Wake: true})
+		}
 	case agentsession.EndSession:
 		g.add(agentsession.SessionEnded{Seq: g.nextSeq(), Code: e.Code})
 	case agentsession.PublishChildEnd:
@@ -354,7 +414,7 @@ func (g *gen) junk() {
 		seq = int64(g.src.intn(int(g.seq) + 1))
 	}
 	id := g.callID()
-	switch g.src.intn(9) {
+	switch g.src.intn(10) {
 	case 0:
 		g.add(agentsession.ToolStarted{Seq: seq, Call: id})
 	case 1:
@@ -371,6 +431,9 @@ func (g *gen) junk() {
 		g.add(agentsession.TurnEnded{Seq: seq, Turn: g.s.Turn, Code: g.turnCode()})
 	case 7:
 		g.add(agentsession.Checkpoint{Seq: seq, CoversTo: int64(g.src.intn(int(g.seq) + 1))})
+	case 8:
+		g.add(agentsession.Rewound{Seq: seq, Request: seq - 1, CoversTo: seq - 1,
+			Cleared: []int64{seq - 2}, Reappended: []int64{seq + 1}})
 	default:
 		g.add(agentsession.SessionEnded{Seq: seq, Code: agentsession.CodeDone})
 	}

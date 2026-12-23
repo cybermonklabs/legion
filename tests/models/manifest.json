@@ -1753,6 +1753,93 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "agentsession-task-fence",
+      "kind": "quint",
+      "protocol": "Task child creation and input delivery under the parent's live epoch, including attempts by a paused writer after takeover.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession-task-fence",
+      "code": ["packages/daemon/internal/agentsession/sessionlog", "packages/daemon/internal/agentsession/driver/children.go"],
+      "quint": { "main": "task-fence.qnt", "module": "taskFence", "tests": ["task-fence.qnt"] },
+      "properties": [{ "name": "FencedTaskWrites", "kind": "hold", "stage": "inductive" }],
+      "faults": [
+        {
+          "name": "stale-task-writer",
+          "patch": "tests/models/agentsession-task-fence/faults/stale-task-writer.patch",
+          "violates": "FencedTaskWrites",
+          "tests": ["staleCreateTest", "staleDeliveryTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 64, "steps": 10, "timeout": "15s" },
+          "inductive": { "invariant": "IndInv", "timeout": "1m", "heap": "1G", "faults": false }
+        },
+        "deep": {
+          "simulate": { "samples": 256, "steps": 12, "timeout": "20s" },
+          "inductive": { "invariant": "IndInv", "timeout": "1m", "heap": "1G", "faults": true }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "agentsession-fork",
+      "kind": "quint",
+      "protocol": "Forking a fixed agent-session prefix, stopping turns and children during rewind, and replacing cleared inputs atomically across crashes.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession-fork",
+      "code": [
+        "packages/daemon/internal/agentsession/driver",
+        "packages/daemon/internal/agentsession/executor",
+        "packages/daemon/internal/agentsession/gateway",
+        "packages/daemon/internal/agentsession/reqctx",
+        "packages/daemon/internal/agentsession/sessionlog",
+        "packages/daemon/internal/core/agentsession"
+      ],
+      "quint": { "main": "agentsession-fork.qnt", "module": "agentsessionFork", "tests": ["agentsession-fork.qnt"] },
+      "properties": [
+        { "name": "ForkReadsFixedPrefix", "kind": "hold", "stage": "inductive" },
+        { "name": "NoStartAfterRewind", "kind": "hold", "stage": "inductive" },
+        { "name": "AbandonedTurnOffLine", "kind": "hold", "stage": "inductive" },
+        { "name": "RewindStopsChildren", "kind": "hold", "stage": "inductive" },
+        { "name": "LineMatchesTree", "kind": "hold", "stage": "inductive" },
+        { "name": "InputsSurviveRewind", "kind": "hold", "stage": "inductive" },
+        { "name": "OneRewindPerRequest", "kind": "hold", "stage": "inductive" },
+        { "name": "LogAgrees", "kind": "hold", "stage": "simulate", "depths": ["deep"] },
+        { "name": "forkedMidTurn", "kind": "witness" },
+        { "name": "rewoundWhileRunning", "kind": "witness" },
+        { "name": "rewoundInsideRunningTurn", "kind": "witness" },
+        { "name": "rewoundToAbandoned", "kind": "witness" },
+        { "name": "inputRefusedDuringRewind", "kind": "witness" },
+        { "name": "childClosedByRewind", "kind": "witness" }
+      ],
+      "faults": [
+        { "name": "start-during-rewind", "patch": "tests/models/agentsession-fork/faults/start-during-rewind.patch", "violates": "NoStartAfterRewind" },
+        { "name": "rewind-before-turn-ends", "patch": "tests/models/agentsession-fork/faults/rewind-before-turn-ends.patch", "violates": "AbandonedTurnOffLine" },
+        { "name": "rewind-skips-children", "patch": "tests/models/agentsession-fork/faults/rewind-skips-children.patch", "violates": "RewindStopsChildren" },
+        { "name": "inputs-during-rewind", "patch": "tests/models/agentsession-fork/faults/inputs-during-rewind.patch", "violates": "InputsSurviveRewind" },
+        { "name": "covers-request-only", "patch": "tests/models/agentsession-fork/faults/covers-request-only.patch", "violates": "LineMatchesTree" },
+        { "name": "fork-reads-head", "patch": "tests/models/agentsession-fork/faults/fork-reads-head.patch", "violates": "ForkReadsFixedPrefix" },
+        { "name": "rewrite-after-crash", "patch": "tests/models/agentsession-fork/faults/rewrite-after-crash.patch", "violates": "OneRewindPerRequest" },
+        { "name": "rewind-clears-unlisted", "patch": "tests/models/agentsession-fork/faults/rewind-clears-unlisted.patch", "violates": "InputsSurviveRewind" },
+        { "name": "rewind-drops-reappend", "patch": "tests/models/agentsession-fork/faults/rewind-drops-reappend.patch", "violates": "InputsSurviveRewind" },
+        { "name": "summary-drops-workspace", "patch": "tests/models/agentsession-fork/faults/summary-drops-workspace.patch", "violates": "LogAgrees" }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 1200, "steps": 32, "timeout": "2m" },
+          "inductive": { "invariant": "IndInv", "module": "agentsessionForkInd", "timeout": "4m", "heap": "3G", "faults": false }
+        },
+        "deep": {
+          "simulate": { "samples": 5000, "steps": 40, "timeout": "5m" },
+          "exhaustive": { "module": "agentsessionForkTlc", "workers": 2, "heap": "3G", "timeouts": { "witness": "4m", "fault": "5m", "transpile": "2m" } },
+          "inductive": { "invariant": "IndInv", "module": "agentsessionForkInd", "timeout": "4m", "heap": "3G", "faults": true }
+        }
+      },
+      "inputs": []
     }
   ]
 }

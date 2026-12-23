@@ -23,7 +23,14 @@ const mayHaveRunText = "This call may have run: its process started, but after t
 func (s *session) do(eff core.Effect) error {
 	switch e := eff.(type) {
 	case core.StartTurn:
-		return s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs)})
+		if s.state.Phase != core.Starting || e.Turn != s.state.Turn {
+			return nil
+		}
+		err := s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs)})
+		if errors.Is(err, sessionlog.ErrRewinding) {
+			return s.catchUp()
+		}
+		return err
 	case core.CallModel:
 		return s.callModel(e)
 	case core.PlanTool:
@@ -39,6 +46,9 @@ func (s *session) do(eff core.Effect) error {
 		}
 		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
 	case core.MarkMayHaveRun:
+		if plan, ok := s.planned[e.Call]; ok && plan.Placement == event.PlacementDriver && plan.Name == tools.Task {
+			return s.recoverTask(plan)
+		}
 		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
 			Result: event.TextResult(mayHaveRunText, true)})
 	case core.Attach:
@@ -54,8 +64,12 @@ func (s *session) do(eff core.Effect) error {
 	case core.CompactSkipped:
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
 			Reason: e.Reason})
+	case core.Rewind:
+		return s.rewind(e)
 	case core.EndSession:
-		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
+		body := s.sessionEnded(e.Code)
+		body.RefusedRewinds = e.RefusedRewinds
+		if err := s.write(event.KindSessionEnded, body); err != nil {
 			return err
 		}
 		return s.closeChildren()
@@ -226,9 +240,8 @@ func (s *session) toolEnv() map[string]string {
 }
 
 // runDriverTool runs a call the driver holds (task, notes, history) or answers a call tools.Plan
-// refused with its reason, and writes the result. A call that runs is started first by a fenced
-// tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
-// call started with no result, which the next driver shows as may-have-run rather than run again.
+// refused with its reason, and writes the result. Fencing tool_started before the call lets recovery
+// distinguish an unstarted call from one it must settle without running it again.
 func (s *session) runDriverTool(plan event.ToolPlanned) error {
 	var outcome tools.DriverResult
 	if _, problem := s.d.tools.Plan(plan.CallID, plan.Name, plan.Args, s.allowed); problem != nil {

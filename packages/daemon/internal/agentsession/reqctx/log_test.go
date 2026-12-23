@@ -153,7 +153,7 @@ func TestACompactionKeepsEveryEventItCovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := Build(windowHead, w, target)
+	req, err := Build(windowHead, w, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

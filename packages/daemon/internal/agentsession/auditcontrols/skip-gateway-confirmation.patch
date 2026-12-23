@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/rewind.go
++++ b/packages/daemon/internal/agentsession/gateway/rewind.go
+@@ -78,7 +78,7 @@
+ 			Detail: fmt.Sprintf("session ended without an outcome for rewind request %d", request),
+ 		})
+ 	}
+-	confirmed, err := c.g.log.ConfirmRewound(ctx, sid, request)
++	confirmed := outcome.Seq
+ 	if err != nil {
+ 		return result, logError(sid, err)
+ 	}

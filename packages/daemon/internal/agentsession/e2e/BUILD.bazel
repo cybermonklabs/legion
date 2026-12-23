@@ -66,9 +66,15 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "btw_test.go",
+        "client_test.go",
+        "denyreads_test.go",
         "footprint_test.go",
+        "fork_test.go",
+        "forkrig_test.go",
         "model_test.go",
         "recovery_test.go",
+        "rewind_test.go",
         "rig_test.go",
         "smoke_test.go",
         "tooluser_test.go",
@@ -80,7 +86,7 @@ go_test(
     ],  # keep
     # The binaries the tests start, each named to them by its runfile path (rig_test.go's binaries).
     data = E2E_DATA,  # keep
-    deadline = 240,  # keep
+    deadline = 300,  # keep
     env = E2E_ENV,  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],
@@ -93,6 +99,7 @@ go_test(
         "//packages/daemon/internal/agentsession/e2e/credfixture",
         "//packages/daemon/internal/agentsession/e2e/internal/stepreport",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/leakguard/leakguardtest",

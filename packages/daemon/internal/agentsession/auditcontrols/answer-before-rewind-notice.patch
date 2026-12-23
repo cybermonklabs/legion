@@ -1,0 +1,18 @@
+--- a/packages/daemon/internal/agentsession/gateway/stream.go
++++ b/packages/daemon/internal/agentsession/gateway/stream.go
+@@ -260,6 +260,15 @@
+ }
+ 
+ func (s *stream) rewound(ctx context.Context, seq int64, r *event.RewindRef) {
++	s.mu.Lock()
++	for _, input := range r.ClearedInputs {
++		for _, w := range s.waiters[input] {
++			w.resolve(turnEnd{seq: seq, rewound: true})
++		}
++	}
++	s.next = seq + 1
++	s.mu.Unlock()
++	time.Sleep(250 * time.Millisecond)
+ 	// Publish the notice before advancing next: a prompt awakened by the pump or by
+ 	// findEnd must not answer before the notice is sent.
+ 	if s.c.optedIn() {

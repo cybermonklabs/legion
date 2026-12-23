@@ -41,6 +41,8 @@ const (
 	tagCompactFailed
 	tagCloseRequested
 	tagLimitReached
+	tagRewindRequested
+	tagRewound
 )
 
 const (
@@ -57,6 +59,7 @@ const (
 	tagEndSession
 	tagPublishChildEnd
 	tagCompactSkipped
+	tagRewind
 )
 
 func EncodeEvent(e agentsession.Event) []byte {
@@ -131,6 +134,21 @@ func markID(p int64, id agentsession.CallID) agentsession.CallID {
 	return agentsession.CallID(leancodec.MarkString(p, string(id)))
 }
 
+func putRewindReq(w *leancodec.Writer, r agentsession.RewindReq) {
+	w.Int64(r.Seq)
+	w.Int64(r.To)
+}
+
+func getRewindReq(r *leancodec.Reader) agentsession.RewindReq {
+	return agentsession.RewindReq{Seq: r.Int64(), To: r.Int64()}
+}
+
+func markRewindReq(p int64, r agentsession.RewindReq) agentsession.RewindReq {
+	return agentsession.RewindReq{Seq: markInt(p+1, r.Seq), To: markInt(p+2, r.To)}
+}
+
+// PutState writes the link's framed state. Unlike a standalone core_state, it always
+// has the rewind fields, so a decoder can find the effects that follow it.
 func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(s.Seq)
 	w.String(s.Parent)
@@ -153,57 +171,69 @@ func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(int64(s.Session))
 	w.Int64(int64(s.EndCode))
 	w.Bool(s.Lost)
+	w.Bool(s.OneTurn)
+	leancodec.List(w, s.Rewinds, putRewindReq)
+	w.Bool(s.RewindWriting)
+	leancodec.List(w, s.Reappending, putInt)
 }
 
 func GetState(r *leancodec.Reader) agentsession.State {
 	return agentsession.State{
-		Seq:        r.Int64(),
-		Parent:     r.String(),
-		Turn:       r.Int64(),
-		Phase:      agentsession.Phase(r.Int64()),
-		Code:       agentsession.TurnCode(r.Int64()),
-		EndedBy:    agentsession.CallID(r.String()),
-		Step:       r.Int64(),
-		Calling:    r.Bool(),
-		Cancel:     agentsession.CancelState(r.Int64()),
-		Started:    leancodec.ReadList(r, getInt),
-		Taken:      leancodec.ReadList(r, getInt),
-		Joined:     leancodec.ReadList(r, getInt),
-		Waiting:    leancodec.ReadList(r, getInt),
-		Calls:      leancodec.ReadList(r, GetCall),
-		Floor:      r.Int64(),
-		Compacting: r.Bool(),
-		Method:     r.String(),
-		CoversTo:   r.Int64(),
-		Session:    agentsession.SessionState(r.Int64()),
-		EndCode:    agentsession.TurnCode(r.Int64()),
-		Lost:       r.Bool(),
+		Seq:           r.Int64(),
+		Parent:        r.String(),
+		Turn:          r.Int64(),
+		Phase:         agentsession.Phase(r.Int64()),
+		Code:          agentsession.TurnCode(r.Int64()),
+		EndedBy:       agentsession.CallID(r.String()),
+		Step:          r.Int64(),
+		Calling:       r.Bool(),
+		Cancel:        agentsession.CancelState(r.Int64()),
+		Started:       leancodec.ReadList(r, getInt),
+		Taken:         leancodec.ReadList(r, getInt),
+		Joined:        leancodec.ReadList(r, getInt),
+		Waiting:       leancodec.ReadList(r, getInt),
+		Calls:         leancodec.ReadList(r, GetCall),
+		Floor:         r.Int64(),
+		Compacting:    r.Bool(),
+		Method:        r.String(),
+		CoversTo:      r.Int64(),
+		Session:       agentsession.SessionState(r.Int64()),
+		EndCode:       agentsession.TurnCode(r.Int64()),
+		Lost:          r.Bool(),
+		OneTurn:       r.Bool(),
+		Rewinds:       leancodec.ReadList(r, getRewindReq),
+		RewindWriting: r.Bool(),
+		Reappending:   leancodec.ReadList(r, getInt),
 	}
 }
 
 func MarkState(p int64, s agentsession.State) agentsession.State {
 	return agentsession.State{
-		Seq:        leancodec.MarkInt64(p+1, s.Seq),
-		Parent:     leancodec.MarkString(p+2, s.Parent),
-		Turn:       leancodec.MarkInt64(p+3, s.Turn),
-		Phase:      s.Phase,
-		Code:       s.Code,
-		EndedBy:    markID(p+6, s.EndedBy),
-		Step:       leancodec.MarkInt64(p+7, s.Step),
-		Calling:    leancodec.MarkBool(p+8, s.Calling),
-		Cancel:     s.Cancel,
-		Started:    leancodec.MarkList(p+10, s.Started, markInt),
-		Taken:      leancodec.MarkList(p+11, s.Taken, markInt),
-		Joined:     leancodec.MarkList(p+12, s.Joined, markInt),
-		Waiting:    leancodec.MarkList(p+13, s.Waiting, markInt),
-		Calls:      leancodec.MarkList(p+14, s.Calls, MarkCall),
-		Floor:      leancodec.MarkInt64(p+15, s.Floor),
-		Compacting: leancodec.MarkBool(p+16, s.Compacting),
-		Method:     leancodec.MarkString(p+17, s.Method),
-		CoversTo:   leancodec.MarkInt64(p+18, s.CoversTo),
-		Session:    s.Session,
-		EndCode:    s.EndCode,
-		Lost:       leancodec.MarkBool(p+21, s.Lost),
+		Seq:           leancodec.MarkInt64(p+1, s.Seq),
+		Parent:        leancodec.MarkString(p+2, s.Parent),
+		Turn:          leancodec.MarkInt64(p+3, s.Turn),
+		Phase:         s.Phase,
+		Code:          s.Code,
+		EndedBy:       markID(p+6, s.EndedBy),
+		Step:          leancodec.MarkInt64(p+7, s.Step),
+		Calling:       leancodec.MarkBool(p+8, s.Calling),
+		Cancel:        s.Cancel,
+		Started:       leancodec.MarkList(p+10, s.Started, markInt),
+		Taken:         leancodec.MarkList(p+11, s.Taken, markInt),
+		Joined:        leancodec.MarkList(p+12, s.Joined, markInt),
+		Waiting:       leancodec.MarkList(p+13, s.Waiting, markInt),
+		Calls:         leancodec.MarkList(p+14, s.Calls, MarkCall),
+		Floor:         leancodec.MarkInt64(p+15, s.Floor),
+		Compacting:    leancodec.MarkBool(p+16, s.Compacting),
+		Method:        leancodec.MarkString(p+17, s.Method),
+		CoversTo:      leancodec.MarkInt64(p+18, s.CoversTo),
+		Session:       s.Session,
+		EndCode:       s.EndCode,
+		Lost:          leancodec.MarkBool(p+21, s.Lost),
+		OneTurn:       leancodec.MarkBool(p+22, s.OneTurn),
+		Rewinds:       leancodec.MarkList(p+23, s.Rewinds, markRewindReq),
+		RewindWriting: leancodec.MarkBool(p+24, s.RewindWriting),
+		Reappending:   leancodec.MarkList(p+25, s.Reappending, markInt),
 	}
 }
 
@@ -212,6 +242,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 	case agentsession.Opened:
 		w.Int64(tagOpened)
 		w.String(e.Parent)
+		w.Bool(e.OneTurn)
 	case agentsession.Input:
 		w.Int64(tagInput)
 		w.Int64(e.Seq)
@@ -284,6 +315,17 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 	case agentsession.LimitReached:
 		w.Int64(tagLimitReached)
 		w.Int64(e.Turn)
+	case agentsession.RewindRequested:
+		w.Int64(tagRewindRequested)
+		w.Int64(e.Seq)
+		w.Int64(e.To)
+	case agentsession.Rewound:
+		w.Int64(tagRewound)
+		w.Int64(e.Seq)
+		w.Int64(e.Request)
+		w.Int64(e.CoversTo)
+		leancodec.List(w, e.Cleared, putInt)
+		leancodec.List(w, e.Reappended, putInt)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the event %T", e))
 	}
@@ -292,7 +334,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 func GetEvent(r *leancodec.Reader) agentsession.Event {
 	switch r.Int64() {
 	case tagOpened:
-		return agentsession.Opened{Parent: r.String()}
+		return agentsession.Opened{Parent: r.String(), OneTurn: r.Bool()}
 	case tagInput:
 		return agentsession.Input{Seq: r.Int64(), Wake: r.Bool()}
 	case tagTurnStarted:
@@ -332,6 +374,11 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 		return agentsession.CloseRequested{Seq: r.Int64()}
 	case tagLimitReached:
 		return agentsession.LimitReached{Turn: r.Int64()}
+	case tagRewindRequested:
+		return agentsession.RewindRequested{Seq: r.Int64(), To: r.Int64()}
+	case tagRewound:
+		return agentsession.Rewound{Seq: r.Int64(), Request: r.Int64(), CoversTo: r.Int64(),
+			Cleared: leancodec.ReadList(r, getInt), Reappended: leancodec.ReadList(r, getInt)}
 	}
 	return nil
 }
@@ -341,7 +388,7 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 	mi := leancodec.MarkInt64
 	switch e := e.(type) {
 	case agentsession.Opened:
-		return agentsession.Opened{Parent: ms(p+1, e.Parent)}
+		return agentsession.Opened{Parent: ms(p+1, e.Parent), OneTurn: leancodec.MarkBool(p+2, e.OneTurn)}
 	case agentsession.Input:
 		return agentsession.Input{Seq: mi(p+1, e.Seq), Wake: leancodec.MarkBool(p+2, e.Wake)}
 	case agentsession.TurnStarted:
@@ -376,6 +423,12 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 		return agentsession.CloseRequested{Seq: mi(p+1, e.Seq)}
 	case agentsession.LimitReached:
 		return agentsession.LimitReached{Turn: mi(p+1, e.Turn)}
+	case agentsession.RewindRequested:
+		return agentsession.RewindRequested{Seq: mi(p+1, e.Seq), To: mi(p+2, e.To)}
+	case agentsession.Rewound:
+		return agentsession.Rewound{Seq: mi(p+1, e.Seq), Request: mi(p+2, e.Request),
+			CoversTo: mi(p+3, e.CoversTo), Cleared: leancodec.MarkList(p+4, e.Cleared, markInt),
+			Reappended: leancodec.MarkList(p+5, e.Reappended, markInt)}
 	}
 	return e
 }
@@ -423,12 +476,18 @@ func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 	case agentsession.EndSession:
 		w.Int64(tagEndSession)
 		w.Int64(int64(e.Code))
+		leancodec.List(w, e.RefusedRewinds, putInt)
 	case agentsession.PublishChildEnd:
 		w.Int64(tagPublishChildEnd)
 		w.String(e.Parent)
 	case agentsession.CompactSkipped:
 		w.Int64(tagCompactSkipped)
 		w.String(e.Reason)
+	case agentsession.Rewind:
+		w.Int64(tagRewind)
+		w.Int64(e.Request)
+		w.Int64(e.To)
+		leancodec.List(w, e.Cleared, putInt)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the effect %T", e))
 	}
@@ -459,11 +518,14 @@ func GetEffect(r *leancodec.Reader) agentsession.Effect {
 	case tagCompact:
 		return agentsession.Compact{Method: r.String(), CoversTo: r.Int64()}
 	case tagEndSession:
-		return agentsession.EndSession{Code: agentsession.TurnCode(r.Int64())}
+		return agentsession.EndSession{Code: agentsession.TurnCode(r.Int64()),
+			RefusedRewinds: leancodec.ReadList(r, getInt)}
 	case tagPublishChildEnd:
 		return agentsession.PublishChildEnd{Parent: r.String()}
 	case tagCompactSkipped:
 		return agentsession.CompactSkipped{Reason: r.String()}
+	case tagRewind:
+		return agentsession.Rewind{Request: r.Int64(), To: r.Int64(), Cleared: leancodec.ReadList(r, getInt)}
 	}
 	return nil
 }
@@ -495,11 +557,14 @@ func MarkEffect(p int64, e agentsession.Effect) agentsession.Effect {
 	case agentsession.Compact:
 		return agentsession.Compact{Method: ms(p+1, e.Method), CoversTo: mi(p+2, e.CoversTo)}
 	case agentsession.EndSession:
-		return e
+		return agentsession.EndSession{Code: e.Code, RefusedRewinds: leancodec.MarkList(p+2, e.RefusedRewinds, markInt)}
 	case agentsession.PublishChildEnd:
 		return agentsession.PublishChildEnd{Parent: ms(p+1, e.Parent)}
 	case agentsession.CompactSkipped:
 		return agentsession.CompactSkipped{Reason: ms(p+1, e.Reason)}
+	case agentsession.Rewind:
+		return agentsession.Rewind{Request: mi(p+1, e.Request), To: mi(p+2, e.To),
+			Cleared: leancodec.MarkList(p+3, e.Cleared, markInt)}
 	}
 	return e
 }

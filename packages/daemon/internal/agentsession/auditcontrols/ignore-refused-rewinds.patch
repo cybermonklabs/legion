@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/rewind.go
++++ b/packages/daemon/internal/agentsession/gateway/rewind.go
+@@ -70,7 +70,7 @@
+ 		body, err := event.Decode[struct {
+ 			RefusedRewinds []int64 `json:"refused_rewinds"`
+ 		}](outcome.Body)
+-		if err == nil && slices.Contains(body.RefusedRewinds, request) {
++		if err == nil && slices.Contains(body.RefusedRewinds, request) && false {
+ 			return legionacp.RewindResult{Reason: "the session closed before the rewind ran"}, nil
+ 		}
+ 		return result, acp.NewInternalError(legionacp.ErrorData{

@@ -217,15 +217,28 @@ func (l *PG) CheckSchema(ctx context.Context) error {
 // Create records a new session. Its id is a version 7 UUID, so ids grow with time and new rows
 // land at the end of the primary key's index.
 func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uuid.UUID, error) {
-	if !creator.CanAct() {
-		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
-	}
-	if s.Depth < 0 {
-		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
+	if s.Fork != nil {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: a fork needs CreateFork: %w", ErrWriter)
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return uuid.Nil, err
+	}
+	return l.create(ctx, id, creator, s, nil)
+}
+
+func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s SessionSpec, open *event.Event) (uuid.UUID, error) {
+	if !creator.CanAct() {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: invalid actor %q (via %q): %w", creator, creator.Via, ErrWriter)
+	}
+	if s.ParentEpoch != 0 && (s.Parent == nil || creator != event.SessionActor(*s.Parent)) {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: a task child needs its parent as creator: %w", ErrWriter)
+	}
+	if s.Parent != nil && s.ParentSeq != 0 && s.Key != "" && s.ParentEpoch == 0 {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: a task child needs its parent's lease epoch: %w", ErrWriter)
+	}
+	if s.Depth < 0 {
+		return uuid.Nil, fmt.Errorf("sessionlog: create: depth %d is negative", s.Depth)
 	}
 	var workspace *string
 	if s.Workspace != nil {
@@ -252,9 +265,26 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 	if s.Key != "" {
 		key = &s.Key
 	}
+	var forkSession *uuid.UUID
+	var forkSeq *int64
+	var keep []string
+	var headSeq int64
+	if s.Fork != nil {
+		forkSession, forkSeq, keep = &s.Fork.Session, &s.Fork.Seq, s.Fork.Keep
+		headSeq = s.Fork.Seq
+	}
+	var parentSeq *int64
+	if s.ParentSeq != 0 {
+		parentSeq = &s.ParentSeq
+	}
 	created := id
 	err = l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		created = id
+		if s.Fork != nil {
+			if err := l.checkForkSource(ctx, tx, creator, *s.Fork); err != nil {
+				return err
+			}
+		}
 		owner := creator
 		ancestors := []uuid.UUID{}
 		root := s.Root
@@ -270,9 +300,13 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 			// the parent is closing or changing workspaces in another transaction.
 			err := tx.QueryRow(ctx, pg.Write(`select root_id, owner, ancestors, state = 'open' and workspace is not null,
 				coalesce(workspace ->> 'executor_id', ''), coalesce(workspace ->> 'dir', '')
-				from sessions where id = $1 for share`, *s.Parent)).
+				from sessions where id = $1 and ($2::bigint = 0 or (`+fence("$2", "clock_timestamp()")+`)) for share`,
+				*s.Parent, s.ParentEpoch)).
 				Scan(&parentRoot, &parentOwner, &ancestors, &parentHoldsWorkspace, &parentExecutor, &parentDir)
 			if errors.Is(err, pgx.ErrNoRows) {
+				if s.ParentEpoch != 0 {
+					return missingOr(ctx, tx, *s.Parent, ErrFenced)
+				}
 				return ErrNoSession
 			}
 			if err != nil {
@@ -302,18 +336,31 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 		ownerText := owner.String()
 		err := tx.QueryRow(ctx, pg.Write(`
 			insert into sessions (id, parent_id, root_id, depth, detached, agent, agent_digest, workspace, tools, env, create_key, owner, ancestors,
+				fork_session, fork_seq, fork_keep, head_seq, one_turn, parent_seq, worktree_pending,
 				definition_origin, definition_digest)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, case when $14 = '' then '' else $7 end)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
+				$21, case when $21 = '' then '' else $7 end)
 			on conflict do nothing
 			returning id`,
-			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors, s.AgentOrigin)).Scan(&created)
+			id, s.Parent, root, s.Depth, s.Detached, s.Agent, s.AgentDigest, workspace, tools, string(envJSON), key, ownerText, ancestors,
+			forkSession, forkSeq, keep, headSeq, s.OneTurn, parentSeq, s.WorktreePending, s.AgentOrigin)).Scan(&created)
 		if errors.Is(err, pgx.ErrNoRows) {
-			if s.Parent == nil {
-				return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
-					ownerText, key)).Scan(&created)
+			if key != nil {
+				if s.Parent == nil {
+					err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id is null and owner = $1 and create_key = $2`,
+						ownerText, key)).Scan(&created)
+				} else {
+					err = tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
+						*s.Parent, key)).Scan(&created)
+				}
+				if !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
 			}
-			return tx.QueryRow(ctx, pg.Read(`select id from sessions where parent_id = $1 and create_key = $2`,
-				*s.Parent, key)).Scan(&created)
+			return fmt.Errorf("%w: %s", ErrSessionExists, id)
+		}
+		if err == nil && open != nil {
+			_, _, err = appendEvents(ctx, tx, id, nil, forkDoor, event.Actor{}, nil, AppendOpts{}, []event.Event{*open})
 		}
 		return err
 	})
@@ -324,11 +371,23 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 }
 
 // fence is the fenced-write predicate over a sessions row: epoch is the row's live lease epoch
-// and the lease has not expired at now. Write, Renew and Release take it with the database's
+// and the lease has not expired at now. Fenced events, task child writes, Renew and Release take the database's
 // clock_timestamp(); the differential test takes it with generated clocks and checks it against
 // the core's Accept.
 func fence(epoch, now string) string {
 	return "lease_epoch = " + epoch + " and lease_expires_at > " + now
+}
+
+// Hold the parent's lease row through the child write so a takeover cannot pass
+// between checking the parent's epoch and committing the write.
+func lockParentLease(ctx context.Context, tx pg.Tx, parent uuid.UUID, epoch int64) error {
+	var one int
+	err := tx.QueryRow(ctx, pg.Write(`select 1 from sessions where id = $1 and `+
+		fence("$2", "clock_timestamp()")+` for share`, parent, epoch)).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return missingOr(ctx, tx, parent, ErrFenced)
+	}
+	return err
 }
 
 // Acquire takes the lease when none is live, under the next epoch, for the configured lease.

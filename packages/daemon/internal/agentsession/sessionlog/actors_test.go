@@ -135,6 +135,35 @@ func TestActorTable(t *testing.T) {
 		})
 	}
 
+	rewindRoot := createAs(t, l, owner, SessionSpec{})
+	if _, _, err := l.AppendInput(ctx, rewindRoot, owner, input(t, "rewind-base", false, "base"), AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, row := range []struct {
+		name  string
+		sid   uuid.UUID
+		actor event.Actor
+		want  error
+	}{
+		{"owner rewind", rewindRoot, owner, nil},
+		{"operator rewind", rewindRoot, op, nil},
+		{"ancestor rewind", g, event.SessionActor(r), ErrForbidden},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			head := actorHead(t, l, row.sid).HeadSeq
+			req := requestRewind(t, 1, head)
+			if row.want != nil {
+				appendDeniedAt(t, l, row.sid, row.actor, req, head, row.want)
+				return
+			}
+			seq, dup, err := l.AppendInput(ctx, row.sid, row.actor, req, AppendOpts{})
+			if err != nil || dup || seq != head+1 || actorHead(t, l, row.sid).HeadSeq != seq {
+				t.Fatalf("rewind by %s: got (%d, %t, %v), want append at %d", row.actor, seq, dup, err, head+1)
+			}
+		})
+	}
+
 	for _, actor := range []event.Actor{event.SessionActor(c), owner, op} {
 		sid := createAs(t, l, actor, SessionSpec{Parent: &c})
 		h := actorHead(t, l, sid)

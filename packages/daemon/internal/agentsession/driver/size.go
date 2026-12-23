@@ -39,7 +39,7 @@ func (s *session) requestTokens() int {
 	if n < 0 {
 		n = 0
 		if cp := s.window.Checkpoint; cp != nil {
-			n = windowHeadTokens(cp.WindowHead) + sizing.itemTokens(cp.WindowItems)
+			n = windowHeadTokens(cp.WindowHead) + sizing.itemTokens(cp.WindowItems) + sizing.itemTokens(cp.AfterItems)
 		}
 	}
 	for i := from; i < len(evs); i++ {

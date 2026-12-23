@@ -41,9 +41,17 @@ type toolChangeUnsupported string
 func (e toolChangeUnsupported) Error() string { return string(e) }
 func (toolChangeUnsupported) Unwrap() error   { return ErrToolChangeUnsupported }
 
+const unsupportedWords = " has neither mid-conversation tool changes nor allowed tools, so it cannot limit its tools to "
+
+// ToolChangeUnsupportedText recognizes the recorded message of ErrToolChangeUnsupported when
+// the original Go error chain is no longer available.
+func ToolChangeUnsupportedText(text string) bool {
+	return strings.Contains(text, unsupportedWords)
+}
+
 func (req CallRequest) unsupported(kept []string) error {
 	return toolChangeUnsupported(fmt.Sprintf(
-		"model %s (%s) has neither mid-conversation tool changes nor allowed tools, so it cannot limit its tools to %s without changing the tools array",
+		"model %s (%s)"+unsupportedWords+"%s without changing the tools array",
 		req.Model.ID, req.Model.Endpoint.Kind, kept))
 }
 

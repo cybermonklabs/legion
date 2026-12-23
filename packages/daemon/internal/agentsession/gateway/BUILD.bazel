@@ -5,14 +5,17 @@ go_library(
     name = "gateway",
     srcs = [
         "admission.go",
+        "btw.go",
         "conn.go",
         "convert.go",
         "errors.go",
+        "fork.go",
         "gateway.go",
         "image.go",
         "image_gif.go",
         "image_png.go",
         "legion.go",
+        "rewind.go",
         "stream.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/gateway",
@@ -24,6 +27,7 @@ go_library(
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
@@ -37,6 +41,7 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "actors_test.go",
+        "fork_bound_compaction_test.go",
         "gateway_test.go",
         "image_test.go",
         "rig_test.go",
@@ -56,13 +61,18 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
@@ -75,4 +85,12 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":gateway",
     patch = "//packages/daemon/internal/agentsession/sim:controls/ack-before-commit.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_reads_head",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":gateway",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-reads-head.patch",
 )

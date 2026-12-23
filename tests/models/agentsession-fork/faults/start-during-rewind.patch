@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession-fork/protocol.qnt
++++ b/tests/models/agentsession-fork/protocol.qnt
+@@ -327,6 +327,6 @@
+   action executorRun = all {
+     lease, hasRoom, runEpoch == leaseEpoch, callStatus == "planned", callTurn == running,
+-    not(cancelled) and pendingRewinds == Set(),
++    not(cancelled),
+     keepDuringTurn, keepInputs, keepTurn, extendLine("tool_started"), extendTurn(running),
+     callTurn' = callTurn, callStatus' = "running", runEpoch' = runEpoch,
+     afterRequestStart' = (afterRequestStart or pendingRewinds != Set()),

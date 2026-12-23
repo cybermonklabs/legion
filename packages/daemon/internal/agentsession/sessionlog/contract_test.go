@@ -161,6 +161,18 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	if out, err := rd.Chunks(ctx, sid, "c1", 0, 1); err != nil || string(out) != "out\x00" {
 		t.Fatalf("the reader read the chunks %q, %v", out, err)
 	}
+	forkID := uuid.New()
+	if got, err := gw.CreateFork(ctx, forkID, testOwner, SessionSpec{Fork: &ForkPoint{Session: sid, Seq: 7}}, forkOpen(t, sid, 7)); got != forkID || err != nil {
+		t.Fatalf("the gateway's fork: %s, %v; want %s", got, err, forkID)
+	}
+	if cp, err := rd.Checkpoint(ctx, forkID, 7); err != nil || cp == nil || cp.Seq != 8 {
+		t.Fatalf("the reader's fork checkpoint: %+v, %v; want seq 8", cp, err)
+	}
+	mustAppend(t, gw, sid, requestRewind(t, 7, 7), AppendOpts{})
+	mustWrite(t, drv, sid, epoch, rewindCheckpoint(t, 7, 8, 8, nil))
+	if seq, err := gw.ConfirmRewound(ctx, sid, 8); seq != 9 || err != nil {
+		t.Fatalf("the gateway confirmed rewind at %d, %v; want seq 9", seq, err)
+	}
 
 	if _, _, err := rd.AppendInput(ctx, sid, testOwner, input(t, "d2", true, "x"), AppendOpts{}); !isPermissionDenied(err) {
 		t.Fatalf("the reader's append: %v, want permission denied", err)

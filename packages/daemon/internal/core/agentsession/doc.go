@@ -29,13 +29,13 @@
 // event before the call it runs has started or failed.
 //
 // Acquire. On acquire the driver decodes the newest checkpoint's core_state with Init (an empty
-// one is a new session: it then feeds Opened with the session's parent from the head row), feeds
+// one is a new session: it then feeds Opened with the session's parent and one-turn flag), feeds
 // every event after the checkpoint's covers_to_seq and discards their effects, since each was
 // carried out by an earlier holder or is still owed. The events it feeds are the log's: each log
 // kind as the event of the same name, compact_requested as ContextFull{Method}, and
-// compaction_failed as CompactFailed, except one whose reason is nothing_to_compact (the record of
-// a CompactSkipped), which it does not feed. The driver's own events with no log record are not
-// fed: LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
+// compaction_failed as CompactFailed except the records of CompactSkipped, which it does not feed.
+// A rewind checkpoint is fed as Rewound, not Checkpoint. Events with no log record are not fed:
+// LeaseLost, LimitReached, and ContextFull from a full window. A limit and a failed compaction
 // each write cancel_applied with their code, and a cancel_applied or turn_ended of the current turn
 // is followed whatever the turn's phase and whether a cancel stands, so a replay stops and ends
 // such a turn as its holder did. It then reconciles the unfinished calls with
@@ -46,11 +46,11 @@
 // of each live or exited call (and KillTool under a cancel), MarkMayHaveRun of a started call the
 // executor holds no record of or the driver did not list, CallModel of a model step whose reply is
 // not in, EndTurn, Compact (while its boundary still splits no call and covers no unanswered input
-// of the open model call, as Compaction says), EndSession and PublishChildEnd.
+// of the open model call, as Compaction says), Rewind, EndSession and PublishChildEnd.
 //
-// Turns. A wake Input starts a turn when none runs, and otherwise waits: it joins the running turn
-// at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
-// at its next call. A Reply with calls plans them; one with none ends the turn when Final, unless
+// Turns. A wake Input starts a turn when none runs and no rewind waits. Otherwise it waits to join
+// a model call or start the next turn. A quiet Input does not wake a turn; the model sees it at
+// its next call. A Reply with calls plans them; one with none ends the turn when Final, unless
 // a wake input waits, which takes another model call; a Reply that is not Final and has no calls
 // takes another model call (a paused turn, or a Stop hook that continues the run: the driver feeds
 // that reply with Final false). A Reply with a Fault ends the turn with the fault's code. When the
@@ -105,13 +105,25 @@
 // so every request ends in a logged outcome; while a Compact waits for its checkpoint it emits
 // nothing, as that compaction's outcome ends the request. The checkpoint's core_state is the State
 // after the event at CoversTo. CompactFailed says no method produced a checkpoint: Step drops the
-// owed Compact and stops an open turn with context_overflow (see Stopping a turn); with none open
-// it emits nothing, and the next input tries again.
+// owed Compact and stops an open turn with context_overflow (see Stopping a turn). With no open
+// turn, an owed rewind can go ahead; otherwise the next input tries again.
 //
-// Sessions. A child session (Opened with a parent) ends when its first turn ends: EndSession with
-// the turn's code, then PublishChildEnd once session_ended is in. CloseRequested ends any session,
-// a root's too: it cancels an open turn as CancelRequested does and emits EndSession{closed} once
-// that turn ends, at once when no turn is open.
+// Rewinding. Only a root that is not one-turn can rewind. Requests wait in log order and stop a
+// running turn as a cancel does. The log refuses turn_started while a rewind waits, so a request
+// withdraws a starting turn, returning its inputs to Waiting without giving back its turn number.
+// When idle, with no compaction or unresolved tool call, Rewind lists the waiting wake inputs.
+// No new input can reach the log between that effect and the checkpoint it writes: after a crash
+// Recovered can send the same list. Rewound removes exactly the listed inputs. The log commits
+// the replacement inputs in the same transaction; the next rewind waits until the driver has
+// fed them so its list includes any replacement wake inputs. If a close commits first, the
+// session's end lists the unfinished rewind requests as refused. They stay in the core until
+// session_ended commits so recovery can write the same outcome.
+// The checkpoint state omits the rewind extension when all its fields are zero. An older driver
+// refuses any stored checkpoint with the extension, even if the rewind has since finished.
+//
+// Sessions. A child or a one-turn root ends when its first turn ends. Only a child emits
+// PublishChildEnd after session_ended. CloseRequested ends any session: it cancels an open
+// turn and emits EndSession{closed} once it ends, or at once when no turn is open.
 //
 // Saved schedules. internal/core/agentsession/leancopy/testdata/schedules holds runs of events
 // (*.sched, one event per line after an optional start state, as leancopy.FormatSchedule writes

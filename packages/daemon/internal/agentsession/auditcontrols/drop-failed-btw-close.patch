@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/btw.go
++++ b/packages/daemon/internal/agentsession/gateway/btw.go
+@@ -60,7 +60,7 @@
+ 	cancelAppend()
+ 	if err != nil {
+ 		// A conflicting delivery already has a question; do not close it on another relay's retry.
+-		if !errors.Is(err, sessionlog.ErrDeliveryTaken) && !errors.Is(err, sessionlog.ErrEnded) {
++		if false {
+ 			if closeErr := c.closeBTW(ctx, fid, actor, "btw-failed:"+fid.String(), "the question could not be committed"); closeErr != nil {
+ 				c.g.opts.Logger.Error("gateway: close a by-the-way fork after a refused question", "session", fid, "error", closeErr)
+ 			}

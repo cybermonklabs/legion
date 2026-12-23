@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,18 +15,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// mockModel is the mockmodel command serving testdata/scenario.yaml on a loopback port, recording
-// each request it answers.
+// mockModel is the loopback model provider and its request log.
 type mockModel struct {
 	url    string
 	record string
 }
 
-func startMockModel(t *testing.T, dir string, record bool) *mockModel {
+func startMockModel(t *testing.T, dir, scenarioFile string, record bool) *mockModel {
 	t.Helper()
-	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
+	scenario, err := filepath.Abs(filepath.Join("testdata", scenarioFile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +81,7 @@ type modelRequest struct {
 	Answered time.Time       `json:"answered"`
 	Delay    time.Duration   `json:"delay_ns"`
 	Model    string          `json:"model"`
+	Headers  http.Header     `json:"headers"`
 	Prompt   string          `json:"prompt"`
 	Step     int             `json:"step"`
 	Rule     string          `json:"rule"`
@@ -89,12 +92,18 @@ type modelRequest struct {
 // requests is every request the mock model answered so far, in the order it answered them.
 func (m *mockModel) requests(t *testing.T) []modelRequest {
 	t.Helper()
-	data, err := os.ReadFile(m.record)
+	return readModelRequests(t, m.record)
+}
+
+func readModelRequests(t *testing.T, path string) []modelRequest {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	var out []modelRequest
-	for _, line := range bytes.Split(data, []byte("\n")) {
+	complete := data[:bytes.LastIndexByte(data, '\n')+1]
+	for _, line := range bytes.Split(complete, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
@@ -105,6 +114,21 @@ func (m *mockModel) requests(t *testing.T) []modelRequest {
 		out = append(out, r)
 	}
 	return out
+}
+
+func (r *rig) waitModelStart(prompt string) modelRequest {
+	r.t.Helper()
+	var started modelRequest
+	testwait.WithinPolling(r.t, forkTestBound, testwait.Poll, "model request for "+prompt+" to start", func() bool {
+		for _, req := range readModelRequests(r.t, r.model.record+".started") {
+			if req.Prompt == prompt || strings.HasSuffix(req.Prompt, "\n"+prompt) {
+				started = req
+				return true
+			}
+		}
+		return false
+	})
+	return started
 }
 
 // forRule is the requests rule answered.

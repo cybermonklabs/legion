@@ -127,6 +127,9 @@ func TestHarnessClient(t *testing.T) {
 		if _, ok := init.Capabilities.Meta[legionacp.KeyExtensions]; ok {
 			t.Fatalf("a run without --legion sent %s at initialize", legionacp.KeyExtensions)
 		}
+		if _, ok := init.Capabilities.Meta["jetbrains"]; ok {
+			t.Fatal("a run without --legion sent the JetBrains AIR capability")
+		}
 	})
 
 	t.Run("--legion opts in to the extensions at initialize", func(t *testing.T) {
@@ -143,6 +146,16 @@ func TestHarnessClient(t *testing.T) {
 		decodeInto(t, sentRequest(t, p.messages(t), "initialize").Params, &init)
 		if _, ok := init.Capabilities.Meta[legionacp.KeyExtensions]; !ok {
 			t.Fatalf("initialize's clientCapabilities._meta is %v, want it to hold %s", init.Capabilities.Meta, legionacp.KeyExtensions)
+		}
+		var air struct {
+			Air struct {
+				Version      int
+				Capabilities []string
+			}
+		}
+		decodeInto(t, init.Capabilities.Meta["jetbrains"], &air)
+		if air.Air.Version != 1 || len(air.Air.Capabilities) != 1 || air.Air.Capabilities[0] != "sessionRewind" {
+			t.Fatalf("--legion AIR capabilities: %+v", air)
 		}
 	})
 

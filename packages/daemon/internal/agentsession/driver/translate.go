@@ -27,6 +27,12 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		return core.CancelRequested{Seq: ev.Seq}, nil
 	case event.KindCloseRequested:
 		return core.CloseRequested{Seq: ev.Seq}, nil
+	case event.KindRewindRequested:
+		req, err := event.Decode[event.RewindRequested](ev.Body)
+		if err != nil {
+			return nil, err
+		}
+		return core.RewindRequested{Seq: ev.Seq, To: req.ToSeq}, nil
 	case event.KindCompactRequested:
 		req, err := event.Decode[event.CompactRequested](ev.Body)
 		if err != nil {
@@ -38,7 +44,7 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		if b.Reason == event.ReasonNothingToCompact {
+		if b.Reason == event.ReasonNothingToCompact || b.Reason == core.ReasonRewinding {
 			// The core skipped it itself (CompactSkipped): it owes nothing.
 			return nil, nil
 		}
@@ -110,6 +116,13 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		b, err := event.Decode[event.Checkpoint](ev.Body)
 		if err != nil {
 			return nil, err
+		}
+		if b.Method == event.MethodRewind {
+			if b.Rewind == nil {
+				return nil, fmt.Errorf("rewind checkpoint has no rewind reference")
+			}
+			return core.Rewound{Seq: ev.Seq, Request: b.Rewind.RequestSeq, CoversTo: b.CoversToSeq,
+				Cleared: b.Rewind.ClearedInputs, Reappended: b.Rewind.Reappended}, nil
 		}
 		return core.Checkpoint{Seq: ev.Seq, CoversTo: b.CoversToSeq}, nil
 	case event.KindSessionEnded:

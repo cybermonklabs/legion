@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession-fork/protocol.qnt
++++ b/tests/models/agentsession-fork/protocol.qnt
+@@ -491,6 +491,6 @@
+   action writeOldest(request: int): bool = all {
+-    lease, hasRoom, running == 0,
++    lease, hasRoom,
+     newestCut == firstCut,
+     val slot = requestSlot(request)
+     all {
+       rewindQueue.contains(slot), requestSeq.get(slot) == request,

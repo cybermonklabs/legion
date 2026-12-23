@@ -5,6 +5,9 @@ go_library(
     name = "sessionlog",
     srcs = [
         "append.go",
+        "fork.go",
+        "history.go",
+        "line.go",
         "log.go",
         "pg.go",
         "read.go",
@@ -34,6 +37,7 @@ go_test(
     srcs = [
         "actors_test.go",
         "contract_test.go",
+        "fork_test.go",
         "log_test.go",
     ],
     deadline = 180,  # keep
@@ -53,6 +57,7 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -66,4 +71,28 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":sessionlog",
     patch = "//packages/daemon/internal/agentsession/sim:controls/fence-without-epoch.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_clear_unlisted_input",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-clear-unlisted-input.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_rewrite_after_crash",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-rewrite-after-crash.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_start_during_rewind",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":sessionlog",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-start-during-rewind.patch",
 )

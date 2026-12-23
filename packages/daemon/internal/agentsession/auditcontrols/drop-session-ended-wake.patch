@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/rewind.go
++++ b/packages/daemon/internal/agentsession/gateway/rewind.go
+@@ -58,7 +58,7 @@
+ 	}
+ 	outcome, err := c.g.waitForEvent(ctx, sid, request+1, func(ev event.Event) bool {
+ 		if ev.Kind == event.KindSessionEnded {
+-			return true
++			return false
+ 		}
+ 		r := rewindRef(ev)
+ 		return r != nil && r.RequestSeq == request

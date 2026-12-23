@@ -44,6 +44,16 @@ func EncodeState(s State) []byte {
 	w.int64(int64(s.Session))
 	w.int64(int64(s.EndCode))
 	w.bool(s.Lost)
+	if s.OneTurn || len(s.Rewinds) != 0 || s.RewindWriting || len(s.Reappending) != 0 {
+		w.bool(s.OneTurn)
+		w.count(len(s.Rewinds))
+		for _, rewind := range s.Rewinds {
+			w.int64(rewind.Seq)
+			w.int64(rewind.To)
+		}
+		w.bool(s.RewindWriting)
+		w.ints(s.Reappending)
+	}
 	return w.buf
 }
 
@@ -84,6 +94,20 @@ func Init(state []byte) (State, error) {
 	s.Lost = r.bool()
 	if s.Code == reservedTurnCode || s.EndCode == reservedTurnCode {
 		r.fail(fmt.Errorf("reserved turn code %d", reservedTurnCode))
+	}
+	if r.err == nil && len(r.buf) > 0 {
+		s.OneTurn = r.bool()
+		if n := r.count(); n > 0 {
+			if n > len(r.buf)/16 {
+				return State{}, errors.New("agentsession: core_state: truncated rewind queue")
+			}
+			s.Rewinds = make([]RewindReq, n)
+			for i := range s.Rewinds {
+				s.Rewinds[i] = RewindReq{Seq: r.int64(), To: r.int64()}
+			}
+		}
+		s.RewindWriting = r.bool()
+		s.Reappending = r.ints()
 	}
 	if r.err == nil && len(r.buf) > 0 {
 		r.err = fmt.Errorf("%d bytes remain after the state", len(r.buf))

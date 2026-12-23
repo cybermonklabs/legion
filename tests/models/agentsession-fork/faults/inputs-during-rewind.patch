@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession-fork/protocol.qnt
++++ b/tests/models/agentsession-fork/protocol.qnt
+@@ -101,6 +101,6 @@
+   val hasRoom = pHead < MAX_SEQ
+   val canAskInput = originals < MAX_INPUTS
+-  val admitsDelivery = pendingRewinds == Set()
++  val admitsDelivery = true
+   def point(s: int): bool = s > 0 and s <= pHead and not(gaps.contains(s))
+   def interval(lo: int, hi: int): Set[int] = SEQS.filter(i => lo < i and i <= hi)
+   def kind(s: int): str = pLog.get(s).kind

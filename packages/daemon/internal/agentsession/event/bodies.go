@@ -10,10 +10,19 @@ import (
 // Input is the body of KindInput. DeliveryID is unique within a session: the log keeps the first
 // input of each and answers a repeat with that input's seq.
 type Input struct {
-	DeliveryID string `json:"delivery_id"`
-	Source     Source `json:"source"`
-	Wake       bool   `json:"wake"`
-	Items      []Item `json:"items"`
+	DeliveryID         string       `json:"delivery_id"`
+	Source             Source       `json:"source"`
+	Wake               bool         `json:"wake"`
+	Items              []Item       `json:"items"`
+	Prompt             bool         `json:"prompt,omitempty"`
+	OriginalDeliveryID string       `json:"original_delivery_id,omitempty"`
+	ChildEnd           *ChildEndRef `json:"child_end,omitempty"`
+}
+
+// ChildEndRef identifies the child and the event in its parent's log that started it.
+type ChildEndRef struct {
+	Child     uuid.UUID `json:"child"`
+	ParentSeq int64     `json:"parent_seq"`
 }
 
 // Source is where an input came from.
@@ -180,20 +189,29 @@ type CloseRequested struct {
 	Reason     string `json:"reason"`
 }
 
+// RewindRequested names a point and the head the requester saw. The head makes retries idempotent.
+type RewindRequested struct {
+	ToSeq   int64 `json:"to_seq"`
+	HeadSeq int64 `json:"head_seq"`
+}
+
 // WorkspaceSet is the body of KindWorkspaceSet: the session's workspace from now on, nil for none.
-// Like an input, it is kept once per delivery id.
+// A client's request is kept once per delivery id. The fork's driver records its own worktree under the lease.
 type WorkspaceSet struct {
 	DeliveryID string          `json:"delivery_id"`
 	Workspace  *WorkspaceRef   `json:"workspace"`
 	Reason     WorkspaceReason `json:"reason"`
+	Detail     string          `json:"detail,omitempty"`
 }
 
 // WorkspaceReason is why a session's workspace changed.
 type WorkspaceReason string
 
 const (
-	WorkspaceRelease WorkspaceReason = "release"
-	WorkspacePause   WorkspaceReason = "pause"
+	WorkspaceRelease            WorkspaceReason = "release"
+	WorkspacePause              WorkspaceReason = "pause"
+	WorkspaceForkWorktree       WorkspaceReason = "fork_worktree"
+	WorkspaceForkWorktreeFailed WorkspaceReason = "fork_worktree_failed"
 )
 
 // WorkspaceRef names the workspace a session's tools run in: the executor beside it and the
@@ -273,6 +291,10 @@ type Checkpoint struct {
 	WindowHead  *WindowHead  `json:"window_head,omitempty"`
 	WindowItems []Item       `json:"window_items"`
 	Provider    *ProviderRef `json:"provider,omitempty"`
+	Fork        *ForkRef     `json:"fork,omitempty"`
+	Rewind      *RewindRef   `json:"rewind,omitempty"`
+	AfterItems  []Item       `json:"after_items,omitempty"`
+	OpensWith   Method       `json:"opens_with,omitempty"`
 	// Attempts records the tried methods whose result did not become this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
 	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
@@ -282,6 +304,24 @@ type Checkpoint struct {
 	Totals CheckpointTotals `json:"totals"`
 	// Usage is what the method that wrote this checkpoint spent.
 	Usage Usage `json:"usage"`
+}
+
+// RemoteItem reports whether the checkpoint opens with a remote compaction item in the event's Raw.
+func (c Checkpoint) RemoteItem() bool { return c.Method == MethodRemote || c.OpensWith == MethodRemote }
+
+// ForkRef names the event a fork continues from.
+type ForkRef struct {
+	Session uuid.UUID `json:"session"`
+	Seq     int64     `json:"seq"`
+}
+
+// RewindRef records the cut, the children to close and the wake inputs it replaces.
+type RewindRef struct {
+	ToSeq          int64       `json:"to_seq"`
+	RequestSeq     int64       `json:"request_seq"`
+	ClosedChildren []uuid.UUID `json:"closed_children"`
+	ClearedInputs  []int64     `json:"cleared_inputs"`
+	Reappended     []int64     `json:"reappended,omitempty"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
@@ -330,8 +370,7 @@ type ProviderRef struct {
 	Betas       []string `json:"betas"`
 }
 
-// Method is how a checkpoint was written: MethodOpen once at a session's start (covering seq 0),
-// else the compaction method that wrote it.
+// Method is what opened a checkpoint's window.
 type Method string
 
 const (
@@ -342,6 +381,8 @@ const (
 	MethodSnapcompact Method = "snapcompact"
 	MethodHandoff     Method = "handoff"
 	MethodNewWindow   Method = "new_window"
+	MethodFork        Method = "fork"
+	MethodRewind      Method = "rewind"
 )
 
 // DocRevision is the body of KindDocRevision: the whole new text of a session's document.
@@ -355,9 +396,10 @@ const DocNotes = "notes"
 
 // SessionEnded is the body of KindSessionEnded.
 type SessionEnded struct {
-	Code         TurnCode `json:"code"`
-	FinalMessage []Item   `json:"final_message"`
-	Summary      Summary  `json:"summary"`
+	Code           TurnCode `json:"code"`
+	FinalMessage   []Item   `json:"final_message"`
+	Summary        Summary  `json:"summary"`
+	RefusedRewinds []int64  `json:"refused_rewinds,omitempty"`
 }
 
 // Summary is a session's end as recorded facts.

@@ -7,6 +7,7 @@ import (
 	"image"
 	_ "image/png"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -18,11 +19,7 @@ type request struct {
 	Messages  []message       `json:"messages"`
 	System    json.RawMessage `json:"system"`
 	MaxTokens int             `json:"max_tokens"`
-	Tools     []struct {
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		Schema      json.RawMessage `json:"input_schema"`
-	} `json:"tools"`
+	Tools     []toolSpec      `json:"tools"`
 }
 
 type message struct {
@@ -31,12 +28,25 @@ type message struct {
 }
 
 type block struct {
-	Type   string `json:"type"`
-	Text   string `json:"text"`
-	Source struct {
+	Type      string  `json:"type"`
+	Text      string  `json:"text"`
+	ID        string  `json:"id"`
+	ToolUseID string  `json:"tool_use_id"`
+	Tool      toolRef `json:"tool"`
+	Source    struct {
 		Data string `json:"data"`
 	} `json:"source"`
 	Content json.RawMessage `json:"content"`
+}
+
+type toolRef struct {
+	Name string `json:"name"`
+}
+
+type toolSpec struct {
+	toolRef
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"input_schema"`
 }
 
 // blocks is a message's content as blocks: a plain string is one text block.
@@ -158,15 +168,87 @@ func (r request) promptAndStep() (string, int) {
 	return prompt, step
 }
 
+// An inline change has to follow a completed user turn. A tool result counts
+// as a user turn, but an assistant turn paused by a server tool does not.
+func (r request) invalidToolChange(headers http.Header) (detail, code string) {
+	for i, m := range r.Messages {
+		if m.Role != "system" {
+			continue
+		}
+		checkedPlacement := false
+		for _, b := range m.blocks() {
+			if b.Type != "tool_removal" && b.Type != "tool_addition" {
+				continue
+			}
+			if !checkedPlacement {
+				switch {
+				case i == 0 || r.Messages[i-1].Role != "user":
+					return "an inline tool change must follow a user turn", ""
+				case i+1 < len(r.Messages) && r.Messages[i+1].Role != "assistant":
+					return "an inline tool change must precede an assistant turn or end the messages", ""
+				case pendingToolUse(r.Messages[:i]):
+					return "an inline tool change must not split a tool call from its result", ""
+				case !hasInlineToolsBeta(headers):
+					return "an inline tool change requires anthropic-beta: inline-tools-2026-09-15", ""
+				}
+				checkedPlacement = true
+			}
+			if b.Tool.Name == "" || !slices.ContainsFunc(r.Tools, func(tool toolSpec) bool { return tool.Name == b.Tool.Name }) {
+				return fmt.Sprintf("inline tool change references undeclared tool %q", b.Tool.Name), "tool_reference_unresolved"
+			}
+		}
+	}
+	return "", ""
+}
+
+func pendingToolUse(messages []message) bool {
+	pending := make(map[string]struct{})
+	for _, m := range messages {
+		if m.Role != "assistant" && m.Role != "user" {
+			continue
+		}
+		for _, b := range m.blocks() {
+			switch {
+			case m.Role == "assistant" && b.Type == "tool_use":
+				pending[b.ID] = struct{}{}
+			case m.Role == "user" && b.Type == "tool_result":
+				delete(pending, b.ToolUseID)
+			}
+		}
+	}
+	return len(pending) > 0
+}
+
+func hasInlineToolsBeta(headers http.Header) bool {
+	for _, line := range headers.Values("anthropic-beta") {
+		for beta := range strings.SplitSeq(line, ",") {
+			if strings.TrimSpace(beta) == "inline-tools-2026-09-15" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func invalidAnthropicRequest(w http.ResponseWriter, detail, code string) {
+	body := map[string]any{"type": "invalid_request_error", "message": detail}
+	if code != "" {
+		body["details"] = map[string]string{"error_code": code}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": body})
+}
+
 // failure answers a step whose Fail names a provider status, as Anthropic's error body.
 func failure(w http.ResponseWriter, fail string) {
-	code, kind := http.StatusInternalServerError, "api_error"
-	switch fail {
-	case "overloaded":
-		code, kind = 529, "overloaded_error"
-	case "rate_limit":
-		code, kind = http.StatusTooManyRequests, "rate_limit_error"
-		w.Header().Set("retry-after", "1")
+	code := failureStatus(w, fail)
+	kind := "api_error"
+	switch code {
+	case 529:
+		kind = "overloaded_error"
+	case http.StatusTooManyRequests:
+		kind = "rate_limit_error"
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -181,13 +263,7 @@ func content(st Step, step int) ([]map[string]any, string) {
 		out = append(out, map[string]any{"type": "text", "text": st.Text})
 	}
 	for i, c := range st.Calls {
-		encoded, _ := json.Marshal(c.Input)
-		var input map[string]any
-		_ = json.Unmarshal([]byte(strings.ReplaceAll(string(encoded), "{{step}}", fmt.Sprint(step))), &input)
-		if input == nil {
-			input = map[string]any{}
-		}
-		out = append(out, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_s%d_c%d", step, i), "name": c.Name, "input": input})
+		out = append(out, map[string]any{"type": "tool_use", "id": fmt.Sprintf("toolu_s%d_c%d", step, i), "name": c.Name, "input": stepInput(c, step)})
 	}
 	switch {
 	case len(st.Calls) > 0:
@@ -216,22 +292,17 @@ func whole(w http.ResponseWriter, model string, inputBytes int, st Step, step in
 // stream answers with the message as Anthropic's server-sent events, a text block's text in two
 // deltas and a tool call's input in one. A step that fails with cut stops after the first delta of
 // its text and closes the connection.
+// See testdata/anthropic-stream.sse for the gateway's event envelopes.
 func stream(w http.ResponseWriter, model string, inputBytes int, st Step, step int) {
 	out, stop := content(st, step)
 	if st.Fail == "cut" && st.Text == "" {
 		out = append([]map[string]any{{"type": "text", "text": "a reply that breaks off"}}, out...)
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
+	startStream(w)
 	send := func(name string, data map[string]any) {
 		data["type"] = name
 		encoded, _ := json.Marshal(data)
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, encoded)
-		if flusher != nil {
-			flusher.Flush()
-		}
+		sendSSE(w, name, encoded)
 	}
 	send("message_start", map[string]any{"message": map[string]any{
 		"id": fmt.Sprintf("msg_mock_s%d", step), "type": "message", "role": "assistant", "model": model, "content": []any{},
@@ -242,23 +313,16 @@ func stream(w http.ResponseWriter, model string, inputBytes int, st Step, step i
 		case "text":
 			send("content_block_start", map[string]any{"index": i, "content_block": map[string]any{"type": "text", "text": ""}})
 			text := b["text"].(string)
-			half := len(text) / 2
-			for half > 0 && half < len(text) && text[half]&0xC0 == 0x80 {
-				half++
-			}
+			half := midpoint(text)
 			send("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "text_delta", "text": text[:half]}})
 			if st.Fail == "cut" {
-				if hijacker, ok := w.(http.Hijacker); ok {
-					if conn, _, err := hijacker.Hijack(); err == nil {
-						_ = conn.Close()
-					}
-				}
+				cutStream(w)
 				return
 			}
 			send("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "text_delta", "text": text[half:]}})
 		case "tool_use":
-			send("content_block_start", map[string]any{"index": i, "content_block": map[string]any{"type": "tool_use", "id": b["id"], "name": b["name"], "input": map[string]any{}}})
-			input, _ := json.Marshal(b["input"])
+			send("content_block_start", map[string]any{"index": i, "content_block": map[string]any{"type": "tool_use", "id": b["id"], "name": b["name"], "input": map[string]any{}, "caller": map[string]string{"type": "direct"}}})
+			input := b["input"].(json.RawMessage)
 			send("content_block_delta", map[string]any{"index": i, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(input)}})
 		}
 		send("content_block_stop", map[string]any{"index": i})

@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
+@@ -112,11 +112,6 @@
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_oneTurnEnds"
+     },
+-    {
+-      "name": "AgentSession.endedHasNoPendingRewind",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_endedHasNoPendingRewind"
+-    },
+     {
+       "name": "AgentSession.rewindWithdrawsStarting",
+       "module": "Cores.AgentSession.Proofs",

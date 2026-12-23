@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/fork.go
++++ b/packages/daemon/internal/agentsession/gateway/fork.go
+@@ -35,7 +35,7 @@
+ 	if err != nil {
+ 		return acp.UnstableForkSessionResponse{}, err
+ 	}
+-	if source.Spec.Parent != nil {
++	if source.Spec.Parent != nil && false {
+ 		return acp.UnstableForkSessionResponse{}, invalidParams("a child session cannot be forked")
+ 	}
+ 	var cursor, delivery string

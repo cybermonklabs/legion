@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -132,6 +133,7 @@ var stepTypes = []any{
 	agentsession.CancelApplied{}, agentsession.TurnEnded{}, agentsession.Checkpoint{}, agentsession.SessionEnded{},
 	agentsession.ChildEndPublished{}, agentsession.LeaseLost{}, agentsession.Recovered{}, agentsession.ContextFull{},
 	agentsession.CompactFailed{}, agentsession.CloseRequested{}, agentsession.LimitReached{},
+	agentsession.RewindRequested{}, agentsession.Rewound{}, agentsession.Rewind{},
 	agentsession.StartTurn{}, agentsession.CallModel{}, agentsession.PlanTool{}, agentsession.RunTool{},
 	agentsession.KillTool{}, agentsession.ApplyCancel{}, agentsession.MarkMayHaveRun{}, agentsession.Attach{},
 	agentsession.CompactSkipped{},
@@ -180,6 +182,27 @@ func TestStepAgreesWithLean(t *testing.T) {
 			t.Logf("the comparison failed as planted: %s", diff)
 		})
 	}
+	t.Run("turn starts during rewind", func(t *testing.T) {
+		r, ok := saved["rewind-mid-tool.sched"]
+		if !ok {
+			t.Fatal("rewind-mid-tool.sched is missing")
+		}
+		bad := func(s agentsession.State, e agentsession.Event) (agentsession.State, []agentsession.Effect) {
+			if _, ok := e.(agentsession.TurnEnded); ok && len(s.Rewinds) != 0 {
+				s.Rewinds = nil
+				return agentsession.Step(s, e)
+			}
+			return agentsession.Step(s, e)
+		}
+		got, diff := firstDifference(t, bad, r, nil)
+		if got < 0 {
+			t.Fatal("comparison accepted a turn during rewind")
+		}
+		if _, ok := r.events[got].(agentsession.TurnEnded); !ok {
+			t.Fatalf("comparison failed before the fault: %s", diff)
+		}
+		t.Logf("the comparison failed as planted: %s", diff)
+	})
 }
 
 func compareSeedRange(t *testing.T) {
@@ -377,10 +400,8 @@ func TestRulesAgreeWithLean(t *testing.T) {
 	})
 }
 
-// Each value of the core's types that the fixed runs reach crosses to the copy and back marked as
-// Cores/Codec.lean marks it, so the Go encoding and the copy's agree field by field; and each state
-// reached encodes as agentsession.EncodeState writes a checkpoint's core_state, so the copy loads a
-// checkpoint's own bytes.
+// Each type that the fixed runs reach crosses to the copy and back marked field by field.
+// A checkpoint uses the same state fields, but omits the suffix when they are all zero.
 func TestCodecAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	var (
@@ -404,11 +425,57 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range states {
-		var w leancodec.Writer
-		leancopy.PutState(&w, s)
-		if !bytes.Equal(w.Bytes(), agentsession.EncodeState(s)) {
-			t.Fatalf("leancopy and agentsession.EncodeState write %+v differently", s)
+	legacy, err := os.ReadFile("testdata/slice-a-state.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := agentsession.Init(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := func(b []byte, want agentsession.State) {
+		t.Helper()
+		h, err := leancopy.AgentSession.Load(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		got, err := h.Step(leancopy.EncodeEvent(agentsession.Input{Seq: want.Seq}))
+		if err != nil || !bytes.Equal(got, leancopy.EncodeStep(want, nil)) {
+			t.Fatalf("Lean loaded checkpoint as %x, %v; want state %+v", got, err, want)
+		}
+	}
+	checkpoint(legacy, s)
+	sparse := s
+	sparse.OneTurn = true
+	// A non-minimal zero count is legal if its terminating byte is at or before byte ten.
+	withQueueCount := func(tail []byte) []byte {
+		b := append(slices.Clone(legacy), 1)
+		b = append(b, tail...)
+		return append(b, 0, 0) // rewindWriting, empty reappending
+	}
+	tenByteZero := withQueueCount(append(bytes.Repeat([]byte{0x80}, 9), 0))
+	if got, err := agentsession.Init(tenByteZero); err != nil || !reflect.DeepEqual(got, sparse) {
+		t.Fatalf("Go Init of ten-byte zero = %+v, %v; want %+v", got, err, sparse)
+	}
+	checkpoint(tenByteZero, sparse)
+	s.OneTurn = true
+	s.Rewinds = []agentsession.RewindReq{{Seq: 3, To: 1}}
+	s.RewindWriting = true
+	s.Reappending = []int64{7, 8}
+	b := agentsession.EncodeState(s)
+	checkpoint(b, s)
+	for _, invalid := range [][]byte{
+		append(slices.Clone(legacy), 1), append(slices.Clone(b), 0),
+		withQueueCount(append(bytes.Repeat([]byte{0x80}, 10), 0)),
+		withQueueCount(append(bytes.Repeat([]byte{0x80}, 9), 2)),
+	} {
+		if _, err := agentsession.Init(invalid); err == nil {
+			t.Fatal("Go loaded malformed checkpoint")
+		}
+		if h, err := leancopy.AgentSession.Load(invalid); err == nil {
+			h.Close()
+			t.Fatal("Lean loaded malformed checkpoint")
 		}
 	}
 	for _, err := range []error{

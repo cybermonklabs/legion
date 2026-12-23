@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "agentsession",
@@ -13,6 +13,14 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
+go_test(
+    name = "agentsession_test",
+    size = "small",
+    srcs = ["step_test.go"],
+    data = ["//packages/daemon/internal/core/agentsession/leancopy:testdata/slice-a-state.bin"],
+    embed = [":agentsession"],
+)
+
 # TestSimulation's control result-after-cancel (internal/agentsession/sim/controls), applied to a
 # copy of this package and the copy compiled (bazel/controls.bzl).
 # keep
@@ -21,4 +29,12 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":agentsession",
     patch = "//packages/daemon/internal/agentsession/sim:controls/result-after-cancel.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_rewind_before_turn_ends",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":agentsession",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-rewind-before-turn-ends.patch",
 )

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -145,6 +146,27 @@ func (l *PG) serve(ctx context.Context, conn *pgx.Conn, yield func(Notice) bool,
 	}
 }
 
+const rewindClosePrefix = "parent-rewound:"
+
+func RewindCloseDeliveryID(parent uuid.UUID, request int64) string {
+	return fmt.Sprintf("%s%s:%d", rewindClosePrefix, parent, request)
+}
+
+// A committed rewind can leave its parent idle before it requests the children's closes.
+// Keep that parent eligible for acquisition until each close is durable or the child ends.
+const sweepEligible = `select id, lease_expires_at from sessions where unfinished
+	union all
+	select parent.id, parent.lease_expires_at
+	from checkpoint_index cp join sessions parent on parent.id = cp.session_id
+	where cp.rewind_request_seq is not null and cardinality(cp.closed_children) > 0 and not parent.unfinished
+	and not exists (select 1 from checkpoint_index newer where newer.session_id = cp.session_id
+		and newer.rewind_request_seq > cp.rewind_request_seq)
+	and exists (select 1 from sessions child
+		where child.id = any(cp.closed_children) and child.state <> 'ended'
+		and not exists (select 1 from events e
+			where e.session_id = child.id and e.kind = 'close_requested'
+			and e.delivery_id = $1::text || parent.id::text || ':' || cp.rewind_request_seq::text))`
+
 // sweeper is Wake's sweep: it yields every session with unfinished work and no live lease, and
 // answers how long until the next live lease of a session with unfinished work runs out, by the
 // database's clock, within [sweepFloor, lease].
@@ -155,25 +177,11 @@ func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Durati
 			next *float64
 		)
 		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-			ids = ids[:0]
-			rows, err := tx.Query(ctx, pg.Read(`select id from sessions
-				where unfinished and (lease_expires_at is null or lease_expires_at <= clock_timestamp())`))
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var id uuid.UUID
-				if err := rows.Scan(&id); err != nil {
-					return err
-				}
-				ids = append(ids, id)
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			return tx.QueryRow(ctx, pg.Read(`select extract(epoch from min(lease_expires_at) - clock_timestamp())::float8
-				from sessions where unfinished and lease_expires_at > clock_timestamp()`)).Scan(&next)
+			return tx.QueryRow(ctx, pg.Read(`with eligible as (`+sweepEligible+`),
+				clock as (select clock_timestamp() as at)
+				select array_agg(id) filter (where lease_expires_at is null or lease_expires_at <= at),
+					extract(epoch from min(lease_expires_at) filter (where lease_expires_at > at) - (select at from clock))::float8
+				from eligible cross join clock`, rewindClosePrefix)).Scan(&ids, &next)
 		})
 		if err != nil {
 			return 0, err

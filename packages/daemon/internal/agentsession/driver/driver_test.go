@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -40,6 +41,190 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestHistoryThroughFork(t *testing.T) {
+	r := newRig(t, rigOptions{lease: time.Minute})
+	ctx := testwait.Context(t)
+	source := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	doc := mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: event.DocNotes, Text: "history"})
+	leased := func(sid uuid.UUID, do func(epoch int64) error) {
+		t.Helper()
+		epoch, err := r.log.Acquire(ctx, sid, "history-fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := do(epoch); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.log.Release(ctx, sid, epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(sid uuid.UUID, events ...event.Event) {
+		t.Helper()
+		leased(sid, func(epoch int64) error {
+			_, err := r.log.Write(ctx, sid, epoch, events...)
+			return err
+		})
+	}
+	call := func(sid uuid.UUID, id, output string, prefix, tail []event.Event) {
+		t.Helper()
+		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{CallID: id, Turn: 1, Name: "bash", Placement: event.PlacementDriver})
+		result := mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{
+			CallID: id, Status: event.StatusOK, OutputRef: &event.OutputRef{From: 0, To: 1},
+		})
+		leased(sid, func(epoch int64) error {
+			if _, err := r.log.Write(ctx, sid, epoch, append(prefix, plan)...); err != nil {
+				return err
+			}
+			if err := r.log.WriteChunks(ctx, sid, epoch, id, 0, [][]byte{[]byte(output)}); err != nil {
+				return err
+			}
+			_, err := r.log.Write(ctx, sid, epoch, append([]event.Event{result}, tail...)...)
+			return err
+		})
+	}
+	rewind := func(sid uuid.UUID, head, to int64, tail ...event.Event) {
+		t.Helper()
+		req := mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: head, ToSeq: to})
+		seq, dup, err := r.log.AppendInput(ctx, sid, testOwner, req, sessionlog.AppendOpts{})
+		if err != nil || dup || seq != head+1 {
+			t.Fatalf("request rewind: seq=%d dup=%t err=%v", seq, dup, err)
+		}
+		checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+			Method: event.MethodRewind, CoversToSeq: seq, Rewind: &event.RewindRef{ToSeq: to, RequestSeq: seq},
+		})
+		write(sid, append([]event.Event{checkpoint}, tail...)...)
+	}
+	forkAt := func(parent uuid.UUID, point int64) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		ref := &event.ForkRef{Session: parent, Seq: point}
+		checkpoint := mustEvent(t, event.KindCheckpoint, event.AuthorGateway, event.Checkpoint{
+			Method: event.MethodFork, CoversToSeq: point, Fork: ref,
+		})
+		if _, err := r.log.CreateFork(ctx, id, testOwner, sessionlog.SessionSpec{Fork: &sessionlog.ForkPoint{
+			Session: parent, Seq: point,
+		}}, checkpoint); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	call(source, "same-call", "inherited output", []event.Event{doc}, []event.Event{doc, doc}) // inherited result at 3
+	rewind(source, 5, 3, doc)                                                                  // request 6, checkpoint 7, new line resumes at 8
+	fork := forkAt(source, 8)                                                                  // checkpoint 9
+	call(fork, "fork-call", "fork output", nil, []event.Event{doc})                            // fork's own result at 11
+	nested := forkAt(fork, 11)                                                                 // its own checkpoint at 12
+	rewind(source, 8, 5)                                                                       // restore 4 and 5 in the source, not in either fork
+	call(source, "late-call", "output beyond fork point", nil, nil)                            // late result at 12
+
+	reg, err := tools.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := func(t *testing.T, s *session, input, want string) {
+		t.Helper()
+		res, err := reg.RunDriver(ctx, s, tools.Env{}, "chunk-call", tools.History, json.RawMessage(input))
+		if want == "" {
+			var refused *refusal
+			if !errors.As(err, &refused) && (err != nil || !res.IsError) {
+				t.Errorf("history chunks %s = %+v, %v; want a refusal", input, res, err)
+			}
+		} else if err != nil || res.IsError || len(res.Content) != 1 || res.Content[0].Text != want {
+			t.Errorf("history chunks %s = %+v, %v; want %q", input, res, err, want)
+		}
+	}
+	root := &session{d: &Driver{cfg: Config{Log: r.log}}, id: source}
+	chunks(t, root, `{"call_id":"late-call","from_chunk":0,"to_chunk":1}`, "output beyond fork point")
+	chunks(t, root, `{"call_id":"no-such-call","from_chunk":0,"to_chunk":1}`, "")
+	chunks(t, root, `{"call_id":"late-call","from_chunk":1,"to_chunk":2}`, "")
+
+	read := func(t *testing.T, sid uuid.UUID, owners []uuid.UUID, abandoned []int64) *session {
+		t.Helper()
+		head, err := r.log.Head(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: sid, head: head}
+		events, err := s.Range(ctx, 1, int64(len(owners)))
+		if err != nil || len(events) != len(owners) {
+			t.Fatalf("history: got %d events, %v; want %d", len(events), err, len(owners))
+		}
+		for i, ev := range events {
+			if ev.Seq != int64(i+1) || ev.Session != owners[i] {
+				t.Fatalf("event %d = seq %d from %s; want seq %d from %s", i, ev.Seq, ev.Session, i+1, owners[i])
+			}
+		}
+		got, err := s.Abandoned(ctx, 1, int64(len(owners))+2)
+		if err != nil || !slices.Equal(got, abandoned) {
+			t.Errorf("abandoned events = %v, %v; want %v", got, err, abandoned)
+		}
+		chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, "inherited output")
+		chunks(t, s, `{"call_id":"fork-call","from_chunk":0,"to_chunk":1}`, "fork output")
+		chunks(t, s, `{"call_id":"late-call","from_chunk":0,"to_chunk":1}`, "")
+		return s
+	}
+	owners := []uuid.UUID{source, source, source, source, source, source, source, source, fork, fork, fork, fork}
+	t.Run("fork", func(t *testing.T) {
+		s := read(t, fork, owners, []int64{4, 5, 6})
+		events, err := s.Range(ctx, 8, 9)
+		if err != nil || len(events) != 2 || events[0].Seq != 8 || events[0].Session != source || events[1].Seq != 9 || events[1].Session != fork {
+			t.Errorf("history from the fork point: %d events, %v; want seq 8 from the source, then seq 9 from the fork", len(events), err)
+		}
+	})
+	t.Run("nested", func(t *testing.T) {
+		prefix := append(slices.Clone(owners[:11]), nested)
+		s := read(t, nested, prefix, []int64{4, 5, 6})
+		res, err := reg.RunDriver(ctx, s, tools.Env{}, "history-call", tools.History, json.RawMessage(`{"from_seq":6,"to_seq":11}`))
+		if err != nil || res.IsError || len(res.Content) != 1 {
+			t.Fatalf("history tool: %+v, %v", res, err)
+		}
+		text := res.Content[0].Text
+		abandonedLine := regexp.MustCompile(`(?m)^seq 6 rewind_requested [^\n]* \[abandoned\]$`)
+		marked := regexp.MustCompile(`(?m)^seq .* \[abandoned\]$`)
+		if len(marked.FindAllString(text, -1)) != 1 || !abandonedLine.MatchString(text) ||
+			!strings.Contains(text, "seq 10 tool_planned") || !strings.Contains(text, "seq 11 tool_result") ||
+			strings.Contains(text, "seq 5 ") || strings.Contains(text, "seq 12 ") {
+			t.Errorf("history tool from 6 to 11 = %q; want one abandoned event and the bounded inherited range", text)
+		}
+	})
+	t.Run("reused call", func(t *testing.T) {
+		reused := forkAt(fork, 12)
+		plan := mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+			CallID: "same-call", Turn: 1, Name: "bash", Placement: event.PlacementDriver,
+		})
+		write(reused, plan)
+		head, err := r.log.Head(ctx, reused)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: reused, head: head}
+		chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, "")
+	})
+	t.Run("forks below and at an inherited plan", func(t *testing.T) {
+		for _, tc := range []struct {
+			point int64
+			want  string
+		}{{1, ""}, {2, "inherited output"}} {
+			t.Run(fmt.Sprintf("seq_%d", tc.point), func(t *testing.T) {
+				id := forkAt(fork, tc.point)
+				head, err := r.log.Head(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := &session{d: &Driver{cfg: Config{Log: r.log}}, id: id, head: head}
+				chunks(t, s, `{"call_id":"same-call","from_chunk":0,"to_chunk":1}`, tc.want)
+			})
+		}
+	})
+	t.Run("rewound fork", func(t *testing.T) {
+		rewind(fork, 12, 2) // cut inherited events too; checkpoint 14 is not abandoned
+		s := read(t, fork, append(owners, fork, fork), []int64{3, 4, 5, 6, 8, 10, 11, 12, 13})
+		if got, err := s.Abandoned(ctx, 1, 12); err != nil || !slices.Equal(got, []int64{3, 4, 5, 6, 8, 10, 11, 12}) {
+			t.Errorf("abandoned events in a page that ends before the rewind = %v, %v; want [3 4 5 6 8 10 11 12]", got, err)
+		}
+	})
+}
 
 type wakeTestLog struct {
 	sessionlog.Log
@@ -2051,6 +2236,16 @@ func TestTheRequestSizeCountsWhatTheRequestCarries(t *testing.T) {
 	}
 }
 
+func TestTheRequestSizeCountsAfterItems(t *testing.T) {
+	t.Parallel()
+	s := &session{window: reqctx.Window{Checkpoint: &event.Checkpoint{
+		AfterItems: []event.Item{event.Text(event.RoleUser, strings.Repeat("a", 4000))},
+	}}}
+	if got := s.requestTokens(); got != 1000 {
+		t.Fatalf("requestTokens = %d, want 1000 tokens from the checkpoint's after_items", got)
+	}
+}
+
 // A session whose next request passes 85% of its model's context window compacts before the model
 // call, with no client request, when the driver keeps the default compaction size. Control: a
 // driver whose default size ignores the context window writes no checkpoint before turn 2's reply.
@@ -3300,6 +3495,883 @@ func TestADriverStopsAfterStopWithoutARenewal(t *testing.T) {
 	}
 }
 
+func forkedChild(t *testing.T) (*rig, uuid.UUID, uuid.UUID, []agentloop.CallRequest) {
+	t.Helper()
+	r := newRig(t, rigOptions{lease: 3 * time.Second})
+	r.agent("lead", "The same role for both sessions.")
+	digest, err := r.log.PutAgentDefinition(testwait.Context(t), "lead", r.agents["lead"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var requests []agentloop.CallRequest
+	r.start("fork-child", func(c *Config) {
+		c.Agents = func(string) ([]byte, string, error) {
+			return nil, "", errors.New("fork must use the parent's stored definition")
+		}
+		c.Model = func(_ context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+			mu.Lock()
+			requests = append(requests, req)
+			mu.Unlock()
+			in := request{msgs: slices.Concat(req.History, req.Input)}
+			switch {
+			case strings.Contains(in.userText(), "child assignment") && len(in.results()) == 1:
+				return calls(toolCall{"repeat", "notes", `{"text":"child note"}`}), nil
+			case len(in.results()) == 0:
+				return calls(toolCall{"repeat", "task", `{"fork":true,"task":"child assignment","tools":["task","notes"]}`}), nil
+			default:
+				return say("done"), nil
+			}
+		}
+	})
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", AgentDigest: digest, Depth: 2, Tools: []string{"notes", "task"}})
+	r.send(parent, "parent", "parent assignment")
+	r.await(parent, "the parent task result", kind(event.KindToolResult))
+	child := onlyChild(t, r, parent)
+	r.await(child, "the fork to finish", kind(event.KindSessionEnded))
+	mu.Lock()
+	defer mu.Unlock()
+	return r, parent, child, slices.Clone(requests)
+}
+
+func TestForkedChildFirstEvent(t *testing.T) {
+	r, parent, child, _ := forkedChild(t)
+	planned := r.await(parent, "the task's plan", kind(event.KindToolPlanned))
+	started := r.await(parent, "the task's start", kind(event.KindToolStarted))
+	parentCP := decode[event.Checkpoint](t, r.await(parent, "the parent's opening", kind(event.KindCheckpoint)))
+	if child.Version() != 7 {
+		t.Fatalf("fork child %s is UUID version %d, want time-ordered version 7", child, child.Version())
+	}
+	events := r.events(child)
+	if len(events) < 2 || events[0].Kind != event.KindCheckpoint || events[1].Kind != event.KindInput {
+		t.Fatalf("fork starts with %v, want checkpoint then task input", kinds(events))
+	}
+	first := decode[event.Checkpoint](t, events[0])
+	childHead := r.head(child)
+	if first.Method != event.MethodFork || first.CoversToSeq != planned.Seq || events[0].Seq != planned.Seq+1 ||
+		first.Fork == nil || first.Fork.Session != parent || first.Fork.Seq != planned.Seq ||
+		childHead.Spec.ParentSeq != started.Seq || childHead.Spec.AgentDigest != r.head(parent).Spec.AgentDigest {
+		t.Fatalf("fork checkpoint=%+v, child spec=%+v; want source %s, plan %d, start %d", first, childHead.Spec, parent, planned.Seq, started.Seq)
+	}
+	sourceHead, _ := json.Marshal(parentCP.WindowHead)
+	forkHead, _ := json.Marshal(first.WindowHead)
+	if !bytes.Equal(sourceHead, forkHead) {
+		t.Fatalf("fork head %s differs from parent's %s", forkHead, sourceHead)
+	}
+	actor := event.SessionActor(parent)
+	if events[1].Actor != actor || decode[event.Input](t, events[1]).Source != event.SourceParent {
+		t.Fatalf("fork task did not come from %s: %+v", actor, events[1])
+	}
+}
+
+type taskRecoveryGate struct {
+	sessionlog.Log
+	parent   uuid.UUID
+	boundary string
+	wait     func(context.Context) error
+}
+
+func (g taskRecoveryGate) CreateFork(ctx context.Context, id uuid.UUID, actor event.Actor, spec sessionlog.SessionSpec, cp event.Event) (uuid.UUID, error) {
+	if spec.Parent != nil && *spec.Parent == g.parent &&
+		(g.boundary == "before_child" || g.boundary == "other_call_child" && strings.HasSuffix(spec.Key, "_task2")) {
+		return uuid.Nil, g.wait(ctx)
+	}
+	return g.Log.CreateFork(ctx, id, actor, spec, cp)
+}
+
+func (g taskRecoveryGate) AppendInput(ctx context.Context, id uuid.UUID, actor event.Actor, ev event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
+	if g.boundary == "before_delivery" && id != g.parent && actor == event.SessionActor(g.parent) && ev.Kind == event.KindInput {
+		return 0, false, g.wait(ctx)
+	}
+	return g.Log.AppendInput(ctx, id, actor, ev, opts)
+}
+
+func (g taskRecoveryGate) Write(ctx context.Context, id uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if (g.boundary == "before_result" || g.boundary == "child_ended") &&
+		id == g.parent && len(evs) == 1 && evs[0].Kind == event.KindToolResult {
+		return nil, g.wait(ctx)
+	}
+	return g.Log.Write(ctx, id, epoch, evs...)
+}
+
+func TestRecoverDriverTaskFromChildLog(t *testing.T) {
+	for _, tc := range []struct {
+		boundary string
+		status   event.ResultStatus
+		text     string
+	}{
+		{"before_child", event.StatusError, "No subagent was created"},
+		{"before_delivery", event.StatusOK, "Started the subagent "},
+		{"before_result", event.StatusOK, "Started the subagent "},
+		{"child_ended", event.StatusOK, "Started the subagent "},
+		{"other_call_child", event.StatusError, "No subagent was created"},
+	} {
+		t.Run(tc.boundary, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, rigOptions{lease: 2 * time.Second})
+			r.agent("lead", "You lead.")
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if tc.boundary == "other_call_child" && req.lastUser() == "second parent assignment" && len(req.results()) == 1 {
+					return calls(toolCall{"task2", "task", `{"fork":true,"task":"second child assignment","tools":["task"]}`}), nil
+				}
+				if !strings.Contains(req.userText(), "child assignment") && len(req.results()) == 0 {
+					return calls(toolCall{"task1", "task", `{"fork":true,"task":"child assignment","tools":["task"]}`}), nil
+				}
+				return say("done"), nil
+			}
+			parent := r.session(sessionlog.SessionSpec{Agent: "lead", Depth: 2, Tools: []string{"task"}})
+			atBoundary := make(chan struct{})
+			var once sync.Once
+			_, stop := r.start("first-task-driver", func(c *Config) {
+				c.Log = taskRecoveryGate{Log: r.log, parent: parent, boundary: tc.boundary, wait: func(ctx context.Context) error {
+					once.Do(func() { close(atBoundary) })
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+			})
+			r.send(parent, "parent", "parent assignment")
+			callSuffix := "_task1"
+			if tc.boundary == "other_call_child" {
+				r.await(parent, "the first task's turn to end", turnEnded(1))
+				first := onlyChild(t, r, parent)
+				r.await(first, "the first child to publish its end", kind(event.KindChildEndPublished))
+				childEnd := r.await(parent, "the first child's end input", func(ev event.Event) bool {
+					return ev.Kind == event.KindInput && decode[event.Input](t, ev).Source == event.SourceChildEnd
+				})
+				r.await(parent, "the turn that took the first child's end", func(ev event.Event) bool {
+					return ev.Kind == event.KindTurnEnded && slices.Contains(decode[event.TurnEnded](t, ev).InputSeqs, childEnd.Seq)
+				})
+				r.send(parent, "second", "second parent assignment")
+				callSuffix = "_task2"
+			}
+			testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the task to reach "+tc.boundary, func() bool {
+				select {
+				case <-atBoundary:
+					return true
+				default:
+					return false
+				}
+			})
+			children, err := r.log.Children(testwait.Context(t), parent)
+			wantChildren := 0
+			if tc.boundary != "before_child" {
+				wantChildren = 1
+			}
+			if err != nil || len(children) != wantChildren {
+				t.Fatalf("at %s the log has children %v, %v; want %d", tc.boundary, children, err, wantChildren)
+			}
+			if tc.boundary == "child_ended" {
+				r.await(children[0], "the child to publish its end before recovery", kind(event.KindChildEndPublished))
+			}
+			stop()
+			r.start("recovered-task-driver", nil)
+			ev := r.await(parent, "the recovered task's result", func(ev event.Event) bool {
+				return ev.Kind == event.KindToolResult && strings.HasSuffix(decode[event.ToolResult](t, ev).CallID, callSuffix)
+			})
+			result := decode[event.ToolResult](t, ev)
+			if tc.boundary == "other_call_child" && len(result.Result.Content) == 1 &&
+				strings.Contains(result.Result.Content[0].Text, children[0].String()) {
+				t.Fatalf("the second call's recovery named the first call's child %s: %+v", children[0], result)
+			}
+			if result.Status != tc.status || len(result.Result.Content) != 1 ||
+				!strings.Contains(result.Result.Content[0].Text, tc.text) {
+				t.Fatalf("recovered task = %+v; want %s containing %q", result, tc.status, tc.text)
+			}
+			if tc.status == event.StatusOK && !strings.Contains(result.Result.Content[0].Text, children[0].String()) {
+				t.Fatalf("recovered task result does not name its child %s: %+v", children[0], result)
+			}
+			if tc.boundary == "before_delivery" {
+				child := children[0]
+				delivery := "task:" + child.String()
+				inputs := 0
+				for _, ev := range r.events(child) {
+					if ev.Kind == event.KindInput && decode[event.Input](t, ev).DeliveryID == delivery {
+						inputs++
+					}
+				}
+				if inputs != 1 {
+					t.Fatalf("recovered child %s holds %d task inputs; want one", child, inputs)
+				}
+				r.await(child, "the recovered child to end", kind(event.KindSessionEnded))
+			}
+			count := 0
+			for _, ev := range r.events(parent) {
+				if ev.Kind == event.KindToolStarted && decode[event.ToolStarted](t, ev).CallID == result.CallID {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("task %s started %d times, want once", result.CallID, count)
+			}
+			if got, err := r.log.Children(testwait.Context(t), parent); err != nil || !slices.Equal(got, children) {
+				t.Fatalf("recovery changed children from %v to %v: %v", children, got, err)
+			}
+		})
+	}
+}
+
+func TestForkRequestPrefix(t *testing.T) {
+	r, _, child, requests := forkedChild(t)
+	source := requests[0]
+	i := slices.IndexFunc(requests, func(req agentloop.CallRequest) bool {
+		return strings.Contains((request{msgs: req.Input}).userText(), "child assignment")
+	})
+	if i <= 0 {
+		t.Fatalf("did not capture the fork's first request in %d calls", len(requests))
+	}
+	fork := requests[i]
+	wantTools, _ := json.Marshal(source.Tools)
+	gotTools, _ := json.Marshal(fork.Tools)
+	if fork.System != source.System || !bytes.Equal(gotTools, wantTools) {
+		t.Fatalf("fork changed the system or advertised tools: %s != %s", gotTools, wantTools)
+	}
+	messages := slices.Concat(fork.History, fork.Input)
+	prefix := slices.Concat(source.History, source.Input,
+		[]agentloop.Message{{Role: agentloop.Assistant, Blocks: []agentloop.Block{{
+			Kind: agentloop.ToolCallBlock, ToolCallID: "t1s1_repeat", Name: "task",
+			Input: json.RawMessage(`{"fork":true,"task":"child assignment","tools":["task","notes"]}`),
+		}}}})
+	if len(messages) <= len(prefix) {
+		t.Fatalf("fork has no appended tool output and task: %+v", messages)
+	}
+	got, err := json.Marshal(messages[:len(prefix)])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("fork message prefix:\n%s\nwant:\n%s", got, want)
+	}
+	results := (request{msgs: messages}).results()
+	if len(results) != 1 || !strings.Contains(results[0].text, child.String()) || results[0].call != "t1s1_repeat" {
+		t.Fatalf("inherited call did not get the fork's own result: %+v", results)
+	}
+	b := decode[event.ToolPlanned](t, r.await(child, "the fork's repeated model call id", kind(event.KindToolPlanned)))
+	if b.CallID != "t2s1_repeat" {
+		t.Fatalf("fork reused its inherited call id: got %s, want t2s1_repeat", b.CallID)
+	}
+}
+
+func forkRoot(t *testing.T, r *rig, source uuid.UUID, point int64, keep []string, oneTurn bool) uuid.UUID {
+	t.Helper()
+	ctx := testwait.Context(t)
+	at, err := reqctx.WindowAt(ctx, r.log, source, point, reqctx.AtOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := reqctx.ForkCheckpoint(at, event.ForkRef{Session: source, Seq: point}, "", oneTurn, keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := r.head(source)
+	spec := head.Spec
+	spec.AgentDigest, spec.AgentOrigin = head.ForkDefinitionDigest(), head.DefinitionOrigin
+	spec.OneTurn = oneTurn
+	spec.Fork = &sessionlog.ForkPoint{Session: source, Seq: point, Keep: keep}
+	id, err := r.log.CreateFork(ctx, uuid.New(), testOwner, spec, cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestForkKeepNone(t *testing.T) {
+	t.Run("keep", func(t *testing.T) { checkForkKeepNone(t, false) })
+	t.Run("inherited_marker", func(t *testing.T) { checkForkKeepNone(t, true) })
+}
+
+func checkForkKeepNone(t *testing.T, inherited bool) {
+	t.Helper()
+	r := newRig(t, rigOptions{lease: 3 * time.Second})
+	r.agent("lead", "You lead.")
+	got := make(chan agentloop.CallRequest, 1)
+	r.start("keep-none", func(c *Config) {
+		c.Model = func(_ context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+			in := request{msgs: slices.Concat(req.History, req.Input)}
+			if strings.Contains(in.userText(), "fork question") && len(in.results()) == 0 {
+				got <- req
+				return calls(toolCall{"denied", "bash", `{"command":"echo must-not-run"}`}), nil
+			}
+			return say("done"), nil
+		}
+	})
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(parent, "parent", "parent question")
+	point := r.await(parent, "the source turn", turnEnded(1)).Seq
+	fork := forkRoot(t, r, parent, point, []string{}, false)
+	if inherited {
+		fork = forkRoot(t, r, fork, r.head(fork).HeadSeq, nil, false)
+	}
+	r.send(fork, "fork", "fork question")
+	end := r.await(fork, "the fork turn", turnEnded(2))
+	select {
+	case req := <-got:
+		changes := req.ToolChanges
+		if len(req.Tools) != 1 || req.Tools[0].Name != "bash" || len(changes) != 1 ||
+			changes[0].Allowed == nil || len(changes[0].Allowed) != 0 ||
+			changes[0].After != len(req.History)+len(req.Input)-1 {
+			t.Errorf("fork request tools=%+v changes=%+v; want advertised bash with a withdrawal after the fork question", req.Tools, changes)
+		}
+	default:
+		t.Fatal("fork made no model request")
+	}
+	result := decode[event.ToolResult](t, r.await(fork, "the refused tool result", kind(event.KindToolResult)))
+	if result.Status != event.StatusError || !result.Result.IsError || slices.Contains(kinds(r.events(fork)), event.KindToolStarted) ||
+		decode[event.TurnEnded](t, end).Code != event.CodeDone {
+		t.Fatalf("withdrawn bash was not refused before execution: %+v", result)
+	}
+}
+
+func TestOneTurnFork(t *testing.T) {
+	r := newRig(t, rigOptions{lease: 3 * time.Second})
+	r.agent("lead", "You lead.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("answer"), nil }
+	r.start("one-turn", nil)
+	parent := r.session(sessionlog.SessionSpec{Agent: "lead"})
+	r.send(parent, "source", "parent question")
+	point := r.await(parent, "the source turn", turnEnded(1)).Seq
+	fork := forkRoot(t, r, parent, point, nil, true)
+	r.send(fork, "fork", "side question")
+	end := decode[event.SessionEnded](t, r.await(fork, "the one-turn fork to end", kind(event.KindSessionEnded)))
+	if end.Code != event.CodeDone || text(end.FinalMessage) != "answer" ||
+		slices.Contains(kinds(r.events(fork)), event.KindChildEndPublished) || len(r.events(parent)) != int(point) {
+		t.Fatalf("one-turn fork ended as %+v, fork log %v, source log %v", end, kinds(r.events(fork)), kinds(r.events(parent)))
+	}
+}
+
+func TestOneTurnWithoutCheckpoint(t *testing.T) {
+	r := newRig(t, rigOptions{lease: 3 * time.Second})
+	r.agent("lead", "You lead.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("answer"), nil }
+	id := r.session(sessionlog.SessionSpec{Agent: "lead", OneTurn: true})
+	r.send(id, "only-turn", "one question")
+	r.start("one-turn-without-checkpoint", nil)
+	ev := r.await(id, "the one-turn root to end", kind(event.KindSessionEnded))
+	if end := decode[event.SessionEnded](t, ev); end.Code != event.CodeDone || text(end.FinalMessage) != "answer" {
+		t.Fatalf("one-turn root ended as %+v", end)
+	}
+}
+
+func requestRewind(t *testing.T, r *rig, sid uuid.UUID, point int64) int64 {
+	t.Helper()
+	head := r.head(sid).HeadSeq
+	req := mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{HeadSeq: head, ToSeq: point})
+	seq, dup, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, req, sessionlog.AppendOpts{})
+	if err != nil || dup || seq != head+1 {
+		t.Fatalf("request rewind: seq=%d dup=%t err=%v", seq, dup, err)
+	}
+	return seq
+}
+
+func rewindAt(t *testing.T, r *rig, sid uuid.UUID, requestSeq int64) event.Event {
+	t.Helper()
+	return r.await(sid, fmt.Sprintf("rewind checkpoint for %d", requestSeq), func(ev event.Event) bool {
+		if ev.Kind != event.KindCheckpoint {
+			return false
+		}
+		cp := decode[event.Checkpoint](t, ev)
+		return cp.Rewind != nil && cp.Rewind.RequestSeq == requestSeq
+	})
+}
+
+func TestRewindStopsTurn(t *testing.T) {
+	for _, running := range []string{"tool", "model"} {
+		t.Run(running, func(t *testing.T) {
+			r := newRig(t, rigOptions{lease: 3 * time.Second})
+			r.agent("lead", "You lead.")
+			modelStarted := make(chan struct{}, 1)
+			kills := make(chan executor.Kill, 1)
+			r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+				if req.lastUser() != "abandoned question" {
+					return say("kept answer"), nil
+				}
+				if running == "tool" {
+					return calls(toolCall{"busy", "bash", `{"command":"exec sleep 30"}`}), nil
+				}
+				modelStarted <- struct{}{}
+				<-ctx.Done()
+				return agentloop.CallResult{}, ctx.Err()
+			}
+			r.start("rewind-stops", func(c *Config) {
+				ex := rewindKillRecorder{Commander: r.exec, calls: kills}
+				c.Executor = func(context.Context, string) (executor.Commander, error) { return ex, nil }
+			})
+			sid := r.session(sessionlog.SessionSpec{Agent: "lead", Workspace: r.ws})
+			r.send(sid, "kept", "kept question")
+			point := r.await(sid, "kept turn", turnEnded(1)).Seq
+			r.send(sid, "abandoned", "abandoned question")
+			if running == "tool" {
+				r.await(sid, "the running process", kind(event.KindToolStarted))
+			} else {
+				select {
+				case <-modelStarted:
+				case <-testwait.Context(t).Done():
+					t.Fatal("model never began")
+				}
+			}
+			requestSeq := requestRewind(t, r, sid, point)
+			checkpoint := rewindAt(t, r, sid, requestSeq)
+			applied := r.await(sid, "the turn's cancel", kind(event.KindCancelApplied))
+			ended := r.await(sid, "the cancelled turn ends", turnEnded(2))
+			body := decode[event.Checkpoint](t, checkpoint)
+			if applied.Seq <= requestSeq || ended.Seq <= applied.Seq || body.CoversToSeq < ended.Seq || checkpoint.Seq <= ended.Seq ||
+				decode[event.CancelApplied](t, applied).Code != event.CodeCancelled ||
+				decode[event.TurnEnded](t, ended).Code != event.CodeCancelled {
+				t.Fatalf("cancel, end and cut out of order: %d, %d, %+v", applied.Seq, ended.Seq, body.Rewind)
+			}
+			if running == "tool" {
+				select {
+				case kill := <-kills:
+					if kill.Session != sid || kill.Call != "t2s1_busy" {
+						t.Fatalf("killed the wrong call: %+v", kill)
+					}
+				default:
+					t.Fatal("rewind did not send Kill")
+				}
+			}
+			r.send(sid, "after", "new question")
+			r.await(sid, "the new line's turn", turnEnded(3))
+			requests := r.model.seen()
+			next := requests[len(requests)-1]
+			if next.lastUser() != "new question" || !strings.Contains(next.userText(), "kept question") ||
+				strings.Contains(next.userText(), "abandoned question") || len(next.results()) != 0 {
+				t.Fatalf("new request used the abandoned line: %+v", next)
+			}
+		})
+	}
+}
+
+type rewindKillRecorder struct {
+	executor.Commander
+	calls chan<- executor.Kill
+}
+
+func (r rewindKillRecorder) Kill(ctx context.Context, k executor.Kill) error {
+	r.calls <- k
+	return r.Commander.Kill(ctx, k)
+}
+
+func rewindFixture(t *testing.T) (*rig, uuid.UUID, int64, int64) {
+	t.Helper()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
+		res := say("recorded answer")
+		res.Step.Usage.Input = 5
+		res.Step.Usage.Output = 2
+		return res, nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "lead"})
+	_, stop := r.start("source", nil)
+	r.send(sid, "retained", "retained turn")
+	point := r.await(sid, "the retained turn", turnEnded(1)).Seq
+	r.send(sid, "abandoned", "abandoned turn")
+	head := r.await(sid, "the abandoned turn", turnEnded(2)).Seq
+	stop()
+	return r, sid, point, head
+}
+
+func rewindChild(t *testing.T, r *rig, sid uuid.UUID, parentSeq int64, ended bool) uuid.UUID {
+	t.Helper()
+	child := r.session(sessionlog.SessionSpec{Parent: &sid, Agent: "worker", ParentSeq: parentSeq, Detached: true})
+	if ended {
+		ctx := testwait.Context(t)
+		epoch, err := r.log.Acquire(ctx, child, "ended-child-fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.log.Write(ctx, child, epoch,
+			mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}),
+			mustEvent(t, event.KindChildEndPublished, event.AuthorDriver, event.ChildEndPublished{Parent: sid, DeliveryID: event.ChildEndDeliveryID(child)})); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.log.Release(ctx, child, epoch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return child
+}
+
+func pendingInput(t *testing.T, r *rig, sid uuid.UUID, in event.Input) event.Event {
+	t.Helper()
+	in.Wake = true
+	in.Items = []event.Item{event.Text(event.RoleUser, in.DeliveryID)}
+	actor, author := testOwner, event.AuthorGateway
+	if in.ChildEnd != nil {
+		actor, author = event.SessionActor(in.ChildEnd.Child), event.AuthorDriver
+	}
+	ev := mustEvent(t, event.KindInput, author, in)
+	seq, dup, err := r.log.AppendInput(testwait.Context(t), sid, actor, ev, sessionlog.AppendOpts{})
+	if err != nil || dup {
+		t.Fatalf("queue %s: dup=%t err=%v", in.DeliveryID, dup, err)
+	}
+	ev.Seq, ev.Actor = seq, actor
+	return ev
+}
+
+func pendingEnd(t *testing.T, r *rig, sid, child uuid.UUID, seq int64) event.Event {
+	t.Helper()
+	return pendingInput(t, r, sid, event.Input{Source: event.SourceChildEnd, DeliveryID: event.ChildEndDeliveryID(child),
+		ChildEnd: &event.ChildEndRef{Child: child, ParentSeq: seq}})
+}
+
+func checkReplacements(t *testing.T, r *rig, sid uuid.UUID, checkpoint event.Event, original []event.Event) []event.Event {
+	t.Helper()
+	rw := decode[event.Checkpoint](t, checkpoint).Rewind
+	var cleared []int64
+	var kept []event.Event
+	for _, ev := range original {
+		cleared = append(cleared, ev.Seq)
+		if !decode[event.Input](t, ev).Prompt {
+			kept = append(kept, ev)
+		}
+	}
+	if !slices.Equal(rw.ClearedInputs, cleared) || len(rw.Reappended) != len(kept) {
+		t.Fatalf("rewind cleared %v and re-appended %v; want to clear %v and re-append %d inputs",
+			rw.ClearedInputs, rw.Reappended, cleared, len(kept))
+	}
+	var replacements []event.Event
+	for i, ev := range kept {
+		in := decode[event.Input](t, ev)
+		oldID := in.OriginalDeliveryID
+		if oldID == "" {
+			oldID = in.DeliveryID
+		}
+		want := fmt.Sprintf("rewound:%d:%s", rw.RequestSeq, in.DeliveryID)
+		found := 0
+		for _, copy := range r.events(sid) {
+			if copy.Kind != event.KindInput {
+				continue
+			}
+			got := decode[event.Input](t, copy)
+			if got.DeliveryID != want {
+				continue
+			}
+			found++
+			if copy.Seq != checkpoint.Seq+1+int64(i) || copy.Seq != rw.Reappended[i] ||
+				got.OriginalDeliveryID != oldID || got.Source != in.Source || copy.Actor != ev.Actor ||
+				!got.Wake || !equalChildEnd(got.ChildEnd, in.ChildEnd) {
+				t.Errorf("copy of %s = %+v at %d from %s; original %+v from %s", want, got, copy.Seq, copy.Actor, in, ev.Actor)
+			}
+			replacements = append(replacements, copy)
+		}
+		if found != 1 {
+			t.Fatalf("delivery %s has %d copies, want one", want, found)
+		}
+	}
+	return replacements
+}
+
+func equalChildEnd(a, b *event.ChildEndRef) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func waitForInputTurn(t *testing.T, r *rig, sid uuid.UUID, inputs []event.Event) event.TurnEnded {
+	t.Helper()
+	return decode[event.TurnEnded](t, r.await(sid, "a turn to consume all replacement inputs", func(ev event.Event) bool {
+		if ev.Kind != event.KindTurnEnded {
+			return false
+		}
+		b := decode[event.TurnEnded](t, ev)
+		for _, in := range inputs {
+			if !slices.Contains(b.InputSeqs, in.Seq) {
+				return false
+			}
+		}
+		return b.Code == event.CodeDone
+	}))
+}
+
+func TestRewindHandler(t *testing.T) {
+	r, sid, point, oldHead := rewindFixture(t)
+	kept := rewindChild(t, r, sid, point, false)
+	closed := rewindChild(t, r, sid, oldHead, false)
+	detached := rewindChild(t, r, sid, point, true)
+	inputs := []event.Event{
+		pendingInput(t, r, sid, event.Input{Source: event.SourceACP, Prompt: true, DeliveryID: "cancelled prompt"}),
+		pendingEnd(t, r, sid, detached, point),
+		pendingInput(t, r, sid, event.Input{Source: event.SourceEnvoy, DeliveryID: "pending envoy"}),
+	}
+	requestSeq := requestRewind(t, r, sid, point)
+	r.start("rewind-handler", nil)
+	checkpoint := rewindAt(t, r, sid, requestSeq)
+	cp := decode[event.Checkpoint](t, checkpoint)
+	if !slices.Equal(cp.Rewind.ClosedChildren, []uuid.UUID{closed}) || cp.Rewind.ToSeq != point ||
+		cp.Totals.Tokens != 14 || cp.Turn == nil || cp.Turn.Turn != 2 || cp.Turn.Usage.Input != 5 {
+		t.Fatalf("wrong rewind cut, child list or usage: %+v (rewind=%+v, turn=%+v)", cp, cp.Rewind, cp.Turn)
+	}
+	close := r.await(closed, "abandoned child to get a close", kind(event.KindCloseRequested))
+	if close.At.Before(checkpoint.At) || close.Actor != event.SessionActor(sid) {
+		t.Fatalf("close did not follow the committed checkpoint or came from the wrong actor: %+v", close)
+	}
+	if r.head(kept).HeadSeq != 0 {
+		t.Fatalf("child on the retained line received events: %v", kinds(r.events(kept)))
+	}
+	replacements := checkReplacements(t, r, sid, checkpoint, inputs)
+	waitForInputTurn(t, r, sid, replacements)
+	end := r.await(sid, "closed child's ordinary end", func(ev event.Event) bool {
+		return ev.Kind == event.KindInput && decode[event.Input](t, ev).DeliveryID == event.ChildEndDeliveryID(closed)
+	})
+	in := decode[event.Input](t, end)
+	if end.Seq <= checkpoint.Seq || !in.Wake || in.OriginalDeliveryID != "" ||
+		!equalChildEnd(in.ChildEnd, &event.ChildEndRef{Child: closed, ParentSeq: oldHead}) {
+		t.Fatalf("ordinary child end did not retain its ancestry: %+v", in)
+	}
+	var seen bool
+	for _, req := range r.model.seen()[2:] {
+		u := req.userText()
+		if strings.Contains(u, "pending envoy") {
+			seen = true
+			if !strings.Contains(u, "retained turn") || strings.Contains(u, "abandoned turn") ||
+				strings.Contains(u, "cancelled prompt") || !strings.Contains(u, event.ChildEndDeliveryID(detached)) {
+				t.Fatalf("next model request had the wrong line or inputs: %q", u)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("no model request took the Envoy replacement")
+	}
+}
+
+func TestRewindBetweenPlannedAndStarted(t *testing.T) {
+	r := newRig(t, rigOptions{lease: 3 * time.Second})
+	r.agent("lead", "You lead.")
+	r.agent("worker", "You work.")
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.system == "You work." {
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		}
+		if strings.Contains(req.userText(), "start a child") && len(req.results()) == 0 {
+			return calls(toolCall{"child", "task", `{"agent":"worker","task":"wait","detached":true}`}), nil
+		}
+		return say("done"), nil
+	}
+	r.start("planned-started", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "lead", Depth: 1, Tools: []string{"task"}})
+	r.send(sid, "parent", "start a child")
+	r.await(sid, "parent turn", turnEnded(1))
+	planned := r.await(sid, "parent's task plan", kind(event.KindToolPlanned))
+	started := r.await(sid, "parent's task start", kind(event.KindToolStarted))
+	open, err := r.log.OpenChildren(testwait.Context(t), sid)
+	if err != nil || len(open) != 1 || !open[0].Detached {
+		t.Fatalf("want one running detached child, got %v (%v)", open, err)
+	}
+	child := open[0].ID
+	if got := r.head(child).Spec.ParentSeq; got != started.Seq || got <= planned.Seq {
+		t.Fatalf("child parent_seq=%d; plan=%d start=%d", got, planned.Seq, started.Seq)
+	}
+	request := requestRewind(t, r, sid, planned.Seq)
+	cp := decode[event.Checkpoint](t, rewindAt(t, r, sid, request))
+	if !slices.Equal(cp.Rewind.ClosedChildren, []uuid.UUID{child}) {
+		t.Fatalf("cut at task plan should close %s, not %v", child, cp.Rewind.ClosedChildren)
+	}
+	r.await(child, "close after rewind between plan and start", kind(event.KindCloseRequested))
+}
+
+type rewindWriteGate struct {
+	sessionlog.Log
+	before func(context.Context) error
+	after  func(context.Context) error
+}
+
+func (g rewindWriteGate) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	for _, ev := range evs {
+		if ev.Kind != event.KindCheckpoint || decodeMethod(ev) != event.MethodRewind {
+			continue
+		}
+		if g.before != nil {
+			if err := g.before(ctx); err != nil {
+				return nil, err
+			}
+		}
+		seqs, err := g.Log.Write(ctx, sid, epoch, evs...)
+		if err == nil && g.after != nil {
+			err = g.after(ctx)
+		}
+		return seqs, err
+	}
+	return g.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func decodeMethod(ev event.Event) event.Method {
+	cp, _ := event.Decode[event.Checkpoint](ev.Body)
+	return cp.Method
+}
+
+func TestCloseWinsAtRewindCheckpointWrite(t *testing.T) {
+	r, sid, point, oldHead := rewindFixture(t)
+	child := rewindChild(t, r, sid, oldHead, false)
+	pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "waiting at close"})
+	request := requestRewind(t, r, sid, point)
+	atWrite := make(chan struct{})
+	proceed := make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	var once sync.Once
+	d, _ := r.start("close-races-rewind", func(c *Config) {
+		c.Log = rewindWriteGate{Log: r.log, before: func(ctx context.Context) error {
+			once.Do(func() { close(atWrite) })
+			select {
+			case <-proceed:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}}
+	})
+	t.Cleanup(release)
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "driver to reach the rewind write", func() bool {
+		select {
+		case <-atWrite:
+			return true
+		default:
+			return false
+		}
+	})
+	epoch := r.head(sid).Epoch
+	closeReq := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close before rewind checkpoint"})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, closeReq, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	ended := r.await(sid, "the parent to close after refusing the rewind", kind(event.KindSessionEnded))
+	body := decode[event.SessionEnded](t, ended)
+	if body.Code != event.CodeClosed || !slices.Equal(body.RefusedRewinds, []int64{request}) {
+		t.Fatalf("close did not resolve pending rewind %d: %+v", request, body)
+	}
+	if ended.Epoch != epoch {
+		t.Fatalf("close racing the rewind ended in lease epoch %d, want %d", ended.Epoch, epoch)
+	}
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindCheckpoint && decodeMethod(ev) == event.MethodRewind {
+			t.Fatalf("rewind wrote a checkpoint at %d after the close won", ev.Seq)
+		}
+	}
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "the driver to release the closed session", func() bool {
+		return d.Held() == 0 && r.head(sid).LeaseOwner == ""
+	})
+	for _, ev := range r.events(child) {
+		if ev.Kind == event.KindCloseRequested {
+			t.Fatalf("the refused rewind sent a close to the detached child: %s", ev.Body)
+		}
+	}
+}
+
+func TestRewindOutboxResent(t *testing.T) {
+	r, sid, point, oldHead := rewindFixture(t)
+	child := rewindChild(t, r, sid, oldHead, false)
+	request := requestRewind(t, r, sid, point)
+	killRewindDriver(t, r, "after")
+	if r.head(child).HeadSeq != 0 {
+		t.Fatal("close committed before the rewind writer returned")
+	}
+	checkpoint := rewindAt(t, r, sid, request)
+	_, stop := r.start("resends-close", nil)
+	var closeEvent event.Event
+	testwait.WithinPolling(t, 8*time.Second, 20*time.Millisecond, "the idle parent to resend its rewind close without a new input", func() bool {
+		for _, ev := range r.events(child) {
+			if ev.Kind == event.KindCloseRequested {
+				closeEvent = ev
+				return true
+			}
+		}
+		return false
+	})
+	want := fmt.Sprintf("parent-rewound:%s:%d", sid, request)
+	if closeEvent.At.Before(checkpoint.At) || closeEvent.Actor != event.SessionActor(sid) ||
+		decode[event.CloseRequested](t, closeEvent).DeliveryID != want {
+		t.Fatalf("resent close=%+v body=%s; want delivery %s by the parent", closeEvent, closeEvent.Body, want)
+	}
+	r.await(child, "child ended after the resent close", kind(event.KindChildEndPublished))
+	childEnd := r.await(sid, "the ordinary child end", func(ev event.Event) bool {
+		return ev.Kind == event.KindInput && decode[event.Input](t, ev).DeliveryID == event.ChildEndDeliveryID(child)
+	})
+	waitForInputTurn(t, r, sid, []event.Event{childEnd})
+	stop()
+	follow := r.send(sid, "wake-again", "resume once more")
+	r.start("no-extra-close", nil)
+	waitForInputTurn(t, r, sid, []event.Event{{Seq: follow}})
+	req := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close parent"})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, req, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	end := decode[event.SessionEnded](t, r.await(sid, "the parent to close after recovery", kind(event.KindSessionEnded)))
+	if end.Summary.Tokens != 28 {
+		t.Fatalf("the recovered parent recorded %d tokens; want 28 across the four calls", end.Summary.Tokens)
+	}
+	if n := len(slices.DeleteFunc(kinds(r.events(child)), func(k event.Kind) bool { return k != event.KindCloseRequested })); n != 1 {
+		t.Fatalf("child got %d closes after two recoveries, want one", n)
+	}
+}
+
+func TestRewindReappend(t *testing.T) {
+	t.Run("sources", func(t *testing.T) {
+		r, sid, point, oldHead := rewindFixture(t)
+		kept := rewindChild(t, r, sid, point, true)
+		abandoned := rewindChild(t, r, sid, oldHead, true)
+		inputs := []event.Event{
+			pendingInput(t, r, sid, event.Input{Source: event.SourceACP, Prompt: true, DeliveryID: "prompt"}),
+			pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "submit task"}),
+			pendingInput(t, r, sid, event.Input{Source: event.SourceEnvoy, DeliveryID: "envoy delivery"}),
+			pendingInput(t, r, sid, event.Input{Source: event.SourceDispatch, DeliveryID: "dispatch delivery"}),
+			pendingEnd(t, r, sid, kept, point), pendingEnd(t, r, sid, abandoned, oldHead),
+		}
+		request := requestRewind(t, r, sid, point)
+		r.start("sources", nil)
+		checkpoint := rewindAt(t, r, sid, request)
+		replacements := checkReplacements(t, r, sid, checkpoint, inputs)
+		waitForInputTurn(t, r, sid, replacements)
+		requests := r.model.seen()
+		u := requests[len(requests)-1].userText()
+		if !strings.Contains(u, event.ChildEndDeliveryID(abandoned)) || strings.Contains(u, "\nprompt\n") {
+			t.Fatalf("next model request missed the abandoned child's end or included the prompt: %q", u)
+		}
+	})
+	t.Run("two_rewinds", func(t *testing.T) {
+		r, sid, point, _ := rewindFixture(t)
+		input := pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "submit task"})
+		first := requestRewind(t, r, sid, point)
+		second := requestRewind(t, r, sid, point)
+		r.start("two-rewinds", nil)
+		cp1, cp2 := rewindAt(t, r, sid, first), rewindAt(t, r, sid, second)
+		copies := checkReplacements(t, r, sid, cp1, []event.Event{input})
+		replacements := checkReplacements(t, r, sid, cp2, copies)
+		got := waitForInputTurn(t, r, sid, replacements)
+		if !slices.Equal(got.InputSeqs, []int64{replacements[0].Seq}) {
+			t.Fatalf("turn got original or duplicate inputs: %+v", got)
+		}
+	})
+	for _, boundary := range []string{"before", "after"} {
+		t.Run("kill/"+boundary, func(t *testing.T) {
+			r, sid, point, _ := rewindFixture(t)
+			input := pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "submit task"})
+			request := requestRewind(t, r, sid, point)
+			killRewindDriver(t, r, boundary)
+			if boundary == "after" {
+				checkReplacements(t, r, sid, rewindAt(t, r, sid, request), []event.Event{input})
+			} else if head := r.head(sid); head.HeadSeq != request || len(head.PendingRewinds) != 1 {
+				t.Fatalf("a checkpoint or copy escaped before the transaction: %+v", head)
+			}
+			_, stop := r.start("recovers-"+boundary, nil)
+			cp := rewindAt(t, r, sid, request)
+			copies := checkReplacements(t, r, sid, cp, []event.Event{input})
+			waitForInputTurn(t, r, sid, copies)
+			stop()
+			follow := r.send(sid, "follow-up", "resume a third driver")
+			r.start("third-"+boundary, nil)
+			waitForInputTurn(t, r, sid, []event.Event{{Seq: follow}})
+			checkReplacements(t, r, sid, cp, []event.Event{input})
+		})
+	}
+}
+
 func TestReplyActsOnlyAfterCommit(t *testing.T) {
 	r := newRig(t, rigOptions{lease: time.Minute})
 	r.agent("coder", "You code.")
@@ -3431,6 +4503,231 @@ func TestDriverPlacedCallWaitsForFencedStart(t *testing.T) {
 				t.Fatal("the refused start committed")
 			}
 		})
+	}
+}
+
+func TestRewindCompactionSkipDoesNotClearInFlight(t *testing.T) {
+	s := &session{state: core.State{Compacting: true, Rewinds: []core.RewindReq{{Seq: 2, To: 1}}}}
+	skip := mustEvent(t, event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{Reason: core.ReasonRewinding})
+	e, err := s.translate(skip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e != nil {
+		s.state, _ = core.Step(s.state, e)
+	}
+	if !s.state.Compacting {
+		t.Fatal("the skipped request cleared the in-flight compaction")
+	}
+}
+
+const rewindProcessMarker = "LEGION_TEST_REWIND_PROCESS_MARKER"
+
+func TestCheckpointBoundaryProcess(t *testing.T) {
+	marker := os.Getenv(rewindProcessMarker)
+	if marker == "" {
+		t.Skip("runs only as killRewindDriver's subprocess")
+	}
+	ctx := testwait.Context(t)
+	l, err := sessionlog.Open(ctx, os.Getenv("LEGION_TEST_REWIND_PROCESS_DSN"), sessionlog.Config{Lease: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	pause := func(ctx context.Context) error {
+		if err := os.WriteFile(marker, []byte("checkpoint boundary reached"), 0600); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	g := rewindWriteGate{Log: l}
+	switch os.Getenv("LEGION_TEST_REWIND_PROCESS_BOUNDARY") {
+	case "before":
+		g.before = pause
+	case "after":
+		g.after = pause
+	default:
+		t.Fatal("missing checkpoint boundary")
+	}
+	d, err := New(Config{
+		Log: g, Owner: "checkpoint-crash-process", Renew: 150 * time.Millisecond, Stop: 900 * time.Millisecond,
+		Agents: func(string) ([]byte, string, error) {
+			return nil, "", errors.New("checkpoint crash process does not call a model")
+		},
+		Executor: func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func killRewindDriver(t *testing.T, r *rig, boundary string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "arrived")
+	cmd := exec.Command(self, "-test.run=^TestCheckpointBoundaryProcess$", "-test.v")
+	cmd.Env = append(os.Environ(), toolwrapBinEnv+"="+toolwrapBin,
+		rewindProcessMarker+"="+marker, "LEGION_TEST_REWIND_PROCESS_DSN="+r.dsn,
+		"LEGION_TEST_REWIND_PROCESS_BOUNDARY="+boundary)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait := make(chan error, 1)
+	go func() { wait <- cmd.Wait() }()
+	reaped := false
+	t.Cleanup(func() {
+		if !reaped {
+			_ = cmd.Process.Kill()
+			<-wait
+			t.Logf("checkpoint process output:\n%s", output.String())
+		}
+	})
+	testwait.WithinPolling(t, 8*time.Second, 20*time.Millisecond, "driver process to reach "+boundary+" checkpoint commit", func() bool {
+		select {
+		case err := <-wait:
+			reaped = true
+			t.Fatalf("checkpoint process exited before %s: %v\n%s", boundary, err, output.String())
+		default:
+		}
+		_, err := os.Stat(marker)
+		return err == nil
+	})
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	err = <-wait
+	reaped = true
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		t.Fatalf("checkpoint process did not die by SIGKILL: %v\n%s", err, output.String())
+	}
+}
+
+type rewindTurnRace struct {
+	sessionlog.Log
+	before func()
+	got    chan<- error
+}
+
+func (g rewindTurnRace) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	for _, ev := range evs {
+		if ev.Kind == event.KindTurnStarted && g.before != nil {
+			g.before()
+			out, err := g.Log.Write(ctx, sid, epoch, evs...)
+			g.got <- err
+			return out, err
+		}
+	}
+	return g.Log.Write(ctx, sid, epoch, evs...)
+}
+
+func TestRewindWinsBeforeTurnStart(t *testing.T) {
+	t.Run("rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, "") })
+	t.Run("cancel_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, event.KindCancelRequested) })
+	t.Run("close_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, event.KindCloseRequested) })
+	t.Run("restart_after_cancel_and_rewind", checkRestartAfterCancelAndRewind)
+}
+
+func checkRestartAfterCancelAndRewind(t *testing.T) {
+	t.Helper()
+	r, sid, point, _ := rewindFixture(t)
+	input := pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "wake before restart"})
+	cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel before restart"})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, cancel, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	request := requestRewind(t, r, sid, point)
+	r.start("restart-after-cancel-rewind", nil)
+	cp := rewindAt(t, r, sid, request)
+	copies := checkReplacements(t, r, sid, cp, []event.Event{input})
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "the replacement input's turn to call the model and end", func() bool {
+		for _, ev := range r.events(sid) {
+			if ev.Seq > cp.Seq && ev.Kind == event.KindTurnEnded {
+				end := decode[event.TurnEnded](t, ev)
+				if end.Code == event.CodeDone && end.Turn == 4 && slices.Equal(end.InputSeqs, []int64{copies[0].Seq}) {
+					return true
+				}
+			}
+		}
+		return false
+	})
+}
+
+func checkRewindWinsBeforeTurnStart(t *testing.T, prior event.Kind) {
+	t.Helper()
+	r, sid, point, _ := rewindFixture(t)
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "wake before rewind" && len(req.results()) == 0 {
+			return calls(toolCall{"note", "notes", `{"text":"after rewind"}`}), nil
+		}
+		return say("done"), nil
+	}
+	input := pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "wake before rewind"})
+	got := make(chan error, 2)
+	attempt := make(chan struct{}, 1)
+	proceed := make(chan struct{})
+	var once sync.Once
+	release := sync.OnceFunc(func() { close(proceed) })
+	r.start("rewind-races-start", func(c *Config) {
+		c.Log = rewindTurnRace{Log: r.log, before: func() {
+			once.Do(func() {
+				attempt <- struct{}{}
+				<-proceed
+			})
+		}, got: got}
+	})
+	t.Cleanup(release)
+	select {
+	case <-attempt:
+	case <-testwait.Context(t).Done():
+		t.Fatal("driver did not reach turn_started")
+	}
+	switch prior {
+	case event.KindCancelRequested:
+		cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel before rewind"})
+		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, cancel, sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	case event.KindCloseRequested:
+		closeReq := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close before rewind"})
+		if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, closeReq, sessionlog.AppendOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		rewind := mustEvent(t, event.KindRewindRequested, event.AuthorGateway, event.RewindRequested{
+			HeadSeq: r.head(sid).HeadSeq, ToSeq: point,
+		})
+		seq, dup, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, rewind, sessionlog.AppendOpts{})
+		release()
+		if !errors.Is(err, sessionlog.ErrEnded) || seq != 0 || dup {
+			t.Fatalf("rewind after close was not refused: seq=%d dup=%t err=%v", seq, dup, err)
+		}
+		end := decode[event.SessionEnded](t, r.await(sid, "session to close after refusing a new rewind", kind(event.KindSessionEnded)))
+		if end.Code != event.CodeClosed || slices.Contains(kinds(r.events(sid)), event.KindRewindRequested) {
+			t.Fatalf("session did not close without a new rewind: %+v", end)
+		}
+		return
+	}
+	request := requestRewind(t, r, sid, point)
+	release()
+	if err := <-got; !errors.Is(err, sessionlog.ErrRewinding) {
+		t.Fatalf("turn_started crossed a pending rewind: %v", err)
+	}
+	cp := rewindAt(t, r, sid, request)
+	copies := checkReplacements(t, r, sid, cp, []event.Event{input})
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "the copied input's notes call to start", func() bool {
+		return slices.Contains(kinds(r.events(sid)), event.KindToolStarted)
+	})
+	if end := waitForInputTurn(t, r, sid, copies); end.Turn != 4 || !slices.Equal(end.InputSeqs, []int64{copies[0].Seq}) {
+		t.Fatalf("uncommitted turn consumed the original wake: %+v", end)
 	}
 }
 

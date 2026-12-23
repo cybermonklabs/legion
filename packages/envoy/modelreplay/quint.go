@@ -233,6 +233,7 @@ type RunOptions struct {
 	Seed            string
 	Traces, Samples int
 	Steps           int
+	Invariant       string // Optional Quint invariant to check while sampling.
 }
 
 // Run simulates a repository model and reads each ITF file it writes, in file name order.
@@ -283,7 +284,7 @@ func loadTraces(t testing.TB, main, dir string) []Trace {
 	return traces
 }
 
-// generate returns only decoded, validated traces from a successful Quint command.
+// generate returns decoded traces, including a counterexample to a requested invariant.
 func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace {
 	t.Helper()
 	file := filepath.Join(q.root, opts.Main)
@@ -294,6 +295,9 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	if opts.Module != "" {
 		args = append(args, "--main="+opts.Module)
 	}
+	if opts.Invariant != "" {
+		args = append(args, "--invariant="+opts.Invariant)
+	}
 	cmd := exec.CommandContext(t.Context(), q.binary, args...)
 	cmd.Dir = filepath.Dir(file)
 	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
@@ -301,7 +305,10 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
 		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", installHint, out)
 	}
-	if err != nil {
+	var exit *exec.ExitError
+	counterexample := opts.Invariant != "" &&
+		errors.As(err, &exit) && exit.ExitCode() == 1 && strings.Contains(string(out), "[violation]")
+	if err != nil && !counterexample {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)
 	}
 	if files, err := traceFiles(dir); err != nil || len(files) == 0 {

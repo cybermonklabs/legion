@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -32,13 +33,27 @@ const (
 	gatewayDoor  door = iota + 1 // AppendInput: unfenced, idempotent by delivery id
 	executorDoor                 // AppendResult: unfenced results and chunks
 	leaseDoor                    // Write: fenced by the caller's epoch
+	forkDoor                     // CreateFork: the first checkpoint, before a lease is possible
 )
 
 // AppendInput appends one gateway input under opts.
 func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
 	var seq int64
 	var dup bool
+	var parent uuid.UUID
+	if opts.ParentEpoch != 0 {
+		var err error
+		parent, err = uuid.Parse(actor.ID)
+		if err != nil || actor != event.SessionActor(parent) || in.Kind != event.KindInput {
+			return 0, false, fmt.Errorf("%w: a task input needs its parent as author", ErrWriter)
+		}
+	}
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		if opts.ParentEpoch != 0 {
+			if err := lockParentLease(ctx, tx, parent, opts.ParentEpoch); err != nil {
+				return err
+			}
+		}
 		seqs, dups, err := appendEvents(ctx, tx, sid, nil, gatewayDoor, actor, l.operators, opts, []event.Event{in})
 		if err != nil {
 			return err
@@ -67,6 +82,7 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 }
 
 // Write appends evs fenced by epoch. Each event's Epoch becomes epoch.
+// A turn_started loses to an already committed rewind request, leaving its inputs pending.
 func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
@@ -121,6 +137,8 @@ func appendEvents(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64, th
 		ev.Session = sid
 		if epoch != nil {
 			ev.Epoch = *epoch
+		} else if through == gatewayDoor {
+			ev.Epoch = 0
 		}
 		if err := admit(through, ev); err != nil {
 			return nil, nil, fmt.Errorf("event %d (%s by %s): %w", i, ev.Kind, ev.Author, err)
@@ -161,6 +179,8 @@ func kindAction(kind event.Kind) (access.Action, bool) {
 		return access.Close, true
 	case event.KindCompactRequested:
 		return access.Compact, true
+	case event.KindRewindRequested:
+		return access.Rewind, true
 	case event.KindWorkspaceSet:
 		return access.Workspace, true
 	default:
@@ -178,15 +198,24 @@ func admit(through door, ev event.Event) error {
 	_, gateway := kindAction(ev.Kind)
 	switch through {
 	case gatewayDoor:
-		if gateway && ev.Author != event.AuthorExecutor {
+		if gateway && ev.Author != event.AuthorExecutor && (ev.Kind != event.KindRewindRequested || ev.Author == event.AuthorGateway) {
 			return nil
 		}
 	case executorDoor:
 		if (ev.Kind == event.KindToolResult || ev.Kind == event.KindOutputChunk) && ev.Author == event.AuthorExecutor {
 			return nil
 		}
+	case forkDoor:
+		if ev.Kind == event.KindCheckpoint && ev.Author != event.AuthorExecutor && ev.Epoch == 0 && ev.Actor == (event.Actor{}) {
+			return nil
+		}
 	case leaseDoor:
 		switch {
+		case ev.Kind == event.KindWorkspaceSet && ev.Author == event.AuthorDriver:
+			b, err := event.Decode[event.WorkspaceSet](ev.Body)
+			if err == nil && isForkWorktree(b.Reason) {
+				return nil
+			}
 		case gateway || ev.Kind == event.KindOutputChunk:
 			return ErrWriter
 		case ev.Kind == event.KindToolStarted:
@@ -219,6 +248,10 @@ type lockedHead struct {
 	closePending      bool
 	workspace         *event.WorkspaceRef
 	workspaceSet      bool
+	pendingRewinds    []int64
+	worktreePending   bool
+	isChild           bool
+	oneTurn           bool
 	chunkPlan         string // last call verified for output in this transaction
 	changed           bool
 }
@@ -235,10 +268,12 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
 	h := &lockedHead{sid: sid}
 	var state, owner string
 	err := tx.QueryRow(ctx, pg.Write(`select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state,
-			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors, root_id
+			checkpoint_seq, child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
+			pending_rewinds, worktree_pending, parent_id is not null, one_turn
 		from sessions where `+where+` for no key update`, args...)).Scan(
 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
-		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root)
+		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root,
+		&h.pendingRewinds, &h.worktreePending, &h.isChild, &h.oneTurn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if epoch == nil {
 			return nil, ErrNoSession
@@ -268,11 +303,11 @@ func (h *lockedHead) save(ctx context.Context, tx pg.Tx) error {
 	}
 	_, err := tx.Exec(ctx, pg.Write(`update sessions set head_seq = $2, pending_inputs = $3, pending_wake = $4,
 			open_turn = $5, open_calls = $6, state = $7, checkpoint_seq = $8, child_end_published = $9, compact_pending = $12,
-			close_pending = $13,
+			close_pending = $13, pending_rewinds = $14, worktree_pending = $15,
 			workspace = case when $10 then $11::jsonb else workspace end
 		where id = $1`,
 		h.sid, h.seq, h.pendingInputs, h.pendingWake, h.openTurn, h.openCalls, string(h.state), h.checkpointSeq,
-		h.childEndPublished, h.workspaceSet, workspace, h.compactPending, h.closePending))
+		h.childEndPublished, h.workspaceSet, workspace, h.compactPending, h.closePending, h.pendingRewinds, h.worktreePending))
 	return err
 }
 
@@ -283,12 +318,20 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	switch ev.Kind {
 	case event.KindOutputChunk:
 		return 0, false, h.insertChunk(ctx, tx, ev)
+	case event.KindWorkspaceSet:
+		if through == leaseDoor {
+			return h.applyForkWorktree(ctx, tx, ev)
+		}
+		return h.applyGateway(ctx, tx, actor, operators, opts, ev)
 	case event.KindInput, event.KindCancelRequested, event.KindCompactRequested, event.KindCloseRequested,
-		event.KindWorkspaceSet:
+		event.KindRewindRequested:
 		return h.applyGateway(ctx, tx, actor, operators, opts, ev)
 	case event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
 		return h.applyCall(ctx, tx, through, ev)
 	case event.KindTurnStarted, event.KindTurnEnded:
+		if ev.Kind == event.KindTurnStarted && len(h.pendingRewinds) != 0 {
+			return 0, false, ErrRewinding
+		}
 		var b struct {
 			Turn      int            `json:"turn"`
 			InputSeqs []int64        `json:"input_seqs"`
@@ -316,20 +359,7 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		h.pendingWake = slices.DeleteFunc(h.pendingWake, taken)
 		return seq, false, nil
 	case event.KindCheckpoint:
-		var b struct {
-			CoversToSeq int64 `json:"covers_to_seq"`
-		}
-		if err := json.Unmarshal(ev.Body, &b); err != nil {
-			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
-		}
-		if b.CoversToSeq < 0 || b.CoversToSeq > h.seq {
-			return 0, false, fmt.Errorf("%w: checkpoint covers seq %d of a log at seq %d", ErrWriter, b.CoversToSeq, h.seq)
-		}
-		seq, err := h.insert(ctx, tx, ev)
-		if err == nil {
-			h.checkpointSeq, h.compactPending = seq, false
-		}
-		return seq, false, err
+		return h.applyCheckpoint(ctx, tx, through, ev)
 	case event.KindCancelApplied:
 		b, err := event.Decode[event.CancelApplied](ev.Body)
 		if err != nil {
@@ -359,9 +389,18 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 		}
 		return seq, false, err
 	case event.KindSessionEnded:
+		b, err := event.Decode[event.SessionEnded](ev.Body)
+		if err != nil {
+			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+		}
+		if !slices.Equal(b.RefusedRewinds, h.pendingRewinds) ||
+			(len(b.RefusedRewinds) != 0 && (!h.closePending || b.Code != event.CodeClosed)) {
+			return 0, false, fmt.Errorf("%w: a close must refuse exactly the pending rewinds", ErrWriter)
+		}
 		seq, err := h.insert(ctx, tx, ev)
 		if err == nil {
 			h.state = StateEnded
+			h.pendingRewinds = h.pendingRewinds[:0]
 		}
 		return seq, false, err
 	case event.KindChildEndPublished:
@@ -388,13 +427,31 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if !access.Permits(relation, action) {
 		return 0, false, forbidden(h.sid, actor, relation, action)
 	}
+	ev.Actor = actor
+	if ev.Kind == event.KindRewindRequested {
+		return h.applyRewindRequest(ctx, tx, ev)
+	}
 	var b struct {
-		DeliveryID string              `json:"delivery_id"`
-		Wake       bool                `json:"wake"`
-		Workspace  *event.WorkspaceRef `json:"workspace"`
+		DeliveryID         string                `json:"delivery_id"`
+		Wake               bool                  `json:"wake"`
+		Source             event.Source          `json:"source"`
+		Workspace          *event.WorkspaceRef   `json:"workspace"`
+		Reason             event.WorkspaceReason `json:"reason"`
+		OriginalDeliveryID json.RawMessage       `json:"original_delivery_id"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+	}
+	task := ev.Kind == event.KindInput && b.Source == event.SourceParent
+	if task != (opts.ParentEpoch != 0) {
+		return 0, false, fmt.Errorf("%w: only task inputs carry a parent lease epoch", ErrWriter)
+	}
+	if task && (ev.Author != event.AuthorDriver || len(h.ancestors) == 0 ||
+		actor != event.SessionActor(h.ancestors[len(h.ancestors)-1]) || b.DeliveryID != "task:"+h.sid.String()) {
+		return 0, false, fmt.Errorf("%w: invalid task input for child %s", ErrWriter, h.sid)
+	}
+	if ev.Kind == event.KindWorkspaceSet && isForkWorktree(b.Reason) {
+		return 0, false, ErrWriter
 	}
 	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
 		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
@@ -408,14 +465,24 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if err != nil {
 		return 0, false, err
 	}
-	if first != 0 {
+	forgedOriginal := ev.Kind == event.KindInput && b.OriginalDeliveryID != nil
+	if first != 0 && !forgedOriginal {
 		if storedActor != actor.String() || storedVia != actor.Via {
 			return 0, false, fmt.Errorf("delivery id %q of session %s is held by another actor: %w", b.DeliveryID, h.sid, ErrDeliveryTaken)
 		}
 		return first, true, nil
 	}
+	if forgedOriginal {
+		return 0, false, fmt.Errorf("%w: original_delivery_id is reserved for rewind replacements", ErrWriter)
+	}
+	if strings.HasPrefix(b.DeliveryID, rewoundDeliveryPrefix) {
+		return 0, false, fmt.Errorf("%w: %q is reserved for rewind replacements", ErrWriter, rewoundDeliveryPrefix)
+	}
 	if h.state == StateEnded {
 		return 0, false, ErrEnded
+	}
+	if ev.Kind == event.KindInput && len(h.pendingRewinds) != 0 {
+		return 0, false, ErrRewinding
 	}
 	busy := h.openTurn > 0 || len(h.pendingWake) > 0
 	if opts.IfIdle && busy {
@@ -458,7 +525,6 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 			ev.Body = body
 		}
 	}
-	ev.Actor = actor
 	seq, err := h.insert(ctx, tx, ev)
 	if err != nil {
 		return 0, false, err
@@ -476,7 +542,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	case event.KindCloseRequested:
 		h.closePending = true
 	case event.KindWorkspaceSet:
-		h.workspace, h.workspaceSet = b.Workspace, true
+		h.setWorkspace(b.Workspace)
 	}
 	return seq, false, nil
 }
@@ -515,6 +581,9 @@ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev e
 		}
 		return seq, false, err
 	case event.KindToolStarted:
+		if len(h.pendingRewinds) != 0 {
+			return 0, false, fmt.Errorf("%w: a rewind is pending", ErrCancelled)
+		}
 		switch {
 		case !call.planned:
 			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrNotPlanned)

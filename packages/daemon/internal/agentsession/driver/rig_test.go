@@ -78,11 +78,11 @@ func resolveToolwrap() (string, func(), error) {
 type rig struct {
 	t       *testing.T
 	log     *sessionlog.PG
+	dsn     string
 	exec    *executor.Executor
 	execCfg executor.Config
 	execDir string
 	model   *model
-	dsn     string
 	agents  map[string][]byte
 	// ws is the workspace of the rig's executor, for a session whose tools run there.
 	ws *event.WorkspaceRef
@@ -110,7 +110,7 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	if opts.poll == 0 {
 		opts.poll = 20 * time.Millisecond
 	}
-	r := &rig{t: t, log: l, execDir: t.TempDir(), model: &model{}, dsn: dsn, agents: map[string][]byte{},
+	r := &rig{t: t, log: l, dsn: dsn, execDir: t.TempDir(), model: &model{}, agents: map[string][]byte{},
 		ws: &event.WorkspaceRef{ExecutorID: "driver-test", Dir: t.TempDir()}}
 	registry, err := tools.NewRegistry()
 	if err != nil {

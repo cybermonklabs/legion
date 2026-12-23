@@ -1,0 +1,99 @@
+rules:
+  - name: g10-first
+    match: g10-first
+    steps:
+      - text: The first answer stays.
+  - name: g10-second
+    match: g10-second
+    steps:
+      - text: The second answer belongs to the parent.
+  - name: g10-parent-next
+    match: g10-parent-next
+    steps:
+      - text: The parent can still answer.
+  - name: g10-fork-reply-held
+    match: g10-fork-reply-held
+    steps:
+      - text: The fork can answer.
+        delay_ms: 10000
+  - name: g10-fork-reply
+    match: g10-fork-reply
+    steps:
+      - text: The fork can answer.
+  - name: g10-open-call
+    match: g10-open-call
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo start >> open-call.marks; sleep 20; echo open-call-finished"}
+      - text: The parent collected its tool result.
+  - name: g10-subagent-held
+    match: g10-subagent-held
+    steps:
+      - calls:
+          - name: task
+            input: {fork: true, task: g10-child-fork-task-held, tools: [read]}
+      - text: The parent started its forked child.
+  - name: g10-subagent
+    match: g10-subagent
+    steps:
+      - calls:
+          - name: task
+            input: {fork: true, task: g10-child-fork-task, tools: [read]}
+      - text: The parent started its forked child.
+  - name: g10-child-fork-task-held
+    match: g10-child-fork-task-held
+    steps:
+      - text: The forked child answered.
+        delay_ms: 10000
+  - name: g10-child-fork-task
+    match: g10-child-fork-task
+    steps:
+      - text: The forked child answered.
+  - name: rewind-child
+    match: g10-rewind-child
+    steps:
+      - text: The child was still working.
+        delay_ms: 10000
+  - name: rewind-restored
+    match: g10-restored
+    steps:
+      - text: Continued on the restored line.
+  - name: rewind-delete
+    match: g10-rewind-delete
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: g10-rewind-child}
+      - calls:
+          - name: bash
+            input: {command: "trap '' TERM; echo start >> rewind-delete.marks; exec sleep 60"}
+      - text: The tool ended.
+  - name: rewind-abandon
+    match: g10-rewind-abandon
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "trap '' TERM; echo start >> rewind-abandon.marks; exec sleep 60"}
+      - text: The tool ended.
+  - name: btw-read
+    match: g10-btw-read
+    steps:
+      - calls:
+          - name: read
+            input: {path: btw.txt}
+      - text: The by-the-way reply after reading.
+  - name: btw-question-held
+    match: g10-btw-question-held
+    steps:
+      - text: The by-the-way reply.
+        delay_ms: 10000
+  - name: btw-question
+    match: g10-btw-question
+    steps:
+      - text: The by-the-way reply.
+  - name: btw-source
+    match: g10-btw-source
+    steps:
+      - text: The source has not completed its model call.
+        delay_ms: 60000

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/btw.go
++++ b/packages/daemon/internal/agentsession/gateway/btw.go
+@@ -55,7 +55,7 @@
+ 	in := event.Input{DeliveryID: delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{event.Text(event.RoleUser, p.Question)}}
+ 	// Once the fork exists, a lost connection must not leave it without either a question
+ 	// or a close request. The request context still bounds how long the caller waits.
+-	appendCtx, cancelAppend := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
++	appendCtx, cancelAppend := context.WithTimeout(ctx, 5*time.Second)
+ 	seq, _, err := c.appendRequestWithWait(appendCtx, appendCtx, fid, actor, event.KindInput, in, sessionlog.AppendOpts{})
+ 	cancelAppend()
+ 	if err != nil {

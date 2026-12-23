@@ -51,6 +51,10 @@ func (r *rig) connectAs(ctx context.Context, name string) (*client, error) {
 		nc.Close()
 		return nil, err
 	}
+	if err := init.ClientCapabilities.Meta.Set(legionacp.AirMetaKey, legionacp.RewindCapability()); err != nil {
+		nc.Close()
+		return nil, err
+	}
 	if _, err := c.conn.Initialize(ctx, init); err != nil {
 		nc.Close()
 		return nil, fmt.Errorf("initialize: %w", err)
@@ -109,10 +113,15 @@ func (r *rig) dialAs(name string) *client {
 func (c *client) close() { _ = c.nc.Close() }
 
 // open opens a session of the worker agent whose workspace is dir on the harness's executor.
-func (c *client) open(dir string) (uuid.UUID, error) {
+func (c *client) open(dir string, tools ...string) (uuid.UUID, error) {
 	req := acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}}
 	if err := req.Meta.Set(legionacp.KeyAgent, "worker"); err != nil {
 		return uuid.Nil, err
+	}
+	if len(tools) > 0 {
+		if err := req.Meta.Set(legionacp.KeyTools, tools); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	resp, err := c.conn.NewSession(c.ctx, req)
 	if err != nil {
@@ -123,15 +132,13 @@ func (c *client) open(dir string) (uuid.UUID, error) {
 
 // session opens a session on c whose workspace is the rig's work directory, and dumps its log
 // if the test fails.
-func (r *rig) session(c *client) uuid.UUID {
+func (r *rig) session(c *client, tools ...string) uuid.UUID {
 	r.t.Helper()
-	sid, err := c.open(r.workDir)
+	sid, err := c.open(r.workDir, tools...)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	r.mu.Lock()
-	r.sessions = append(r.sessions, sid)
-	r.mu.Unlock()
+	r.trackSession(sid)
 	return sid
 }
 

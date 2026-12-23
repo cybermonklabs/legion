@@ -133,11 +133,10 @@ const rigOwnerActor = "person:e2e-owner@example.com"
 // counts the bytes Postgres sends it (testdb.Counted); in the together mode that is the whole
 // harness.
 type rig struct {
-	t    *testing.T
-	ctx  context.Context
-	mode mode
-	dir  string
-
+	t            *testing.T
+	ctx          context.Context
+	mode         mode
+	dir          string
 	dsn, dsnFile string
 	dbRead       *atomic.Int64
 	proxyDSNFile string
@@ -156,6 +155,7 @@ type rig struct {
 	gatewayArgs       []string
 	driverArgs        []string
 	callerTokens      map[string]string
+	denyReadSetup     bool
 	noAutoCompaction  bool
 
 	mu       sync.Mutex
@@ -171,8 +171,18 @@ func newRig(t *testing.T, m mode, spans ...testwait.Span) *rig {
 
 func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...testwait.Span) *rig {
 	t.Helper()
+	return newScenarioRigWithModel(t, m, "scenario.yaml", wrap, spans...)
+}
+
+func newScenarioRig(t *testing.T, m mode, scenario string) *rig {
+	t.Helper()
+	return newScenarioRigWithModel(t, m, scenario, nil)
+}
+
+func newScenarioRigWithModel(t *testing.T, m mode, scenario string, wrap func(string) string, spans ...testwait.Span) *rig {
+	t.Helper()
 	r := &rig{t: t, ctx: testwait.Context(t, spans...), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
-	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
+	r.dsn = ownedRigDatabase(t, r.ctx)
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
 	r.dbRead = dbRead
@@ -187,7 +197,7 @@ func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...te
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir, wrap == nil)
+	r.model = startMockModel(t, r.dir, scenario, wrap == nil)
 	modelURL, modelSpec := r.model.url, "vision: true"
 	if wrap != nil {
 		modelURL = wrap(modelURL)

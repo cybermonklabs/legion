@@ -27,6 +27,29 @@ def hasOpen (calls : List Call) (id : String) : Bool :=
 def anyOpen (calls : List Call) : Bool :=
   calls.any fun c => c.status != .done
 
+def canRewind (s : State) : Bool :=
+  s.reappending.isEmpty && s.phase == .idle && !s.compacting &&
+    s.session == .active && !anyOpen s.calls
+
+def rewindDecision (s : State) : List Effect :=
+  if canRewind s then
+    match s.rewinds with
+    | [] => []
+    | r :: _ => [.rewind r.seq r.to s.waiting]
+  else []
+
+def emitRewind (s : State) : State × List Effect :=
+  let effects := rewindDecision s
+  ({ s with rewindWriting := s.rewindWriting || !effects.isEmpty }, effects)
+
+def maybeRewind (s : State) : State × List Effect :=
+  let effects := if s.rewindWriting then [] else rewindDecision s
+  ({ s with rewindWriting := s.rewindWriting || !effects.isEmpty }, effects)
+
+def appendRewind (r : State × List Effect) : State × List Effect :=
+  let next := maybeRewind r.1
+  (next.1, r.2 ++ next.2)
+
 /-- The state knows the call and holds no sign that it started or finished. -/
 def mayRun (calls : List Call) (id : String) : Bool :=
   (calls.all fun c => c.id != id || c.status == .planning || c.status == .planned) && known calls id
@@ -46,6 +69,7 @@ def startTurn (s : State) (inputs : List Int64) : State × List Effect :=
     [.startTurn (s.turn + 1) (s.started ++ (s.taken ++ (s.joined ++ inputs)))])
 
 def callModel (s : State) : State × List Effect :=
+  if !s.rewinds.isEmpty then (s, []) else
   ({ s with step := s.step + 1, calling := true, joined := s.joined ++ s.waiting, waiting := [] },
     [.callModel s.turn (s.step + 1)])
 
@@ -72,9 +96,13 @@ def endTurn (s : State) (code : TurnCode) (endedBy : String := "") : State × Li
     [.endTurn code (endListed (settleInputs s code)) endedBy])
 
 def input (s : State) (q : Int64) (wake : Bool) : State × List Effect :=
-  if !wake || s.session != .active then (s, [])
-  else if s.phase != .idle then ({ s with waiting := s.waiting ++ [q] }, [])
-  else startTurn s (s.waiting ++ [q])
+  let s := { s with reappending := s.reappending.filter (· != q) }
+  if !wake || s.session != .active then maybeRewind s
+  else
+    let s := { s with waiting := s.waiting ++ [q] }
+    if !s.rewinds.isEmpty then maybeRewind s
+    else if s.phase != .idle then (s, [])
+    else startTurn s s.waiting
 
 def turnStarted (s : State) (t : Int64) : State × List Effect :=
   if s.phase == .starting && t == s.turn then
@@ -113,7 +141,7 @@ def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effe
     ({ s with calls := s.calls.map fun c =>
         if c.id == id && c.status == .planning then { c with status := .planned, endsTurn := endsTurn }
         else c },
-      if s.cancel == .none && mayRun s.calls id then [.runTool id] else [])
+      if s.cancel == .none && mayRun s.calls id && s.rewinds.isEmpty then [.runTool id] else [])
   else (s, [])
 
 /-- A call the state holds no reply of, remembered as done, so no later reply runs it. -/
@@ -175,6 +203,24 @@ def stopTurn (s : State) (code : TurnCode) : State × List Effect :=
 
 def cancelRequested (s : State) : State × List Effect := stopTurn s .cancelled
 
+def withdrawStarting (s : State) : State :=
+  { s with
+    phase := .idle, cancel := .cancelled, calling := false,
+    waiting := s.started ++ (s.taken ++ (s.joined ++ s.waiting)),
+    started := [], taken := [], joined := [] }
+
+def rewindStarting (s : State) : State × List Effect :=
+  let next := maybeRewind (withdrawStarting s)
+  (next.1, (killList s.calls).map .killTool ++ next.2)
+
+def rewindRequested (s : State) (q to : Int64) : State × List Effect :=
+  if s.session != .active || s.parent != "" || s.oneTurn then (s, [])
+  else
+    let s := { s with rewinds := s.rewinds ++ [⟨q, to⟩] }
+    if s.phase == .starting then rewindStarting s
+    else if s.phase == .running then stopTurn s .cancelled
+    else maybeRewind s
+
 /-- A `cancel_applied` of the current turn is followed with or without a standing cancel: a replay
 reads the `cancel_applied` of a limit or a failed compaction without the driver event behind it. -/
 def cancelApplied (s : State) (q t : Int64) (code : TurnCode) : State × List Effect :=
@@ -184,13 +230,19 @@ def cancelApplied (s : State) (q t : Int64) (code : TurnCode) : State × List Ef
         cancel := .cancelled, code := code, calling := false, calls := closeUnstarted s.calls q }
   else (s, [])
 
+@[simp]
+def endSessionEffect (s : State) : Effect :=
+  .endSession s.endCode (if s.endCode == .closed then s.rewinds.map (·.seq) else [])
+
 def endSessionClosed (s : State) : State × List Effect :=
   -- The session takes no more turns, so a pending input starts none; the log keeps it.
-  ({ s with session := .ending, endCode := .closed }, [.endSession .closed])
+  let s := { s with session := .ending, endCode := .closed }
+  (s, [endSessionEffect s])
 
 /-- A close cancels an open turn as a cancel does and ends the session when the turn ends, at once
 when no turn is open. -/
 def closeRequested (s : State) : State × List Effect :=
+  let s := { s with rewindWriting := false, reappending := [] }
   if s.session != .active then (s, [])
   else if s.phase == .idle then endSessionClosed s
   else if s.phase == .ending then ({ s with session := .closing }, [])
@@ -217,9 +269,10 @@ holder's decision, which a replay reads without the driver events that led to it
 def turnEnded (s : State) (q t : Int64) (code : TurnCode) : State × List Effect :=
   if s.phase != .idle && t == s.turn then
     if s.session == .closing then endSessionClosed (endedState s q code)
-    else if s.parent != "" && s.session == .active then
+    else if (s.parent != "" || s.oneTurn) && s.session == .active then
       ({ endedState s q code with session := .ending, endCode := code },
         [.endSession code])
+    else if !s.rewinds.isEmpty then maybeRewind (endedState s q code)
     else if (endedState s q code).waiting != [] then
       startTurn (endedState s q code) (endedState s q code).waiting
     else (endedState s q code, [])
@@ -232,10 +285,23 @@ def checkpoint (s : State) (coversTo : Int64) : State :=
     calls := s.calls.filter fun c =>
       c.status != .done || (if s.floor < coversTo then coversTo else s.floor) < c.closed }
 
+def rewound (s : State) (request coversTo : Int64) (cleared reappended : List Int64) :
+    State × List Effect :=
+  let s := { checkpoint s coversTo with
+    waiting := s.waiting.filter fun q => !cleared.contains q
+    reappending := reappended, code := .done, endedBy := "" }
+  let s := match s.rewinds with
+    | r :: rs => if r.seq == request then { s with rewinds := rs, rewindWriting := false } else s
+    | [] => s
+  maybeRewind s
+
+def endedSessionState (s : State) (session : SessionState) : State :=
+  { s with session, rewinds := [], rewindWriting := false, reappending := [] }
+
 def sessionEnded (s : State) : State × List Effect :=
   if s.session == .ending then
-    if s.parent == "" then ({ s with session := .closed }, [])
-    else ({ s with session := .publishing }, [.publishChildEnd s.parent])
+    if s.parent == "" then (endedSessionState s .closed, [])
+    else (endedSessionState s .publishing, [.publishChildEnd s.parent])
   else (s, [])
 
 def childEndPublished (s : State) : State :=
@@ -275,6 +341,8 @@ def boundary (s : State) : Int64 :=
 boundary is above the newest checkpoint; nothing while a compaction runs, whose outcome ends the
 request. -/
 def contextFull (s : State) (method : String) : State × List Effect :=
+  if !s.rewinds.isEmpty then (s, [.compactSkipped "rewinding"])
+  else
   if s.compacting then (s, [])
   else if s.floor < boundary s && boundary s ≤ s.seq && validBoundary s.calls (boundary s) then
     ({ s with compacting := true, method := method, coversTo := boundary s },
@@ -285,7 +353,7 @@ def contextFull (s : State) (method : String) : State × List Effect :=
 running turn is stopped with `context_overflow` as a cancel does; with none open the next input
 tries again. -/
 def compactFailed (s : State) : State × List Effect :=
-  stopTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow
+  appendRewind (stopTurn { s with compacting := false, method := "", coversTo := 0 } .contextOverflow)
 
 def recoverCall (s : State) (found : List String) (c : Call) : Call × List Effect :=
   match c.status with
@@ -295,7 +363,7 @@ def recoverCall (s : State) (found : List String) (c : Call) : Call × List Effe
       ({ c with status := .started },
         if s.cancel != .none then [.attach c.id, .killTool c.id] else [.attach c.id])
     else if c.status == .started then ({ c with status := .marking }, [.markMayHaveRun c.id])
-    else if s.cancel == .none && mayRun s.calls c.id then (c, [.runTool c.id])
+    else if s.cancel == .none && mayRun s.calls c.id && s.rewinds.isEmpty then (c, [.runTool c.id])
     else (c, [])
   | .marking => (c, [.markMayHaveRun c.id])
   | .done => (c, [])
@@ -313,27 +381,29 @@ def keepCompact (s : State) : Bool :=
     validBoundary s.calls s.coversTo
 
 def recovered (s : State) (live exited : List String) : State × List Effect :=
-  ({ s with
+  let after : State := { s with
       calls := (recoverCalls s (live ++ exited) s.calls).1,
       compacting := keepCompact s,
       method := if keepCompact s then s.method else "",
-      coversTo := if keepCompact s then s.coversTo else 0 },
+      coversTo := if keepCompact s then s.coversTo else 0 }
+  let rewind := emitRewind after
+  (rewind.1,
     (if s.phase == .starting then [.startTurn s.turn s.started] else []) ++
     (if s.cancel == .cancelling then
       [.applyCancel s.turn (killList (recoverCalls s (live ++ exited) s.calls).1) s.code] else []) ++
     (recoverCalls s (live ++ exited) s.calls).2 ++
-    (if s.phase == .running && s.calling then [.callModel s.turn s.step]
+    (if s.phase == .running && s.calling && s.rewinds.isEmpty then [.callModel s.turn s.step]
       else if s.phase == .ending then [.endTurn s.code (endListed s) s.endedBy] else []) ++
     (if keepCompact s then [.compact s.method s.coversTo] else []) ++
     (match s.session with
-      | .ending => [.endSession s.endCode]
+      | .ending => [endSessionEffect s]
       | .publishing => [.publishChildEnd s.parent]
-      | _ => []))
+      | _ => []) ++ rewind.2)
 
 def step (s : State) (e : Event) : State × List Effect :=
   if s.lost then (s, [])
   else match e with
-    | .opened p => ({ s with parent := p }, [])
+    | .opened p one => ({ s with parent := p, oneTurn := one }, [])
     | .input q wake => seqOfFresh s q (input · q wake)
     | .turnStarted q t => seqOfFresh s q (turnStarted · t)
     | .reply q t k calls final fault => seqOfFresh s q (reply · q t k calls final fault)
@@ -345,7 +415,9 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .limitReached t => limitReached s t
     | .cancelApplied q t c => seqOfFresh s q (cancelApplied · q t c)
     | .turnEnded q t code => seqOfFresh s q (turnEnded · q t code)
-    | .checkpoint q c => seqOfFresh s q fun s => (checkpoint s c, [])
+    | .checkpoint q c => seqOfFresh s q fun s => maybeRewind (checkpoint s c)
+    | .rewindRequested q to => seqOfFresh s q (rewindRequested · q to)
+    | .rewound q r c cleared reappended => seqOfFresh s q (rewound · r c cleared reappended)
     | .sessionEnded q _ => seqOfFresh s q sessionEnded
     | .childEndPublished q => seqOfFresh s q fun s => (childEndPublished s, [])
     | .leaseLost => ({ s with lost := true }, [])

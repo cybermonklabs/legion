@@ -38,6 +38,8 @@ func TestRegistryListsEveryTheorem(t *testing.T) {
 		"noSecondRun", "noEffectAfterLeaseLost", "checkpointKeepsPairs",
 		"cancelKillsRunning", "ackAfterCommit", "noStaleWrite",
 		"endsTurnAfterAllResults", "limitKillsRunning", "noLostInput",
+		"rewindStopsTurn", "rewindOnlyWhenIdle", "rewoundDropsAbandoned",
+		"oneTurnEnds", "endedHasNoPendingRewind", "rewindWithdrawsStarting",
 		"state_get_put", "event_get_put", "effect_get_put",
 	}
 	counts := make(map[string]int, len(entry.Theorems))

@@ -26,6 +26,7 @@ _MANIFEST_READS = [
     "//packages/daemon/internal/agentsession/driver:all_files",
     "//packages/daemon/internal/agentsession/executor:all_files",
     "//packages/daemon/internal/agentsession/gateway:all_files",
+    "//packages/daemon/internal/agentsession/reqctx:all_files",
     "//packages/daemon/internal/agentsession/sessionlog:all_files",
     "//packages/daemon/internal/agentsession/toolwrap:all_files",
     "//packages/daemon/internal/core/agentsession:all_files",
@@ -71,6 +72,10 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //tests/models:formal_model_agentsession
         "agentsession",
+        # //tests/models:formal_model_agentsession_fork
+        "agentsession-fork",
+        # //tests/models:formal_model_agentsession_task_fence
+        "agentsession-task-fence",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
         # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
@@ -146,6 +151,57 @@ step_test(
     ],
 )
 
+# keep
+step_test(
+    name = "formal_model_agentsession_fork",
+    size = "medium",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "agentsession-fork",
+    ],
+    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    deadline = 300,
+    env_inherit = ["MODELS_TOOLS_DIR"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+step_test(
+    name = "formal_model_agentsession_task_fence",
+    size = "small",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "agentsession-task-fence",
+    ],
+    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    deadline = 60,
+    env_inherit = ["MODELS_TOOLS_DIR"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+deadline_test(
+    name = "agentsession_fork_steps",
+    size = "small",
+    src = "agentsession-fork/steps-agree.sh",
+    args = ["$(rootpath agentsession-fork/protocol.qnt)"],
+    data = ["agentsession-fork/protocol.qnt"],
+)
+
 # The agent session model's proved step and its sampled step take the same branches: steps-agree.sh
 # fails, naming the branch, when one of protocol.qnt's four step lists names a branch the others do
 # not, and when it cannot read a list.
@@ -176,6 +232,8 @@ exports_files(
     [
         "agentsession/agentsession.qnt",
         "agentsession/protocol.qnt",
+        "agentsession-fork/agentsession-fork.qnt",
+        "agentsession-fork/protocol.qnt",
     ],
     visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
 )

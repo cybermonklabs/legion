@@ -8,9 +8,11 @@ go_library(
         "driver.go",
         "effects.go",
         "facts.go",
+        "history.go",
         "incarnation.go",
         "lease.go",
         "model.go",
+        "rewind.go",
         "session.go",
         "size.go",
         "translate.go",
@@ -87,4 +89,20 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":driver",
     patch = "//packages/daemon/internal/agentsession/sim:controls/rerun-in-doubt.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_cover_request_only",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-cover-request-only.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_skip_recovered_close",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-skip-recovered-close.patch",
 )

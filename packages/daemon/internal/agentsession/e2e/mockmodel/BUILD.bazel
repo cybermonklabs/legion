@@ -1,10 +1,11 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "mockmodel_lib",
     srcs = [
         "anthropic.go",
         "main.go",
+        "openai.go",
         "scenario.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel",
@@ -16,4 +17,15 @@ go_binary(
     name = "mockmodel",
     embed = [":mockmodel_lib"],
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "mockmodel_test",
+    size = "small",
+    srcs = [
+        "anthropic_test.go",
+        "streams_test.go",
+    ],
+    data = glob(["testdata/*.sse"]),  # keep
+    embed = [":mockmodel_lib"],
 )

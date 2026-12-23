@@ -25,7 +25,7 @@ const (
 	CancelNone CancelState = iota
 	// Cancelling: ApplyCancel was emitted and its cancel_applied is not in yet.
 	Cancelling
-	// Cancelled: the cancel_applied is in.
+	// Cancelled: the cancel_applied is in, or a rewind withdrew the turn before it started.
 	Cancelled
 )
 
@@ -220,7 +220,12 @@ type State struct {
 	// EndCode is the code of the session's end.
 	EndCode TurnCode
 	// Lost is true once the lease is lost: Step emits nothing more.
-	Lost bool
+	Lost          bool
+	OneTurn       bool
+	Rewinds       []RewindReq
+	RewindWriting bool
+	// Reappending holds the copies named by the latest rewind but not yet fed as inputs.
+	Reappending []int64
 }
 
 // Event is one input of Step: an event of the session's log, as ids, or one of the driver's own
@@ -229,7 +234,10 @@ type Event interface{ isEvent() }
 
 // Opened tells a new session its parent ("" for a root). The driver feeds it first when Init got an
 // empty state, from the session's head row.
-type Opened struct{ Parent string }
+type Opened struct {
+	Parent  string
+	OneTurn bool
+}
 
 // Input is a committed input: wake starts a turn, or joins the running one; quiet only waits for
 // the next model call.
@@ -288,6 +296,17 @@ type TurnEnded struct {
 
 type Checkpoint struct{ Seq, CoversTo int64 }
 
+// RewindRequested is a committed request to continue the session from To.
+type RewindRequested struct{ Seq, To int64 }
+
+type RewindReq struct{ Seq, To int64 }
+
+// Rewound is a committed rewind checkpoint. The log appends Reappended in its transaction.
+type Rewound struct {
+	Seq, Request, CoversTo int64
+	Cleared, Reappended    []int64
+}
+
 type SessionEnded struct {
 	Seq  int64
 	Code TurnCode
@@ -324,6 +343,8 @@ func (CancelRequested) isEvent()   {}
 func (CancelApplied) isEvent()     {}
 func (TurnEnded) isEvent()         {}
 func (Checkpoint) isEvent()        {}
+func (RewindRequested) isEvent()   {}
+func (Rewound) isEvent()           {}
 func (SessionEnded) isEvent()      {}
 func (ChildEndPublished) isEvent() {}
 func (LeaseLost) isEvent()         {}
@@ -386,8 +407,17 @@ type Compact struct {
 	CoversTo int64
 }
 
+// Rewind writes a checkpoint listing Cleared, then closes the children off the new line.
+type Rewind struct {
+	Request, To int64
+	Cleared     []int64
+}
+
 // EndSession writes session_ended.
-type EndSession struct{ Code TurnCode }
+type EndSession struct {
+	Code           TurnCode
+	RefusedRewinds []int64
+}
 
 // PublishChildEnd appends the child's end to the parent's log, then writes child_end_published.
 type PublishChildEnd struct{ Parent string }
@@ -399,6 +429,9 @@ type CompactSkipped struct{ Reason string }
 // ReasonNothingToCompact is CompactSkipped's reason when no boundary is above the newest checkpoint.
 const ReasonNothingToCompact = "nothing_to_compact"
 
+// ReasonRewinding is CompactSkipped's reason while a rewind waits.
+const ReasonRewinding = "rewinding"
+
 func (StartTurn) isEffect()       {}
 func (CallModel) isEffect()       {}
 func (PlanTool) isEffect()        {}
@@ -409,6 +442,7 @@ func (MarkMayHaveRun) isEffect()  {}
 func (Attach) isEffect()          {}
 func (EndTurn) isEffect()         {}
 func (Compact) isEffect()         {}
+func (Rewind) isEffect()          {}
 func (EndSession) isEffect()      {}
 func (PublishChildEnd) isEffect() {}
 func (CompactSkipped) isEffect()  {}

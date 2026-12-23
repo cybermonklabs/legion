@@ -55,6 +55,13 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `start-without-fenced-write` | `//packages/daemon/internal/agentsession/executor:control_simulation_start_without_fenced_write` |
 | | `act-before-saving`, `rerun-in-doubt` | `//packages/daemon/internal/agentsession/driver:control_simulation_*` |
 | | `result-after-cancel` | `//packages/daemon/internal/core/agentsession:control_simulation_result_after_cancel` |
+| | `fork-cover-request-only` | `//packages/daemon/internal/agentsession/driver:control_simulation_fork_cover_request_only` |
+| | `fork-skip-recovered-close` | `//packages/daemon/internal/agentsession/driver:control_simulation_fork_skip_recovered_close` |
+| | `fork-reads-head` | `//packages/daemon/internal/agentsession/gateway:control_simulation_fork_reads_head` |
+| | `fork-clear-unlisted-input` | `//packages/daemon/internal/agentsession/sessionlog:control_simulation_fork_clear_unlisted_input` |
+| | `fork-rewrite-after-crash` | `//packages/daemon/internal/agentsession/sessionlog:control_simulation_fork_rewrite_after_crash` |
+| | `fork-start-during-rewind` | `//packages/daemon/internal/agentsession/sessionlog:control_simulation_fork_start_during_rewind` |
+| | `fork-rewind-before-turn-ends` | `//packages/daemon/internal/core/agentsession:control_simulation_fork_rewind_before_turn_ends` |
 | [`packages/daemon/internal/agentsession/e2e/controls.sh`](../../../packages/daemon/internal/agentsession/e2e/controls.sh) | `driver-ignores-record`, `driver-keeps-history`, `driver-reads-whole-log` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_*` |
 | | `driver-ignores-gone-executors` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_ignores_gone_executors` |
 | | `executor-ignores-lost-records` | `//packages/daemon/internal/agentsession/e2e:control_e2e_executor_ignores_lost_records` |

@@ -37,4 +37,5 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":modelreplay"],
+    tools = ["quint"],  # keep
 )

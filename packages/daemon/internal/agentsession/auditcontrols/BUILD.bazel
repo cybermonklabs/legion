@@ -260,6 +260,154 @@ _CORE = "//packages/daemon/internal/core/agentsession"
 
 [
     audit_control(
+        name = "control_audit_" + patch.replace("-", "_"),
+        size = "small",
+        filter = case,
+        library = _HARNESS + library,
+        message = message,
+        # Leave room for Postgres startup and the Go wait margin inside the short timeout.
+        outer_deadline = 55,
+        test = test,
+    )
+    for patch, library, test, case, message in [
+        (
+            "drop-upper-bound-guard",
+            "sessionlog",
+            "sessionlog",
+            "TestCreateFork/past_the_head",
+            "a fork past the source head was created",
+        ),
+        (
+            "drop-child-guard",
+            "sessionlog",
+            "sessionlog",
+            "TestRewindRequested/child",
+            "a rewind of a child session appended",
+        ),
+        (
+            "drop-one-turn-guard",
+            "sessionlog",
+            "sessionlog",
+            "TestRewindRequested/one-turn",
+            "a rewind of a one-turn session appended",
+        ),
+        (
+            "repeat-ignores-actor",
+            "sessionlog",
+            "sessionlog",
+            "TestRewindRetrySecondActor",
+            "a second actor's retry got the first result",
+        ),
+        (
+            "drop-fork-gap",
+            "sessionlog",
+            "gateway",
+            "TestPointInsideRewindGapRefused/fork",
+            "want a JSON-RPC error",
+        ),
+        (
+            "drop-rewind-gap",
+            "sessionlog",
+            "gateway",
+            "TestPointInsideRewindGapRefused/rewind",
+            "refused rewind advanced head to 91",
+        ),
+        (
+            "skip-answer-lock",
+            "sessionlog",
+            "gateway",
+            "TestRewindMethod",
+            "rewind answered under the lock",
+        ),
+        (
+            "drop-child-source-guard",
+            "gateway",
+            "gateway",
+            "TestForkMethod/child_source_authorized_actor",
+            "a child session was forked",
+        ),
+        (
+            "parent-read-on-load",
+            "gateway",
+            "gateway",
+            "TestForkLoadNeverReadsParent",
+            "a load of the fork read the parent's events",
+        ),
+        (
+            "skip-gateway-confirmation",
+            "gateway",
+            "gateway",
+            "TestRewindMethod",
+            "rewind answered under the lock",
+        ),
+        (
+            "drop-btw-extension",
+            "gateway",
+            "gateway",
+            "TestBTWMethod/done",
+            "method_not_found",
+        ),
+        (
+            "ignore-refused-rewinds",
+            "gateway",
+            "gateway",
+            "TestRewindRefusedWhenSessionCloses",
+            "committed rewind refusal:",
+        ),
+        (
+            "drop-session-ended-wake",
+            "gateway",
+            "gateway",
+            "TestRewindEndedWithoutOutcome",
+            "rewind waiter reached the test deadline",
+        ),
+        (
+            "answer-before-rewind-notice",
+            "gateway",
+            "gateway",
+            "TestRewoundComesBeforeThePromptsAnswer",
+            "prompt answer arrived without a prior rewind notification",
+        ),
+        (
+            "drop-failed-btw-close",
+            "gateway",
+            "gateway",
+            "TestBTWMethod/failed_question_closes_fork",
+            "no close_requested committed after the refused question",
+        ),
+        (
+            "cancel-btw-append-on-disconnect",
+            "gateway",
+            "gateway",
+            "TestBTWCommitsQuestionAfterDisconnect",
+            "no input event reached session",
+        ),
+        (
+            "ignore-source-fork-bound",
+            "gateway",
+            "gateway",
+            "TestForkInheritsTheSourceToolBound",
+            "fork after soft compaction regained tools",
+        ),
+        (
+            "discard-fork-tool-bound",
+            "gateway",
+            "gateway",
+            "TestNarrowedForkStaysNarrowAfterSoftCompaction",
+            "after soft compaction the nested fork offered [notes history], want only history",
+        ),
+        (
+            "fork-resolves-unrecorded-name",
+            "gateway",
+            "e2e",
+            "TestForkRefusesUnrecordedDefinition",
+            "fork without a recorded agent definition did not return no_agent_definition",
+        ),
+    ]
+]
+
+[
+    audit_control(
         name = "control_audit_release_before_commit_" + placement,
         filter = "TestHeldChildWaitsForStartCommit/" + placement,
         library = _HARNESS + "executor",
@@ -289,14 +437,25 @@ _CORE = "//packages/daemon/internal/core/agentsession"
     ]
 ]
 
+_FORK_REWIND_THEOREMS = [
+    "rewindStopsTurn",
+    "rewindOnlyWhenIdle",
+    "rewoundDropsAbandoned",
+    "oneTurnEnds",
+    "endedHasNoPendingRewind",
+    "rewindWithdrawsStarting",
+]
+
 [
     audit_control(
         name = "control_audit_drop_registered_theorem_" + theorem,
+        size = "small",
         data_override = "//packages/daemon/internal/core/lean:entries/step-agentsession.json",
         data_override_env = "LEGION_LEAN_REGISTRY",
         filter = "TestRegistryListsEveryTheorem",
         library = "",
         message = "a listed theorem is not registered: " + theorem,
+        outer_deadline = 15 if theorem in _FORK_REWIND_THEOREMS else None,
         patch = "drop-registered-theorem-" + theorem + ".patch",
         test = "leancopy",
     )
@@ -313,7 +472,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         "state_get_put",
         "event_get_put",
         "effect_get_put",
-    ]
+    ] + _FORK_REWIND_THEOREMS
 ]
 
 [

@@ -11,11 +11,13 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -803,11 +805,13 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 	reply.Raw = []byte{0, 0xff, 0x01}
 	mustWrite(t, l, sid, epoch, reply)
 
-	delayed, err := Open(ctx, testdb.Delayed(t, dsn, 200*time.Millisecond), Config{})
+	wire := new(rangeRoundTripTrace)
+	pool, err := pg.Open(ctx, testdb.Delayed(t, dsn, 200*time.Millisecond), pg.WithTracer(wire))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer delayed.Close()
+	defer pool.Close()
+	delayed := &PG{pool: pool}
 	first, err := delayed.Range(ctx, sid, 1, 5)
 	if err != nil {
 		t.Fatal(err)
@@ -819,14 +823,47 @@ func TestRangeIsOneRoundTrip(t *testing.T) {
 	if _, err := delayed.Range(ctx, sid, 1, 5); err != nil {
 		t.Fatal(err)
 	}
+	wire.ready.Store(0)
 	start := time.Now()
 	got, err := delayed.Range(ctx, sid, 1, 5)
-	if elapsed := time.Since(start); elapsed >= 400*time.Millisecond {
-		t.Errorf("warm Range took %v; want under 400 ms with a 200 ms round trip", elapsed)
+	elapsed := time.Since(start)
+	trips := wire.ready.Load()
+	t.Logf("warm Range took %v and received %d ReadyForQuery messages", elapsed, trips)
+	if trips != 1 {
+		t.Errorf("warm Range received %d ReadyForQuery messages; want one", trips)
+	}
+	if elapsed >= 400*time.Millisecond {
+		t.Errorf("warm Range took %v with %d ReadyForQuery messages; want under 400 ms with a 200 ms round trip", elapsed, trips)
 	}
 	if err != nil || !reflect.DeepEqual(got, first) {
 		t.Fatalf("warm Range: %+v, %v; want %+v", got, err, first)
 	}
+}
+
+type rangeRoundTripTrace struct{ ready atomic.Int64 }
+
+func (*rangeRoundTripTrace) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartData) context.Context {
+	return ctx
+}
+
+func (r *rangeRoundTripTrace) TraceConnectEnd(_ context.Context, data pgx.TraceConnectEndData) {
+	if data.Err == nil {
+		// Trace at connection setup so an acquire ping is counted too.
+		data.Conn.PgConn().Frontend().Trace(r, pgproto3.TracerOptions{SuppressTimestamps: true})
+	}
+}
+
+func (*rangeRoundTripTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*rangeRoundTripTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *rangeRoundTripTrace) Write(line []byte) (int, error) {
+	if bytes.HasPrefix(line, []byte("B\tReadyForQuery\t")) {
+		r.ready.Add(1)
+	}
+	return len(line), nil
 }
 
 func TestRangeOutlivesConnectionsTheServerClosed(t *testing.T) {

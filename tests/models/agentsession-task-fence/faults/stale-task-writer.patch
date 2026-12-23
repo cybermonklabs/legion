@@ -1,0 +1,18 @@
+--- a/tests/models/agentsession-task-fence/task-fence.qnt
++++ b/tests/models/agentsession-task-fence/task-fence.qnt
+@@ -38,6 +38,6 @@
+     parent' = parent, oldEpoch' = oldEpoch, task' = task,
+     triedStaleCreate' = (triedStaleCreate or oldEpoch != parent.epoch),
+     triedStaleDelivery' = triedStaleDelivery,
+-    child' = if (parent.live and oldEpoch == parent.epoch)
++    child' = if (parent.live)
+       { writer: oldEpoch, parent: parent } else child,
+   }
+@@ -47,6 +47,6 @@
+     parent' = parent, oldEpoch' = oldEpoch, child' = child,
+     triedStaleCreate' = triedStaleCreate,
+     triedStaleDelivery' = (triedStaleDelivery or writer != parent.epoch),
+-    task' = if (task == absent and parent.live and writer == parent.epoch)
++    task' = if (task == absent and parent.live)
+       { writer: writer, parent: parent } else task,
+   }

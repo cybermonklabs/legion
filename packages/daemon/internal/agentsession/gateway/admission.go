@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
-func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {
+func (c *conn) appendPrompt(ctx, waitCtx context.Context, sid uuid.UUID, actor event.Actor, in event.Input, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if c.g.checkPromptSize {
 		err := c.g.promptSize(ctx, sid, in)
 		var refusal *acp.RequestError
@@ -29,7 +29,7 @@ func (c *conn) appendPrompt(ctx context.Context, sid uuid.UUID, actor event.Acto
 			c.g.opts.Logger.Warn("gateway: prompt size not checked", "session", sid, "error", err)
 		}
 	}
-	return c.appendRequest(ctx, sid, actor, event.KindInput, in, opts)
+	return c.appendRequestWithWait(ctx, waitCtx, sid, actor, event.KindInput, in, opts)
 }
 
 // promptSize compares the irreducible text with an empty window, not with the current history:

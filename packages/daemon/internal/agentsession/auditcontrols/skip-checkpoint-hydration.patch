@@ -13,4 +13,4 @@ diff --git a/packages/daemon/internal/agentsession/reqctx/reqctx.go b/packages/d
 +	return w, err
  }
  
- // Target is the model a request is for. A reply's opaque items (thinking signatures, encrypted
+ // Target identifies the provider, API and model that may read a reply's opaque items.

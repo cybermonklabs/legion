@@ -27,6 +27,14 @@
       "Cores.AgentSession.Faults.NoLeaseCheck",
       "Cores.AgentSession.Faults.OpenedAtPlanned",
       "Cores.AgentSession.Faults.RunInDoubt",
+      "Cores.AgentSession.Faults.RewindKeepsRunning",
+      "Cores.AgentSession.Faults.TurnDuringRewind",
+      "Cores.AgentSession.Faults.RewindWhileOpen",
+      "Cores.AgentSession.Faults.RewoundKeepsWaiting",
+      "Cores.AgentSession.Faults.RewindClearsUnlisted",
+      "Cores.AgentSession.Faults.RewindBeforeReappend",
+      "Cores.AgentSession.Faults.EndedKeepsRewind",
+      "Cores.AgentSession.Faults.RewindLeavesStarting",
       "Cores.AgentSession.Wire"
     ],
     "archive": "Cores.AgentSession.Link"
@@ -85,6 +93,36 @@
       "test": "TestLean_noLostInput"
     },
     {
+      "name": "AgentSession.rewindStopsTurn",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_rewindStopsTurn"
+    },
+    {
+      "name": "AgentSession.rewindOnlyWhenIdle",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_rewindOnlyWhenIdle"
+    },
+    {
+      "name": "AgentSession.rewoundDropsAbandoned",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_rewoundDropsAbandoned"
+    },
+    {
+      "name": "AgentSession.oneTurnEnds",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_oneTurnEnds"
+    },
+    {
+      "name": "AgentSession.endedHasNoPendingRewind",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_endedHasNoPendingRewind"
+    },
+    {
+      "name": "AgentSession.rewindWithdrawsStarting",
+      "module": "Cores.AgentSession.Proofs",
+      "test": "TestLean_rewindWithdrawsStarting"
+    },
+    {
       "name": "AgentSession.state_get_put",
       "module": "Cores.AgentSession.Wire",
       "test": "TestLean_state_get_put"
@@ -130,6 +168,86 @@
       "test": "TestLean_Faults_NoLeaseCheck_breaks",
       "valid": "AgentSession.Faults.NoLeaseCheck.valid",
       "valid_test": "TestLean_Faults_NoLeaseCheck_valid"
+    },
+    {
+      "id": "lean-rewind-keeps-running",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RewindKeepsRunning",
+      "refutes": "AgentSession.rewindStopsTurn",
+      "witness": "AgentSession.Faults.RewindKeepsRunning.breaks_rewindStopsTurn",
+      "test": "TestLean_Faults_RewindKeepsRunning_breaks",
+      "valid": "AgentSession.Faults.RewindKeepsRunning.valid",
+      "valid_test": "TestLean_Faults_RewindKeepsRunning_valid"
+    },
+    {
+      "id": "lean-turn-during-rewind",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.TurnDuringRewind",
+      "refutes": "AgentSession.rewindStopsTurn",
+      "witness": "AgentSession.Faults.TurnDuringRewind.breaks_rewindStopsTurn",
+      "test": "TestLean_Faults_TurnDuringRewind_breaks",
+      "valid": "AgentSession.Faults.TurnDuringRewind.valid",
+      "valid_test": "TestLean_Faults_TurnDuringRewind_valid"
+    },
+    {
+      "id": "lean-rewind-while-open",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RewindWhileOpen",
+      "refutes": "AgentSession.rewindOnlyWhenIdle",
+      "witness": "AgentSession.Faults.RewindWhileOpen.breaks_rewindOnlyWhenIdle",
+      "test": "TestLean_Faults_RewindWhileOpen_breaks",
+      "valid": "AgentSession.Faults.RewindWhileOpen.valid",
+      "valid_test": "TestLean_Faults_RewindWhileOpen_valid"
+    },
+    {
+      "id": "lean-rewound-keeps-waiting",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RewoundKeepsWaiting",
+      "refutes": "AgentSession.rewoundDropsAbandoned",
+      "witness": "AgentSession.Faults.RewoundKeepsWaiting.breaks_rewoundDropsAbandoned",
+      "test": "TestLean_Faults_RewoundKeepsWaiting_breaks",
+      "valid": "AgentSession.Faults.RewoundKeepsWaiting.valid",
+      "valid_test": "TestLean_Faults_RewoundKeepsWaiting_valid"
+    },
+    {
+      "id": "lean-rewind-clears-unlisted",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RewindClearsUnlisted",
+      "refutes": "AgentSession.noLostInput",
+      "witness": "AgentSession.Faults.RewindClearsUnlisted.breaks_noLostInput",
+      "test": "TestLean_Faults_RewindClearsUnlisted_breaks",
+      "valid": "AgentSession.Faults.RewindClearsUnlisted.valid",
+      "valid_test": "TestLean_Faults_RewindClearsUnlisted_valid"
+    },
+    {
+      "id": "lean-rewind-before-reappend",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RewindBeforeReappend",
+      "refutes": "AgentSession.rewindOnlyWhenIdle",
+      "witness": "AgentSession.Faults.RewindBeforeReappend.breaks_rewindOnlyWhenIdle",
+      "test": "TestLean_Faults_RewindBeforeReappend_breaks",
+      "valid": "AgentSession.Faults.RewindBeforeReappend.valid",
+      "valid_test": "TestLean_Faults_RewindBeforeReappend_valid"
+    },
+    {
+      "id": "lean-ended-keeps-rewind",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.EndedKeepsRewind",
+      "refutes": "AgentSession.endedHasNoPendingRewind",
+      "witness": "AgentSession.Faults.EndedKeepsRewind.breaks_endedHasNoPendingRewind",
+      "test": "TestLean_Faults_EndedKeepsRewind_breaks",
+      "valid": "AgentSession.Faults.EndedKeepsRewind.valid",
+      "valid_test": "TestLean_Faults_EndedKeepsRewind_valid"
+    },
+    {
+      "id": "lean-rewind-leaves-starting",
+      "kind": "lean",
+      "module": "Cores.AgentSession.Faults.RewindLeavesStarting",
+      "refutes": "AgentSession.rewindWithdrawsStarting",
+      "witness": "AgentSession.Faults.RewindLeavesStarting.breaks_rewindWithdrawsStarting",
+      "test": "TestLean_Faults_RewindLeavesStarting_breaks",
+      "valid": "AgentSession.Faults.RewindLeavesStarting.valid",
+      "valid_test": "TestLean_Faults_RewindLeavesStarting_valid"
     },
     {
       "id": "lean-accept-ignores-expiry",

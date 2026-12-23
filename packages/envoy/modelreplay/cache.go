@@ -143,6 +143,9 @@ func (q QuintRunner) traceKey(t testing.TB, cache string, opts RunOptions) (stri
 	h := sha256.New()
 	fmt.Fprintf(h, "quint %s\nevaluator %s\nmain %s\nmodule %s\nseed %s\ntraces %d\nsamples %d\nsteps %d\n",
 		q.version, q.evaluator, opts.Main, opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
+	if opts.Invariant != "" {
+		fmt.Fprintf(h, "invariant %d:%s\n", len(opts.Invariant), opts.Invariant)
+	}
 	fmt.Fprintf(h, "quint executable %s\nevaluator executable %s\n", q.binaryDigest, q.evaluatorDigest)
 	var quintEnv []string
 	for _, value := range q.environment() {

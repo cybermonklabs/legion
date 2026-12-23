@@ -29,7 +29,7 @@ diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/da
 +		}
 +	}
  	build := func(route modelcall.Route) (modelcall.Request, error) {
- 		req, err := reqctx.Build(current, window, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
+ 		req, err := reqctx.Build(current, window, reqctx.Target{Provider: route.Provider, API: route.Model.Endpoint.Kind, Model: route.Model.ID}, base)
  		if err != nil {
  			return req, err
  		}

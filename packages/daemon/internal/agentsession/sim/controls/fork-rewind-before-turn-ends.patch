@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/core/agentsession/step.go
++++ b/packages/daemon/internal/core/agentsession/step.go
+@@ -502,7 +502,8 @@
+ 		}
+ 		return appendRewind(s, effects)
+ 	case Running:
+-		return stopTurn(s, CodeCancelled)
++		stopped, effects := stopTurn(s, CodeCancelled)
++		return stopped, append([]Effect{rewindEffect(stopped)}, effects...)
+ 	}
+ 	return maybeRewind(s)
+ }

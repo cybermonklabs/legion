@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -57,7 +57,7 @@
+ 		return ErrForkPoint
+ 	}
+ 	gap, err := pointInRewindGap(ctx, tx, fork.Session, fork.Seq)
+-	if err == nil && gap {
++	if err == nil && gap && false {
+ 		return ErrForkPoint
+ 	}
+ 	return err
