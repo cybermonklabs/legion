@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// staleTodoKeptLine is the line the workflow logs when a controller turn's todo reading of a
-// closed member names the issue's own next change's todo write, which ended before the close, and
-// the record keeps its close (keepStaleTodo).
+// staleTodoKeptLine is logged when a controller turn's todo reading names a closed member's own
+// next-change write, but that change was no longer open at the close and the record keeps its
+// close (keepStaleTodo).
 const staleTodoKeptLine = "workflow: a controller turn's todo of a closed member is its own next change's stale todo write; the record keeps its close"
 
 // consumedTodoKeptLine is the line the workflow logs when a controller turn's todo reading of a
@@ -132,9 +132,11 @@ func consumedTodoSource(issue record.Issue, change intake.StatusChange) bool {
 // The marked event, applied or not, never moved the record: the consumer takes an event that names
 // the identity with the record's status kept (ownNextChangeWrite), before any re-entry could read
 // its todo. The record now stands at done with no change open, so a later transaction wrote that
-// done. The change either ended before the close (endChange or changeMerged), ended at the close
-// (personClosedPast), or was replaced by a later generation that cleared the field and the status
-// (enterChild, by ReenterChild or by adoption's todo), so the done is that later generation's.
+// done. If the change ended before the close (endChange, or changeMerged at the merge), the
+// issue stood in verifying, where the close then committed. The change can also end at the
+// close (personClosedPast), or a later generation can replace it through a write that clears the
+// field and the status (enterChild, by ReenterChild or by adoption's todo), so the done is that
+// later generation's.
 // Re-admission clears the field too, but it makes the issue the root of a tree of its own with
 // HandedOverFrom set, which record.ClosedMemberTodo refuses. Adoption of a member whose status is
 // not todo leaves the field set, and that reading holds.

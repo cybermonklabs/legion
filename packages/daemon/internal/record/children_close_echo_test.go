@@ -47,8 +47,8 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 
 // A newer mirrored todo is no phase echo. The controller uses the issue's event log to distinguish
 // a stale marked next-change todo from a genuine newer todo (workflow's keepStaleTodo).
-// A consumed source or an exact write identity proving the next change ended before the close
-// lets it record the reading with committed done kept, so the row is no longer newer than the record.
+// A consumed source or an exact write identity proving the next change was no longer open at the
+// close lets it record the reading with committed done kept, so the row is no longer newer than the record.
 // A daemon actor alone does not identify the exact next-change write.
 // Until the record takes it, a newer todo holds a member's parent whatever Dispatch status the
 // record last applied: before the close echo, after it, and over a todo the record already applied,
