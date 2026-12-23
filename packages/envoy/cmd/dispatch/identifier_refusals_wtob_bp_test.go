@@ -1018,19 +1018,214 @@ func wtobWB62Names(body []byte) bool {
 
 // wtobWB62Answer permits, where the request names no status_session, B's controller answer's
 // status_session at session's value or null, which B' takes from session (api/project_controller.go:22-27,
-// 190-197 at B ccd91893), and B's window's project_controllers members (wtobWB62Images).
+// 190-197 at B ccd91893), the same in the answer B's key stored (wtobWB62Stored), and B's window's
+// project_controllers members (wtobWB62Images). A request that names it is wtobWB62Named's.
 func wtobWB62Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if wtobWB62Names(c.Request.Body) {
-		return nil
+		return wtobWB62Named(c, out)
 	}
 	record, _ := identifierDecodedBody(c.B).(map[string]any)
 	if _, held := record["status_session"]; held && identifierWToBRoute(c, "", wtobWB62Patterns...) && wtobFxSucceeded(c.B) {
-		out.Paths = append(out.Paths, wtobFxPath("WB-62", "$", wtobWB62Pair("controller answer", [][2]string{{"status_session", "session"}}, false)))
+		pair := wtobWB62Pair("controller answer", [][2]string{{"status_session", "session"}}, false)
+		out.Paths = append(out.Paths, wtobFxPath("WB-62", "$", pair))
+		if key, w, b, ok := wtobKeyRows(c); ok && w["response"] != nil && b["response"] != nil {
+			out.Paths = append(out.Paths, wtobFxPath("WB-62", wtobKeyPath(key, "response"), wtobWB62Stored(pair)))
+		}
 	}
 	if _, b, ok := wtobFxObserved(c); ok {
 		wtobWB62Images(out, b.Tables["project_controllers"])
 	}
 	return nil
+}
+
+// wtobWB62Stored is a rule at an answer a controller write's key stored, {raw, json}: record judges
+// its JSON and takes status_session out of B's, and the same member is cut from B's raw bytes, as
+// settleRequestKey stores the answer the handler wrote (api/request_keys.go:1748-1784 at B ccd91893).
+func wtobWB62Stored(record func(left, right any) (any, any, bool, error)) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, _ := left.(map[string]any)
+		r, _ := right.(map[string]any)
+		raw, isRaw := identifierEffectBytes(r["raw"])
+		wJSON, _ := l["json"].(map[string]any)
+		bJSON, _ := r["json"].(map[string]any)
+		if !isRaw || wJSON == nil || bJSON == nil {
+			return left, right, false, nil
+		}
+		if _, held := bJSON["status_session"]; !held {
+			return left, right, false, nil
+		}
+		_, stripped, _, err := record(wJSON, bJSON)
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("B's stored answer: %w", err)
+		}
+		cut, _, err := identifierCutMember(slices.Clone(raw), "$.status_session")
+		if err != nil {
+			return nil, nil, false, fmt.Errorf("B's stored answer: %w", err)
+		}
+		o := maps.Clone(r)
+		o["json"], o["raw"] = stripped, identifierRawJSONBytes(cut)
+		return left, o, false, nil
+	}
+}
+
+// wtobWB62Value takes each member of values out of B's object where W's lacks it, at exactly its
+// value there.
+func wtobWB62Value(where string, values map[string]any) func(left, right any) (any, any, bool, error) {
+	return func(left, right any) (any, any, bool, error) {
+		l, lok := left.(map[string]any)
+		r, rok := right.(map[string]any)
+		if !lok || !rok {
+			return left, right, false, nil
+		}
+		o := maps.Clone(r)
+		for _, member := range slices.Sorted(maps.Keys(values)) {
+			if _, wHas := l[member]; wHas {
+				return nil, nil, false, fmt.Errorf("W's %s holds %s, which W's controller record has not", where, member)
+			}
+			if v, bHas := r[member]; !bHas || !jsonEqualExact(v, values[member]) {
+				return nil, nil, false, fmt.Errorf("B's %s holds %s %s, not the body's status_session %s", where, member, wtobFxShownJSON(v), wtobFxShownJSON(values[member]))
+			}
+			delete(o, member)
+		}
+		return left, o, false, nil
+	}
+}
+
+// The refusals B' makes of a controller write that names status_session, which W reads as a write
+// of session alone (api/project_controller.go:191-196,205-210 at B ccd91893).
+const (
+	wtobWB62InvalidText = "status_session must be a non-empty session ID or null"
+	wtobWB62DaemonText  = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
+)
+
+// wtobWB62Named judges a controller write W answered 200 whose body names status_session, which W
+// has no member for and reads as a write of session alone (api/project_controller.go:98-143 at W),
+// and which B' validates and stores (api/project_controller.go:184-236 at B ccd91893): a value with
+// surrounding blanks, or blank, is B's 400 INVALID_PROJECT; a session or status_session that names a
+// controller, from a writer that is not the project's daemon, is B's 403 ROLE_HOLDER_FORBIDDEN
+// (wtobWB62Refusal); otherwise B stores the value, so its answer, the after image of the row its
+// write wrote and the answer its key stored hold status_session, and that after image
+// published_status_session too, at the body's value, where W's lack them. The harness sends a
+// daemon's write with the daemon's own broker headers and no credential of its kinds
+// (fieldRowBuildProjectController, credUnauthenticated); every other credential is a writer that is
+// not the project's daemon.
+func wtobWB62Named(c *identifierWToBCase, out *identifierWToBRules) error {
+	if !identifierWToBRoute(c, http.MethodPut, wtobWB62Patterns...) || c.W.Status != http.StatusOK {
+		return nil
+	}
+	var in struct {
+		Session       *string `json:"session"`
+		StatusSession *string `json:"status_session"`
+	}
+	if err := json.Unmarshal(c.Request.Body, &in); err != nil {
+		return fmt.Errorf("WB-62: read the controller write's body: %w", err)
+	}
+	project, _ := wtobFxParam(c.Request, "key")
+	switch value := in.StatusSession; {
+	case value != nil && (strings.TrimSpace(*value) == "" || strings.TrimSpace(*value) != *value):
+		return wtobWB62Refusal(c, out, project, http.StatusBadRequest, "INVALID_PROJECT", wtobWB62InvalidText)
+	case (in.Session != nil || value != nil) && c.Request.Credential != credUnauthenticated:
+		return wtobWB62Refusal(c, out, project, http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN", wtobWB62DaemonText)
+	case c.B.Status != http.StatusOK:
+		return fmt.Errorf("WB-62: B answered %d a daemon's write naming a well-formed status_session, which B' stores", c.B.Status)
+	}
+	var value any
+	if in.StatusSession != nil {
+		value = *in.StatusSession
+	}
+	answer := wtobWB62Value("controller answer", map[string]any{"status_session": value})
+	out.Paths = append(out.Paths, wtobFxPath("WB-62", "$", answer))
+	if key, w, b, ok := wtobKeyRows(c); ok && w["response"] != nil && b["response"] != nil {
+		out.Paths = append(out.Paths, wtobFxPath("WB-62", wtobKeyPath(key, "response"), wtobWB62Stored(answer)))
+	}
+	if _, b, ok := wtobFxObserved(c); ok {
+		rows := b.Tables["project_controllers"]
+		if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxImage(row, "after") != nil }) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-62", "table:project_controllers[*].after",
+				wtobWB62Value("project_controllers after image", map[string]any{"status_session": value, "published_status_session": value})))
+		}
+		if slices.ContainsFunc(rows, func(row r4TableRow) bool { return wtobFxImage(row, "before") != nil }) {
+			out.Paths = append(out.Paths, wtobFxPath("WB-62", "table:project_controllers[*].before", wtobWB62Pair("project_controllers before image", wtobWB62Rows, false)))
+		}
+	}
+	return nil
+}
+
+// wtobWB62Refusal permits B's exact refusal, status with code and text, of a controller write W
+// answered 200 with its record of a null session: the status, each answer's own Content-Length, the
+// rows of the project's controller W's write wrote (taken out of W's window, where B's refusal wrote
+// none), and the key's row, W's 200 against B's refusal kept, not committed, with no recovery point.
+func wtobWB62Refusal(c *identifierWToBCase, out *identifierWToBRules, project string, status int, code, text string) error {
+	if c.B.Status != status {
+		return fmt.Errorf("WB-62: B answered %d a controller write naming status_session, where B' refuses it %d %s", c.B.Status, status, code)
+	}
+	want := map[string]any{"code": code, "error": text}
+	rule := wtobRule("WB-62")
+	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: http.StatusOK, RightStatus: status}
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		record, _ := left.(map[string]any)
+		if _, held := record["session"]; !held || record["session"] != nil {
+			return nil, nil, false, errors.New("WB-62 requires W's 200 to be its controller record of a null session")
+		}
+		if !jsonEqualExact(right, want) {
+			return nil, nil, false, fmt.Errorf("WB-62 requires B's exact %d %s refusal", status, code)
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-62"})
+		return nil, nil, true, nil
+	}
+	rule.HeaderChecks["Content-Length"] = wtobHeader("WB-62", "Content-Length", []string{fmt.Sprint(len(c.W.Body))}, []string{fmt.Sprint(len(c.B.Body))})
+	out.Answer = append(out.Answer, rule)
+	if w, b, ok := wtobFxObserved(c); ok {
+		if rows := b.Tables["project_controllers"]; len(rows) > 0 {
+			return fmt.Errorf("WB-62: B's refusal wrote project_controllers row %s", rows[0].Key)
+		}
+		var rows []string
+		for _, row := range w.Tables["project_controllers"] {
+			image := wtobFxRowImage(row)
+			if wtobFxText(image["project_key"]) != project || image["session"] != nil {
+				return fmt.Errorf("WB-62: W's window wrote project_controllers row %s, not its write of project %s's null session", row.Key, project)
+			}
+			rows = append(rows, row.Key)
+		}
+		if len(rows) > 0 {
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-62", Source: "WB-62: W's controller write that B refused", Side: 0, Table: "project_controllers", Rows: rows})
+		}
+	}
+	if key, _, _, ok := wtobKeyRows(c); ok {
+		out.Paths = append(out.Paths, wtobWB62KeyRow(r4TableLocation("request_keys", key, "after").canonicalPath(), status, want))
+	}
+	return nil
+}
+
+// wtobWB62KeyRow is the key's row of a controller write B refused: W's 200 kept, B's refusal kept,
+// not committed, with no recovery point, its stored JSON and bytes the refusal.
+func wtobWB62KeyRow(at string, status int, want map[string]any) identifierWToBPathRule {
+	rule := wtobRule("WB-62")
+	rule.UnwrapBody = func(left, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		w, wOK := left.(map[string]any)
+		b, bOK := right.(map[string]any)
+		if !wOK || !bOK {
+			return nil, nil, false, errors.New("WB-62 requires both key rows")
+		}
+		wStatus, _ := w["status"].(json.Number)
+		bStatus, _ := b["status"].(json.Number)
+		bResponse, _ := b["response"].(map[string]any)
+		bRaw, _ := identifierEffectBytes(bResponse["raw"])
+		stored, err := decodeStrictJSON(bRaw)
+		switch {
+		case wStatus.String() != "200":
+			return nil, nil, false, errors.New("WB-62 requires W's row to keep its 200")
+		case bStatus.String() != fmt.Sprint(status) || b["committed_at"] != nil || b["recovery"] != nil:
+			return nil, nil, false, fmt.Errorf("WB-62 requires B's row to keep its %d refusal, not committed, with no recovery point", status)
+		case err != nil || !jsonEqualExact(stored, want) || !jsonEqualExact(bResponse["json"], want):
+			return nil, nil, false, errors.New("WB-62 requires B's stored response to be its refusal")
+		}
+		normal := maps.Clone(b)
+		normal["status"], normal["response"], normal["committed_at"], normal["recovery"] = w["status"], w["response"], w["committed_at"], w["recovery"]
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "compat", Source: "WB-62"})
+		return w, normal, false, nil
+	}
+	return identifierWToBPathRule{At: at, Rule: rule}
 }
 
 // wtobWB62Observation permits B's project_controllers members in an R4 observation's own rows.

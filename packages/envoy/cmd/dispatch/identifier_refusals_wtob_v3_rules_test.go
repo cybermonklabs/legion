@@ -83,6 +83,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-60", wtobV3TestWB60)
 	t.Run("WB-61", wtobV3TestWB61)
 	t.Run("WB-62", wtobV3TestWB62)
+	t.Run("WB-62-status-session", wtobV3TestWB62StatusSession)
 	t.Run("WB-63", wtobV3TestWB63)
 	t.Run("WB-64", wtobV3TestWB64)
 	t.Run("WB-65", wtobV3TestWB65)
@@ -3264,5 +3265,109 @@ func wtobV3TestWB55Migrated(t *testing.T) {
 			"before the row's created_at"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB55Answer))
+	}
+}
+
+// wtobV3TestWB62StatusSession holds WB-62's amendment to the controller writes r03-on-2 recorded
+// at H 3d119549 (run 20261223T061843Z-3d1195491db5-b5ec), whose body names status_session with
+// session null: a person's write B refuses 403 ROLE_HOLDER_FORBIDDEN, a daemon's value with a
+// leading blank B refuses 400 INVALID_PROJECT, a daemon's well-formed value B stores, each key's
+// stored answer beside it; and B's stored answer of a write that names none.
+func wtobV3TestWB62StatusSession(t *testing.T) {
+	const pattern, path = "/api/v2/projects/{key}/controller", "/api/v2/projects/P7/controller"
+	const key = "k-62"
+	stored := func(status int, body string, committed any) map[string]any {
+		decoded, err := decodeStrictJSON([]byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"idempotency_key": key, "status": wtobFxNum(int64(status)), "committed_at": committed, "recovery": nil,
+			"response": map[string]any{"raw": identifierRawJSONBytes(body), "json": decoded}}
+	}
+	type side struct {
+		status int
+		body   string
+		rows   []r4TableRow
+		key    map[string]any
+	}
+	write := func(reqBody string, cred identifierCredentialKind, w, b side) identifierWToBCase {
+		sent := &identifierSentRequest{Method: http.MethodPut, Pattern: pattern, Path: path, Body: []byte(reqBody), IdempotencyKey: key, Credential: cred}
+		delta := func(win identifierTimeWindow, s side) *identifierRequestEffectDelta {
+			tables := map[string][]r4TableRow{"project_controllers": s.rows}
+			if s.key != nil {
+				tables["request_keys"] = []r4TableRow{wtobFxRow("idempotency_key="+key, "added", nil, s.key)}
+			}
+			return wtobFxDelta(win, tables, nil, nil)
+		}
+		header := func(body string) http.Header {
+			return http.Header{"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(len(body))}}
+		}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+			Request: identifierWToBRequest{Method: http.MethodPut, Pattern: pattern, Path: path, Body: []byte(reqBody), IdempotencyKey: key, Credential: cred},
+			W:       wtobFxAnswer(http.MethodPut, w.status, w.body, header(w.body), delta(wtobFxLWin, w), sent),
+			B:       wtobFxAnswer(http.MethodPut, b.status, b.body, header(b.body), delta(wtobFxRWin, b), sent)}
+	}
+	const value = "FL1A2B3CL\r\nFR4D5E6FR"
+	named := func(v string) string {
+		return `{"session":null,"status_session":"` + strings.ReplaceAll(v, "\r\n", `\r\n`) + `","revision":1}`
+	}
+	record := func(revision string) string {
+		return `{"session":null,"written_at":null,"revision":` + revision + "}\n"
+	}
+	refusal := func(code, text string) string { return `{"code":"` + code + `","error":"` + text + `"}` + "\n" }
+	forbidden, invalid := refusal("ROLE_HOLDER_FORBIDDEN", wtobWB62DaemonText), refusal("INVALID_PROJECT", wtobWB62InvalidText)
+	controller := func(project string, extra map[string]any) r4TableRow {
+		after := map[string]any{"project_key": project, "session": nil, "written_at": nil, "publication_revision": wtobFxNum(1), "published_session": nil}
+		maps.Copy(after, extra)
+		return wtobFxRow("project_key="+project, "added", nil, after)
+	}
+
+	person := write(named(value), credPersonCookie, side{status: http.StatusOK, body: record("null"), key: stored(http.StatusOK, record("null"), nil)},
+		side{status: http.StatusForbidden, body: forbidden, key: stored(http.StatusForbidden, forbidden, nil)})
+	wtobFxExpect(t, "a person's write B refuses, with its stored refusal", true, wtobFxAnswers(compareWToB, person, wtobWB62Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, person, wtobWB62Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, person))
+
+	blank := write(named(" "+value), credUnauthenticated, side{status: http.StatusOK, body: record("1"), rows: []r4TableRow{controller("P7", nil)}},
+		side{status: http.StatusBadRequest, body: invalid})
+	wtobFxExpect(t, "a daemon's value with a leading blank B refuses, W's row taken out", true, wtobFxAnswers(compareWToB, blank, wtobWB62Answer))
+
+	bStored := `{"session":null,"status_session":"` + strings.ReplaceAll(value, "\r\n", `\r\n`) + `","written_at":null,"revision":1}` + "\n"
+	daemon := func(bValue string) identifierWToBCase {
+		bBody := `{"session":null,"status_session":"` + strings.ReplaceAll(bValue, "\r\n", `\r\n`) + `","written_at":null,"revision":1}` + "\n"
+		return write(named(value), credUnauthenticated,
+			side{status: http.StatusOK, body: record("1"), rows: []r4TableRow{controller("P7", nil)}, key: stored(http.StatusOK, record("1"), "2026-12-17T12:00:00.5Z")},
+			side{status: http.StatusOK, body: bBody, rows: []r4TableRow{controller("P7", map[string]any{"status_session": bValue, "published_status_session": bValue})},
+				key: stored(http.StatusOK, bStored, "2026-12-17T12:00:00.5Z")})
+	}
+	wtobFxExpect(t, "a daemon's value B stores, in its answer, row and stored answer", true, wtobFxAnswers(compareWToB, daemon(value), wtobWB62Answer))
+
+	plain := func(bStatus string) identifierWToBCase {
+		const body = `{"session":"ses-a","revision":1}`
+		wBody := `{"session":"ses-a","written_at":null,"revision":1}` + "\n"
+		bBody := `{"session":"ses-a","status_session":"ses-a","written_at":null,"revision":1}` + "\n"
+		return write(body, credUnauthenticated, side{status: http.StatusOK, body: wBody, key: stored(http.StatusOK, wBody, nil)},
+			side{status: http.StatusOK, body: bBody, key: stored(http.StatusOK, `{"session":"ses-a","status_session":"`+bStatus+`","written_at":null,"revision":1}`+"\n", nil)})
+	}
+	wtobFxExpect(t, "the stored answer of a write naming no status_session", true, wtobFxAnswers(compareWToB, plain("ses-a"), wtobWB62Answer))
+
+	committed := person
+	committed.B.RequestEffects = wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"project_controllers": nil,
+		"request_keys": {wtobFxRow("idempotency_key="+key, "added", nil, stored(http.StatusForbidden, forbidden, "2026-12-17T12:01:00.5Z"))}}, nil, nil)
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"a person's write B accepts": {write(named(value), credPersonCookie, side{status: http.StatusOK, body: record("null")},
+			side{status: http.StatusOK, body: bStored}), "where B' refuses it 403 ROLE_HOLDER_FORBIDDEN"},
+		"another refusal code": {write(named(value), credPersonCookie, side{status: http.StatusOK, body: record("null")},
+			side{status: http.StatusForbidden, body: refusal("FORBIDDEN", wtobWB62DaemonText)}), "requires B's exact 403 ROLE_HOLDER_FORBIDDEN refusal"},
+		"a W row of another project": {write(named(" "+value), credUnauthenticated, side{status: http.StatusOK, body: record("1"), rows: []r4TableRow{controller("P8", nil)}},
+			side{status: http.StatusBadRequest, body: invalid}), "not its write of project P7's null session"},
+		"a daemon's value B stores as another": {daemon("ses-other"), "not the body's status_session"},
+		"a committed refusal":                  {committed, "not committed, with no recovery point"},
+		"another stored status_session":        {plain("ses-b"), "B's stored answer"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB62Answer))
 	}
 }
