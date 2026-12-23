@@ -29,9 +29,27 @@ structure Rows where
 
 structure Ledger extends Control, Rows where
 
+/-- This is a committed work request, not a start ticket. Both its reserved
+attempt and its original work clock predate the mode fence. -/
+structure CommittedWorker where
+  obligation : Nat
+  decision : AuthoredDecision
+  clock : OwedRecord
+  nudge : Option Nat
+  deriving DecidableEq, Repr
+
+structure WorkerCancellation where
+  source : CommittedWorker
+  fence : Nat
+  successor : Option Nat
+  deriving DecidableEq, Repr
+
 structure State where
   control : Table IssueId Control := fun _ => none
   rows : IssueId → Rows := fun _ => {}
+  committedWorkers : List CommittedWorker := []
+  workerCuts : Table (IssueId × Nat) (List CommittedWorker) := fun _ => none
+  workerCancellations : Table SessionId WorkerCancellation := fun _ => none
 
 def State.ledger (s : State) (f : TimedFleet.State) (i : IssueId) : Ledger where
   toControl := (s.control i).getD
@@ -189,15 +207,35 @@ private def captureIssuedAt (s : State) (f t : TimedFleet.State) (e : TimedFleet
     | _ => none
   else none
 
+private def State.captureWorkerCommit (s : State) (f t : TimedFleet.State)
+    (event : TimedFleet.Event) : Option CommittedWorker :=
+  match event with
+  | .base (.work (.answer transport)) =>
+    match f.fleet.workRequests transport with
+    | some (.commit owed d) =>
+      let i := d.key.issue
+      let address : Addr := (.workDecision, owed)
+      if captureCommit f t event i address &&
+          decide ((s.rows i).effects address = some ⟨owed, .workDecision, .a2, d.modeEpoch⟩) then
+        ((world f).dispatch.obligations owed).map fun clock =>
+          ⟨owed, d, clock, (world f).daemon.nudged owed⟩
+      else none
+    | _ => none
+  | _ => none
+
 def State.afterFleet (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
     (t : TimedFleet.State) : State :=
-  { s with rows := fun i =>
-    let r := s.rows i
-    { r with
-      effects := fun a => (captureQueue s f t e i a).orElse fun _ => r.effects a
-      receipts := fun a =>
-        if captureCommit f t e i a then (r.effects a).map Effect.epoch else r.receipts a
-      issuedAt := fun a => (r.issuedAt a).orElse fun _ => captureIssuedAt s f t e i a } }
+  { s with
+    committedWorkers := match s.captureWorkerCommit f t e with
+      | some worker => worker :: s.committedWorkers
+      | none => s.committedWorkers
+    rows := fun i =>
+      let r := s.rows i
+      { r with
+        effects := fun a => (captureQueue s f t e i a).orElse fun _ => r.effects a
+        receipts := fun a =>
+          if captureCommit f t e i a then (r.effects a).map Effect.epoch else r.receipts a
+        issuedAt := fun a => (r.issuedAt a).orElse fun _ => captureIssuedAt s f t e i a } }
 
 /-- The unchecked-epoch control uses one actual send of an older stamped
 start. The same stored stamp supplies the execution grant's typed address. -/
@@ -305,7 +343,18 @@ theorem permitsBlank {f t : TimedFleet.State} {e : TimedFleet.Event} {v : Opaque
 
 theorem captureBlank {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : NoAuthoring e) :
     ({} : State).afterFleet f e t = {} := by
+  have noWorker : ({} : State).captureWorkerCommit f t e = none := by
+    cases e <;> try rfl
+    case base action =>
+      cases action <;> try rfl
+      case work action =>
+        cases action <;> try rfl
+        case answer id =>
+          cases sent : f.fleet.workRequests id with
+          | none => simp [State.captureWorkerCommit, sent]
+          | some duty => cases duty <;> simp [State.captureWorkerCommit, sent]
   unfold State.afterFleet
+  rw [noWorker]
   apply congrArg (fun rows => ({ rows := rows } : State))
   funext i
   have effects : (fun addr => (captureQueue {} f t e i addr).orElse fun _ => none) = fun _ => none := by
@@ -341,18 +390,40 @@ def State.canHandoverGrant (s : State) (f : TimedFleet.State) (i generation id :
     (s.rows i).dispositions (s.oldGrantAddr f i id) = none ∧
     (s.rows i).effects (.admissionGrant generation, id) = none
 
+def State.freezeWorkers (s : State) (f : TimedFleet.State) (issue fence : Nat) : State :=
+  let workers := s.committedWorkers.filter fun w =>
+    let d := w.decision
+    decide (d.key.issue = issue ∧ d.modeEpoch + 1 = fence) &&
+      ((world f).dispatch.issues issue).any (fun row => decide (row.key issue = d.key)) &&
+      (f.starts d.work.worker).isNone &&
+      ((world f).daemon.attempts d.work.worker).isNone &&
+      (s.workerCancellations d.work.worker).isNone
+  { s with workerCuts := if workers.isEmpty then s.workerCuts else put s.workerCuts (issue, fence) (some workers) }
+
+theorem State.freezeWorkersWhenEmpty (s : State) (f : TimedFleet.State) (issue fence : Nat)
+    (empty : s.committedWorkers = []) : s.freezeWorkers f issue fence = s := by
+  simp [State.freezeWorkers, empty]
+  exact congrArg (fun committedWorkers => { s with committedWorkers }) empty.symm
+
+def State.workerCovered (s : State) (f : TimedFleet.State) (issue : Nat) : Prop :=
+  let fence := (s.ledger f issue).epoch
+  ∀ w ∈ (s.workerCuts (issue, fence)).getD [],
+    ∃ successor, s.workerCancellations w.decision.work.worker = some ⟨w, fence, successor⟩
+
 /-- Every ordinary effect has a prior disposition. A held, unanswered grant
 instead transfers its own generation inside the same phase compare-and-set. -/
 def State.coveredAtSwitch (s : State) (f : TimedFleet.State) (i generation : Nat) : Prop :=
   (∀ id, HeldPendingGrant f i id → s.canHandoverGrant f i generation id) ∧
-  ∀ a e, (s.rows i).effects a = some e →
+  (∀ a e, (s.rows i).effects a = some e →
     (∃ d, (s.rows i).dispositions a = some d) ∨
-    ∃ id, a = s.oldGrantAddr f i id ∧ s.canHandoverGrant f i generation id
+    ∃ id, a = s.oldGrantAddr f i id ∧ s.canHandoverGrant f i generation id) ∧
+  s.workerCovered f i
 
 theorem State.coveredAtSwitchOfNoneHeld (s : State) (f : TimedFleet.State) (i generation : Nat)
-    (covered : (s.ledger f i).covered) (noneHeld : ∀ id, ¬ HeldPendingGrant f i id) :
+    (covered : (s.ledger f i).covered) (noneHeld : ∀ id, ¬ HeldPendingGrant f i id)
+    (workers : s.workerCovered f i := by intro _ impossible; cases impossible) :
     s.coveredAtSwitch f i generation :=
-  ⟨fun id held => (noneHeld id held).elim, fun a e saved => Or.inl (covered a e saved)⟩
+  ⟨fun id held => (noneHeld id held).elim, fun a e saved => Or.inl (covered a e saved), workers⟩
 
 noncomputable def State.handoverGrants (s : State) (f : TimedFleet.State) (i : IssueId)
     (target : Mode) (generation : Nat) : State := by
@@ -432,6 +503,7 @@ def State.followAttached (s : State) (i : IssueId) (next : OpaqueModeDrain.State
 
 noncomputable def State.switchAttachedGrants (s : State) (f : TimedFleet.State) (i : IssueId)
     (next : OpaqueModeDrain.State) : OpaqueModeDrain.Event → State
+  | .fence _ => s.freezeWorkers f i next.epoch
   | .finishSwitch _ target => s.handoverGrants f i target next.epoch
   | .abortSwitch _ =>
     match next.phase with
@@ -443,8 +515,9 @@ theorem State.switchAttachedGrantsKeepsControl (s : State) (f : TimedFleet.State
     (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
     (s.switchAttachedGrants f i next event).control = s.control := by
   cases event <;> try rfl
-  unfold State.switchAttachedGrants
-  cases next.phase <;> rfl
+  case abortSwitch =>
+    unfold State.switchAttachedGrants
+    cases next.phase <;> rfl
 
 /-- Reflection changes only Dispatch's issue-mode fields. During drain the
 old mode remains recorded but the new epoch and native phase fence its effects. -/
@@ -521,6 +594,7 @@ inductive Event where
   | cancel (issue : IssueId) (addr : Addr)
   | complete (issue : IssueId) (addr : Addr)
   | transfer (issue : IssueId) (addr : Addr) (obligation : Nat)
+  | cancelWorkerReservation (issue : IssueId) (attempt : SessionId) (source : CommittedWorker) (successor : Option Nat)
   | finishSwitch (issue : IssueId) (epoch : Nat) (target : Mode)
   | abortSwitch (issue : IssueId) (epoch : Nat)
   | crash (issue : IssueId) | boot (issue : IssueId)
@@ -530,6 +604,7 @@ def Event.cutoverIssue : Event → Option IssueId
   | .fleet _ => none
   | .fence i _ | .authorizeStartCancellation i _ | .cancelStart i _ | .cancel i _
   | .complete i _ | .transfer i _ _ | .finishSwitch i _ _ | .abortSwitch i _
+  | .cancelWorkerReservation i _ _ _ => some i
   | .crash i | .boot i => some i
 
 def Event.writesControl : Event → Bool
@@ -553,6 +628,35 @@ daemon cancellation path. Other kinds at the same numeric ID are independent. -/
 abbrev NoLiveStart (f : TimedFleet.State) (i : IssueId) (a : Addr) : Prop :=
   a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i
 
+def State.workerCancellationEnabled (s : State) (f : TimedFleet.State) (issue attempt : Nat)
+    (source : CommittedWorker) (successor : Option Nat) : Prop :=
+  let fence := (s.ledger f issue).epoch
+  let w := world f
+  let d := source.decision
+  InDrain s f issue ∧ source ∈ (s.workerCuts (issue, fence)).getD [] ∧
+  d.key.issue = issue ∧ d.work.worker = attempt ∧ d.modeEpoch + 1 = fence ∧
+  f.starts attempt = none ∧ w.daemon.attempts attempt = none ∧ s.workerCancellations attempt = none ∧
+  w.agents.decisions source.obligation = some d ∧ w.dispatch.decided source.obligation = some d.work ∧
+  w.dispatch.work issue d.request = some d.work ∧
+  (s.rows issue).receipts (.workDecision, source.obligation) = some d.modeEpoch ∧
+  source.clock.key = d.key ∧
+  w.dispatch.obligations source.obligation = some source.clock ∧
+  w.daemon.nudged source.obligation = source.nudge ∧
+  match successor with
+  | some id =>
+    f.current d.key ∧ id ≠ source.obligation ∧ w.dispatch.obligations id = none ∧
+      w.dispatch.decided id = none ∧ w.daemon.nudged id = none
+  | none =>
+    ∃ row, w.dispatch.issues issue = some row ∧
+      (row.key issue ≠ d.key ∨ row.closed = some d.key ∨
+        ∃ receipt, row.stopped = some receipt ∧ receipt.stopped = d.key)
+
+def writeWorkerRedecision (f : TimedFleet.State) (source : CommittedWorker)
+    (successor : Option Nat) : TimedFleet.State :=
+  match successor with
+  | none => f
+  | some id => writeObligation f id source.clock
+
 /-- These are the owned mode changes and the lift of a real timed fleet edge.
 An external train outcome takes neither path and leaves this ledger alone. -/
 inductive Step : State → TimedFleet.State → Part → Event → State → TimedFleet.State → Prop where
@@ -564,7 +668,8 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
       (active : (s.ledger f i).phase = .active old) (mode : issueMode x = old)
       (epoch : (s.ledger f i).epoch = x.modeEpoch) (different : target ≠ old) :
       Step s f .dispatch (.fence i target)
-        (s.setControl i { phase := .draining old target, epoch := x.modeEpoch + 1 })
+        ((s.freezeWorkers f i (x.modeEpoch + 1)).setControl i
+          { phase := .draining old target, epoch := x.modeEpoch + 1 })
         (reflect f i x old (x.modeEpoch + 1))
   | authorizeStartCancellation (s : State) (f : TimedFleet.State) (i : IssueId) (id : SessionId)
       (effect : Effect) (ticket : TimedFleet.StartClock)
@@ -604,6 +709,12 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
         (s.setRows i { (s.rows i).dispose a (.transferred (s.transferTime f (x.key i) effect).clock) with
           transfers := put (s.rows i).transfers a (some id) })
         (writeObligation f id ⟨x.key i, (s.transferTime f (x.key i) effect).since f.now, due⟩)
+  | cancelWorkerReservation (s : State) (f : TimedFleet.State) (i attempt : Nat)
+      (source : CommittedWorker) (successor : Option Nat)
+      (allowed : s.workerCancellationEnabled f i attempt source successor) :
+      Step s f .dispatch (.cancelWorkerReservation i attempt source successor)
+        ({ s with workerCancellations := put s.workerCancellations attempt (some ⟨source, (s.ledger f i).epoch, successor⟩) })
+        (writeWorkerRedecision f source successor)
   | finishSwitch (s : State) (f : TimedFleet.State) (i : IssueId) (x : Issue) (old target : Mode) (epoch : Nat)
       (found : (world f).dispatch.issues i = some x) (live : (s.ledger f i).process ≠ .crashed)
       (draining : (s.ledger f i).phase = .draining old target)
@@ -652,6 +763,23 @@ theorem FleetCapture.noCommitDuringDrain {s f e t i a}
     have impossible := phase.symm.trans active.2.1
     cases impossible
 
+theorem afterFleetCommittedWorkersUnchanged {s : State} {f t : TimedFleet.State} {e}
+    (quiet : ∀ i a, captureCommit f t e i a = false) :
+    (s.afterFleet f e t).committedWorkers = s.committedWorkers := by
+  cases e <;> try rfl
+  case base action =>
+    cases action <;> try rfl
+    case work action =>
+      cases action <;> try rfl
+      case answer id =>
+        cases sent : f.fleet.workRequests id with
+        | none => simp [State.afterFleet, State.captureWorkerCommit, sent]
+        | some duty =>
+          cases duty with
+          | deliver => simp [State.afterFleet, State.captureWorkerCommit, sent]
+          | commit obligation d =>
+            simp [State.afterFleet, State.captureWorkerCommit, sent, quiet d.key.issue (.workDecision, obligation)]
+
 theorem afterFleet_other {s : State} {f t : TimedFleet.State} {e i}
     (quiet : ∀ a, captureQueue s f t e i a = none ∧ captureCommit f t e i a = false) :
     (s.afterFleet f e t).rows i = s.rows i := by
@@ -673,7 +801,10 @@ theorem afterFleetUnchanged {s : State} {f t : TimedFleet.State} {e}
     (quiet : ∀ i a, captureQueue s f t e i a = none ∧ captureCommit f t e i a = false) :
     s.afterFleet f e t = s := by
   have rows : (s.afterFleet f e t).rows = s.rows := funext fun issue => afterFleet_other (quiet issue)
-  exact congrArg (fun rows => { s with rows }) rows
+  have workers := afterFleetCommittedWorkersUnchanged (s := s) (fun i a => (quiet i a).2)
+  change { s with rows := (s.afterFleet f e t).rows
+                  committedWorkers := (s.afterFleet f e t).committedWorkers } = s
+  rw [rows, workers]
 
 theorem Step.fleetCapture {s f t p e next} (step : Step s f p (.fleet e) next t) :
     TimedFleet.Step f p e t ∧ FleetCapture s f e t ∧ next = s.afterFleet f e t := by
@@ -688,6 +819,8 @@ theorem Step.otherCutoverIssue {s f p e next t i j}
   all_goals subst i
   all_goals simp [State.setControl, State.setRows, State.handoverGrants, reflect, writeObligation, retireStart,
     world, put, different]
+  case fence => exact ⟨rfl, rfl⟩
+  case cancelWorkerReservation => cases ‹Option Nat› <;> rfl
 
 theorem Step.finishCovered {s f t next p i epoch target}
     (step : Step s f p (.finishSwitch i epoch target) next t) :

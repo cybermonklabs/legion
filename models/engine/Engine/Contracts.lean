@@ -224,7 +224,8 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue attempt, Services r .daemon (· = .drain (.cancelStart issue attempt))) ∧
   (∀ attempt, Services r .daemon (· = .retireOlder attempt)) ∧
   (∀ attempt, Services r .daemon (· = .recoverReady attempt)) ∧
-  (∀ attempt, Services r .daemon (· = .retireReady attempt))
+  (∀ attempt, Services r .daemon (· = .retireReady attempt)) ∧
+  ∀ attempt owed, Services r .daemon (· = .applyCarriedWorkerNudge attempt owed)
 
 /-- Dispatch may finish or abort. Service selects the owning issue and its
 active drain epoch, not a preferred conclusion or an assumed successful CAS. -/
@@ -260,17 +261,23 @@ def DutyDispositionSelects (issue epoch : Nat) (duty : NativeDuties.Duty)
     (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
   ∃ record, event = .dutyDrain issue epoch duty record ∧ s.dutyDrainMayRecord issue epoch duty record
 
+def PreTicketCancellationSelects (issue attempt : Nat) (source : NativeDrain.CommittedWorker)
+    (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  ∃ successor, event = .drain (.cancelWorkerReservation issue attempt source successor) ∧
+    s.native.drain.workerCancellationEnabled s.fleet issue attempt source successor
 /-- Scope each service opportunity to the actual pending row in the active
 drain. Selection says which handler runs, not what it writes. -/
 def DrainDispositionService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue epoch address source, ServicesAt r .dispatch (NativeDispositionSelects issue epoch address source)) ∧
   (∀ issue epoch source, ServicesAt r .dispatch (AttachedDispositionSelects issue epoch source)) ∧
-  (∀ issue epoch duty, ServicesAt r .dispatch (DutyDispositionSelects issue epoch duty))
+  (∀ issue epoch duty, ServicesAt r .dispatch (DutyDispositionSelects issue epoch duty)) ∧
+  ∀ issue attempt source, ServicesAt r .dispatch (PreTicketCancellationSelects issue attempt source)
 
 def DecisionRejectionSelects (obligation : Nat) (decision : AuthoredDecision)
     (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
   (fleet s).work.mayRejectDecision obligation decision ∧
     ∃ transport, timedEvent event = some (.base (.work (.rejectDecision obligation transport)))
+
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
@@ -1636,6 +1643,26 @@ def AskCancellationAt {rules : Rules} (r : Runner rules) (origin n : Nat) (issue
   r.owner n = .dispatch ∧ r.event n = .drain (.cancel issue (.personAsk, id)) ∧
   AskDrainCancellation (r.state origin) (r.state n) (r.state (n+1)) issue id
 
+def PreTicketWorkerCancelledAt {rules : Rules} (r : Runner rules) (origin n issue : Nat)
+    (req : V3.RequestKey) : Prop :=
+  origin ≤ n ∧ r.owner n = .dispatch ∧
+  ∃ source successor,
+    source.decision.request = req ∧
+    (world (r.state origin)).dispatch.work issue req = some source.decision.work ∧
+    PreTicketCancellationSelects issue source.decision.work.worker source (r.state n) (r.event n) ∧
+    let fence := ((r.state n).native.drain.ledger (r.state n).fleet issue).epoch
+    ((r.state (n+1)).native.drain.ledger (r.state (n+1)).fleet issue).epoch = fence ∧
+    (r.state (n+1)).native.drain.workerCancellations source.decision.work.worker =
+      some ⟨source, fence, successor⟩ ∧
+    match successor with
+    | none => True
+    | some id =>
+      (world (r.state (n+1))).dispatch.obligations id = some source.clock ∧
+      (r.state (n+1)).native.dutyDrain.inherited (issue, fence - 1, .work id) =
+        some ((.workDecision, source.obligation), ⟨source.clock.key, source.clock.since, source.clock.deadline, none⟩) ∧
+      (source.nudge.isSome → (r.state (n+1)).native.dutyDrain.workerNudges (issue, id) =
+        some ⟨source.decision.work.worker, source, fence, none⟩)
+
 def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : Nat)
     (issue : IssueId) (action : ActionId) : ActionDisposition → Prop
   | .committed => b.actionReceipt n issue action
@@ -1650,7 +1677,8 @@ def DispositionAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : 
   | .cancelled =>
       (∃ req work, action = .worker req ∧
         (world (r.state origin)).dispatch.work issue req = some work ∧ b.cancelledStart n work.worker) ∨
-      ∃ id, action = .ask id ∧ AskCancellationAt r origin n issue id
+      (∃ id, action = .ask id ∧ AskCancellationAt r origin n issue id) ∨
+      ∃ req, action = .worker req ∧ PreTicketWorkerCancelledAt r origin n issue req
   | .obsolete => ∃ key, ActionScope (r.state origin) issue key action ∧ IssueReplaced r n key
 
 def RecoveryRecords {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=

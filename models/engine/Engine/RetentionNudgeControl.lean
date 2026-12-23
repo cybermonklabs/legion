@@ -70,7 +70,8 @@ private theorem firstStep (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
   have owner : s.nativeStampedArchitect key 4 := ⟨⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩
   have gate : ({} : Rules).permitsNativeFleet s nudge (recordNudge s.fleet) :=
-    ⟨trivial, ⟨owed, 4, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, rfl, trivial⟩
+    ⟨trivial, ⟨owed, 4, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩, owner⟩, rfl,
+      (by rintro ⟨_, _, _, impossible, _⟩; cases impossible), trivial⟩
   exact .fleet _ (.native (timedNudge rfl rfl (Nat.le_refl 1) rfl rfl))
     (by intro i h; cases h) rfl trivial (Or.inl rfl) gate drain
 
@@ -104,6 +105,7 @@ private theorem repeats (merge : OpaqueMerge.State) :
   have current : s.fleet.current key := ⟨row, rfl, rfl, Or.inl rfl⟩
   have mode : repeatRules.permitsNativeFleet s nudge next :=
     ⟨trivial, ⟨owed, 4, rfl, rfl, current, ⟨rfl, rfl⟩, owner⟩, rfl,
+      (by rintro ⟨_, _, _, impossible, _⟩; cases impossible),
       Or.inr ⟨owed, retention, rfl, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩, current, rfl, (by decide : 1 < 4)⟩⟩
   exact .fleet _ (.renudgesAfterRetention _ _ 9 1 rfl rfl (Nat.lt_succ_self 1) move rfl)
     (by intro i h; cases h) rfl trivial (Or.inl rfl) mode drain

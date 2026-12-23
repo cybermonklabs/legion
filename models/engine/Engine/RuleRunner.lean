@@ -280,6 +280,30 @@ structure Rules where
   wakesAfterFence : Bool := false
   authorsWaitAfterFence : Bool := false
 
+def State.pendingInheritedWorkerNudge (s : State) (owed : Nat) : Prop :=
+  ∃ attempt record stamp, s.native.drain.workerCancellations attempt = some record ∧
+    record.successor = some owed ∧ record.source.nudge = some stamp ∧
+    (NativeDrain.world s.fleet).daemon.nudged owed = none
+
+def State.carriedWorkerNudgeEnabled (s : State) (attempt owed stamp : Nat) : Prop :=
+  let w := NativeDrain.world s.fleet
+  ∃ record, s.native.drain.workerCancellations attempt = some record ∧
+    record.successor = some owed ∧ record.source.nudge = some stamp ∧
+    w.dispatch.obligations owed = some record.source.clock ∧
+    w.dispatch.decided owed = none ∧
+    let key := record.source.clock.key
+    let installed := s.native.drain.ledger s.fleet key.issue
+    s.native.limits.isSome = true ∧ s.fleet.current key ∧ w.daemon.nudged owed = none ∧
+    ∃ row, w.dispatch.issues key.issue = some row ∧
+      installed.phase = .active (NativeDrain.issueMode row) ∧ installed.epoch = row.modeEpoch ∧
+      s.native.dutyDrain.workerNudges (key.issue, owed) =
+        some ⟨attempt, record.source, record.fence, some installed.epoch⟩ ∧
+      record.fence ≤ installed.epoch
+
+def State.applyCarriedWorkerNudge (s : State) (owed stamp : Nat) : State :=
+  { s with fleet := NativeTiming.mapDaemon s.fleet fun d =>
+    { d with nudged := put d.nudged owed (some stamp) } }
+
 def State.nativeStampedArchitect (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   nativeDeciderOwns s.native.drain s.fleet key ∧
     (s.native.drain.rows key.issue).effects (.start, id) =
@@ -428,6 +452,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         s.fleet.current owed.key ∧ w.currentArchitect owed.key attempt ∧
         s.nativeStampedArchitect owed.key attempt) ∧
       (NativeDrain.world t).daemon.nudged id = some s.fleet.now ∧
+      ¬ s.pendingInheritedWorkerNudge id ∧
       (if rules.fleet = .renudgesAfterRetention then
         w.daemon.nudged id = none ∨ RetainedNudge s limits id
       else True)
@@ -511,9 +536,11 @@ noncomputable def Rules.afterDutyDrain (rules : Rules) (s : State) (i : IssueId)
     match phase, action with
     | .active old, some none => s.native.dutyDrain.fence s.fleet i old epoch rules.growsDutyCut
     | .draining old _, some (some target) =>
-      s.native.dutyDrain.conclude s.fleet i old (epoch - 1) target epoch
+      let decided := s.native.dutyDrain.conclude s.fleet i old (epoch - 1) target epoch
+      s.native.dutyDrain.installWorkerNudges decided s.fleet i epoch epoch
     | .draining old _, some none =>
-      s.native.dutyDrain.conclude s.fleet i old (epoch - 1) old (epoch + 1)
+      let decided := s.native.dutyDrain.conclude s.fleet i old (epoch - 1) old (epoch + 1)
+      s.native.dutyDrain.installWorkerNudges decided s.fleet i epoch (epoch + 1)
     | _, _ => s.native.dutyDrain
 
 noncomputable def Rules.afterNativeDutyDrain (rules : Rules) (s : State) (i : IssueId)
@@ -527,6 +554,11 @@ noncomputable def Rules.afterNativeDutyDrain (rules : Rules) (s : State) (i : Is
   | .transfer _ address id =>
     if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
       s.native.dutyDrain.inherit next i ((s.native.drain.ledger s.fleet i).epoch - 1) id address
+  | .cancelWorkerReservation _ attempt source (some id) =>
+    if s.native.limits.isNone || rules.dropsDutyHandover then s.native.dutyDrain else
+      let fence := (s.native.drain.ledger s.fleet i).epoch
+      let inherited := s.native.dutyDrain.inherit next i (fence - 1) id (.workDecision, source.obligation)
+      inherited.seedWorkerNudge i attempt id fence source
   | _ => s.native.dutyDrain
 
 noncomputable def Rules.afterAttachedDutyDrain (rules : Rules) (s : State) (i : IssueId) :
@@ -860,6 +892,7 @@ inductive Event where
   | workerClock (event : NativeWorker.Event)
   | workerDueSource (event : WorkerDueSource.Event)
   | replaceSilent (obligation : Nat) (attempt : SessionId)
+  | applyCarriedWorkerNudge (attempt : SessionId) (obligation : Nat)
   | drain (event : NativeDrain.Event)
   | dutyDrain (issue : IssueId) (epoch : Nat) (duty : NativeDuties.Duty)
       (disposition : NativeDutyDrain.Disposition)
@@ -1183,6 +1216,9 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s p (.workerDueSource event) { s with
         fleet := next
         native := { s.native with workerSources := source, choice := s.native.captureChoice s.fleet next } }
+  | applyCarriedWorkerNudge (s : State) (attempt owed stamp : Nat)
+      (allowed : s.carriedWorkerNudgeEnabled attempt owed stamp) :
+      Step rules s .daemon (.applyCarriedWorkerNudge attempt owed) (s.applyCarriedWorkerNudge owed stamp)
   | replaceSilent (s : State) (id : Nat) (attempt : SessionId) (owed : OwedRecord)
       (limits : NativeTiming.Limits) (nudge : Nat)
       (configured : s.native.limits = some limits)
@@ -1198,7 +1234,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
           max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
         (rules.replacesUnread = true ∧ nudge + limits.replace owed.key.issue ≤ s.fleet.now))
       (notRetained : s.native.workers.retained (id, owed.deadline) = none)
-      (ownership : rules.permitsSilentReplacement s owed.key attempt) :
+      (ownership : rules.permitsSilentReplacement s owed.key attempt)
+      (inherited : ¬ s.pendingInheritedWorkerNudge id := by rintro ⟨_, _, _, missing, _⟩; cases missing) :
       Step rules s .daemon (.replaceSilent id attempt) { s with
         fleet := { s.fleet with
           fleet := s.fleet.afterFailure attempt ⟨owed.key, .architect, s.fleet.now⟩ .endedWithoutAct } }
@@ -1215,7 +1252,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
           drain := next
           dutyDrain := rules.afterNativeDutyDrain s issue fleet e
           choice := match e with
-            | .transfer .. => s.native.captureChoice s.fleet fleet
+            | .transfer .. | .cancelWorkerReservation .. => s.native.captureChoice s.fleet fleet
             | _ => s.native.choice }
         gap := s.gap.map fun cursor =>
           { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
