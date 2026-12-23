@@ -1,5 +1,3 @@
--- An older daemon does not read this table and can serve with it in place.
--- Way back, with all daemons sharing the database stopped:
 -- begin;
 -- drop table if exists project_flow_holds_changes;
 -- delete from schema_version where version = 20261223185352;

@@ -1,5 +1,3 @@
--- An older daemon ignores the new tables. To remove them, stop every daemon
--- sharing the database before applying this transaction:
 -- begin;
 -- drop table if exists flow_held;
 -- drop table if exists admission_flow_entries;
