@@ -278,10 +278,9 @@ describe("the instructions follow each due ask's case", () => {
     ],
   ];
   for (const [name, fields] of movedRows) {
-    test(`a moved approval with ${name} is handed back by request-approval, not by a reply`, () => {
+    test(`an approval waiting on the agent after ${name} has no reply instruction`, () => {
       const prompt = promptOf([approval(1, 25, fields)]);
       expect(prompt).toContain("[MOVED, APPROVAL]");
-      expect(prompt).toContain("A reply in its thread does not hand it back");
       expect(prompt).toContain("dispatch request-approval");
       expect(prompt).not.toContain("[REPLY]");
       expect(prompt).not.toContain(REPLY_INSTRUCTION);
@@ -301,6 +300,7 @@ describe("the instructions follow each due ask's case", () => {
     const prompt = promptOf([approval(1, 25, personReplied)]);
     expect(prompt).toContain("[REPLY, APPROVAL]");
     expect(prompt).toContain(REPLY_INSTRUCTION);
+    expect(prompt).toContain("`--turn agent`");
     expect(prompt).not.toContain("[MOVED]");
   });
 

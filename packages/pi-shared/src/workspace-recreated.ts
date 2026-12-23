@@ -2,8 +2,8 @@
  * The notice a resumed agent gets when its role launcher found its workspace recreated since its
  * session was last written: `LEGION_WORKSPACE_RECREATED=true`, which the launcher sets on every
  * generation it starts (packages/daemon/internal/launcher, `WorkspaceRecreatedVariable`).
- * Provisioning built that workspace from the issue's branch as pushed, the repository's default
- * branch when nothing was, so what the session remembers doing there may be gone.
+ * A recreated workspace can still use a local bookmark from a retained disk. Its creation time
+ * tells the launcher nothing about the disk or which files the agent will find.
  *
  * The text and the identity of one process's notice live here because both harnesses tell a
  * worker the same thing (INFRA-220 D29): the Oh My Pi entry saves it as a custom message ahead of
@@ -67,9 +67,9 @@ export function workspaceRecreatedNotice(
       `Read the latest handoff with \`dispatch handoff-read --issue ${issue} --phase <phase>\` (plan, implement, test, or review). ` +
       "Dispatch keeps the handoff regardless of what the workspace lost.\n\n" +
       `The issue branch is \`legion/${issue}\`. ${WORKSPACE_AFTER_RELEASE}\n\n` +
-      "Unpushed work is gone if this Legion version's idle release did not end your pod. " +
-      "That includes an eviction, pod update, reset, or idle release by an older Legion version. " +
-      "Work that no commit held is gone with the disk. This includes your scratch directory and files Git ignores. " +
-      "Processes you started in the old pod are gone.",
+      "An eviction, pod update, reset, or idle release by an older Legion version can remove the disk. " +
+      "If the disk is gone, so is work stored only on it. " +
+      "Check scratch files and files Git ignores even if the disk was kept. " +
+      "Processes from the old pod do not survive a pod replacement.",
   };
 }
