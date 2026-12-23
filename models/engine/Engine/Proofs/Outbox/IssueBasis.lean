@@ -203,6 +203,9 @@ private theorem drainBasis {s t : NativeDrain.State} {f g p e owner}
     IssueClockFrame (NativeDrain.world f) (NativeDrain.world g) := by
   cases move <;> try exact issueTableUnchanged rfl
   case fleet => cases scopedIssue
+  case cancelWorkerReservation =>
+    expose_names
+    cases successor <;> exact issueTableUnchanged rfl
   all_goals
     expose_names
     exact issuePutAdvances found rfl (Or.inl rfl)

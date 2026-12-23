@@ -103,7 +103,10 @@ theorem stepKeepsWorkRows {s t : RuleRunner.State} {p e} (move : RuleRunner.Step
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact sameRows rfl rfl
   case drain =>
     have address := ‹NativeDrain.Event.cutoverIssue _ = _›
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact sameRows rfl rfl | cases address
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try solve | exact sameRows rfl rfl | cases address
+    case cancelWorkerReservation =>
+      expose_names
+      cases successor <;> exact sameRows rfl rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact sameRows rfl rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
