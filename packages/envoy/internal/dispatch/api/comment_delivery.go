@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,11 +38,9 @@ import (
 // session holds whose project answers (handoffRedirect): it carries the resolution the listener's
 // own answer gave, which the attempt records when the listener refuses the send, and for such a
 // role the role token the delivery is published on, which pins no session.
-// unanswered says the lookup was cut short by its bound while the request was still live
-// (resolveMentionTarget), so the listener has not said who holds the target. unheldRole is the
-// role token of a Legion role no session holds whose project states no answering
-// (deliveryTarget.unheldRole), which a comment's mention of a role of its own issue is published
-// for (keptForIssueRole).
+// unheldRole is the role token of a Legion role no session holds whose project states no
+// answering (deliveryTarget.unheldRole), which a comment's mention of a role of its own issue is
+// published for (keptForIssueRole).
 type ResolvedMention struct {
 	Target       string
 	Delivery     string
@@ -53,38 +50,11 @@ type ResolvedMention struct {
 	title            string
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
-	unanswered       bool
 	unheldRole       string
 }
 
-// mentionedSession is the session this mention delivers the comment to, as far as the comment's
-// creation knows: the session it counts under (model.MentionSession) when its lookup pinned one or
-// went unanswered. A lookup that ended without a pin for any other reason - no live session holds
-// the target, the listener failed, the target does not parse - fails the send, so it names none.
-func (m ResolvedMention) mentionedSession() (string, bool) {
-	if m.SessionID == nil && !m.unanswered {
-		return "", false
-	}
-	return model.MentionSession(deref(m.SessionID), m.Target)
-}
-
-// mentionLookupTimeout bounds each listener lookup a comment's creation makes before its
-// transaction opens: every mention's, and the issue route's. A lookup cut short leaves its
-// target unresolved (resolveMentionTarget), and the comment is created and answered without it.
-// Every lookup of one comment runs at once (resolveCommentDeliveries, and
-// validateCommentMentions allows ten mentions), so a listener that answers none delays the
-// comment by one timeout however many mentions it carries.
-const mentionLookupTimeout = 250 * time.Millisecond
-
-// resolveMentionTarget resolves one mention target. timeout, when positive, bounds the lookup on
-// the server's clock, so a test moves a fake to that bound rather than waiting it out; zero
-// leaves the lookup bounded by the listener client's own window. A lookup that timeout cut short,
-// while ctx itself is still live, yields the target unanswered, with no pinned session and no
-// resolve error: the listener has not answered, so nothing is known to refuse and nothing is
-// pinned. writeComment still counts the session a session:<id> target names
-// (mentionedSession) when it decides what the mention makes redundant. Its attempt row records
-// neither a session nor an error, which is the shape of an attempt stranded before anything was
-// resolved, so the sender resolves it when it sends (mentionResolutionFor).
+// resolveMentionTarget resolves one mention target, its lookup bounded by the listener client's
+// own window.
 //
 // A target the listener holds no live session for whose read said a Legion daemon takes a send to
 // it resolves to that stopped agent's session, an agent whose idle issue pod the daemon released
@@ -92,25 +62,12 @@ const mentionLookupTimeout = 250 * time.Millisecond
 // the role itself, published for its holder; either carries the listener's own answer beside it
 // (redirect), which the attempt records when the listener refuses the send
 // (sendResolvedDelivery).
-func (s *server) resolveMentionTarget(
-	ctx context.Context, target, delivery string, timeout time.Duration,
-) ResolvedMention {
+func (s *server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
 	route, err := model.ParseRoute(target)
 	if err != nil {
 		return ResolvedMention{Target: target, Delivery: delivery, ResolveError: err.Error()}
 	}
-	lookup := ctx
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		lookup, cancel = s.clock().WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-	found := s.resolveDeliveryTarget(lookup, route, delivery)
-	if found.sessionID == "" && found.resolveError != "" && ctx.Err() == nil &&
-		errors.Is(lookup.Err(), context.DeadlineExceeded) {
-		return ResolvedMention{Target: target, Delivery: delivery, unanswered: true}
-	}
-	return resolvedMention(target, delivery, found)
+	return resolvedMention(target, delivery, s.resolveDeliveryTarget(ctx, route, delivery))
 }
 
 // resolvedMention is the mention of target in delivery mode that found resolves to, with the
@@ -161,6 +118,7 @@ type sendOutcome struct {
 	envelopeID  *string
 	duplicate   bool
 	queued      bool
+	kept        bool
 	failure     string
 	refused     *ResolvedMention
 	reached     string
@@ -238,7 +196,7 @@ type resolvedDelivery struct {
 // stores (dispatchenvoy.SendStateStopped) settles the same way. Such a send carries no role mark,
 // whatever its route: the listener hands it to the agent's daemon on its session id, and a role
 // route's attempt reaches such a session only as the session it is pinned to, rechecked
-// (mentionResolutionFor, messageDeliveryRoute, renewMessageDeliveryClaim). Like every send, it
+// (mentionResolutionFor, messageRelay.prepare, renewMessageIntentClaim). Like every send, it
 // carries the source dispatch, which the listener takes from Dispatch's own identity alone, so it
 // is made on that identity, and a Dispatch that presents none records
 // dispatchenvoy.ErrNoListenerIdentity.
@@ -249,8 +207,8 @@ type resolvedDelivery struct {
 // the workflow or not (handOffOrKeepRoleSend in cmd/listener). When no daemon takes it, the
 // listener keeps nothing, since the send names no source session: it raises the role's wake and
 // refuses the send role_not_kept (dispatchenvoy.ErrRoleNotKept), and the attempt waits for the
-// role's holder, for the delivery sweep to send it again (sendOutcome.roleNotKept;
-// awaitMentionRoleHolder, awaitRoleHolder). A session that holds the role live, one that took the
+// role's holder: the relay tries its intent again while the role's wait lasts
+// (sendOutcome.roleNotKept, intentShouldRetry). A session that holds the role live, one that took the
 // role over among them, has the message kept for it instead.
 //
 // A role kept for its holder (target.redirect.keepForRole) is published on the role's topic
@@ -290,7 +248,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	// it still knows because it handed it to no daemon - the project said it stopped answering
 	// after the read, say. It settles as the 404 above does, with the listener's own answer for
 	// the route: a mention fails with it, and a targeted message to a session takes it to
-	// Dispatch's own queueing (deliverMessageResuming, queueForUnknownSession), which the stream
+	// Dispatch's own queueing (messageRelay.answer, queueForUnknownSession), which the stream
 	// answers as a duplicate of the copy the listener stored. The check comes before the
 	// duplicate's, since a take-over's retry of this send is a duplicate of the copy the first try
 	// stored.
@@ -304,7 +262,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if send.Duplicate {
 		return sendOutcome{duplicate: true, queued: queued}
 	}
-	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued}
+	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept}
 }
 
 // keptForIssueRole is the resolution a comment's mention of a Legion role is sent with when no
@@ -566,16 +524,9 @@ const receiptTimeoutText = contracts.ReceiptTimeoutCause
 // string, so both sides read one literal.
 const storeUnconfirmedText = contracts.StoreUnconfirmedCause
 
-// claimedCommentDelivery is the attempt one delivery call owns. settled is non-nil when that
-// attempt already carries its outcome, belongs to a sender that is still working, or is one this
-// call makes nothing of, and nothing is to be sent.
+// claimedCommentDelivery is the attempt a mention's Retry owns.
 type claimedCommentDelivery struct {
 	comment model.Comment
-	settled *model.CommentDelivery
-	// superseded says settled is the pending attempt this caller was bound to, overtaken by a
-	// later attempt of the same mention that was sent: its caller settles it failed rather than
-	// send it (supersedeCommentDelivery).
-	superseded bool
 	// mentionMode is the mode the comment recorded on the mention this attempt is of
 	// (comment_mentions.delivery), read under the lock the claim transaction already takes on
 	// that row. It is what keys the send (model.CommentMentionIdempotencyKey), whatever mode
@@ -593,63 +544,49 @@ type claimedCommentDelivery struct {
 // is resolved or sent. The row is what makes the attempt durable: a process that dies before
 // the send leaves it pending rather than losing the attempt entirely. The comment's mention is
 // locked, so the highest attempt cannot move between reading it and inserting beside it.
+// requester is the JSON of the actor whose Retry opens it (comment_deliveries.requested_by), nil
+// for none: the relay names that actor on the attempt's receipt and graph write, and the
+// comment's author where it is null (commentRelay).
 func openCommentDeliveryAttempt(
-	ctx context.Context, tx pgx.Tx, comment model.Comment, target ResolvedMention,
+	ctx context.Context, tx pgx.Tx, comment model.Comment, target ResolvedMention, requester []byte,
 ) (attemptClaim, error) {
 	var claim attemptClaim
 	if err := tx.QueryRow(ctx, `
-		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by)
 		values (
 			$1, $2,
 			(select coalesce(max(attempt), 0) + 1 from comment_deliveries where comment_id = $1 and target = $2),
-			$3, 'pending', now()
+			$3, 'pending', now(), $4
 		)
 		returning attempt, claimed_at
-	`, comment.ID, target.Target, target.Delivery).Scan(&claim.attempt, &claim.claimedAt); err != nil {
+	`, comment.ID, target.Target, target.Delivery, requester).Scan(&claim.attempt, &claim.claimedAt); err != nil {
 		return attemptClaim{}, err
 	}
 	return claim, nil
 }
 
-// claimCommentDeliveryAttempt is the first of the two transactions a delivery runs: it locks
-// the comment and its mention, settles which attempt this call owns, and commits - all before
-// the listener is called at all, so no connection is held across the send.
+// claimCommentDeliveryAttempt is the claim transaction of a mention's Retry
+// (retryCommentMention, the retry of both versions): it locks the comment and its mention,
+// settles which attempt the Retry owns, runs retry, and commits - all before the listener is
+// called at all, since the outbox's relay makes the send (dispatch://INFRA-7343).
 //
-// resume.attempt > 0 binds the call to that attempt, as deliverMessageResuming binds a message's:
-// it takes the attempt while it is pending and nobody else holds it, and otherwise sends nothing
-// and reports the attempt as it stands (settled) - another sender's, or its outcome - and never
-// opens an attempt, since beside a live sender that would be a second frame on the session's
-// subject. Nobody else holds it when no sender does (model.DeliveryClaimFreeSQL) or when the
-// claim on it is the caller's own (model.DeliveryClaimSinceSQL): the mention sender's send binds
-// to the attempt its comment committed, which this process has held claimed since
-// (mentionSender), and so does a keyed repeat's (replayComment); the delivery sweep binds to the
-// attempt it found owed, holding no claim of its own, so an older attempt a card retry overtook
-// is never sent in that attempt's place.
+// It resumes the lowest pending attempt nobody holds, and otherwise opens one of its own. A
+// pending attempt a later attempt of the same mention delivered the comment in the place of is
+// settled superseded by its relay (commentRelay.inspectAndClaim, mentionSupersededError),
+// leaving the recipient one copy. Either attempt records actor as who asked for it
+// (comment_deliveries.requested_by), whom the relay names on its receipt and graph write.
 //
-// A later attempt of the same mention - a Retry from the card opened while this one waited on its
-// lane (retryCommentMention, the retry of both versions) - decides the bound attempt only once it
-// is delivered: a Retry recorded failed is an outcome unknown, since a receipt timeout and a reply
-// callback's error both leave an attempt failed whose frame the session may hold, so the bound
-// attempt stands (model.MentionAttemptStandsSQL) and this call sends it, under its own number and
-// the mention's one idempotency key (model.CommentMentionIdempotencyKey) - the key that Retry's own
-// send went under, so a Retry that did land leaves this send a repeat the recipient's host drops.
-// One that was sent handed the recipient the comment (model.MentionAttemptDeliveredLaterSQL), so
-// this call reports the bound attempt superseded and its caller settles it failed
-// (supersedeCommentDelivery), leaving the recipient one copy. While that later attempt is still
-// pending neither holds, so this call stands down: it sends nothing, gives its claim back and
-// leaves the attempt pending, for the delivery sweep to send once the later attempt failed
-// (model.OwedMentionAttemptSQL) or for it to be settled superseded once that attempt is sent - by
-// that attempt's own sender (supersedeOvertakenAttempts), or by the sweep
-// (settleSupersededMentions). That is the one shape in which neither sending nor superseding
-// settles anything: a supersede would lose the comment should the later attempt fail, and a send
-// would put a frame on the wire for the host to drop as a repeat should it land, settling this
-// attempt a duplicate before the outcome it is waiting on is known.
-//
-// A zero resume is a person's or an agent's Retry: it resumes the lowest pending attempt nobody
-// holds, and otherwise opens one of its own.
+// retry runs in this claim transaction once the call has taken or opened its attempt, before the
+// commit, so the route commits that attempt's delivery intent beside it
+// (commitMentionRetryIntent).
 func (s *server) claimCommentDeliveryAttempt(
-	ctx context.Context, comment model.Comment, target ResolvedMention, resume attemptClaim,
+	ctx context.Context, comment model.Comment, target ResolvedMention, actor model.Actor,
+	retry func(context.Context, pgx.Tx, claimedCommentDelivery) error,
 ) (claimedCommentDelivery, error) {
+	requester, err := json.Marshal(actor)
+	if err != nil {
+		return claimedCommentDelivery{}, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return claimedCommentDelivery{}, err
@@ -659,13 +596,11 @@ func (s *server) claimCommentDeliveryAttempt(
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	// An unbound call is a Retry, which resumes or opens an attempt of the comment, so it is the
-	// comment as this owner lock leaves it that decides whether any text is left to send: a
-	// delete that committed while the Retry waited on the lock refuses it here, where the route's
-	// own check read the comment before the lock (retryCommentMention). A bound call takes its
-	// own attempt and no other, which that delete has already settled (queueDeletedPostSettlement),
-	// so it finds the attempt settled below and sends nothing.
-	if resume.attempt == 0 && stored.DeletedAt != nil {
+	// A Retry resumes or opens an attempt of the comment, so it is the comment as this owner lock
+	// leaves it that decides whether any text is left to send: a delete that committed while the
+	// Retry waited on the lock refuses it here, where the route's own check read the comment
+	// before the lock (retryCommentMention).
+	if stored.DeletedAt != nil {
 		return claimedCommentDelivery{}, deletedPostError(refs.ItemComment)
 	}
 	// The mention's own mode comes from the row this lock is taken on, so the send is keyed by it
@@ -676,50 +611,8 @@ func (s *server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	// A bound call reads its own attempt, in whatever state; an unbound one the lowest pending.
+	// The lowest pending attempt, and whether nobody holds it.
 	var takeable bool
-	if resume.attempt > 0 {
-		var stands, delivered bool
-		bound, err := scanCommentDelivery(tx.QueryRow(ctx, `
-			select `+inboxsql.CommentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`,
-			       `+model.MentionAttemptStandsSQL("comment_deliveries")+`,
-			       `+model.MentionAttemptDeliveredLaterSQL("comment_deliveries")+`
-			from comment_deliveries
-			where comment_id = $1 and target = $2 and attempt = $3
-			for update
-		`, stored.ID, target.Target, resume.attempt, resume.claimedAt), &takeable, &stands, &delivered)
-		if err != nil {
-			return claimedCommentDelivery{}, fmt.Errorf(
-				"read attempt %d of comment delivery %s/%s: %w", resume.attempt, stored.ID, target.Target, err)
-		}
-		switch {
-		case bound.State != "pending" || !takeable:
-			// Answered or failed already - a reply consumed it while this sender was on its way,
-			// or the outbox settled it abandoned and published the session's copy instead
-			// (destinations.leftTo in internal/dispatch/outbox) - or held by another live sender,
-			// who owns the outcome.
-			claimed.settled = &bound
-		case delivered:
-			// A later attempt of this mention was sent: this one sends nothing and its caller
-			// settles it failed, giving its claim back.
-			claimed.settled, claimed.superseded = &bound, true
-		case !stands:
-			// A later attempt is still being sent, and whether it delivers the comment decides
-			// this one. Stand down: give the claim back and leave the attempt pending.
-			if err := claimed.standDown(ctx, tx, &bound, resume); err != nil {
-				return claimedCommentDelivery{}, err
-			}
-			claimed.settled = &bound
-		default:
-			if err := claimed.take(ctx, tx, &bound); err != nil {
-				return claimedCommentDelivery{}, err
-			}
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return claimedCommentDelivery{}, err
-		}
-		return claimed, nil
-	}
 	pending, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, `+model.DeliveryClaimFreeSQL+`
 		from comment_deliveries
@@ -738,15 +631,18 @@ func (s *server) claimCommentDeliveryAttempt(
 		// the mention's own mode whatever an attempt's, so the mode decides only how the frame
 		// is presented and the recipient is handed one copy either way. A send in the other mode
 		// is what a Retry opened once this attempt has settled makes.
-		if err := claimed.take(ctx, tx, &pending); err != nil {
+		if err := claimed.take(ctx, tx, &pending, requester); err != nil {
 			return claimedCommentDelivery{}, err
 		}
 	default:
-		// No attempt is pending, or a live sender holds the one that is, so this retry gets one of
+		// No attempt is pending, or a live relay holds the one that is, so this retry gets one of
 		// its own rather than two senders driving the same attempt.
-		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target); err != nil {
+		if claimed.attemptClaim, err = openCommentDeliveryAttempt(ctx, tx, stored, target, requester); err != nil {
 			return claimedCommentDelivery{}, err
 		}
+	}
+	if err := retry(ctx, tx, claimed); err != nil {
+		return claimedCommentDelivery{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return claimedCommentDelivery{}, err
@@ -754,16 +650,18 @@ func (s *server) claimCommentDeliveryAttempt(
 	return claimed, nil
 }
 
-// take claims pending, an attempt nobody else holds - never claimed, claimed by a sender that
-// never came back, or claimed by this caller while the send waited on its lane - under its
-// original number, so the listener deduplicates a send that did land. The claim it writes is this
-// send's own: every statement of the settle is scoped to it.
-func (claimed *claimedCommentDelivery) take(ctx context.Context, tx pgx.Tx, pending *model.CommentDelivery) error {
+// take claims pending, an attempt nobody else holds - never claimed, or claimed by a relay that
+// never came back - under its original number, so the listener deduplicates a send that did
+// land, and records requester as who asked for it (openCommentDeliveryAttempt). The claim it
+// writes is this call's own.
+func (claimed *claimedCommentDelivery) take(
+	ctx context.Context, tx pgx.Tx, pending *model.CommentDelivery, requester []byte,
+) error {
 	if err := tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = now()
+		update comment_deliveries set claimed_at = now(), requested_by = $4
 		where comment_id = $1 and target = $2 and attempt = $3
 		returning claimed_at
-	`, pending.CommentID, pending.Target, pending.Attempt).Scan(&claimed.claimedAt); err != nil {
+	`, pending.CommentID, pending.Target, pending.Attempt, requester).Scan(&claimed.claimedAt); err != nil {
 		return err
 	}
 	claimed.attempt = pending.Attempt
@@ -771,30 +669,9 @@ func (claimed *claimedCommentDelivery) take(ctx context.Context, tx pgx.Tx, pend
 	return nil
 }
 
-// standDown gives back the claim this caller held on pending and leaves the attempt as it is:
-// pending, unclaimed and unsent, because a later attempt of its mention is in flight and only its
-// outcome decides this one (claimCommentDeliveryAttempt). The statement is scoped as the claim
-// transaction's read was - the claim is given back only while it is this caller's own, or already
-// nobody's - so an attempt another sender has taken since keeps that sender's claim. Giving it
-// back is what hands the attempt on: the delivery sweep sends it once the later attempt failed,
-// and once that attempt is sent it is settled superseded - by that attempt's own sender
-// (supersedeOvertakenAttempts), or by the sweep should that settle not happen
-// (settleSupersededMentions) - and none of them waits out this caller's lease first.
-func (claimed *claimedCommentDelivery) standDown(
-	ctx context.Context, tx pgx.Tx, pending *model.CommentDelivery, resume attemptClaim,
-) error {
-	_, err := tx.Exec(ctx, `
-		update comment_deliveries set claimed_at = null
-		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
-		  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
-	`, pending.CommentID, pending.Target, pending.Attempt, resume.claimedAt)
-	return err
-}
-
 // commentDeliveryReceipt is the comment.delivery receipt an attempt row owes, read off that
-// row: what was delivered, to whom, how it ended, and the reply that ended it. Both the sender
-// settling an attempt a reply already answered and replyComment's own error branch append
-// exactly this.
+// row: what was delivered, to whom, how it ended, and the reply that ended it. Both the relay's
+// settle (settleRelayIntent) and replyComment's own error branch append exactly this.
 func commentDeliveryReceipt(
 	comment model.Comment, actor model.Actor, attempt model.CommentDelivery,
 ) model.Event {
@@ -810,99 +687,21 @@ func commentDeliveryReceipt(
 	)
 }
 
-// completeCommentDelivery is the settle transaction of a comment mention's delivery: it records
-// what the send did on the attempt this sender claimed and appends the comment.delivery
-// receipt, holding no listener call. recorded is the row recordCommentDeliveryResolution left
-// before the send, so this receipt states what that row says - the session holding the frame
-// included - rather than what the resolution behind the send happened to find. Its session and
-// resolve error are written back with the outcome, which changes them only for a send the
-// listener refused to a redirected session and for a publish for a role's holder whose answer
-// names the session it reached (deliverResolvedCommentMention). A failed settle changes nothing
-// of the comment's comment.created event: a copy the outbox held back for this mention is the
-// outbox's fallback pass's (publishFallbackCopies in internal/dispatch/outbox).
-//
-// A send that reported the copy the listener kept for a role queued settles failed instead when
-// the outbox has read the listener's notice that the copy ended before this settle
-// (settleDeliveryAttempt, keptDeliveryExpired), so the attempt ends settled whichever came first.
-func (s *server) completeCommentDelivery(
-	ctx context.Context,
-	comment model.Comment,
-	recorded model.CommentDelivery,
-	actor model.Actor,
-	claim attemptClaim,
-	outcome sendOutcome,
-) (model.CommentDelivery, error) {
-	sent := recorded
-	sent.State, sent.Error = deliveryOutcome(outcome.failure, outcome.queued)
-	sent.Duplicate, sent.EnvelopeID = outcome.duplicate, outcome.envelopeID
-	return settleDeliveryAttempt(ctx, s, sent,
-		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
-			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
-			state, failure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, sent.Target, sent.State, sent.Error, sent.EnvelopeID)
-			if err != nil {
-				return model.CommentDelivery{}, err
-			}
-			return scanCommentDelivery(tx.QueryRow(ctx, `
-				update comment_deliveries
-				set envelope_id = $5, state = $6, error = $7, duplicate = $8, session_id = $9, resolve_error = $10
-				where comment_id = $1 and target = $2 and attempt = $3
-				  and state = 'pending' and claimed_at = $4
-				returning `+inboxsql.CommentDeliveryColumns,
-				comment.ID, sent.Target, claim.attempt, claim.claimedAt,
-				envelopeID, state, failure, sent.Duplicate,
-				sent.SessionID, sent.ResolveError,
-			))
-		},
-		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
-			var mine bool
-			answered, err := scanCommentDelivery(tx.QueryRow(ctx, `
-				select `+inboxsql.CommentDeliveryColumns+`, claimed_at is not distinct from $4
-				from comment_deliveries
-				where comment_id = $1 and target = $2 and attempt = $3
-			`, comment.ID, sent.Target, claim.attempt, claim.claimedAt), &mine)
-			return answered, mine, answered.ReplyID, err
-		},
-		func(settled model.CommentDelivery) model.Event {
-			return commentDeliveryReceipt(comment, actor, settled)
-		},
-		// The session this attempt reached, in the transaction that records that it did and
-		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
-		// took, sent or queued (model.DeliveryTaken), is a delivery and its session is a node
-		// from this moment, a pending or failed one reached nobody and writes nothing. A row
-		// whose resolution named no session carries a null, which records nothing either.
-		// The rest of what the delivery states - its delivered_to tuple, the session's page
-		// and that page's part_of - is the publisher's, recorded under the receipt this
-		// settle appends (outbox.deliveredGraph), so it is stated whether the attempt
-		// settles before its comment's event is published or after.
-		func(b *store.WriteBatch, settled model.CommentDelivery) error {
-			session := ""
-			if settled.SessionID != nil {
-				session = *settled.SessionID
-			}
-			return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, graphstore.LatestEvent)
-		},
-	)
-}
-
 // mentionSupersededError is the cause an attempt is settled with when a later attempt of the same
 // mention delivered the comment before this one was sent (supersedeCommentDelivery).
 const mentionSupersededError = "not sent: a later attempt of this mention superseded it"
 
 // supersedeCommentDelivery settles failed, with mentionSupersededError, a pending attempt a later
 // attempt of the same mention has delivered the comment in the place of - a Retry from the card
-// opened while this attempt waited on its lane, and sent - and gives its claim back, so nothing
-// sends it and the recipient gets the later attempt's copy alone. Its caller is the sender bound
-// to that attempt, when its lane reaches an attempt already overtaken
-// (claimCommentDeliveryAttempt), the sender of the later attempt itself, for an attempt a lane
-// stood down from while that send was in flight (supersedeOvertakenAttempts), or the delivery
-// sweep, for one left pending and claim-free because neither of those settled it
-// (settleSupersededMentions). It runs the settle transaction every outcome of a mention goes
-// through (settleDeliveryAttempt), so this attempt carries its comment.delivery receipt like any
-// other. Its statement is guarded as the claim
-// transaction's read was, under the comment's owner lock, and on a later attempt having been sent
-// rather than merely opened: an attempt another sender has taken since, one already settled, and
-// one whose overtaking attempt has not delivered the comment are left as they are and reported as
-// they stand.
+// opened while this attempt was pending, and sent - and gives its claim back, so nothing sends it
+// and the recipient gets the later attempt's copy alone. Its caller is the delivery sweep, for an
+// attempt left pending and claim-free (settleSupersededMentions). It runs the settle transaction
+// every outcome of a mention goes through (settleDeliveryAttempt), so this attempt carries its
+// comment.delivery receipt like any other. Its statement is guarded under the comment's owner
+// lock, on the attempt being pending and claim-free or this caller's, and on a later attempt
+// having been sent rather than merely opened: an attempt another sender has taken since, one
+// already settled, and one whose overtaking attempt has not delivered the comment are left as
+// they are and reported as they stand.
 func (s *server) supersedeCommentDelivery(
 	ctx context.Context, comment model.Comment, bound model.CommentDelivery, actor model.Actor, claim attemptClaim,
 ) (model.CommentDelivery, error) {
@@ -941,20 +740,20 @@ func (s *server) supersedeCommentDelivery(
 // A resumed attempt carries the resolution it was opened with, in its pinned session or its
 // resolve error, and its first try keeps it: the routing decision - which session this attempt
 // targets - stays fixed, exactly as resolveMentionTarget already guarantees against a role
-// transition redirecting an in-flight delivery. What a take-over retry of that try resolves is
-// deliverResolvedCommentMention's to say: a pinned session is rechecked again, and a resolve error
-// is kept for good only on the attempt a comment's other routes were decided on. An attempt
-// stranded before either was recorded - the claim transaction commits the row before anything is
-// resolved, so a sender that never returns leaves both NULL - has no resolution to keep: it is
-// resolved now, under its own attempt number and idempotency key, rather than reported "no live
-// session" without the listener ever being called.
+// transition redirecting an in-flight delivery. A later try of the intent passes only a pinned
+// session (commentRelay.prepare), so a pinned session is rechecked again and a resolve error does
+// not stop the mention being resolved anew. An attempt stranded before either was recorded - the
+// claim transaction commits the row before anything is resolved, so a relay that never returns
+// leaves both NULL - has no resolution to keep: it is resolved now, under its own attempt number
+// and idempotency key, rather than reported "no live session" without the listener ever being
+// called.
 //
 // A pinned session is rechecked. The resolution behind the attempt was made before the
 // comment-creation transaction committed (or, for a genuine retry, at an even earlier
 // comment-creation moment) while the send always happens after that commit, whether this is the
-// mention sender's send of a fresh comment or a much later retry, and a session's
+// relay's first send of a fresh comment's mention or a much later retry, and a session's
 // advertised capabilities and liveness are live state that changes on every registration. So
-// both callers recheck, not just retries - only whether that pinned session can still receive
+// every send rechecks, not just retries - only whether that pinned session can still receive
 // this delivery mode right now, through the same resolveMentionTarget/resolveDeliveryTarget
 // every other send uses, resolving it as a direct session target so no role lookup (and no
 // chance of re-picking a different holder) is involved.
@@ -962,7 +761,7 @@ func (s *server) mentionResolutionFor(
 	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery,
 ) (ResolvedMention, *string) {
 	if pending == nil || (pending.SessionID == nil && pending.ResolveError == nil) {
-		resolved := s.resolveMentionTarget(ctx, target.Target, target.Delivery, 0)
+		resolved := s.resolveMentionTarget(ctx, target.Target, target.Delivery)
 		if resolved.ResolveError == "" {
 			return resolved, nil
 		}
@@ -973,7 +772,7 @@ func (s *server) mentionResolutionFor(
 		resumed.ResolveError = *pending.ResolveError
 	}
 	if pending.SessionID != nil {
-		recheck := s.resolveMentionTarget(ctx, "session:"+*pending.SessionID, pending.Delivery, 0)
+		recheck := s.resolveMentionTarget(ctx, "session:"+*pending.SessionID, pending.Delivery)
 		resumed.SessionID = recheck.SessionID
 		resumed.ResolveError = recheck.ResolveError
 		resumed.attemptSessionID = recheck.attemptSessionID
@@ -994,550 +793,6 @@ func (s *server) commentMentionResolution(
 		return kept, nil
 	}
 	return resolved, resolveError
-}
-
-// recordCommentDeliveryResolution writes onto the claimed attempt row, before a send, the
-// resolution that send is made with, renews the claim, and returns the row that write left and
-// the claim renewed. A pending attempt names the session its frame is going to, so the mentioned
-// session can answer that frame while it is still in flight and can still answer it after the
-// sender dies without settling - the same rule the message path gets by resolving before it
-// claims. The comment path cannot resolve before it claims, because a resumed attempt's pin is
-// only known under the mention's lock, so it records the resolution in a statement of its own.
-// That statement is scoped to this sender's claim, like both statements of the settle
-// transaction: an attempt another sender has since resumed keeps what that sender recorded, and
-// this sender reports the resolution it made without writing it anywhere, with held = false and
-// the claim it held. The claim moves with every such write, so a sender trying again through a
-// listener take-over (takeoverRetry.retry) renews it before each try and settles on the latest.
-//
-// A session already pinned is kept, the coalesce recordPendingMessageDelivery makes on the
-// message twin, spelled once here in SQL too. The recheck behind a resumed
-// attempt asks only whether that same session can still receive this mode, so it can return
-// that session or nothing at all: a listener that cannot answer - the outage this shape exists
-// for - must not un-name the session holding the frame, or that session's reply is refused for
-// the life of the comment.
-func (s *server) recordCommentDeliveryResolution(
-	ctx context.Context,
-	comment model.Comment,
-	target ResolvedMention,
-	claim attemptClaim,
-	resolveError *string,
-) (model.CommentDelivery, attemptClaim, bool, error) {
-	renewed := claim
-	// In a transaction of its own, as every write a keyed request makes is, so the request's
-	// commit mark hooks it (markRequestKeyCommitted).
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	defer tx.Rollback(ctx)
-	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries
-		set claimed_at = now(), delivery = $5, session_id = coalesce(session_id, $6), resolve_error = $7
-		where comment_id = $1 and target = $2 and attempt = $3
-		  and state = 'pending' and claimed_at = $4
-		returning `+inboxsql.CommentDeliveryColumns+`, claimed_at`,
-		comment.ID, target.Target, claim.attempt, claim.claimedAt, target.Delivery, target.SessionID, resolveError,
-	), &renewed.claimedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.CommentDelivery{
-			CommentID: comment.ID, Target: target.Target, Attempt: claim.attempt,
-			Delivery: target.Delivery, SessionID: target.SessionID,
-		}, claim, false, nil
-	}
-	if err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	return recorded, renewed, true, nil
-}
-
-// holdCommentDeliveryClaim is the re-check of the claim a mention's sender holds on its attempt,
-// made after the copy rule and before the send (deliverResolvedCommentMention), the comment twin
-// of holdMessageDeliveryClaim: it renews that claim in one statement scoped to it, as the settle's
-// statements are, in a transaction of its own, as every write a keyed request makes is
-// (markRequestKeyCommitted). It answers the claim it renewed, and held = false, with claim
-// unchanged, when the claim is no longer this sender's: the attempt was answered, taken by
-// another sender, or settled by its post's delete meanwhile, and the settle that follows reads
-// which.
-func (s *server) holdCommentDeliveryClaim(
-	ctx context.Context, comment model.Comment, target string, claim attemptClaim,
-) (attemptClaim, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return claim, false, err
-	}
-	defer tx.Rollback(ctx)
-	renewed := claim
-	err = tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = now()
-		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4
-		returning claimed_at
-	`, comment.ID, target, claim.attempt, claim.claimedAt).Scan(&renewed.claimedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return claim, false, nil
-	}
-	if err != nil {
-		return claim, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return claim, false, err
-	}
-	return renewed, true, nil
-}
-
-// deliverResolvedCommentMention delivers one mention of a comment: it claims an attempt in one
-// short transaction, resolves with nothing held, records that resolution on the claimed row,
-// sends while that record, and the re-check of the claim after the copy rule, still find the
-// claim its own, then records the outcome in a second transaction, and settles behind it every
-// earlier attempt its send superseded (supersedeOvertakenAttempts). The listener never runs
-// inside a transaction.
-//
-// resume binds the claim (claimCommentDeliveryAttempt): the attempt the mention sender's lane was
-// queued for and the claim this process has held on it since its comment committed, an owed
-// attempt's number for the delivery sweep, and nothing for a Retry. takeover is the pacing the
-// sends start in. A send the comment's own lane makes carries on in the window its mention's
-// resolution started before the transaction opened (resolveThroughTakeover, mentionSend.takeover),
-// so a resolution that waited a take-over out is not given a second window and the comment costs
-// one in all, now spent after its response rather than inside it - unless the send waited on a
-// held lane first, whose wait has no bound, and then its delivery starts a window of its own;
-// every other caller starts one.
-//
-// A send that meets a listener take-over tries again under the attempt it claimed
-// (takeoverRetry.retry): it resolves again only the recipient the attempt names - the session its
-// row is pinned to, rechecked as mentionResolutionFor rechecks it, or the mention's own target for a
-// row no session is pinned to yet - records that resolution and renews its claim, and sends under
-// the same key, until a try ends otherwise or the window closes; the attempt settles with the last
-// try's outcome.
-//
-// Before each try it asks whether the recipient the resolution names - a session, or a role no
-// live session holds that the delivery is published for (mentionCopyRecipientOf) - must take an
-// earlier event of the comment's owner first (mentionCopyHolder): an event the outbox still owes a
-// send that recipient may take, which the outbox's own order puts before this comment. Then it
-// makes no try and settles nothing: the attempt stays pending under the claim this call renewed,
-// and the call answers, beside that pending attempt, a *mentionHeldForOrder carrying that claim,
-// which its caller hands to the mention sender's lane for the mention (sendCommentMention,
-// resumeOwedDelivery, retryCommentMention), so the send is made again once the outbox has sent
-// what comes first. A read of that rule that fails is answered the same way, as a wait behind no
-// event (mentionHeldForOrder.unread): the send keeps its claim and its place on its lane, so the
-// owner's later comments to the recipient stay behind it, and it tries again a moment later by
-// reading the rule alone for that recipient, as a send held behind an event does
-// (sendCommentMention).
-// A rule that holds the send behind nothing is read with nothing held too, so the claim is checked
-// again after it and renewed (holdCommentDeliveryClaim): a claim no longer this sender's - a delete
-// settled the attempt while the rule was read - makes no try, and the call settles on the row as
-// it stands.
-//
-// Attempt 1 of a comment whose other routes were decided on its mentions' resolution
-// (mentions_decide_routes, resolveCommentDeliveries) keeps the resolution it was opened with,
-// whichever sender finishes it - the mention sender's lane, the delivery sweep, or a Retry that
-// takes it after its sender died. A pinned session is only rechecked, and a resolution that
-// reached no session settles failed with its resolve error, never resolved again: the comment's
-// route and author fan-outs went out on that outcome, so a session this mention reached now could
-// hear the comment from them too, under a key the listener cannot recognise as a repeat of
-// theirs. A row that recorded neither a session nor an error - a lookup the listener did not
-// answer in time (resolveMentionTarget), whose session route the outbox holds back instead
-// (publishFallbackCopies in internal/dispatch/outbox) - has no resolution to keep and is resolved
-// as any other.
-func (s *server) deliverResolvedCommentMention(
-	ctx context.Context,
-	comment model.Comment,
-	created model.Event,
-	target ResolvedMention,
-	actor model.Actor,
-	resume attemptClaim,
-	takeover takeoverRetry,
-) (model.CommentDelivery, *mentionHeldForOrder, error) {
-	claimed, err := s.claimCommentDeliveryAttempt(ctx, comment, target, resume)
-	if err != nil {
-		return model.CommentDelivery{}, nil, err
-	}
-	if claimed.settled != nil {
-		if claimed.superseded {
-			settled, err := s.supersedeCommentDelivery(ctx, claimed.comment, *claimed.settled, actor, resume)
-			return settled, nil, err
-		}
-		return *claimed.settled, nil, nil
-	}
-	stored := claimed.comment
-	decided := claimed.pending != nil && claimed.pending.Attempt == 1 &&
-		(claimed.pending.SessionID != nil || claimed.pending.ResolveError != nil) && mentionsDecideRoutes(created)
-	mention := target
-	target, resolveError := s.commentMentionResolution(ctx, target, claimed.pending, stored.IssueKey)
-	recorded, held, mine, err := s.recordCommentDeliveryResolution(ctx, stored, target, claimed.attemptClaim, resolveError)
-	if err != nil {
-		return model.CommentDelivery{}, nil, err
-	}
-	// The statement that recorded the resolution is scoped to this sender's claim, and it is the
-	// last word on that claim before the copy rule; the re-check of the claim after the copy rule
-	// (holdCommentDeliveryClaim, in send below) is the last word on it before the send. A claim
-	// the record no longer found is no longer this sender's to send on: a delete settled the
-	// attempt while the resolution ran (queueDeletedPostSettlement moves claimed_at for exactly
-	// this), or another sender took it over. So nothing is sent, and the settle reads the row as it
-	// stands and appends whatever receipt that row still owes, as the message sender's settle does
-	// once its renew finds its claim gone (deliverMessageResuming). The send is held behind no
-	// event either: the attempt is no longer this sender's to send later, so its lane has nothing
-	// to wait for.
-	if !mine {
-		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
-		return settled, nil, err
-	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
-		Event: mentionFrameEvent(created, stored),
-		Delivery: map[string]any{
-			"attempt":    claimed.attempt,
-			"mode":       target.Delivery,
-			"comment_id": stored.ID,
-			"target":     target.Target,
-		},
-	})
-	if err != nil {
-		return model.CommentDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
-	}
-	// The key is the mention's: its target and the mode the comment recorded on it, never the
-	// mode of this attempt (model.CommentMentionIdempotencyKey), so a second frame of this
-	// mention repeats the key of the first whichever modes the two attempts went in and the
-	// recipient's host drops it - and so does every try this send makes again through a listener
-	// take-over.
-	// When the issue route's copy is suppressed for this send: model.CommentEventPayload.SuppressRoute.
-	key := model.CommentMentionIdempotencyKey(stored.ID, target.Target, claimed.mentionMode)
-	// What the comment itself wants back, the same for every try. The mode is read inside the
-	// send instead, because a try after a listener take-over resolves the mention again and
-	// sends in the mode that resolution names (mentionResolutionFor).
-	wanted := commentExpectsReply(stored)
-	var outcome sendOutcome
-	// heldBy is the earlier event a try found the recipient must take first, which it made no try
-	// behind; orderErr is a read of that rule that failed. Either ends the tries: the answer is no
-	// take-over's (retryableDeliveryFailure).
-	var heldBy *model.MentionCopyHolder
-	var orderErr error
-	// claimErr is a re-check of the claim that failed. It ends the tries too, as a re-check that
-	// turned mine false does (mentionClaimGoneFailure).
-	var claimErr error
-	send := func() string {
-		if heldBy, orderErr = s.mentionCopyHolder(ctx, created, target); heldBy != nil || orderErr != nil {
-			return mentionWaitsFailure
-		}
-		if s.afterMentionCopyRule != nil {
-			s.afterMentionCopyRule()
-		}
-		// The copy rule is read with nothing held, as the resolution is: one statement, and up to
-		// mentionLookupTimeout for each role route an earlier event still owes. A delete that
-		// commits meanwhile settles the attempt and moves its claim (queueDeletedPostSettlement),
-		// so the claim is checked again after the rule, and renewed, in one statement scoped to
-		// it: a claim no longer this sender's sends nothing.
-		if held, mine, claimErr = s.holdCommentDeliveryClaim(ctx, stored, target.Target, held); claimErr != nil || !mine {
-			return mentionClaimGoneFailure
-		}
-		// A comment mention is never the live view's model and thinking switch, so it asks for no
-		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, resolvedDelivery{
-			target: target, route: target.Target, post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: stored.ID},
-			body: stored.Body, idempotencyKey: key, wanted: wanted, frame: frame,
-		})
-		return outcome.failure
-	}
-	if decided && claimed.pending.SessionID == nil {
-		// The resolution the comment's routes were decided on reached no session; its resolve
-		// error is this attempt's outcome, with nothing to try again.
-		send()
-	} else {
-		err = takeover.retry(ctx, send, func() (bool, error) {
-			// A pinned row is rechecked; with no session pinned yet the recipient is still the
-			// mention's target, resolved afresh rather than sent the resolve error the row holds.
-			var pinned *model.CommentDelivery
-			if recorded.SessionID != nil {
-				pinned = &recorded
-			}
-			var renewed bool
-			var err error
-			target, resolveError = s.commentMentionResolution(ctx, target, pinned, stored.IssueKey)
-			recorded, held, renewed, err = s.recordCommentDeliveryResolution(ctx, stored, target, held, resolveError)
-			return renewed, err
-		})
-		if err != nil {
-			return model.CommentDelivery{}, nil, err
-		}
-	}
-	if claimErr != nil {
-		return model.CommentDelivery{}, nil, claimErr
-	}
-	if !mine {
-		// The re-check after the copy rule found the claim no longer this sender's, and no try was
-		// made on it: the settle reads the row as it stands, as the arm above does.
-		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
-		return settled, nil, err
-	}
-	if orderErr != nil {
-		// Nothing was sent, and whether the recipient must take an earlier event first is not
-		// known: the send waits as one that waited behind an event does, under the claim this call
-		// renewed, behind no event, and its lane parks it (park).
-		slog.Error("dispatch: read whether a comment mention's recipient must take an earlier event first; the send waits",
-			"comment", stored.ID, "target", target.Target, "attempt", recorded.Attempt, "error", orderErr)
-		return recorded, &mentionHeldForOrder{comment: stored, target: target, claim: held, unread: true}, nil
-	}
-	if heldBy != nil {
-		return recorded, &mentionHeldForOrder{comment: stored, target: target, claim: held, by: *heldBy}, nil
-	}
-	// The listener refused the redirected session, so the attempt records the session and resolve
-	// error the listener's own answer gave.
-	if answer := refusedMentionAnswer(mention, claimed.pending, outcome.refused); answer != nil {
-		recorded.SessionID, recorded.ResolveError = answer.SessionID, &answer.ResolveError
-		outcome.failure = answer.ResolveError
-	}
-	// The publish for a role's holder reached the session the listener's answer names - the
-	// role's stopped agent whose daemon it handed the mention to, or a live holder - so the attempt
-	// records that session, whose reply answers it.
-	if outcome.reached != "" {
-		recorded.SessionID = &outcome.reached
-	}
-	// A marked send the listener refused for a role no session holds live kept nothing: the
-	// attempt stays pending and unclaimed for the delivery sweep to send again while it waits for
-	// the role's holder (awaitMentionRoleHolder).
-	if outcome.roleNotKept {
-		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
-		if err != nil || released {
-			return waiting, nil, err
-		}
-	}
-	settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, outcome)
-	if err != nil {
-		return model.CommentDelivery{}, nil, err
-	}
-	if err := s.supersedeOvertakenAttempts(ctx, stored, settled, actor); err != nil {
-		// The attempt stays pending, claim-free and sent by nobody: a later attempt of its mention
-		// was sent, and the delivery sweep owes only the attempts that stand
-		// (model.OwedMentionAttemptSQL). So no copy is delivered twice and none is lost, and the
-		// next delivery sweep settles it superseded (settleSupersededMentions).
-		slog.Error("dispatch: settle the attempts a comment mention's send superseded",
-			"comment", stored.ID, "target", settled.Target, "attempt", settled.Attempt, "error", err)
-	}
-	return settled, nil, nil
-}
-
-// awaitMentionRoleHolder gives back this sender's claim on a refused role mention. The sweep
-// retries the same attempt under the mention's original key, with no extra receipt or copy.
-func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.CommentDelivery, claim attemptClaim) (model.CommentDelivery, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return model.CommentDelivery{}, false, err
-	}
-	defer tx.Rollback(ctx)
-	waiting, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = null
-		where comment_id = $1 and target = $2 and attempt = $3
-		  and state = 'pending' and claimed_at = $4
-		  and created_at > now() - make_interval(secs => $5)
-		returning `+inboxsql.CommentDeliveryColumns,
-		attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
-	))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.CommentDelivery{}, false, nil
-	}
-	if err != nil {
-		return model.CommentDelivery{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.CommentDelivery{}, false, err
-	}
-	return waiting, true, nil
-}
-
-// mentionWaitsFailure is what a try that waited for an earlier event answers the take-over loop:
-// no take-over's failure (retryableDeliveryFailure), so the loop makes no further try. No attempt
-// records it: the call answers a *mentionHeldForOrder instead and settles nothing.
-const mentionWaitsFailure = "the mention waits for an earlier event of its comment's owner"
-
-// mentionClaimGoneFailure is what a try answers the take-over loop when the re-check of its claim
-// after the copy rule (holdCommentDeliveryClaim) found the attempt no longer this sender's, or
-// failed: no take-over's failure (retryableDeliveryFailure), so the loop makes no further try. No
-// attempt records it: the call settles on the row as it stands, or ends with the re-check's error.
-const mentionClaimGoneFailure = "the mention's claim on its attempt is no longer its sender's"
-
-// mentionHeldForOrder is the answer of a mention's send that waited for an earlier event of its
-// comment's owner (mentionCopyHolder) and made no try: the comment as the claim read it, the
-// mention as last resolved, naming the recipient it waits to reach (mentionCopyRecipientOf), the
-// claim the call renewed on its attempt, which stays pending, and the earlier event it waits
-// behind. The caller hands it to the mention sender's lane for that mention (send), which writes
-// the claim again while the send waits and makes it again under it. unread is that the read of the
-// rule failed: the send waits all the same, behind no event, so it is no held copy
-// (mentionSend.held, park).
-type mentionHeldForOrder struct {
-	comment model.Comment
-	target  ResolvedMention
-	claim   attemptClaim
-	by      model.MentionCopyHolder
-	unread  bool
-}
-
-// send is the mention sender's send that takes the held attempt up again, for a caller that holds
-// no lane of its own (resumeOwedDelivery, retryCommentMention): bound to the attempt and the
-// claim the held call left on it, queued on the lane of the mention as last resolved
-// (mentionSend.lane), as actor, with a take-over window of its own, held from now, a moment the
-// caller read on the mention sender's clock (mentionSender.sendClock), behind the event it waits
-// behind, or behind none when the read of the rule failed (held).
-func (h *mentionHeldForOrder) send(created model.Event, actor model.Actor, takeover takeoverRetry, now time.Time) mentionSend {
-	item := mentionSend{
-		comment: h.comment, created: created, mention: h.target, actor: actor,
-		attempt: h.claim.attempt, claimed: h.claim.claimedAt, takeover: takeover,
-	}
-	item.held(h, now)
-	return item
-}
-
-// mentionCopyRecipient is whom a mention's send reaches, as the copy rule is read for it
-// (mentionCopyHolderFor): the session the resolution names (session), or, for a target kept for a
-// role's holder (handoffRedirect.keepForRole), that role (keptRole): the send publishes on the
-// role's topic, and the listener hands it to the role's stopped agent or hands the role's kept
-// lane to the first session that holds the role live. The zero value is no recipient: a target
-// the resolution reached no session for, or refused, which fails without reaching anyone
-// (sendResolvedDelivery).
-type mentionCopyRecipient struct {
-	session  string
-	keptRole string
-}
-
-// mentionCopyRecipientOf is whom a send of target reaches (mentionCopyRecipient), read in the
-// order sendResolvedDelivery reads target: a resolve error reaches no one, a target whose redirect
-// names a role (handoffRedirect.keepForRole) is published for that role, and any other target
-// reaches the session it names, when it names one.
-func mentionCopyRecipientOf(target ResolvedMention) mentionCopyRecipient {
-	switch {
-	case target.ResolveError != "":
-		return mentionCopyRecipient{}
-	case target.redirect != nil && target.redirect.keepForRole != "":
-		return mentionCopyRecipient{keptRole: target.redirect.keepForRole}
-	case target.SessionID != nil:
-		return mentionCopyRecipient{session: *target.SessionID}
-	}
-	return mentionCopyRecipient{}
-}
-
-// mentionCopyHolder is the earlier event of the comment's owner that a send of a mention of the
-// comment whose comment.created event is created, to the recipient target names
-// (mentionCopyRecipientOf), waits behind, and nil while it waits for none (copyrule.Holder,
-// model.MentionCopyRuleSQL). A send to a session waits behind an event the outbox still owes a
-// send that session may take: one to the owner's topic family, which the session may follow, one
-// to that session's own subject, or one an event whose recipient read failed may owe any session;
-// or a role route whose role that session holds now. A send for a role no live session holds
-// (mentionCopyRecipient.keptRole) is published on the role's topic, and where the listener keeps
-// it (its 202), it hands the role's kept lane to the first session that holds the role live in the
-// order the lane holds its copies, so it waits as the outbox's fallback pass waits for a copy kept
-// for the role's next holder (copyHolder in internal/dispatch/outbox): behind an event that
-// still owes the owner's topic family, any session, or the role's topic itself, the key the outbox
-// records a role route it has not reached under (owedKeys). It is the order the outbox keeps for
-// its own sends, which this send would otherwise pass, since it reaches its recipient outside the
-// outbox (planChains in internal/dispatch/outbox).
-//
-// Nothing waits in a deployment no outbox publishes (Deps.OutboxPublishes false): no earlier event
-// is ever sent there, so there is no order to keep and the wait would never end. Nor does a send
-// to no recipient: a target the resolution reached no session for, or refused, fails without
-// reaching anyone (sendResolvedDelivery).
-func (s *server) mentionCopyHolder(ctx context.Context, created model.Event, target ResolvedMention) (*model.MentionCopyHolder, error) {
-	return s.mentionCopyHolderFor(ctx, created, mentionCopyRecipientOf(target))
-}
-
-// mentionCopyHolderFor is mentionCopyHolder for a send to recipient, the rule a send held before
-// reads again before it tries once more (sendCommentMention): copyrule.Holder, the one read of the
-// rule both roads of a copy make, in one statement, for the recipient's key. A session's key is
-// its own subject, and each role route an earlier event still owes is asked of the listener
-// (roleHolderMayBe, within mentionLookupTimeout): the route holds the send when the holder is the
-// session, as planChains keys the route on whoever holds the role at its next batch, and when the
-// read fails in any way but the listener saying the role has no holder, since the session may be
-// the holder - the lane tries again a moment later (mentionOrderRetry). A role the send is
-// published for (keptRole) is keyed on the role's topic, as the outbox keys a copy kept for the
-// role's next holder (fallbackCopyKey in internal/dispatch/outbox), and asks no role's holder, as
-// that pass asks none: the role publish pins no session. No recipient waits for nothing.
-func (s *server) mentionCopyHolderFor(
-	ctx context.Context, created model.Event, recipient mentionCopyRecipient,
-) (*model.MentionCopyHolder, error) {
-	if !s.deps.OutboxPublishes {
-		return nil, nil
-	}
-	var key string
-	var holds func(context.Context, string) bool
-	switch {
-	case recipient.keptRole != "":
-		key = contracts.RoleTopicPrefix + recipient.keptRole
-	case recipient.session != "":
-		key = contracts.LegacyAgentSubject(recipient.session)
-		holds = func(ctx context.Context, role string) bool { return s.roleHolderMayBe(ctx, role, recipient.session) }
-	default:
-		return nil, nil
-	}
-	return copyrule.Holder(ctx, s.deps.Store.Pool, created.ID, key, holds)
-}
-
-// roleHolderMayBe is whether sessionID holds role now, or may. Only two answers are a no: the
-// listener's own refusal that no live session holds the role (dispatchenvoy.ErrNoRoleHolder), and a
-// holder that is another session. Everything else holds the send, since it says nothing about who
-// holds the role: unreachable, timed out within mentionLookupTimeout, a status the listener did
-// not explain or chose for another reason - a 500 for a claim record it cannot read - an answer
-// that does not decode, and an answer that names no holder. A deployment with no listener reaches
-// no session, so it answers no.
-func (s *server) roleHolderMayBe(ctx context.Context, role, sessionID string) bool {
-	if s.deps.Envoy == nil {
-		return false
-	}
-	lookup, cancel := s.clock().WithTimeout(ctx, mentionLookupTimeout)
-	defer cancel()
-	holder, err := s.deps.Envoy.Role(lookup, role)
-	switch {
-	case errors.Is(err, dispatchenvoy.ErrNoRoleHolder):
-		return false
-	case err != nil || holder.SessionID == "":
-		return true
-	}
-	return holder.SessionID == sessionID
-}
-
-// supersedeOvertakenAttempts settles superseded every earlier attempt of sent's mention that this
-// send has delivered the comment in the place of and no sender holds: the attempt a lane stood
-// down from because this one was in flight (claimCommentDeliveryAttempt), which the delivery
-// sweep sends no more than any other overtaken attempt. A lane that reaches such an attempt after
-// this send has landed settles it itself, under the same guard, and the sweep settles one neither
-// of them did (settleSupersededMentions), so each is settled once and by whichever comes first.
-//
-// It costs a read only when this send settled an attempt past the first, which is the only way an
-// earlier attempt can exist, and nothing at all when that send delivered nothing: a failed
-// attempt supersedes none, and the attempt it overtook stands and is sent again
-// (model.MentionAttemptStandsSQL), under the same key this send went under. A queued attempt
-// delivered the comment as a sent one did - the listener took it and stores it for the session -
-// so it supersedes exactly what a sent one does.
-func (s *server) supersedeOvertakenAttempts(
-	ctx context.Context, comment model.Comment, sent model.CommentDelivery, actor model.Actor,
-) error {
-	if !model.DeliveryTaken(sent.State) || sent.Attempt < 2 {
-		return nil
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+inboxsql.CommentDeliveryColumns+`
-		from comment_deliveries
-		where comment_id = $1 and target = $2 and attempt < $3
-		  and state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-		order by attempt
-	`, comment.ID, sent.Target, sent.Attempt)
-	if err != nil {
-		return err
-	}
-	overtaken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-		return scanCommentDelivery(row)
-	})
-	if err != nil {
-		return err
-	}
-	for _, attempt := range overtaken {
-		if _, err := s.supersedeCommentDelivery(
-			ctx, comment, attempt, actor, attemptClaim{attempt: attempt.Attempt},
-		); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // refusedMentionAnswer is the listener's own answer a mention's attempt records when the listener
@@ -1563,32 +818,16 @@ func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDeliver
 	}
 }
 
-// mentionsDecideRoutes reports whether a comment.created event records that the comment's other
-// routes were decided on its mentions' resolution (model.CommentEventPayload.MentionsDecideRoutes):
-// the creating request holds the payload it appended, every later sender the one
-// loadCommentCreatedEvent decoded. An event written before the field was is read as false.
-func mentionsDecideRoutes(created model.Event) bool {
-	switch payload := created.Payload.(type) {
-	case model.CommentEventPayload:
-		return payload.MentionsDecideRoutes
-	case map[string]any:
-		decided, _ := payload["mentions_decide_routes"].(bool)
-		return decided
-	}
-	return false
-}
-
 // mentionFrameEvent is the comment.created event a mention's frame replays, carrying the
-// comment's text as stored holds it - the comment as its claim read it under the owner lock
-// (claimCommentDeliveryAttempt) - rather than as the event recorded it when the comment was
-// created: its body, cut to the share an event carries (model.EventBody), and the time of its
-// last edit, which are what an edit of a comment moves. The rest of the event - the mentions as
-// they were resolved, the thread, the routes the outbox decided on - is the creation's, which no
-// later write changes. So a frame carries no text that an edit committed before its claim
-// replaced, and it says what the body sent beside it says (listenerSendInput). created carries
-// the creating request's model.CommentEventPayload or, for every later sender, the map
-// loadCommentCreatedEvent decoded, as mentionsDecideRoutes reads it; either is copied, never
-// written, since the mention sender hands one event to every mention of its comment.
+// comment's text as stored holds it - the comment as the relay read it after its claim
+// (commentRelay.prepare) - rather than as the event recorded it when the comment was created: its
+// body, cut to the share an event carries (model.EventBody), and the time of its last edit, which
+// are what an edit of a comment moves. The rest of the event - the mentions as they were
+// resolved, the thread, the routes the outbox decided on - is the creation's, which no later
+// write changes. So a frame carries no text that an edit committed before its claim replaced,
+// and it says what the body sent beside it says (listenerSendInput). created carries a
+// model.CommentEventPayload or the map loadCommentCreatedEvent decoded; either is copied, never
+// written, since the caller may hand one event to every mention of its comment.
 func mentionFrameEvent(created model.Event, stored model.Comment) model.Event {
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
@@ -1656,7 +895,7 @@ func commentEventOwner(comment model.Comment) (column, id string) {
 	return "issue_key", ""
 }
 
-// scanCommentDelivery decodes one commentDeliveryColumns row; extra receives any columns
+// scanCommentDelivery decodes one inboxsql.CommentDeliveryColumns row; extra receives any columns
 // selected after them.
 func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
 	var attempt model.CommentDelivery
@@ -1669,6 +908,14 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 		return model.CommentDelivery{}, err
 	}
 	return attempt, nil
+}
+
+func loadCommentDelivery(ctx context.Context, q queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
+	return scanCommentDelivery(q.QueryRow(ctx, `
+		select `+inboxsql.CommentDeliveryColumns+`
+		from comment_deliveries
+		where comment_id = $1 and target = $2 and attempt = $3
+	`, commentID, target, attemptNumber))
 }
 
 // createCommentDeliveryInput is the body of POST /api/v1/comments/{id}/deliveries and of POST
@@ -1699,10 +946,12 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	s.retryCommentMention(w, r, actor, input)
 }
 
-// retryCommentMention opens a new delivery attempt of one mention of the comment the path's {id}
-// names, in the mode input asks, for actor, once the route has read its body and resolved who
+// retryCommentMention opens or resumes a delivery attempt of one mention of the comment the path's
+// {id} names, in the mode input asks, for actor, once the route has read its body and resolved who
 // acts: the work of POST /api/v1/comments/{id}/deliveries and POST /api/v2/comments/{id}/deliveries.
-// It answers the attempt as it settled, or the refusal.
+// It answers the attempt as the relay settled it within a second of the claim's commit, or pending
+// (R5, awaitRelayOutcome), or the refusal: the claim commits the attempt's delivery intent, which
+// the outbox relays, and nothing here calls the listener.
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !validDelivery(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
@@ -1770,25 +1019,72 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	resolved := ResolvedMention{Target: target, Delivery: input.Delivery}
-	// The send outlives the request's connection, as createStoredMessage's does: the attempt is
-	// committed before the listener call, a cut connection must not strand it, and one a process
-	// death strands the delivery sweep resumes.
-	attempt, held, err := s.deliverResolvedCommentMention(
-		context.WithoutCancel(r.Context()), comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
-	)
-	if err != nil {
+	mention := ResolvedMention{Target: target, Delivery: input.Delivery}
+	var attempt model.CommentDelivery
+	var committed retriedIntent
+	if _, err := s.claimCommentDeliveryAttempt(r.Context(), comment, mention, actor,
+		func(ctx context.Context, tx pgx.Tx, claimed claimedCommentDelivery) error {
+			var err error
+			attempt, committed, err = s.commitMentionRetryIntent(ctx, tx, created, target, claimed)
+			return err
+		},
+	); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if held != nil {
-		// The recipient - a session, or a role the mention is published for - must take an earlier
-		// event of the comment's owner first, or may: the attempt is pending, and the mention
-		// sender's lane for the mention sends it once the outbox has sent that event. The answer is
-		// the pending attempt, as a send still on its way is.
-		s.mentions.enqueue(context.WithoutCancel(r.Context()), held.send(created, actor, s.newTakeoverRetry(), s.mentions.sendClock().Now()))
-	}
+	// The Retry waits for the relay's outcome of the attempt it took and answers that attempt as
+	// the relay settled it, or pending (R5, awaitRelayOutcome).
+	s.awaitRelayOutcome(r.Context(), committed.write, intentsOfRetry(committed), func(ctx context.Context) (bool, error) {
+		settled, err := loadCommentDelivery(ctx, s.deps.Store.Pool, comment.ID, target, attempt.Attempt)
+		if err != nil {
+			return false, err
+		}
+		attempt = settled
+		return settled.State != model.DeliveryStatePending, nil
+	})
 	WriteJSON(w, http.StatusCreated, attempt)
+}
+
+// intentsOfRetry is the delivery intent a Retry's wait is signalled for: the intent of the
+// attempt its claim took, or none where that attempt's intent had settled already.
+func intentsOfRetry(committed retriedIntent) []string {
+	if committed.intentID == "" {
+		return nil
+	}
+	return []string{committed.intentID}
+}
+
+// commitMentionRetryIntent is a mention Retry's part of its claim transaction
+// (claimCommentDeliveryAttempt, unbound): it reads the attempt claimed took, which the route
+// answers - the pending row it resumed, or the one it opened - and commits that attempt's delivery
+// intent under created, the comment's comment.created event (commitRetryIntent), keyed as every
+// send of the mention is (model.CommentMentionIdempotencyKey, the mention's own mode).
+func (s *server) commitMentionRetryIntent(
+	ctx context.Context, tx pgx.Tx, created model.Event, target string, claimed claimedCommentDelivery,
+) (model.CommentDelivery, retriedIntent, error) {
+	attempt := claimed.pending
+	if attempt == nil {
+		opened, err := loadCommentDelivery(ctx, tx, claimed.comment.ID, target, claimed.attempt)
+		if err != nil {
+			return model.CommentDelivery{}, retriedIntent{}, err
+		}
+		attempt = &opened
+	}
+	committed, err := s.commitRetryIntent(ctx, tx, deliveryIntentInsert{
+		postKind:   model.IntentPostComment,
+		postID:     claimed.comment.ID,
+		target:     target,
+		attempt:    attempt.Attempt,
+		eventOwner: commentEventOwnerKey(claimed.comment),
+		addressee:  intentAddressee(target),
+		reason:     model.IntentReasonMention,
+		delivery:   attempt.Delivery,
+		dedupeID:   model.CommentMentionIdempotencyKey(claimed.comment.ID, target, claimed.mentionMode),
+	}, &created.ID, int64(created.Seq), claimed.claimedAt)
+	if err != nil {
+		return model.CommentDelivery{}, retriedIntent{}, err
+	}
+	return *attempt, committed, nil
 }
 
 // commentReplyInput is the body of POST /api/v1/comments/{id}/reply and of POST
@@ -2076,13 +1372,39 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			attempt = pinned
 		}
 	}
-	// The session the attempt names answers it, and so does the session that holds the mentioned
-	// role now, while it is live, and a session that replaced the one the attempt names: a
-	// different session that took the role, or that replaced the session, is handed what that
-	// session had not read (lookUpRoleHolderReply).
-	if (attempt.SessionID == nil || *attempt.SessionID != actor.ID) && !roleReply.allows(attempt.Target) {
+	// A pending session mention may be answered by the session its committed intent names,
+	// even before the relay pins it. Role routes still use the attempt or the live holder.
+	intentNamesActor := false
+	if attempt.SessionID == nil && attempt.State == model.DeliveryStatePending {
+		if named, ok := strings.CutPrefix(attempt.Target, "session:"); ok && named == actor.ID {
+			if err := tx.QueryRow(r.Context(), `
+				select exists (
+					select 1 from delivery_intents
+					where post_kind = 'comment' and post_id = $1 and target = $2
+					  and attempt = $3 and addressee = $4
+				)
+			`, comment.ID, attempt.Target, input.Attempt, actor.ID).Scan(&intentNamesActor); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
+	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
+	}
+	if intentNamesActor {
+		pinned, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
+			update comment_deliveries set session_id = $4
+			where comment_id = $1 and target = $2 and attempt = $3
+			returning `+inboxsql.CommentDeliveryColumns,
+			comment.ID, attempt.Target, input.Attempt, actor.ID,
+		))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		attempt = pinned
 	}
 	// A replay of a callback that already posted its reply writes nothing and answers the stored
 	// reply as it is, with no ask_waiting_on: that names whom the ask waits on once a reply is its

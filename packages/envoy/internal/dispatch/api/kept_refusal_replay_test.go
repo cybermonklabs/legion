@@ -411,9 +411,9 @@ var keptRefusalRoutes = map[string]keptRefusalRoute{
 	"v2-broker": {apiV2, http.MethodPut, "/api/v2/credential-requests/{id}/state", "/api/v2/credential-requests/rec1/state", apirefusal.V2Problem, true},
 }
 
-// keptRefusalCode is a code a refusal is written under: the code, and the name and status it
+// keptUpstreamCode is a code a refusal is written under: the code, and the name and status it
 // answers with.
-type keptRefusalCode struct {
+type keptUpstreamCode struct {
 	code   apicode.Code
 	name   string
 	status int
@@ -423,11 +423,11 @@ type keptRefusalCode struct {
 // writer answers each: the codes of upstreamRefusalMessages its version answers on any route, and
 // on a route that relays the broker each code the broker answers, which /api/v1 relays under the
 // broker's name and status (apicode.Relayed) and /api/v2 answers under the code a call declares.
-func upstreamTextCodes(route keptRefusalRoute) []keptRefusalCode {
-	var codes []keptRefusalCode
+func upstreamTextCodes(route keptRefusalRoute) []keptUpstreamCode {
+	var codes []keptUpstreamCode
 	for code := range upstreamRefusalMessages {
 		if name, status, answers := apirefusal.VersionPair(route.form, code); answers {
-			codes = append(codes, keptRefusalCode{code, name, status})
+			codes = append(codes, keptUpstreamCode{code, name, status})
 		}
 	}
 	if !route.broker {
@@ -435,13 +435,13 @@ func upstreamTextCodes(route keptRefusalRoute) []keptRefusalCode {
 	}
 	if route.version == apiV2 {
 		for code := range brokerFixedMessages {
-			codes = append(codes, keptRefusalCode{code, code.Name(), code.Status()})
+			codes = append(codes, keptUpstreamCode{code, code.Name(), code.Status()})
 		}
 		return codes
 	}
-	relayed := map[keptRefusalCode]bool{}
+	relayed := map[keptUpstreamCode]bool{}
 	relay := func(name string, status int) {
-		relayed[keptRefusalCode{apicode.Relayed(name, status), name, status}] = true
+		relayed[keptUpstreamCode{apicode.Relayed(name, status), name, status}] = true
 	}
 	for code := range brokerFixedMessages {
 		relay(code.Name(), code.Status())
