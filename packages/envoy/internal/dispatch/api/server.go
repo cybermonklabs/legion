@@ -2817,6 +2817,9 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
+			return apicode.Unauthorized, "invalid bearer token", true
+		}
 		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
 			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
 			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true

@@ -1184,6 +1184,18 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			name+`="61s" (expected at most 1m0s`)
 		refusedWith(t, map[string]string{name: "60s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
+	"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD"
+		if boot := resolveWith(t, nil); boot.GitHubRatePublishPeriod != 0 {
+			t.Fatalf("without %s: period = %s, want the production default", name, boot.GitHubRatePublishPeriod)
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "1s"}); boot.GitHubRatePublishPeriod != time.Second {
+			t.Errorf("%s=1s: period = %s, want 1s", name, boot.GitHubRatePublishPeriod)
+		}
+		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "0s"}, "expected a positive Go duration")
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "61s"}, "expected at most 1m0s")
+	},
 	"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_OIDC_DISCOVERY_RETRY"
 		t.Run("unset", func(t *testing.T) {

@@ -694,6 +694,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *pr, e.now()); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.closeOtherTaskPullRequests(ctx, tx, *pr, *issue); err != nil {
 		return intake.Result{}, err
 	}
@@ -744,6 +747,9 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		if !written && (issue.Merge.Number != pr.Number || issue.Merge.SHA != fact.MergeSHA) {
 			return intake.Result{}, fmt.Errorf("record the merge of %s's pull request #%d at %s: the snapshot of #%d at %s refused it",
 				issue.Key, pr.Number, fact.MergeSHA, issue.Merge.Number, issue.Merge.SHA)
+		}
+		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge, nil); err != nil {
+			return intake.Result{}, err
 		}
 	}
 	if s.awaitsMerge() {
@@ -857,7 +863,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 			"issue", s.issue.Key, "tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "mergedAt", pr.MergedAt)
 		merge = pr
 	}
-	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
+	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge, pr.Linked && pr.Task == ""); err != nil {
 		return nil, err
 	}
 	if !lingers {
@@ -972,6 +978,11 @@ func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, numbe
 		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number), "state", left.State)
 	if err := e.store.PutPullRequest(ctx, tx, *left); err != nil {
 		return true, err
+	}
+	if left.State == record.PullRequestMerged {
+		if err := e.store.ObserveFlowMerge(ctx, tx, issue.Project, *left, e.now()); err != nil {
+			return true, err
+		}
 	}
 	return true, e.store.MarkPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number)
 }

@@ -56,7 +56,7 @@ func sendWithin(t testing.TB, sendWait time.Duration, send func() error) error {
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		bound = max(min(bound, end.Add(past).Sub(testwait.Now())), 0)
 	}
-	if bound == sendWait && !testwait.Stepped() {
+	if bound == sendWait {
 		return send()
 	}
 	answered := make(chan error, 1)

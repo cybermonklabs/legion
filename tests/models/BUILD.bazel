@@ -9,24 +9,40 @@ ci_tools_excerpt(
     rows = ["quint"],
 )
 
-_MANIFEST_READS = [
+_CATALOG_READS = [
     ":manifest_paths",
     "//:bazel_pins",
-    "//:go_work",
-    "//packages/envoy/cmd/dispatch:all_files",
-    "//packages/envoy/cmd/listener:all_files",
-    "//packages/envoy/internal/cipher/proxyrules:all_files",
-    "//packages/envoy/internal/dispatch/githubapp:all_files",
     "//packages/envoy/internal/fold:go_files",
+    "//packages/envoy/scripts:airlock-lean-axioms.sh",
+    "//tools/models/cmd/models",
+    "//tools/models/internal/runner:manifest_source_paths",
+]
+
+_CATALOG_VALIDATION_READS = _CATALOG_READS + [
+    "//:go_work",
+    "//packages/envoy/internal/mergestate:go_files",
+    "//packages/envoy/internal/store:go_files",
+    "//packages/envoy/listenerwire/native:go_files",
+    "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
+    "//packages/envoy/modelreplay/roleepoch:go_import_files",
+]
+
+# keep
+filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+_MANIFEST_READS = _CATALOG_READS + [
+    "//:go_work",
     "//packages/envoy/internal/mergestate:all_files",
     ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/store:all_files",
-    "//packages/envoy/internal/webhook:all_files",
     "//packages/envoy/listenerwire/native:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
-    "//packages/envoy/scripts:airlock-lean-axioms.sh",
-    "//tools/models/cmd/models",
 ]
 
 # keep
@@ -41,14 +57,6 @@ filegroup(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
     ],
-)
-
-# keep
-filegroup(
-    name = "delivery_promise_model_reads",
-    testonly = True,
-    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
-    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
 )
 
 # keep
@@ -73,7 +81,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
     ],
-    data = _MANIFEST_READS + [
+    data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
     ],
