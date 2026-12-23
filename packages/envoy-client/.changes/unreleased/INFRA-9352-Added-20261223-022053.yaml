@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  A listener call each attempt of which met a name that did not resolve or a connection nothing
+  took throws `EnvoyUnreachedError`, with the message such a call had before, so a caller can tell
+  it from a call that may have reached the listener (a timeout, a 5xx), which still throws as
+  before. `unreachedRetryDelayMs` is the wait before a registration that failed so is sent again:
+  from half to all of 1 s, doubling at each retry, and never more than 15 s.
+time: 2026-12-23T02:20:53Z
+custom:
+    Issue: INFRA-9352

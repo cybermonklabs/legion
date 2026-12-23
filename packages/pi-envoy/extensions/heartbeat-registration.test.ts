@@ -4,7 +4,8 @@
 // stays under 1,000 lines. Their `describe` is "envoy OMP extension", the one `envoy.test.ts`
 // uses, so a row's full name is the same in every file. Both files share one harness
 // (`../test/extension-harness`).
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlace, TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -28,6 +29,7 @@ import {
 } from "../test/extension-harness";
 import {
   inRow,
+  pushNatsStatus,
   response,
   responseWithRegistration,
   rowCheck,
@@ -498,6 +500,125 @@ describe("envoy OMP extension", () => {
       // included. Each such wait ends at the row's deadline, naming what it waited for.
     })
   );
+
+  describe("registrations while the listener's name does not resolve", () => {
+    // The resolver outage of these rows, on the row's own clock: as long as a whole machine's
+    // resolver failed for, and longer than the 20 s a failed tick's one extra call can wait.
+    const OUTAGE_MS = 35_000;
+    // The longest wait of the backoff a registration that reached no listener is retried on.
+    const WITHIN_MS = 15_000;
+
+    interface Sent {
+      readonly atMs: number;
+      readonly accepted: boolean;
+    }
+
+    /**
+     * One session whose listener's name does not resolve from 0 to `OUTAGE_MS` on a clock the row
+     * drives: the host's heartbeat interval, its one-shot timers and `events` run in time order on
+     * it, each once what the one before it started has ended. The session starts one interval
+     * before its tick at `tickAtMs`. Answers when each registration was sent and whether it was
+     * accepted, up to the first one accepted once the name resolves again. Every draw is 0, so the
+     * waits are the low ends of their ranges.
+     */
+    async function registrationsThroughOutage(
+      query: string,
+      tickAtMs: number,
+      events: readonly { readonly atMs: number; readonly run: () => void }[] = []
+    ): Promise<readonly Sent[]> {
+      let now = tickAtMs - SESSION_HEARTBEAT_MS;
+      let failedAttempts = 0;
+      const sent: Sent[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const registering = new URL(input.toString()).pathname === "/v1/interests/subscribe";
+        if (now >= 0 && now < OUTAGE_MS) {
+          // Each registration makes two attempts, and the first of them is the one recorded.
+          if (registering && failedAttempts++ % 2 === 0) sent.push({ atMs: now, accepted: false });
+          // What Bun's fetch throws for a name that does not resolve (measured on Bun 1.4.4).
+          throw Object.assign(new TypeError("getaddrinfo ENOTFOUND envoy.test"), {
+            code: "ENOTFOUND",
+            syscall: "getaddrinfo",
+          });
+        }
+        if (registering) sent.push({ atMs: now, accepted: true });
+        return responseWithRegistration(input, init, {});
+      });
+      const draws = spyOn(Math, "random").mockReturnValue(0);
+      try {
+        const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+        const fixture = createPi();
+        const timers: { atMs: number; readonly run: () => void; readonly everyMs?: number }[] =
+          events.map((event) => ({ ...event }));
+        const context: SessionContext = {
+          ...sessionContext(`ses_${query.replaceAll("-", "_")}`),
+          setInterval: (run, everyMs) => timers.push({ atMs: now + everyMs, run, everyMs }),
+          setTimeout: (run, delayMs) => {
+            timers.push({ atMs: now + delayMs, run: () => void run() });
+          },
+        };
+        await envoyExtension(fixture.pi);
+        await fixture.handlers.get("session_start")?.({}, context);
+        const restored = () => sent.some((each) => each.accepted && each.atMs >= OUTAGE_MS);
+        while (!restored() && now < OUTAGE_MS + SESSION_HEARTBEAT_MS * 2) {
+          timers.sort((a, b) => a.atMs - b.atMs);
+          const next = timers.shift();
+          if (next === undefined) break;
+          now = next.atMs;
+          if (next.everyMs !== undefined) timers.push({ ...next, atMs: now + next.everyMs });
+          next.run();
+          await settle();
+          await until(
+            "the registration under way to send its second attempt",
+            rowProbe(() => failedAttempts % 2 === 0)
+          );
+          await settle();
+        }
+        return sent.filter((each) => each.atMs >= 0);
+      } finally {
+        draws.mockRestore();
+      }
+    }
+
+    const restoredAfter = (sent: readonly Sent[]): number | undefined =>
+      sent.find((each) => each.accepted && each.atMs >= OUTAGE_MS)?.atMs;
+
+    test.each([0, 14_000, 33_000])(
+      "a heartbeat %p ms into the outage is followed by a registration accepted within 15 s of the name resolving again",
+      (tickAtMs) =>
+        inRow(async () => {
+          const sent = await registrationsThroughOutage(`unreached-tick-${tickAtMs}`, tickAtMs);
+          expect(sent[0]).toEqual({ atMs: tickAtMs, accepted: false });
+          expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+        })()
+    );
+
+    test(
+      "a reconnect's registration that reached no listener is retried within 15 s, not left to the next heartbeat",
+      inRow(async () => {
+        // The last tick was accepted just before the outage, so the next is 89 s into it.
+        const sent = await registrationsThroughOutage("unreached-reconnect", -1_000, [
+          { atMs: 34_000, run: () => pushNatsStatus("reconnect") },
+        ]);
+        expect(sent[0]).toEqual({ atMs: 34_000, accepted: false });
+        expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+      })
+    );
+
+    test(
+      "registrations that reach no listener share one retry, whichever path sent them",
+      inRow(async () => {
+        // The tick fails at 0 and arms the retry; the reconnect's registration fails at 2 s while
+        // that retry is owed, and starts no second one. The waits double from 0.5 s to 7.5 s.
+        const sent = await registrationsThroughOutage("unreached-one-retry", 0, [
+          { atMs: 2_000, run: () => pushNatsStatus("reconnect") },
+        ]);
+        expect(sent.map(({ atMs }) => atMs)).toEqual([
+          0, 500, 1_500, 2_000, 3_500, 7_500, 15_000, 22_500, 30_000, 37_500,
+        ]);
+        expect(sent.map(({ accepted }) => accepted).indexOf(true)).toBe(9);
+      })
+    );
+  });
 
   describe("the tmux place a registration carries", () => {
     const PLACE: TmuxPlace = {

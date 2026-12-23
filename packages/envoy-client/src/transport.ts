@@ -1265,6 +1265,16 @@ export class EnvoyStoppingError extends Error {
   }
 }
 
+/**
+ * A call each attempt of which met a listener name that did not resolve or a connection nothing
+ * took (`reachedNothing`). The listener saw none of it, so asking again soon costs it nothing,
+ * where a call that may have reached it, a timeout or a 5xx, may have met a listener under load.
+ * Its message is the last attempt's, as any call that got no answer says it.
+ */
+export class EnvoyUnreachedError extends Error {
+  override readonly name = "EnvoyUnreachedError";
+}
+
 /** The gate-free hand-back of each client `createEnvoyClient` made (`stopHandBack`). */
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
 
@@ -1397,8 +1407,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   /** A call that got no answer, as our own error: the runtime's own error repeats the host it
    *  dialed, which an unclean base names (`https://user:p@ssword` dials `ssword`), so it is named
    *  by its class and kept as no cause. */
-  const noAnswer = (method: string | undefined, url: string, error: unknown): Error =>
-    new Error(`${method ?? "GET"} ${shown(url)} got no answer: ${errorClass(error)}`);
+  const noAnswer = (
+    method: string | undefined,
+    url: string,
+    error: unknown,
+    Kind: new (message: string) => Error = Error
+  ): Error => new Kind(`${method ?? "GET"} ${shown(url)} got no answer: ${errorClass(error)}`);
 
   const attemptOnce = async (
     url: string,
@@ -1479,10 +1493,11 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       // A name that did not resolve, or a connection nothing took, sent nothing to any listener:
       // retried as an unanswered attempt is, but never one the listener may have acted on. Only
       // a request that may have left is told as sent without a credential.
-      const failed = noAnswer(init.method, url, error);
-      if (reachedNothing(error)) return { notSent: failed };
+      if (reachedNothing(error)) {
+        return { notSent: noAnswer(init.method, url, error, EnvoyUnreachedError) };
+      }
       withoutNotice?.();
-      return { unanswered: failed };
+      return { unanswered: noAnswer(init.method, url, error) };
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
@@ -1538,6 +1553,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // What the call throws where no attempt follows the last failed one: the error that attempt
     // ends the call with, as each branch below says.
     let lastEnd: (() => unknown) | undefined;
+    // Whether no attempt so far reached the listener (`EnvoyUnreachedError`).
+    let unreachedOnly = true;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
@@ -1556,6 +1573,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (sent && lastEnd !== undefined) throw lastEnd();
         throw new EnvoyStoppingError(call, init.method ?? "GET", shown(url));
       }
+      unreachedOnly &&= "notSent" in outcome && outcome.notSent instanceof EnvoyUnreachedError;
       let end: () => unknown;
       if ("unanswered" in outcome) {
         unanswered = true;
@@ -1563,9 +1581,15 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         sent = true;
         end = () => busUnanswered ?? outcome.unanswered;
       } else if ("notSent" in outcome) {
+        const { notSent } = outcome;
+        // An earlier attempt may have reached the listener, so the call is no unreached one.
+        const failure =
+          notSent instanceof EnvoyUnreachedError && !unreachedOnly
+            ? new Error(notSent.message)
+            : notSent;
         end = () => {
           options.onNotSent?.();
-          return busUnanswered ?? outcome.notSent;
+          return busUnanswered ?? failure;
         };
       } else {
         const { response, body } = outcome;

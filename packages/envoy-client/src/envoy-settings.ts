@@ -86,10 +86,12 @@ export const SHUTDOWN_SETTLE_MS = 250;
 
 /**
  * The window the one extra registration a failed heartbeat makes waits out, before the heartbeat
- * returns to its plain interval. A registration that times out under listener load costs the
- * session a third of its live window (`SESSION_LIVE_WINDOW_MS` in `@legion/contracts`), and three
- * missed refreshes drop a running session out of every live listing (dispatch://INFRA-392), so
- * one failure buys one extra call rather than a whole interval's wait.
+ * returns to its plain interval, where the failure may have reached the listener (a timeout, a
+ * 5xx); one that reached no listener is retried on `unreachedRetryDelayMs` instead. A
+ * registration that times out under listener load costs the session a third of its live window
+ * (`SESSION_LIVE_WINDOW_MS` in `@legion/contracts`), and three missed refreshes drop a running
+ * session out of every live listing (dispatch://INFRA-392), so one failure buys one extra call
+ * rather than a whole interval's wait.
  */
 export const HEARTBEAT_RETRY_MIN_MS = 20_000;
 export const HEARTBEAT_RETRY_MAX_MS = 40_000;
@@ -108,6 +110,29 @@ export function heartbeatRetryDelayMs(draw: () => number = Math.random): number 
   return Math.round(
     HEARTBEAT_RETRY_MIN_MS + draw() * (HEARTBEAT_RETRY_MAX_MS - HEARTBEAT_RETRY_MIN_MS)
   );
+}
+
+/**
+ * The highest wait before the first retry of a registration that reached no listener
+ * (`EnvoyUnreachedError`, `./transport`), and the most any later one doubles to. Such a
+ * registration cost the listener nothing, so a session asks again soon, until one is accepted,
+ * and is registered within `UNREACHED_RETRY_MAX_MS` of the listener's name resolving again.
+ */
+export const UNREACHED_RETRY_FIRST_MS = 1_000;
+export const UNREACHED_RETRY_MAX_MS = 15_000;
+
+/**
+ * The wait before retry `retries` (0 for the first) of a registration that reached no listener: a
+ * fresh draw from half to all of `UNREACHED_RETRY_FIRST_MS` doubled `retries` times, at most
+ * `UNREACHED_RETRY_MAX_MS`, so the sessions of a machine whose resolver failed come back spread
+ * rather than together. Both plugins draw here, as they draw `heartbeatRetryDelayMs`.
+ */
+export function unreachedRetryDelayMs(retries: number, draw: () => number = Math.random): number {
+  const highestMs = Math.min(
+    UNREACHED_RETRY_MAX_MS,
+    UNREACHED_RETRY_FIRST_MS * 2 ** Math.min(retries, 30)
+  );
+  return Math.round(highestMs / 2 + (draw() * highestMs) / 2);
 }
 
 /** The interval `raw` names, when it names a usable one: a finite number above zero. Unusable is

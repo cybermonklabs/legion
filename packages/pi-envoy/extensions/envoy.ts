@@ -122,6 +122,8 @@ import {
   MIN_PASS_DEADLINE_MS,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
+  UNREACHED_RETRY_MAX_MS,
+  unreachedRetryDelayMs,
 } from "@legion/envoy-client/envoy-settings";
 import {
   hasErrnoCode,
@@ -196,6 +198,7 @@ import {
 import {
   createEnvoyClient,
   EnvoyApiError,
+  EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
   type Interest,
@@ -1203,6 +1206,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // one another top-level session wrote since under the same transcript.
   const recordOwner = {};
   let heartbeatRegistered = false;
+  // Arms the heartbeat's short retry (`ensureHeartbeat`) for a registration sent outside it that
+  // reached no listener (`EnvoyUnreachedError`); it does nothing before the heartbeat starts.
+  let retryUnreached: (error: unknown) => void = () => undefined;
   // The session the host last announced it was leaving (`session_before_switch`,
   // `session_before_branch`) and why: read until the next pass sees where the host went, to learn
   // whether the session it went to continues the one it left, and by the frame drop meanwhile. A
@@ -4040,7 +4046,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (closed.length === 0) return;
     void Promise.resolve()
       .then(() => registerSession())
-      .catch(() => undefined);
+      .catch((error: unknown) => retryUnreached(error));
   };
 
   // The session this instance and the host are both on: an entry appended now lands in its
@@ -4504,7 +4510,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         () =>
           void Promise.resolve()
             .then(() => registerSession())
-            .catch(() => undefined),
+            .catch((error: unknown) => retryUnreached(error)),
         () => retryRelay(owner, NATS_RETRY_INTERVAL_MS)
       );
     }, delayMs);
@@ -4517,7 +4523,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     relay.delivery.beginEpoch();
     void Promise.resolve()
       .then(() => registerSession())
-      .catch(() => undefined);
+      .catch((error: unknown) => retryUnreached(error));
   };
 
   // What a registration's answer says of consumer delivery, for the session it registered and
@@ -6038,11 +6044,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 keptBase
                   ? registerSession().then(
                       () => undefined,
-                      (error: unknown) =>
+                      (error: unknown) => {
+                        retryUnreached(error);
                         logger.warn(
                           "envoy: a followed subject was not registered again; the next heartbeat does it",
                           { sessionID: id, error: messageFor(error) }
-                        )
+                        );
+                      }
                     )
                   : undefined,
               (error: unknown) =>
@@ -6392,9 +6400,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // whose role read errors, or whose pass the host overtook, still owes the regain.
     let registrationFailed = false;
     let healing = false;
-    // Whether the one extra call a failed tick buys is already owed. Armed by a failed interval
-    // tick, spent by the call it schedules, and cleared by any pass that settles.
-    let retryArmed = false;
+    // The retry a failed registration buys, if one is owed: a failed interval tick's one extra
+    // call (`extra`), or, for a registration that reached no listener, the short backoff that goes
+    // on until one is accepted (`unreached`). One is owed at a time: the short one replaces the
+    // extra call, whose timer then finds another generation, and a pass that settles drops either.
+    let retryOwed: "extra" | "unreached" | undefined;
+    let retryGeneration = 0;
+    // The short retries since the last pass that settled: where the next one's wait starts.
+    let unreachedRetries = 0;
     // This heartbeat's own title writer, which says a failed write once (`dispatchTitleWriter`):
     // a write that cannot reach the session's state directory fails the same way at every tick.
     const writeHeartbeatTitle = dispatchTitleWriter();
@@ -6456,25 +6469,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               sessionID: result.session_id,
               topics: result.topics,
             }),
-          (error: unknown) =>
+          (error: unknown) => {
+            retryUnreached(error);
             logger.warn("envoy: registration refresh failed after reconcile pass stalled", {
               sessionID: refreshingSession,
               ...(error instanceof EnvoyApiError ? { status: error.details.status } : {}),
               error: messageFor(error),
-            })
+            });
+          }
         );
         return;
       }
       healing = true;
       const afterOutage = registrationFailed;
+      // Whether this pass's registration reached no listener: that failure alone earns the short
+      // retry, and a later step's failure of the same kind is no registration's.
+      let unreached = false;
       const settled = (decided: boolean) => {
         if (decided) registrationFailed = false;
         heartbeatOutageNotified = false;
         stallNotified = false;
-        // Back to the plain interval, and a pending extra call is dropped with it: the
-        // registration it would refresh is fresh now, and a listener that is still slow is owed
-        // nothing.
-        retryArmed = false;
+        // Back to the plain interval, and a pending retry is dropped with it: the registration
+        // it would refresh is fresh now, and a listener that is still slow is owed nothing.
+        retryOwed = undefined;
+        unreachedRetries = 0;
       };
       void reconcile(context, { heartbeat: true, afterOutage })
         .then(
@@ -6508,7 +6526,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               noteStall(messageFor(error));
               return;
             }
-            if (error instanceof RegistrationError) registrationFailed = true;
+            if (error instanceof RegistrationError) {
+              registrationFailed = true;
+              unreached = error.cause instanceof EnvoyUnreachedError;
+            }
             throw error instanceof RegistrationError ? error.cause : error;
           }
         )
@@ -6517,16 +6538,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // the DELETE does, so the line would promise a retry that never comes. Nothing is
           // armed, and the tell gate drops what would be said.
           if (shuttingDown) return;
-          // The extra call this failure buys, armed only from an interval tick: a retry that
-          // fails is followed by the next tick, not by a second retry, so a listener that keeps
-          // refusing sees one extra call per interval and no more.
-          const retryIn = fromRetry ? undefined : armRetry();
+          let retrying: string;
+          if (unreached) {
+            armUnreachedRetry();
+            retrying = `retrying within ${UNREACHED_RETRY_MAX_MS / 1000} s until a registration is accepted`;
+          } else {
+            // The extra call this failure buys, armed only from an interval tick: a retry that
+            // fails is followed by the next tick, not by a second retry, so a listener that keeps
+            // refusing sees one extra call per interval and no more.
+            const retryIn = fromRetry ? undefined : armRetry();
+            retrying =
+              retryIn === undefined
+                ? "retrying at the next heartbeat"
+                : `retrying once in ${Math.round(retryIn / 1000)} s, then every heartbeat`;
+          }
           if (heartbeatOutageNotified) return;
           heartbeatOutageNotified = true;
-          const retrying =
-            retryIn === undefined
-              ? "retrying at the next heartbeat"
-              : `retrying once in ${Math.round(retryIn / 1000)} s, then every heartbeat`;
           notify(
             context,
             `envoy: registry heartbeat failed (${messageFor(error)}); ${retrying}`,
@@ -6537,22 +6564,40 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           healing = false;
         });
     };
-    /** Schedules the extra call a failed heartbeat buys and answers how far out it is, or
-     *  nothing when one is already owed. The delay is the shared draw
-     *  (`heartbeatRetryDelayMs`), the one claude-envoy's channel server retries on too, so the
-     *  panes a slow listener failed together come back spread rather than in one burst. The
-     *  timer is the host's, so it is cleared with the session. */
-    const armRetry = (): number | undefined => {
-      if (retryArmed) return undefined;
-      retryArmed = true;
-      const delayMs = heartbeatRetryDelayMs();
+    /** Owes the retry `kind` in `delayMs`, in place of any owed before it. The timer is the
+     *  host's, so it is cleared with the session. */
+    const owe = (kind: "extra" | "unreached", delayMs: number): void => {
+      retryOwed = kind;
+      retryGeneration += 1;
+      const generation = retryGeneration;
       context.setTimeout(() => {
-        // A pass settled while the delay ran: the registration is fresh and the call is dropped.
-        if (!retryArmed) return;
-        retryArmed = false;
+        // A pass settled while the delay ran, so the registration is fresh, or another retry
+        // replaced this one: the call is dropped.
+        if (retryOwed === undefined || generation !== retryGeneration) return;
+        retryOwed = undefined;
         tick(true);
       }, delayMs);
+    };
+    /** Schedules the extra call a failed heartbeat buys and answers how far out it is, or
+     *  nothing when a retry is already owed. The delay is the shared draw
+     *  (`heartbeatRetryDelayMs`), the one claude-envoy's channel server retries on too, so the
+     *  panes a slow listener failed together come back spread rather than in one burst. */
+    const armRetry = (): number | undefined => {
+      if (retryOwed !== undefined) return undefined;
+      const delayMs = heartbeatRetryDelayMs();
+      owe("extra", delayMs);
       return delayMs;
+    };
+    /** Owes the next short retry of a registration that reached no listener, on the shared draw
+     *  (`unreachedRetryDelayMs`), unless one is owed already: whichever path's registration
+     *  failed, the session has one such retry under way. A stopping session owes none. */
+    const armUnreachedRetry = (): void => {
+      if (retryOwed === "unreached" || shuttingDown) return;
+      owe("unreached", unreachedRetryDelayMs(unreachedRetries));
+      unreachedRetries += 1;
+    };
+    retryUnreached = (error) => {
+      if (error instanceof EnvoyUnreachedError) armUnreachedRetry();
     };
     context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
     heartbeatRegistered = true;
@@ -7255,13 +7300,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (roleTopicFollows.owed()) await registerAgain(handle, host, "the held role's topics");
   };
   // Registers `host` again as a step of the pass. A registration that fails is warned, naming
-  // `what` it was meant to carry, and left to the next heartbeat, which registers every subject
-  // the session follows.
+  // `what` it was meant to carry, and left to the heartbeat, which registers every subject the
+  // session follows: its short retry for one that reached no listener (`retryUnreached`), else
+  // its next tick.
   const registerAgain = async (handle: TaskHandle, host: string, what: string): Promise<void> => {
     try {
       await trackRegistration(host, sendRegistration(handle.register));
     } catch (error) {
       handle.check();
+      retryUnreached(error);
       logger.warn(`envoy: ${what} were not registered; the next heartbeat does it`, {
         role: registrationState.heldRole(),
         sessionID: host,

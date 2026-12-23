@@ -4,9 +4,10 @@ import {
   canonicalTopic,
   LISTENER_CALL_TIMEOUT_MS,
   legacyDispatchIssueSubject,
+  SESSION_HEARTBEAT_MS,
   uncapturedTopicWarning,
 } from "@legion/contracts"
-import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
+import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   type ChannelSession,
@@ -537,6 +538,185 @@ test("a registration that times out is retried once inside forty seconds, and a 
   } finally {
     await session.shutdown()
   }
+})
+
+// The resolver outage of the rows below, on the row's own clock: as long as a whole machine's
+// resolver failed for, and longer than the 20 s a failed tick's one extra call can wait.
+const OUTAGE_MS = 35_000
+// The longest wait of the backoff a registration that reached no listener is retried on.
+const WITHIN_MS = 15_000
+
+interface Sent {
+  readonly atMs: number
+  readonly accepted: boolean
+}
+
+/** The transport itself, over a fetch that meets what Bun's meets for a name that does not
+ *  resolve (measured on Bun 1.4.4), so a session reads the error the transport throws. */
+function unresolvedListener(): EnvoyClient {
+  return createEnvoyClient({
+    baseUrl: "http://listener",
+    fetch: (async () => {
+      throw Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
+        code: "ENOTFOUND",
+        syscall: "getaddrinfo",
+      })
+    }) as unknown as typeof fetch,
+    retry: false,
+  })
+}
+
+/**
+ * One session whose listener's name does not resolve from 0 to `OUTAGE_MS` on a clock the row
+ * drives: its heartbeat ticks every `SESSION_HEARTBEAT_MS` from `tickAtMs` (the handoff file is
+ * the tick), and its scheduled retries and `events` run in time order, each once the registration
+ * the one before it sent has been answered. Answers when each registration was sent and whether
+ * it was accepted, up to the first one accepted once the name resolves again. Every draw is 0, so
+ * the waits are the low ends of their ranges.
+ */
+async function registrationsThroughOutage(
+  tickAtMs: number,
+  events: readonly { readonly atMs: number; readonly run: (nats: FakeNats) => void }[] = [],
+): Promise<readonly Sent[]> {
+  const stateDirectory = scratchState()
+  const nats = new FakeNats()
+  const claudePid = 994
+  let now = tickAtMs - SESSION_HEARTBEAT_MS
+  const sent: Sent[] = []
+  const unresolved = unresolvedListener()
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      const accepted = now < 0 || now >= OUTAGE_MS
+      sent.push({ atMs: now, accepted })
+      return accepted ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+  })
+  type Timer = { atMs: number; readonly run: () => Promise<void> | void; readonly tick?: true }
+  const handoff = sessionHandoffFile(stateDirectory, claudePid)
+  const timers: Timer[] = [
+    { atMs: tickAtMs, run: () => writeSessionHandoff(handoff, "ses_claude"), tick: true },
+    ...events.map((event) => ({ atMs: event.atMs, run: () => event.run(nats) })),
+  ]
+  const draws = spyOn(Math, "random").mockReturnValue(0)
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      connection: nats,
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      // A dropped retry leaves the row's clock, as a cleared timer leaves the process's.
+      scheduleRetry: (run, delayMs) => {
+        const timer: Timer = { atMs: now + delayMs, run }
+        timers.push(timer)
+        return () => {
+          if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1)
+        }
+      },
+    }),
+  )
+  try {
+    await waitFor(
+      async () => sent.length >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    const restored = () => sent.some((each) => each.accepted && each.atMs >= OUTAGE_MS)
+    while (!restored() && now < OUTAGE_MS + SESSION_HEARTBEAT_MS * 2) {
+      timers.sort((a, b) => a.atMs - b.atMs)
+      const next = timers.shift()
+      if (next === undefined) break
+      now = next.atMs
+      if (next.tick) timers.push({ ...next, atMs: now + SESSION_HEARTBEAT_MS })
+      const before = sent.length
+      await next.run()
+      await waitFor(async () => sent.length > before, `a registration at ${now} ms`)
+      await settled()
+      await settled()
+    }
+    return sent.filter((each) => each.atMs >= 0)
+  } finally {
+    draws.mockRestore()
+    await session.shutdown()
+  }
+}
+
+const restoredAfter = (sent: readonly Sent[]): number | undefined =>
+  sent.find((each) => each.accepted && each.atMs >= OUTAGE_MS)?.atMs
+
+test.each([0, 14_000, 33_000])(
+  "a heartbeat %p ms into the outage is followed by a registration accepted within 15 s of the name resolving again",
+  async (tickAtMs) => {
+    const sent = await registrationsThroughOutage(tickAtMs)
+    expect(sent[0]).toEqual({ atMs: tickAtMs, accepted: false })
+    expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  },
+)
+
+test("a reconnect's registration that reached no listener is retried within 15 s, not left to the next heartbeat", async () => {
+  // The last tick was accepted just before the outage, so the next is 89 s into it.
+  const sent = await registrationsThroughOutage(-1_000, [
+    { atMs: 34_000, run: (nats) => nats.emitStatus("reconnect") },
+  ])
+  expect(sent[0]).toEqual({ atMs: 34_000, accepted: false })
+  expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+})
+
+test("registrations that reach no listener share one retry, whichever path sent them", async () => {
+  // The tick fails at 0 and arms the retry; the reconnect's registration fails at 2 s while that
+  // retry is owed, and starts no second one. The waits double from 0.5 s to 7.5 s.
+  const sent = await registrationsThroughOutage(0, [
+    { atMs: 2_000, run: (nats) => nats.emitStatus("reconnect") },
+  ])
+  expect(sent.map(({ atMs }) => atMs)).toEqual([
+    0, 500, 1_500, 2_000, 3_500, 7_500, 15_000, 22_500, 30_000, 37_500,
+  ])
+  expect(sent.map(({ accepted }) => accepted).indexOf(true)).toBe(9)
+})
+
+test("a short retry owed when the session stops is dropped, and registers nothing", async () => {
+  const stateDirectory = scratchState()
+  const claudePid = 995
+  const unresolved = unresolvedListener()
+  let resolving = true
+  let registrations = 0
+  const client = recordingClient([], {
+    subscribe: async (input) => {
+      registrations += 1
+      return resolving ? noInterest(input.sessionID) : unresolved.subscribe(input)
+    },
+  })
+  const scheduled: { readonly delayMs: number; readonly run: () => void; dropped: boolean }[] = []
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_claude", "/tmp"), stateDirectory, {
+      client,
+      heartbeatMs: SESSION_HEARTBEAT_MS,
+      handoffPid: claudePid,
+      scheduleRetry: (run, delayMs) => {
+        const entry = { delayMs, run, dropped: false }
+        scheduled.push(entry)
+        return () => {
+          entry.dropped = true
+        }
+      },
+    }),
+  )
+  try {
+    await waitFor(
+      async () => registrations >= 2,
+      "the registrations startup and the tick it asks for make",
+    )
+    resolving = false
+    await writeSessionHandoff(sessionHandoffFile(stateDirectory, claudePid), "ses_claude")
+    await waitFor(async () => scheduled.length === 1, "the retry the failed tick owes")
+    expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(1_000)
+  } finally {
+    await session.shutdown()
+  }
+  expect(scheduled[0]?.dropped).toBe(true)
+  // A scheduler that ran it anyway: the stopped session sends nothing.
+  const before = registrations
+  scheduled[0]?.run()
+  await settled()
+  expect(registrations).toBe(before)
 })
 
 test("a registry read that fails at startup does not let the heartbeat delete the registered interests", async () => {

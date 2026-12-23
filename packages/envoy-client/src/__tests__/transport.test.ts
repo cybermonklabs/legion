@@ -41,6 +41,7 @@ import {
   type DeliveryAnswer,
   EnvoyApiError,
   EnvoySendUnconfirmedError,
+  EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
   mayActOnRoleRecord,
@@ -3507,6 +3508,50 @@ describe("EnvoyClient", () => {
       }
     }
   );
+
+  // A session asks the listener again soon after a call that cannot have reached it, and waits
+  // for a listener that may have it in hand: the call's error tells the two apart by its type.
+  test("a call none of whose attempts reached the listener throws EnvoyUnreachedError, and one an attempt of which may have reached it does not", async () => {
+    const unresolved = () =>
+      Object.assign(new TypeError("getaddrinfo ENOTFOUND listener"), {
+        code: "ENOTFOUND",
+        syscall: "getaddrinfo",
+      });
+    const refused = () =>
+      Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), {
+        code: "ECONNREFUSED",
+      });
+    const timedOut = () => new DOMException("The operation timed out.", "TimeoutError");
+    // Each attempt meets the next of `failures`, as Bun's fetch throws it.
+    const failing = (...failures: (() => Error)[]) =>
+      (async () => {
+        const failure = failures.shift();
+        if (failure === undefined) throw new Error("test fetch received an unexpected request");
+        throw failure();
+      }) as unknown as typeof fetch;
+    const failureOf = (fetch: typeof globalThis.fetch) =>
+      createEnvoyClient({ baseUrl: "http://listener", fetch })
+        .getInterest("ses_sender")
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+    const unreached = await failureOf(failing(unresolved, refused));
+    expect(unreached).toBeInstanceOf(EnvoyUnreachedError);
+    expect((unreached as Error).message).toBe(
+      "GET http://listener/v1/interests/ses_sender got no answer: ECONNREFUSED"
+    );
+    expect(await failureOf(failing(refused, unresolved))).toBeInstanceOf(EnvoyUnreachedError);
+
+    // The first attempt may have reached the listener before its deadline, so the call may have.
+    const mayHaveReached = await failureOf(failing(timedOut, unresolved));
+    expect(mayHaveReached).toBeInstanceOf(Error);
+    expect(mayHaveReached).not.toBeInstanceOf(EnvoyUnreachedError);
+    expect((mayHaveReached as Error).message).toBe(
+      "GET http://listener/v1/interests/ses_sender got no answer: getaddrinfo ENOTFOUND"
+    );
+  });
 
   test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
     jest.useFakeTimers();
