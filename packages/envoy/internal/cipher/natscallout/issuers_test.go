@@ -165,7 +165,6 @@ func TestCaptureReadAndJSReadGiveOneKubernetesAccountSeparateGrants(t *testing.T
 	_, err = Decide(t.Context(), deps, services, captureRequest("other-pod"))
 	requireNotListed(t, err, "service not listed: system:serviceaccount:other-ns:example-worker as user capture-read")
 
-	// Exercise the runtime provider check even if an in-memory entry bypasses the parser.
 	googleEntry := services[1]
 	googleEntry.Account = identity.Account{Kind: google.Kind, Address: measureAccount}
 	googleEntry.Issuers = nil

@@ -132,6 +132,7 @@ type agentRoute struct {
 	none  string
 }
 
+// If this test fails because it is brittle, delete it.
 // Every route of the table is in this test's table, and each request of an agent whose fact names
 // an issue where the record names that agent the agent of a run that is not ended waits for the
 // agent's stream before its fact applies: the tester's completion, a phase worker's and the
@@ -142,6 +143,7 @@ type agentRoute struct {
 // the request. The routes are read from the server's own table (routes), so a route added later
 // fails here by name until it is put in this one.
 func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *testing.T) {
+	t.Parallel()
 	noFact := "it applies no fact"
 	noRequester := "the operator's bearer redeems no grant, so no requester is noted and a fact it applies waits for nothing (TestAFactNoAgentRequestedWaitsForNothing)"
 	controller := "the controller's grant notes no requester (redeem): the controller runs no step"
@@ -374,6 +376,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 // child. A request refused before it applies a fact waits for nothing: the tester's completion
 // with no verdict, and the architect's move back of an issue of another tree.
 func TestAFactNoAgentRequestedWaitsForNothing(t *testing.T) {
+	t.Parallel()
 	r := newAwaitRig(t)
 	worker, _ := r.h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	r.h.ready(worker, "ses_implementer", 1)

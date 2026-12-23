@@ -100,7 +100,6 @@ func TestAForgedJudgedRecordReleasesNothing(t *testing.T) {
 			lifetime: judgedSeconds, secrets: []string{"DEEL_API_KEY", "WORKER_TOKEN"}, released: true,
 		},
 		{
-			// The tag gave the judge five minutes when the request was written, and two now.
 			name: "a lifetime past the seconds the key's tag gives the judge now", reason: judgeableReason,
 			lifetime: judgedSeconds, secrets: []string{"DEEL_API_KEY"}, chainSeconds: 120,
 		},

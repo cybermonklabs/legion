@@ -73,8 +73,6 @@ func TestEnrollPodAgainstTheBrokerWaitsOutAnUnreadableKeySetsRetryAfter(t *testi
 	out := filepath.Join(t.TempDir(), "keys")
 	tokenFile := writePodToken(t, rig.MintAccountPodToken(t, ciphertest.DaemonAccount, uuid.NewString(), time.Hour))
 
-	// Each token login the command sends: when it left, when its answer came back, and the
-	// answer's status.
 	type login struct {
 		sent, answered time.Time
 		status         int

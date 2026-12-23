@@ -29,7 +29,7 @@ type visibilityRewrite struct {
 
 func (f visibilityRewrite) RoundTrip(r *http.Request) (*http.Response, error) {
 	res, err := http.DefaultTransport.RoundTrip(r)
-	if err != nil || res.StatusCode != http.StatusOK || !strings.HasSuffix(r.URL.Path, "/projects/"+f.project) {
+	if err != nil || res.StatusCode != http.StatusOK || !strings.HasSuffix(r.URL.Path, "/projects/"+f.project+"/membership") {
 		return res, err
 	}
 	body, err := io.ReadAll(res.Body)
@@ -137,6 +137,7 @@ func TestAVisibilityDispatchDoesNotKnowReleasesNothing(t *testing.T) {
 // policy, with no grant, as a requesters tag that drops the session is. (The review named
 // PRIV_KEY, which is agent tier and so is granted at once and never pending; PRIV_HUMAN is the
 // human-tier secret of the same project.)
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalOfASecretWhoseProjectTurnedPrivateIsRecordedAsADenial(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

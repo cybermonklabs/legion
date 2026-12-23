@@ -54,9 +54,9 @@ type editedFile struct {
 // nextReleaseVariable names the directory of this tree's next releases that a Bazel target holds
 // (dispatch_next_release_build, packages/envoy/scripts/defs.bzl): for each set of migrations a row
 // edits, a directory named by their file names joined with commas, which holds release N+1's
-// envoy-dispatch, built from this tree with each of them edited, and each edited file. The
-// target's runner (packages/envoy/scripts/dispatch-build-test.sh --declare) names it by its
-// absolute path.
+// envoy-dispatch, built from this tree with each of them edited, and each edited file, and beside
+// it <set>.left-out, the names of the baselines that build left out. The target's runner
+// (packages/envoy/scripts/dispatch-build-test.sh --declare) names it by its absolute path.
 const nextReleaseVariable = "DISPATCH_NEXT_RELEASE_BUILDS"
 
 // nextRelease is release N+1: this tree, N, with each of names edited in place as a pull request
@@ -64,7 +64,11 @@ const nextReleaseVariable = "DISPATCH_NEXT_RELEASE_BUILDS"
 // check requires (pgmigrate.CheckEdits). It answers the binary and, in the order of names, each
 // file as N loads it with N+1's text of it. The binary is the one the target declares
 // (nextReleaseVariable), whose edited files must be the texts this row edits them to; with none
-// declared, it is built here with go build -overlay, so the checkout is not changed.
+// declared, it is built here with go build -overlay, so the checkout is not changed. Either build
+// leaves out each baseline that covers an edited file (an overlay's Replace entry of "" deletes a
+// file, go help buildflag): a database N+1 migrates from empty then applies each edited file and
+// records N+1's runner's rows of them, which are what a test reads, where it would otherwise take
+// the baseline's pinned rows and apply none of them.
 func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
 	set, err := pgmigrate.Load(os.DirFS(filepath.Join("..", "..", "internal", "dispatch", "store")), "migrations")
@@ -72,6 +76,7 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		t.Fatalf("load this tree's migrations: %v", err)
 	}
 	var files []editedFile
+	editedVersions := map[int]bool{}
 	for _, name := range names {
 		index := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Name == name })
 		if index < 0 {
@@ -80,6 +85,13 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 		release := set[index]
 		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
 		files = append(files, editedFile{release: release, edited: edited})
+		editedVersions[release.Version] = true
+	}
+	var leftOut []string
+	for _, migration := range set {
+		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool { return editedVersions[covered.Version] }) {
+			leftOut = append(leftOut, migration.Name)
+		}
 	}
 	current := currentTwoBuildExecutable(t)
 	current.input.Control = "migration-overlay"
@@ -93,6 +105,13 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			if string(got) != string(file.edited) {
 				t.Fatalf("the declared next release's %s is not the text this row edits it to:\n%s\nwant:\n%s", file.release.Name, got, file.edited)
 			}
+		}
+		got, err := os.ReadFile(variant + ".left-out")
+		if err != nil {
+			t.Fatalf("%s holds no list of the baselines the next release editing %s left out: %v", nextReleaseVariable, strings.Join(names, ", "), err)
+		}
+		if gotLeftOut := strings.Fields(string(got)); !slices.Equal(gotLeftOut, leftOut) {
+			t.Fatalf("the declared next release left out the baselines %v; this row leaves out %v", gotLeftOut, leftOut)
 		}
 		current.path = filepath.Join(variant, "envoy-dispatch")
 		return current, files
@@ -108,6 +127,9 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			t.Fatal(err)
 		}
 		replace[source] = replacement
+	}
+	for _, name := range leftOut {
+		replace[testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))] = ""
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {

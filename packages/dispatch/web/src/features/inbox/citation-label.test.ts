@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 
 import { type CitedBlock, citationLabel } from "./citation-label";
 
-/** A document of a heading, a paragraph, a requirement with its label and a check without one. */
 const markdown = [
   "## Requirements",
   "",
@@ -18,7 +17,6 @@ const markdown = [
   "",
 ].join("\n");
 
-/** The blocks of `markdown`, each where its text runs. */
 function blocksOf(): CitedBlock[] {
   const at = (text: string) => markdown.indexOf(text);
   const span = (id: string, type: string, first: string, last: string): CitedBlock => ({
