@@ -28,7 +28,7 @@ namespace Engine.V7.TimedFleet.ParentCapacityControls
 open Engine.V6
 
 inductive Variant where
-  | original | dropsOverdueChildDuty
+  | original | dropsOverdueChildDuty | dropsRefusedParentRearm
   deriving DecidableEq, Repr
 
 /-- The removed rule: the daemon opening a decision 5 obligation for an overdue
@@ -40,7 +40,11 @@ def removedRule : Event → Prop
 /-- The gate a shared runner applies to native fleet steps: the mutant keeps
     every native event except the removed rule. -/
 def Variant.keeps (variant : Variant) (e : Event) : Prop :=
-  variant = .original ∨ ¬ removedRule e
+  variant = .original ∨
+    match variant, e with
+    | .dropsRefusedParentRearm, .base (.engine (.rearmDuty _)) => False
+    | .dropsRefusedParentRearm, _ => True
+    | _, e => ¬ removedRule e
 
 theorem originalKeeps (e : Event) : Variant.original.keeps e := Or.inl rfl
 
@@ -112,7 +116,7 @@ private theorem coreKeepsAbsent {s t : V7.State} {p : Part} {a : V7.Action} (ste
       rw [cause] at failed
       cases failed
     exact ⟨by simp [put, different, absent.1], absent.2⟩
-  case commitDuty k duty sent _ _ _ =>
+  case commitDuty k _ sent _ _ _ | rearmDuty k _ sent _ _ _ =>
     have different : key ≠ k := by
       intro same
       subst same
@@ -435,11 +439,17 @@ theorem Control.breaksFairOwing {init due : State} {key : ParentDutyKey} {limit 
 
 private def KeptStep (s : State) (p : Part) (e : Event) (t : State) : Prop := Step s p e t ∧ ¬ removedRule e
 
-private theorem liftPath {v : Variant} {a b : State} (trace : Fleet.Path KeptStep a b) :
+private theorem liftPath {v : Variant} {a b : State} (trace : Fleet.Path KeptStep a b)
+    (notRearmFault : v ≠ .dropsRefusedParentRearm := by decide) :
     Fleet.Path (MoveWith v) a b := by
   induction trace with
   | initial => exact .initial
-  | next _ move ih => exact .next ih (.native move.1 (Or.inr move.2))
+  | next _ move ih =>
+    refine .next ih (.native move.1 ?_)
+    cases v
+    · exact Or.inl rfl
+    · exact Or.inr move.2
+    · exact (notRearmFault rfl).elim
 
 private theorem reachablePath {a b : State} (start : Reachable a) (trace : Fleet.Path KeptStep a b) :
     Reachable b := by
@@ -969,8 +979,9 @@ private theorem back : Fleet.Path KeptStep moved due := by
   exact .next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next (.next
     (.next .initial p0) p1) r) g) p2) st) se) co) de) ac) el) (tickStep eligible)) (tickStep (tick eligible))
 
-private theorem prefixPath (v : Variant) : Fleet.Path (MoveWith v) init due :=
-  append (.next (liftPath front) (.observed directed)) (liftPath back)
+private theorem prefixPath (v : Variant) (notRearmFault : v ≠ .dropsRefusedParentRearm := by decide) :
+    Fleet.Path (MoveWith v) init due :=
+  append (.next (liftPath front notRearmFault) (.observed directed)) (liftPath back notRearmFault)
 
 private theorem dueSlots : due.fleet.engine.world.daemon.slots = [0] := by decide
 

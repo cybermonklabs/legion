@@ -74,6 +74,7 @@ inductive Action where
   | eligibleChild (key : EscalationKey)
   | reserveV7 (issue : IssueId)
   | refuseStaleDuty (key : ParentDutyKey)
+  | rearmDuty (key : ParentDutyKey)
   | commitParentChoice (key : ParentDutyKey)
   | cancelParentChoice (key : ParentDutyKey)
   | stopForChild (key : ParentDutyKey)
@@ -161,6 +162,12 @@ inductive Step : State → Part → Action → State → Prop where
       (sent : s.pending key = some duty) (stale : ¬ key.current s.world) (fresh : s.owed key = none)
       (unanswered : s.refused key = none) :
       Step s .dispatch (.refuseStaleDuty key) { s with refused := put s.refused key (some ()) }
+  -- The refusal remains the answer to the original request. Once the exact
+  -- envelope is current again, Dispatch opens its retained duty, not a new timer.
+  | rearmDuty (s : State) (key : ParentDutyKey) (duty : ParentDuty)
+      (sent : s.pending key = some duty) (refused : s.refused key = some ())
+      (current : key.current s.world) (fresh : s.owed key = none) :
+      Step s .dispatch (.rearmDuty key) { s with owed := put s.owed key (some duty) }
   | parentDecides (s : State) (key : ParentDutyKey) (duty : ParentDuty)
       (parent : Issue) (choice : ParentChoice)
       (recorded : s.owed key = some duty) (current : key.current s.world)
@@ -293,7 +300,7 @@ theorem v7PreservesOtherOwners {s t : State} {p : Part} {e : Action} (step : Ste
     stop has no separately replayable effect after the disposition. -/
 def ParentCommitCurrent (s : State) (action : Action) (t : State) : Prop :=
   match action with
-  | .commit key | .commitParentChoice key | .commitParentEffect key => key.current s.world
+  | .commit key | .rearmDuty key | .commitParentChoice key | .commitParentEffect key => key.current s.world
   | .stopForChild key => key.current s.world ∧ t.decisions key = some .stopParent ∧
       t.parentEffects key = some .stopParent ∧ ∃ parent actor,
         t.world.dispatch.issues key.parent.issue = some parent ∧
@@ -384,13 +391,46 @@ private theorem owedParentConsistent {s t : State} {p : Part} {e : Action} {key 
     (consistent : s.owed key = none ∨ s.owed key = some duty) :
     t.owed key = none ∨ t.owed key = some duty := by
   cases step <;> try exact consistent
-  case commitDuty k recorded sent relevant fresh unanswered =>
+  case commitDuty k recorded sent _ _ _ | rearmDuty k recorded sent _ _ _ =>
     by_cases same : key = k
     · subst k
       have eq := Option.some.inj (sent.symm.trans pending)
       subst recorded
       exact Or.inr (by simp [put])
     · simpa [put, same] using consistent
+
+theorem Step.parentOwedSticks {s t : State} {p : Part} {e : Action} {key : ParentDutyKey}
+    {duty : ParentDuty} (step : Step s p e t) (held : s.owed key = some duty) :
+    t.owed key = some duty := by
+  cases step <;> try exact held
+  case commitDuty k _ _ _ fresh _ | rearmDuty k _ _ _ _ fresh =>
+    by_cases same : key = k
+    · subst k
+      rw [fresh] at held
+      cases held
+    · simpa [put, same] using held
+
+/-- An answered stale envelope cannot acquire an owed row from any other
+parent handler, even if its issue and reservation become current again. -/
+theorem Step.refusedParentOwedOnlyByRearm {s t : State} {p : Part} {e : Action}
+    {key : ParentDutyKey} (step : Step s p e t) (refused : s.refused key = some ())
+    (fresh : s.owed key = none) (written : t.owed key ≠ none) :
+    e = .rearmDuty key := by
+  cases step <;> try exact (written fresh).elim
+  case commitDuty k _ _ _ _ unanswered =>
+    by_cases same : key = k
+    · subst k
+      rw [refused] at unanswered
+      cases unanswered
+    · exact (written (by simpa [put, same] using fresh)).elim
+  case rearmDuty k _ _ _ _ _ =>
+    by_cases same : key = k
+    · subst k
+      rfl
+    · exact (written (by simpa [put, same] using fresh)).elim
+
+#print axioms Step.parentOwedSticks
+#print axioms Step.refusedParentOwedOnlyByRearm
 
 /-- A parent notice is a durable daemon request. Until it is answered, the
     receiver can always commit the current obligation or refuse the stale key.
