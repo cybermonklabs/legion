@@ -95,8 +95,6 @@ The Job streams fixture progress to the test container's log.
 It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
 The 21-minute preparation limit covers reading Bazel rules, writing test selection files, and building fixtures.
 If preparation as a whole exceeds the limit, the Job runs no Go tests and the client exits 3.
-If a fixture build fails within the limit after test selection is ready, the Job still runs the selected tests.
-The log names the missing fixture.
 To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.
 Otherwise, the Job uses the merge base with the fetched `origin/main`.
 Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when the tested commit is on main or no merge base is available.
@@ -109,10 +107,10 @@ It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_c
 Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
 This includes pure tests when their only target declares one of those services.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
-The client prints `CI only, not run here` with the test name and what the Job lacks.
+The client prints `CI only, not run here` with the test name and what the Job lacks, including for completed steps when a different step fails setup.
 If the Job cannot read the Bazel rules or write the test selection files, it runs no Go tests and the client exits 3.
-If a step cannot use its selection file later, the Job stops that step but runs the other steps.
-The client exits 3 and prints the selection file's path, the error, the fixture notice if any, and any completed results.
+If the Job cannot build or resolve a required fixture, cannot read the prepared fixture environment, or cannot use a step's test selection, it records that step as `setup_failed` and runs the other steps.
+The client exits 3 and prints the affected step, the fixture labels or setup file path, the error, and any completed results.
 The client prints the run's bucket output path.
 The Job saves `run.json`, the completed step artifacts, and the error in `artifacts/step-<n>.setup_failed` at that path, not in the local `--out` directory.
 It does not publish an overall test verdict.

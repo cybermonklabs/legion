@@ -346,8 +346,6 @@ if command == 'query':
     print(Path('graph.ndjson').read_text(), end='')
 elif command == 'build':
     assert label in args, args
-    if 'FAIL_BAZEL_BUILD' in os.environ:
-        sys.exit(1)
     if external:
         repo = base / 'external/fixture_db'
         (repo / 'bin').mkdir(parents=True)
@@ -365,8 +363,7 @@ elif command == 'cquery':
 elif command == 'info':
     assert not args, args
     print(f'execution_root: {execroot}')
-    if 'NO_BAZEL_OUTPUT_BASE' not in os.environ:
-        print(f'output_base: {base}')
+    print(f'output_base: {base}')
 else:
     sys.exit(f'unexpected Bazel invocation: {sys.argv}')
 `,
@@ -466,18 +463,6 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     );
   });
 
-  test("continues after a fixture build fails and reports the missing input", async () => {
-    const result = await prepareFixtures(realpathSync(scratch()), {
-      env: { FAIL_BAZEL_BUILD: "1" },
-    });
-    expect(result.status).toBe(0);
-    expect(result.setupFailed).toBe(false);
-    expect(result.env).toBe("");
-    expect(result.notice).toContain(
-      "Bazel did not produce the required files for LEGION_TEST_FIXTURE_CLI"
-    );
-  });
-
   test("fails setup if a route cannot be written before the fixture build", async () => {
     const root = realpathSync(scratch());
     const result = await prepareFixtures(root, { plantDirectories: ["1.routes"] });
@@ -510,29 +495,31 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
       "initdb beside postgres\n"
     );
   });
-
-  test("reports incomplete Bazel output locations without failing setup", async () => {
-    const result = await prepareFixtures(realpathSync(scratch()), {
-      env: { NO_BAZEL_OUTPUT_BASE: "1" },
-    });
-    expect(result.status).toBe(0);
-    expect(result.setupFailed).toBe(false);
-    expect(result.env).toBe("");
-    expect(result.notice).toContain("Bazel did not report an execution root and output base.");
-  });
 });
 
 const stepGate = hostGate({ programs: ["bash", "python3", "jq", "tee", "timeout"] });
 const stepsScratch = temporaryDirectories("fixture-midrun");
 
+const postgresFixture = "//packages/envoy/step2:postgres_fixture";
+type RouteDamage =
+  | "directory"
+  | "missing"
+  | "malformed"
+  | "missing-package"
+  | "empty-rules"
+  | "extra-package";
+type FixtureFault = "build" | "output-base" | "missing-env";
+
 async function runJobSteps({
-  loseRoute = false,
+  routeDamage,
+  fixtureFault,
   ref,
   mergeBase = ref,
   requestedBase,
   fixtureFailure = false,
 }: {
-  loseRoute?: boolean;
+  routeDamage?: RouteDamage;
+  fixtureFault?: FixtureFault;
   ref?: string;
   mergeBase?: string | null;
   requestedBase?: string;
@@ -550,6 +537,56 @@ async function runJobSteps({
   mkdirSync(lib, { recursive: true });
   mkdirSync(join(root, "packages/envoy/scripts"), { recursive: true });
   writeFileSync(join(root, "packages/envoy/scripts/database-skips.sh"), "");
+  symlinkSync(fixtureReader, join(lib, "daemon-go-job-fixtures.py"));
+  symlinkSync(
+    join(import.meta.dir, "daemon_go_job_test_selection.py"),
+    join(lib, "daemon_go_job_test_selection.py")
+  );
+  const multipleSteps = routeDamage !== undefined || fixtureFault !== undefined;
+  const graph = [];
+  for (const n of multipleSteps ? [1, 2, 3] : [1]) {
+    const pkg = `packages/envoy/step${n}`;
+    mkdirSync(join(root, pkg));
+    writeFileSync(join(root, pkg, "BUILD.bazel"), "");
+    const attrs = [];
+    if (n === 2 && fixtureFault) {
+      attrs.push(
+        { name: "data", stringListValue: [postgresFixture] },
+        {
+          name: "env",
+          stringDictValue: [
+            { key: "LEGION_TEST_POSTGRES16", value: "$(rlocationpath :postgres_fixture)" },
+          ],
+        }
+      );
+    }
+    if (n === 3 || (n === 2 && routeDamage)) {
+      const testName = n === 3 ? "TestUnprovided" : "TestStep2";
+      writeFileSync(
+        join(root, pkg, "route_test.go"),
+        `package step${n}\n\nimport "testing"\n\nfunc ${testName}(t *testing.T) {}\n`
+      );
+      attrs.push(
+        { name: "srcs", stringListValue: [`//${pkg}:route_test.go`] },
+        { name: "tags", stringListValue: ["requires-userns", "requires-docker"] },
+        { name: "args", stringListValue: ["-test.run", `^${testName}$`] }
+      );
+    }
+    graph.push(
+      JSON.stringify({
+        type: "RULE",
+        rule: { name: `//${pkg}:step_test`, ruleClass: "go_test", attribute: attrs },
+      })
+    );
+  }
+  writeFileSync(join(root, "graph.ndjson"), `${graph.join("\n")}\n`);
+  if (fixtureFault) {
+    mkdirSync(join(root, "bazel-bin"));
+    if (fixtureFault === "build") {
+      // An older build left a file that cquery can still resolve.
+      writeFileSync(join(root, "bazel-bin/postgres"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+  }
   symlinkSync(join(import.meta.dir, "report-port.sh"), join(root, "report-port.sh"));
   writeFileSync(join(bin, "cc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
@@ -565,35 +602,37 @@ printf '%s\\n' "$TEST_MERGE_BASE"
   );
   writeFileSync(
     join(bin, "bazel"),
-    `#!/bin/sh
-printf '%s\\t%s\\t%s\\n' "$1" "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/bazel-env"
-`,
+    `#!${bash}
+set -eu
+if [[ $1 == envoy ]]; then
+  printf 'envoy\\t%s\\t%s\\n' "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/bazel-env"
+  exit
+fi
+[[ $1 == --batch ]]
+shift
+case "$1" in
+  query)
+    printf 'fixtures\\t%s\\t%s\\n' "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/bazel-env"
+    if [[ -n \${FAIL_FIXTURES:-} ]]; then
+      echo 'planted fixture builder failure' >&2
+      exit 1
+    fi
+    cat graph.ndjson
+    ;;
+  build)
+    [[ \${!#} == ${postgresFixture} ]]
+    if [[ \${FIXTURE_FAULT:-} == build ]]; then exit 1; fi
+    printf '#!/bin/sh\\nexit 0\\n' >bazel-bin/postgres
+    chmod +x bazel-bin/postgres
+    ;;
+  cquery) printf '%s\\tbazel-bin/postgres\\n' '${postgresFixture}' ;;
+  info)
+    printf 'execution_root: %s\\n' "$TEST_ROOT"
+    if [[ \${FIXTURE_FAULT:-} != output-base ]]; then printf 'output_base: %s\\n' "$TEST_ROOT"; fi
+    ;;
+  *) exit 64 ;;
+esac`,
     { mode: 0o755 }
-  );
-  writeFileSync(
-    join(lib, "daemon-go-job-fixtures.py"),
-    `
-import json, subprocess, sys
-import os
-from pathlib import Path
-if sys.argv[1] == '--select':
-    package, rules = next(iter(json.loads(Path(sys.argv[2]).read_text()).items()))
-    names = json.load(sys.stdin)
-    blocked = {test: [{'package': package, 'targets': rules}] for test in names if test == 'TestUnprovided'}
-    print(json.dumps({'groups': [{'packages': [package], 'tests': [test for test in names if test not in blocked]}],
-                      'ci_only': blocked}))
-    sys.exit()
-directory = Path(sys.argv[1])
-subprocess.run(['bazel', 'fixtures'], check=True)
-if os.getenv('FAIL_FIXTURES'):
-    print('planted fixture builder failure', file=sys.stderr)
-    sys.exit(1)
-for n in (1, 2, 3):
-    targets = [] if n < 3 else [{'label': '//fixture:needs-userns',
-                                'requires': {'tags': ['requires-userns'], 'services': []}}]
-    (directory / f'{n}.routes').write_text(json.dumps({f'./step{n}': targets}))
-(directory / 'notice').write_text('fixture notice from a completed setup\\n')
-`
   );
   writeFileSync(
     join(lib, "daemon-go-job-envoy.py"),
@@ -608,7 +647,7 @@ print(json.dumps({'observed': Path(sys.argv[1]).name, 'tests': []}))
     config,
     JSON.stringify({
       ref,
-      steps: (loseRoute ? [1, 2, 3] : [1]).map((n) => ({
+      steps: (multipleSteps ? [1, 2, 3] : [1]).map((n) => ({
         dir: "packages/envoy",
         packages: [`./step${n}`],
         tests: n === 3 ? ["TestStep3", "TestUnprovided"] : [`TestStep${n}`],
@@ -628,12 +667,24 @@ case "$3" in
     n=\${package#./step}
     printf '%s\\t%s\\t%s\\n' "$n" "\${LEGION_BASE_SHA-unset}" "\${CI_COMPARISON_KIND-unset}" >>"$TEST_ROOT/go-env"
     printf 'output from step %s\\n' "$n" >"$LEGION_GO_JOB_ARTIFACTS/step-$n.txt"
-    if [[ $n == 1 && -n \${LOSE_ROUTE:-} ]]; then
-      route="$TEST_ROOT/scratch/fixtures/2.routes"
-      mv "$route" "$route.previous"
-      mkdir "$route"
+    if [[ $n == 1 ]]; then
+      fixtures="$TEST_ROOT/scratch/fixtures"
+      route="$fixtures/2.routes"
+      case "\${ROUTE_DAMAGE:-}" in
+        directory) mv "$route" "$route.previous"; mkdir "$route" ;;
+        missing) rm "$route" ;;
+        malformed) printf '{' >"$route" ;;
+        missing-package) printf '{}' >"$route" ;;
+        empty-rules) printf '{"./step2":[]}' >"$route" ;;
+        extra-package) printf '{"./step2":null,"./unexpected":null}' >"$route" ;;
+      esac
+      if [[ \${FIXTURE_FAULT:-} == missing-env ]]; then rm "$fixtures/2.env"; fi
     fi
     printf '{"Action":"run","Package":"example.test/job/step%s","Test":"TestStep%s"}\\n' "$n" "$n"
+    if [[ $n == 3 && \${FIXTURE_FAULT:-} == missing-env ]]; then
+      printf '{"Action":"fail","Package":"example.test/job/step3","Test":"TestStep3"}\\n'
+      exit 1
+    fi
     printf '{"Action":"pass","Package":"example.test/job/step%s","Test":"TestStep%s"}\\n' "$n" "$n"
     ;;
   *) exit 2 ;;
@@ -668,7 +719,8 @@ esac
         TEST_ROOT: root,
         TEST_MERGE_BASE: mergeBase ?? undefined,
         LEGION_BASE_SHA: requestedBase,
-        LOSE_ROUTE: loseRoute ? "1" : undefined,
+        ROUTE_DAMAGE: routeDamage,
+        FIXTURE_FAULT: fixtureFault,
         DAEMON_GO_FIXTURE_SECONDS: "5",
         FAIL_FIXTURES: fixtureFailure ? "1" : undefined,
       },
@@ -733,7 +785,11 @@ stepGate.test(
 stepGate.test(
   "publishes completed steps' evidence without a verdict after losing a route",
   async () => {
-    const { exitCode, stderr, root, out, remote } = await runJobSteps({ loseRoute: true });
+    const { exitCode, stderr, root, out, remote } = await runJobSteps({
+      routeDamage: "directory",
+      ref: comparisonRef,
+      mergeBase: null,
+    });
     expect(exitCode).toBe(3);
     expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
     expect(existsSync(join(remote, "run.json"))).toBe(true);
@@ -747,15 +803,26 @@ stepGate.test(
     expect(
       run.database_skip_checks.map((check: { observed: string } | null) => check?.observed ?? null)
     ).toEqual(["step-1.log", null, "step-3.log"]);
-    expect(run.ci_only).toMatchObject([{ test: "TestUnprovided", step: 3 }]);
-    expect(run.fixture_notice).toBe("fixture notice from a completed setup");
+    expect(run.ci_only).toMatchObject([
+      {
+        test: "TestUnprovided",
+        step: 3,
+        package: "./step3",
+        targets: [{ label: "//packages/envoy/step3:step_test" }],
+      },
+    ]);
+    expect(run.fixture_notice).toContain("Bazel uses no comparison base");
     const summary = stderr;
     expect(summary).toContain(
       "The Job has no test verdict. Steps stopped by a setup error: step 2."
     );
-    expect(summary).toContain("fixture notice from a completed setup");
+    expect(summary).toContain(run.fixture_notice);
     expect(summary).toContain("Step 1: TestStep1 PASS in ./step1");
     expect(summary).toContain("Step 3: TestStep3 PASS in ./step3");
+    expect(summary).toMatch(
+      /Step 3: CI only, not run here: TestUnprovided in \.\/step3\.[^\n]*Docker[^\n]*unprivileged user namespace/
+    );
+    expect(summary).not.toMatch(/TestUnprovided NOT_RUN/);
     expect(summary).not.toContain("TestStep2");
     expect(readFileSync(join(remote, "step-1.log"), "utf8")).toContain('"Action":"pass"');
     expect(readFileSync(join(remote, "step-3.log"), "utf8")).toContain('"Action":"pass"');
@@ -771,3 +838,47 @@ stepGate.test(
     expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
   }
 );
+
+for (const [routeDamage, failure] of [
+  ["missing", "No such file or directory"],
+  ["malformed", "Expecting property name"],
+  ["missing-package", "./step2"],
+  ["empty-rules", "./step2"],
+  ["extra-package", "./unexpected"],
+] as const) {
+  stepGate.test(`stops only the step with a ${routeDamage} route`, async () => {
+    const { exitCode, root, remote } = await runJobSteps({ routeDamage });
+    expect(exitCode).toBe(3);
+    expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
+    expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).step_exit_codes).toEqual([
+      0,
+      null,
+      0,
+    ]);
+    expect(readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8")).toContain(failure);
+    expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+  });
+}
+
+for (const [fixtureFault, reason, lastCode, lastVerdict] of [
+  ["build", "Bazel build", 0, "PASS"],
+  ["output-base", "execution root and output base", 0, "PASS"],
+  ["missing-env", "2.env", 1, "FAIL"],
+] as const) {
+  stepGate.test(`stops only the dependent step on a ${fixtureFault} fixture error`, async () => {
+    const { exitCode, stderr, root, out, remote } = await runJobSteps({ fixtureFault });
+    expect(exitCode).toBe(3);
+    expect(readFileSync(join(root, "go-env"), "utf8")).toBe("1\tunset\tunset\n3\tunset\tunset\n");
+    const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+    expect(run.steps[1]).toMatchObject({ setup_failed: true, tests: ["TestStep2"] });
+    expect(run.step_exit_codes).toEqual([0, null, lastCode]);
+    const failure = readFileSync(join(remote, "artifacts/step-2.setup_failed"), "utf8");
+    expect(failure).toContain(postgresFixture);
+    expect(failure).toContain(reason);
+    expect(stderr).toContain(failure.trim());
+    expect(stderr).toContain("Step 1: TestStep1 PASS in ./step1");
+    expect(stderr).toContain(`Step 3: TestStep3 ${lastVerdict} in ./step3`);
+    expect(existsSync(join(out, "step-2.verdict"))).toBe(false);
+    expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+  });
+}

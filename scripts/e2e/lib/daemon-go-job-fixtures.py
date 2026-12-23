@@ -49,7 +49,7 @@ def step_packages(steps):
 
 def fixture_labels(graph, packages, notices):
     catalogs = defaultdict(lambda: defaultdict(set))
-    relevant = packages & {CLI}
+    errors = defaultdict(list)
     cli_declared = False
     for test, rule in sorted(graph.rules.items()):
         if rule.kind not in GO_BINARY_TEST_KINDS:
@@ -60,46 +60,45 @@ def fixture_labels(graph, packages, notices):
             key, expression = entry["key"], entry.get("value", "")
             if not (key.startswith(CLI_PREFIX) or key in RELATIVE or key in NON_EXECUTABLE or key in STANDALONE_NAMES):
                 if package == CLI and RUNFILE.search(expression) and key not in os.environ:
-                    notices.append(f"The Job has no standalone path for the Bazel runfile variable {key}.")
+                    errors[package].append(f"{test}: the Job has no standalone path for {key} ({expression}).")
                 continue
             cli_declared |= package == CLI and key.startswith(CLI_PREFIX)
-            relevant.add(package)
             name = STANDALONE_NAMES.get(key, key)
             if key in os.environ or name in os.environ:
                 continue
             matches = list(RUNFILE.finditer(expression))
             if not matches or ":".join(match[0] for match in matches) != expression:
-                notices.append(f"{test} does not name Bazel runfiles for {key}.")
+                errors[package].append(f"{test} does not name Bazel runfiles for {key} ({expression!r}).")
                 continue
             labels = tuple(label if label.startswith(("//", "@")) else f"{package}:{label.removeprefix(':')}"
                            for label in (match[1] for match in matches))
             missing = [label for label in labels if label not in data]
             if missing:
-                notices.append(f"{test} names {', '.join(missing)} for {key} but does not include it in data.")
+                errors[package].append(f"{test} names {', '.join(missing)} for {key} but does not include it in data.")
                 continue
             catalogs[package][name].add(labels)
     if CLI in packages and not cli_declared:
-        notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures. "
-                       "It still runs the CLI tests.")
-    return catalogs, relevant
+        notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures.")
+    return catalogs, errors
 
 
-def build_outputs(bazel, config, targets, notices):
+def build_outputs(bazel, config, targets):
     print(f"Building Bazel fixtures: {', '.join(targets)}", file=sys.stderr)
-    subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
-                   stdout=sys.stderr, check=False)
+    build = subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
+                           stdout=sys.stderr, check=False)
+    if build.returncode:
+        raise ValueError(f"Bazel build exited with status {build.returncode}.")
     print("Finding the built fixture files.", file=sys.stderr)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
 
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'
     cquery = [*bazel, "cquery", *config, "--keep_going"]
     files = subprocess.run([*cquery, "--output=starlark", f"--starlark:expr={expr}", wanted],
-                           stdout=subprocess.PIPE, text=True, check=False).stdout
+                           stdout=subprocess.PIPE, text=True, check=True).stdout
     info = subprocess.check_output([*bazel, "info"], text=True)
     locations = dict(line.split(": ", 1) for line in info.splitlines() if ": " in line)
     if not locations.get("execution_root") or not locations.get("output_base"):
-        notices.append("Bazel did not report an execution root and output base. The Job runs without those fixtures.")
-        return {}, None
+        raise ValueError("Bazel did not report an execution root and output base.")
     execroot = Path(locations["execution_root"])
     output_base = Path(locations["output_base"]).resolve(strict=True)
     by_label = {}
@@ -112,7 +111,7 @@ def build_outputs(bazel, config, targets, notices):
         if outputs is None:
 
             outputs = subprocess.run([*cquery, "--output=files", label], stdout=subprocess.PIPE,
-                                     text=True, check=False).stdout.splitlines()
+                                     text=True, check=True).stdout.splitlines()
         candidates = (execroot / name for name in outputs)
         # A later configured build replaces the execution root's external repository links.
         matches = [path.resolve(strict=True) for path in candidates if path.exists()]
@@ -121,35 +120,53 @@ def build_outputs(bazel, config, targets, notices):
     return paths, output_base
 
 
-def step_bindings(groups, catalogs, notices):
+def step_bindings(groups, catalogs, errors_by_package):
     bindings = []
     for group in groups:
         choices = defaultdict(set)
+        errors = []
         for package in sorted({label for label in group.values() if label is not None}):
+            errors.extend(errors_by_package.get(package, ()))
             for key, labels in catalogs.get(package, {}).items():
                 choices[key].update(labels)
         step = {}
-        for key, labels in choices.items():
-            if len(labels) == 1:
-                step[key] = next(iter(labels))
+        targets = set()
+        for key, choices_for_key in choices.items():
+            labels = {label for choice in choices_for_key for label in choice}
+            targets.update(labels)
+            if len(choices_for_key) == 1:
+                step[key] = next(iter(choices_for_key))
             else:
-                notices.append(f"The Job did not set {key} because the selected targets declare different runfiles: "
-                               f"{', '.join(sorted({label for group in labels for label in group}))}.")
-        bindings.append(step)
+                errors.append(f"The selected targets declare different runfiles for {key}: {', '.join(sorted(labels))}.")
+        bindings.append((step, sorted(targets), errors))
     return bindings
 
 
-def step_env(step, paths, root, notices, daemon_helper):
+def fixture_batches(bindings):
+    # Batch targets with identical dependent steps so one failed build cannot stop a step
+    # whose fixtures belong to another batch. Build each requested target at most once.
+    dependents = defaultdict(list)
+    for n, (_, targets, errors) in enumerate(bindings):
+        if not errors:
+            for label in targets:
+                dependents[label].append(n)
+    batches = defaultdict(list)
+    for label, steps in dependents.items():
+        batches[tuple(steps)].append(label)
+    return batches
+
+
+def step_env(step, paths, root, errors, daemon_helper):
     env = {}
     for key, labels in step.items():
         outputs = [paths.get(label) for label in labels]
-        if any(path is None or (key not in NON_EXECUTABLE and not (path.is_file() and os.access(path, os.X_OK)))
+        if any(path is None or not path.is_file() or (key not in NON_EXECUTABLE and not os.access(path, os.X_OK))
                for path in outputs):
-            notices.append(f"Bazel did not produce the required files for {key} ({', '.join(labels)}).")
+            errors.append(f"Bazel did not produce the required files for {key} ({', '.join(labels)}).")
             continue
         if key in RELATIVE:
             if len(outputs) != 1 or not outputs[0].is_relative_to(root):
-                notices.append(f"{key} does not name one file inside the Bazel output base.")
+                errors.append(f"{key} does not name one file inside the Bazel output base ({', '.join(labels)}).")
                 continue
             env[key] = outputs[0].relative_to(root)
             env["RUNFILES_DIR"] = root
@@ -176,15 +193,15 @@ def prepare(directory, config, daemon_helper):
                             startup_flags=("--batch",)) if patterns else RuleGraph(()))
     by_package = selectors(graph, nats=config.get("nats", False))
     for n, group in enumerate(groups, start=1):
-        routes = {name: by_package.get(label, []) for name, label in group.items()}
+        routes = {name: by_package.get(label) for name, label in group.items()}
         (directory / f"{n}.routes").write_text(json.dumps(routes))
 
     notices = []
-    catalogs, relevant = fixture_labels(graph, packages, notices)
-    bindings = step_bindings(groups, catalogs, notices)
-    targets = sorted({label for step in bindings for labels in step.values() for label in labels})
+    catalogs, errors_by_package = fixture_labels(graph, packages, notices)
+    bindings = step_bindings(groups, catalogs, errors_by_package)
+    batches = fixture_batches(bindings)
     paths, root = {}, None
-    if targets:
+    if batches:
         flags = []
         try:
             flags.append(f"--downloader_config={downloader_config(directory)}")
@@ -193,16 +210,25 @@ def prepare(directory, config, daemon_helper):
             notices.append("The Job could not write the Bazel downloader configuration. It builds fixtures without it.")
         if config.get("race"):
             flags.append("--config=race")
-        try:
-            bazel = os.environ.get("BAZEL", "bazel")
-            paths, root = build_outputs([bazel, "--batch"], flags, targets, notices)
-        except (OSError, subprocess.CalledProcessError) as error:
-            print(error, file=sys.stderr)
-            notices.append("Bazel could not locate the built fixtures. The fixture steps run without them.")
-    for n, (group, step) in enumerate(zip(groups, bindings), start=1):
-        if relevant.intersection(group.values()):
+        bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]
+        for steps, targets in batches.items():
+            try:
+                outputs, root = build_outputs(bazel, flags, targets)
+                paths.update(outputs)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                print(error, file=sys.stderr)
+                for index in steps:
+                    bindings[index][2].append(f"{', '.join(targets)}: {error}")
+    for n, (step, targets, errors) in enumerate(bindings, start=1):
+        if targets and not errors:
             helper = daemon_helper if config["steps"][n - 1]["dir"] == "packages/daemon" else ""
-            (directory / f"{n}.env").write_bytes(step_env(step, paths, root, notices, helper))
+            try:
+                env = step_env(step, paths, root, errors, helper)
+                if not errors:
+                    (directory / f"{n}.env").write_bytes(env)
+            except OSError as error:
+                errors.append(f"Could not prepare the fixture environment: {error}")
+        (directory / f"{n}.fixtures.json").write_text(json.dumps({"labels": targets, "errors": errors}))
     notice = " ".join(dict.fromkeys(notices))
     (directory / "notice").write_text(f"{notice}\n" if notice else "")
 
@@ -210,7 +236,7 @@ def prepare(directory, config, daemon_helper):
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "--select":
-            print(json.dumps(select(json.loads(Path(sys.argv[2]).read_text()), json.load(sys.stdin))))
+            print(json.dumps(select(json.loads(Path(sys.argv[2]).read_text()), json.load(sys.stdin), sys.argv[3:])))
         else:
             print("Preparing Go test fixtures and reading Bazel test rules.", file=sys.stderr)
             prepare(Path(sys.argv[1]).resolve(), json.loads(Path(sys.argv[2]).read_text()), sys.argv[3])

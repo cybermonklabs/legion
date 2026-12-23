@@ -267,10 +267,51 @@ daemon_go_fixtures() {
   cat "$directory/notice" >>"$directory/stderr"
 }
 
+daemon_go_fixture_env() {
+  local manifest=$1 env_file=$2 fixtures labels
+  local -a fixture_env=()
+  if ! fixtures=$(jq -er '
+    def text_array: type == "array" and all(.[]; type == "string" and length > 0);
+    if (.labels | text_array) and (.errors | text_array) then
+      (.labels | join(", ")), .errors[]
+    else error("invalid fixture preparation record") end
+  ' "$manifest"); then
+    printf 'Could not read fixture preparation at %s.\n' "$manifest" >&2
+    return 1
+  fi
+  labels=${fixtures%%$'\n'*}
+  if [[ "$fixtures" == *$'\n'* ]]; then
+    if [ -n "$labels" ]; then printf 'Required Bazel fixtures: %s\n' "$labels" >&2; fi
+    printf '%s\n' "${fixtures#*$'\n'}" >&2
+    return 1
+  fi
+  [ -n "$labels" ] || return 0
+  if [ ! -f "$env_file" ] || ! mapfile -d '' -t fixture_env <"$env_file" || [ "${#fixture_env[@]}" -eq 0 ]; then
+    printf 'Could not read required fixture environment %s for %s.\n' "$env_file" "$labels" >&2
+    return 1
+  fi
+  runfiles+=("${fixture_env[@]}")
+  cat "$fixtures_dir/stderr" >>"$errors"
+}
+
+daemon_go_record_setup_error() {
+  local message=$1 diagnostic=$2
+  {
+    printf 'Step %s stopped: %s\n' "$n" "$message"
+    cat "$diagnostic"
+  } >"$out/artifacts/step-$n.setup_failed"
+  setup_failed_steps+=("$n")
+  jq -c '.setup_failed = true' <<<"$step" >>"$actual_steps"
+  step_codes+=(null)
+  echo null >>"$database_checks"
+  echo '{}' >>"$actual_ci_only"
+}
+
 daemon_go_select_tests() {
   local routes=$1 names=$2
+  shift 2
   env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    --select "$routes" <<<"$names"
+    --select "$routes" "$@" <<<"$names"
 }
 
 daemon_go_report_setup_errors() {
@@ -285,8 +326,20 @@ daemon_go_report_setup_errors() {
   if [ -n "$fixture_notice" ]; then printf '%s\n' "$fixture_notice" >&2; fi
   for row in "${verdict_rows[@]}"; do
     IFS=$'\t' read -r n name result where <<<"$row"
+    [ "$result" != NOT_RUN ] || continue
     printf 'Step %s: %s %s in %s\n' "$n" "$name" "$result" "$where" >&2
   done
+  jq -r '
+    .ci_only[] |
+    ([
+      (.targets[].requires.tags[] |
+        if . == "requires-docker" then "Docker"
+        elif . == "requires-userns" then "an unprivileged user namespace"
+        else "the Bazel tag \(.)" end),
+      (.targets[].requires.services[] | "the Bazel service \(.)")
+    ] | unique | join(" and ")) as $need |
+    "Step \(.step): CI only, not run here: \(.test) in \(.package). This Job lacks \($need)."
+  ' "$out/run.json" >&2
 }
 
 daemon_go_selected_runs() {
@@ -305,7 +358,6 @@ daemon_go_main() {
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
   local -a setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
-  local -a fixture_env=()
   local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
@@ -417,18 +469,18 @@ daemon_go_main() {
     fi
     mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
     local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
-    module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
-    go_test=(go -C "$dir" test)
+    local setup_error=$scratch/step-setup.stderr
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
     : >"$logged"
     local selection ci_only runnable_names skip_pattern
     local -a group_packages=()
     : >"$errors"
-    if [ -f "$fixtures_dir/$n.env" ]; then
-      mapfile -d '' -t fixture_env <"$fixtures_dir/$n.env"
-      runfiles+=("${fixture_env[@]}")
-      cat "$fixtures_dir/stderr" >>"$errors"
+    if ! daemon_go_fixture_env "$fixtures_dir/$n.fixtures.json" "$fixtures_dir/$n.env" 2>"$setup_error"; then
+      daemon_go_record_setup_error "the Job could not supply the required fixtures." "$setup_error"
+      continue
     fi
+    module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
+    go_test=(go -C "$dir" test)
     names=$(jq -c '.tests' <<<"$step")
     daemon_go_database_env "$(jq -r '.database // "postgres"' <<<"$step")" "$bun_dsn" database || return 3
     whole=$(jq -r '.whole_package // false' <<<"$step")
@@ -457,17 +509,9 @@ daemon_go_main() {
       import_path=$(jq -r '.package' <<<"$inventory")
       names=$(jq -c '.names' <<<"$inventory")
     fi
-    local route=$fixtures_dir/$n.routes selection_error=$scratch/selection.stderr
-    if ! selection=$(daemon_go_select_tests "$route" "$names" 2>"$selection_error"); then
-      {
-        printf 'Step %s stopped: the Job could not use the test selection at %s.\n' "$n" "$route"
-        cat "$selection_error"
-      } >"$out/artifacts/step-$n.setup_failed"
-      setup_failed_steps+=("$n")
-      jq -c '.setup_failed = true' <<<"$step" >>"$actual_steps"
-      step_codes+=(null)
-      echo null >>"$database_checks"
-      echo '{}' >>"$actual_ci_only"
+    local route=$fixtures_dir/$n.routes
+    if ! selection=$(daemon_go_select_tests "$route" "$names" "${packages[@]}" 2>"$setup_error"); then
+      daemon_go_record_setup_error "the Job could not use the test selection at $route." "$setup_error"
       continue
     fi
     ci_only=$(jq -c '.ci_only' <<<"$selection")
@@ -530,9 +574,6 @@ daemon_go_main() {
   local status_json fixture_notice=''
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
   [ ! -f "$fixtures_dir/notice" ] || fixture_notice=$(<"$fixtures_dir/notice")
-  if [ "${#setup_failed_steps[@]}" -ne 0 ]; then
-    daemon_go_report_setup_errors "$out" "$fixture_notice"
-  fi
   jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
     --arg fixture_notice "$fixture_notice" \
     --slurpfile checks "$database_checks" \
@@ -554,6 +595,9 @@ daemon_go_main() {
           group_by(.)[] | {step:($index + 1), test:.[0], count:length}]
       )
     ' "$config" > "$out/run.json"
+  if [ "${#setup_failed_steps[@]}" -ne 0 ]; then
+    daemon_go_report_setup_errors "$out" "$fixture_notice"
+  fi
   if ! { [ -n "$cache_baseline" ] &&
     daemon_go_module_downloads "$download_cache" > "$scratch/module-downloads-after" &&
     LC_ALL=C comm -13 "$cache_baseline" "$scratch/module-downloads-after" > "$scratch/module-downloads-added" &&

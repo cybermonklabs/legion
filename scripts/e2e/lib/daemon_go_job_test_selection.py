@@ -58,13 +58,41 @@ def selectors(graph, *, nats):
     return by_package
 
 
-def select(routes, names):
+def validate_routes(routes, packages):
+    if not isinstance(routes, dict):
+        raise ValueError("Test selection must be an object keyed by requested Go package.")
+    expected = set(packages)
+    missing, extra = sorted(expected - routes.keys()), sorted(routes.keys() - expected)
+    if missing or extra:
+        raise ValueError(f"Test selection has wrong package coverage: missing {missing}, unexpected {extra}.")
+
+    def strings(value):
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+    for package, rules in routes.items():
+        if rules is None:
+            continue
+        if not isinstance(rules, list) or not rules:
+            raise ValueError(f"{package}: test selection needs a nonempty list of rules or null for no restrictions.")
+        for rule in rules:
+            if (not isinstance(rule, dict) or not isinstance(rule.get("label"), str) or not rule["label"]
+                    or not strings(rule.get("tests"))
+                    or any(key not in rule or (rule[key] is not None and not isinstance(rule[key], str))
+                           for key in ("run", "skip"))
+                    or not isinstance(requires := rule.get("requires"), dict)
+                    or requires.keys() != {"tags", "services"}
+                    or not all(strings(items) for items in requires.values())):
+                raise ValueError(f"{package}: malformed test selection rule: {rule!r}")
+
+
+def select(routes, names, packages):
+    validate_routes(routes, packages)
     candidates = set(names)
     groups = defaultdict(list)
     ci_only = defaultdict(list)
     for package, rules in routes.items():
         runnable, denied = set(), defaultdict(list)
-        for rule in rules:
+        for rule in rules or ():
             selected = candidates.intersection(rule["tests"])
             selected = select_go_names(selected, rule["run"], rule["skip"])
             if any(rule["requires"].values()):
