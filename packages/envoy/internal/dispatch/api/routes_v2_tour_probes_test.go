@@ -102,22 +102,19 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 // its use (lookUpPersonalToken), as each one does on a tour slow enough to pass that minute.
 func ageTokenUses(t *testing.T, tour *routeTour) {
 	t.Helper()
-	rows, err := tour.database.Pool.Query(context.Background(), `
-		with writing as (
-			update agent_tokens set last_used_at = now() - interval '2 minutes' returning id::text
-		), reading as (
-			update agent_read_tokens set last_used_at = now() - interval '2 minutes' returning id::text
-		)
-		select id from writing union all select id from reading`)
-	if err != nil {
-		t.Fatalf("age the tokens' last use: %v", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the aged tokens: %v", err)
-	}
-	for _, id := range ids {
-		tour.served.deps.IdentityCache.ForgetToken(id)
+	for _, table := range personalTokenTables {
+		rows, err := tour.database.Pool.Query(context.Background(),
+			`update `+pgx.Identifier{table}.Sanitize()+` set last_used_at = now() - interval '2 minutes' returning id::text`)
+		if err != nil {
+			t.Fatalf("age the last use of the tokens in %s: %v", table, err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the aged tokens of %s: %v", table, err)
+		}
+		for _, id := range ids {
+			tour.served.deps.IdentityCache.ForgetToken(id)
+		}
 	}
 }
 

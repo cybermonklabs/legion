@@ -677,10 +677,8 @@ func stagedWrites(t *testing.T, raw []byte, version int, ours, theirs string) []
 		Nodes []element `json:"nodes"`
 		Marks []element `json:"marks"`
 		Types []struct {
-			Name            string         `json:"name"`
-			CreatableSince  int            `json:"creatable_since"`
-			ContentVersions contentEntries `json:"content_versions"`
-			Attributes      map[string]struct {
+			element
+			Attributes map[string]struct {
 				Kind                    string                    `json:"kind"`
 				Choices                 []string                  `json:"choices"`
 				ChoiceVersions          map[string]map[string]int `json:"choice_versions"`
@@ -697,26 +695,22 @@ func stagedWrites(t *testing.T, raw []byte, version int, ours, theirs string) []
 			return fmt.Sprintf(":::plan_task{#s%d %s=%q}\nStaged.\n:::\n", index, attribute, value)
 		}
 	}
-	for _, node := range append(served.Nodes, served.Marks...) {
-		if node.CreatableSince > version {
-			t.Fatalf("the served schema creates %s from %d, above %d, and this row writes no node or mark: give it one", node.Name, node.CreatableSince, version)
+	elements := slices.Concat(served.Nodes, served.Marks)
+	for _, typ := range served.Types {
+		elements = append(elements, typ.element)
+	}
+	for _, declared := range elements {
+		if declared.CreatableSince > version {
+			t.Fatalf("the served schema creates %s from %d, above %d, and this row writes no node, mark or typed block: give it one", declared.Name, declared.CreatableSince, version)
 		}
-		for rule, entry := range node.ContentVersions {
+		for rule, entry := range declared.ContentVersions {
 			if entry.CreatableSince != nil && *entry.CreatableSince > version {
-				t.Fatalf("the served schema creates %s's %s content from %d, above %d, and this row writes no content shape: give it one", node.Name, rule, *entry.CreatableSince, version)
+				t.Fatalf("the served schema creates %s's %s content from %d, above %d, and this row writes no content shape: give it one", declared.Name, rule, *entry.CreatableSince, version)
 			}
 		}
 	}
 	var writes []stagedWrite
 	for _, typ := range served.Types {
-		if typ.CreatableSince > version {
-			t.Fatalf("the served schema creates typed block %s from %d, above %d, and this row writes no typed block: give it one", typ.Name, typ.CreatableSince, version)
-		}
-		for rule, entry := range typ.ContentVersions {
-			if entry.CreatableSince != nil && *entry.CreatableSince > version {
-				t.Fatalf("the served schema creates %s's %s content from %d, above %d, and this row writes no content shape: give it one", typ.Name, rule, *entry.CreatableSince, version)
-			}
-		}
 		for _, name := range slices.Sorted(maps.Keys(typ.Attributes)) {
 			attribute := typ.Attributes[name]
 			what := typ.Name + "'s " + name
