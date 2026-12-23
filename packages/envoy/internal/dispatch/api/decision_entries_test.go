@@ -1283,6 +1283,30 @@ func TestSpecMarksReadSkipsDecisionsThatDoNotShapeSpec(t *testing.T) {
 	}
 }
 
+func TestSpecMarksReadKeepsAllLinksOnASharedDecision(t *testing.T) {
+	t.Parallel()
+	fixture := newStaleFixture(t, "Use REST.")
+	key := fixture.issue.Key
+	agentUploadAs(t, fixture.handler, key, "notes.md",
+		":::requirement{#outside}\nAnother document's statement.\n:::\n", nil)
+	agentUploadAs(t, fixture.handler, key, "shared.md",
+		":::decision{#both shaped=\"dispatch://"+key+"/spec#b-r1 dispatch://"+key+"/artifact/notes-md#b-outside\"}\nA choice for both documents.\n:::\n", nil)
+	node := refs.BlockNodeKind + ":" + key + "/shared-md#both"
+	full := requireEntry(t, readEntries(t, fixture.handler, key), "the two-document decision", node)
+	want := []string{key + "/notes-md#outside", fixture.spec.address("r1")}
+	if !slices.Equal(shapedTargets(full), want) {
+		t.Fatalf("control: the full decision must have both links: got %v want %v", shapedTargets(full), want)
+	}
+	response := dispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues/"+key+"/decisions?view=spec-marks", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the Spec marks: %d %s", response.Code, response.Body)
+	}
+	scoped := requireEntry(t, decodeBody[issueDecisions](t, response).Entries, "the shared decision on Spec", node)
+	if !reflect.DeepEqual(scoped.Shaped, full.Shaped) {
+		t.Fatalf("the shared decision lost links in the Spec response: got %v want %v", shapedTargets(scoped), want)
+	}
+}
+
 func TestALinkOfADecisionWhoseWordsChangedAndChangedBackIsNotStale(t *testing.T) {
 	t.Parallel()
 	fixture := newStaleFixture(t, "REST for every service.")

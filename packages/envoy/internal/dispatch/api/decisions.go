@@ -99,15 +99,14 @@ func (s *server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	reader.resolve()
+	prefix := refKey + "#"
 	for _, entry := range entries {
 		if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != "answered") {
 			continue
 		}
-		entry.Shaped = slices.DeleteFunc(entry.Shaped, func(link model.DecisionLink) bool {
-			doc, _, block := strings.Cut(link.To.ID, "#")
-			return !block || doc != refKey
-		})
-		if len(entry.Shaped) > 0 {
+		if slices.ContainsFunc(entry.Shaped, func(link model.DecisionLink) bool {
+			return strings.HasPrefix(link.To.ID, prefix)
+		}) {
 			answer.Entries = append(answer.Entries, entry)
 		}
 	}
