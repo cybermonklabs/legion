@@ -64,10 +64,11 @@ _TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
 # copy holds each of skills/* as a directory, where the checkout holds a link into the root's
 # skills/, which the pack's prepack requires: scripts/pack-skills.sh --restore writes the links
 # back first.
-_BUILT = """
-(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)
+_UNPACK_BUILT = """
 tar -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/claude-envoy-built.tar" -C packages/claude-envoy --no-same-owner
 """
+
+_BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n" + _UNPACK_BUILT
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
 
@@ -144,49 +145,114 @@ _ALONE = [
 # (--path-ignore-patterns in its bun_args).
 _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 
-# Job test-arm64: the test script's first command (`bun run test:main`): four workers after the
-# build its tests read (_BUILT). With LEGION_E2E on, tests/agent-stream-reply-grant.test.ts runs
-# the NATS image under the runner's Docker. tests/send-arguments.test.ts runs a row under zsh,
-# refusing on GitHub Actions without it. This command excludes the files of _ALONE, which
-# bun_test_alone runs, and _BUILD_INPUTS_TEST, which bun_test_build_inputs runs.
-# bun_test and bun_test_alone reserve all four CPUs (cpu:4), so neither runs beside another
-# test on a leg's four-CPU runner.
-# The runner's Docker daemon is outside the sandbox's mounts, so the target runs outside it.
-# Every Bun test target of this package fails a run that leaves anything in its TMPDIR
-# (tmpdir_left_empty): a row whose write lands after it removed its directory, or that never
-# removes it, fails where it is, rather than passing while the runner deletes what it left.
+_ANSWERS_TESTS = ["tests/answers-hook.test.ts"]
+
+_ARTIFACT_TESTS = [
+    "tests/build-out.test.ts",
+    "tests/codex-packed-terminal.test.ts",
+    "tests/codex-packed.test.ts",
+    "tests/codex-pruned-install.test.ts",
+    "tests/dist-fresh.test.ts",
+    "tests/legion-plugin-fresh.test.ts",
+    "tests/packed-skills.test.ts",
+]
+
+_CODEX_SHARED_TESTS = [
+    "tests/codex-shared-faults.test.ts",
+    "tests/codex-shared.test.ts",
+]
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_SHARED_TESTS + [
+    _BUILD_INPUTS_TEST,
+    "tests/codex-shared-real.test.ts",
+    "tests/envoy-channel-stall.test.ts",
+]
+
+_CHANNEL_TESTS = glob(
+    [
+        "tests/channel-*.test.ts",
+        "tests/envoy-channel-*.test.ts",
+        "tests/envoy-client.test.ts",
+    ],
+    exclude = _SEPARATE_TESTS,
+)
+
+_CODEX_TESTS = glob(
+    ["tests/codex-*.test.ts"],
+    exclude = _SEPARATE_TESTS,
+)
+
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
-        # case), so no CI run reports its opt-in skip as a pass.
-        exclude = _ALONE + [
-            "tests/codex-shared-real.test.ts",
-            _BUILD_INPUTS_TEST,
-        ],
+        exclude = _SEPARATE_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
-    before = _SAME_TEST_SCRIPT + _BUILT,
-    bun_args = [
-        "--path-ignore-patterns",
-        _BUILD_INPUTS_TEST,
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = [
+        "nats_servers",
+        "zsh",
     ],
-    data = _TEST_DATA + _PACKS + [
-        _BUILD_INPUTS_TEST,
-        ":built",
-    ],
-    env = dict(
-        _BUILT_ENV,
-        LEGION_E2E = "1",
-    ),
+)
+
+bun_test(
+    name = "bun_test_answers",
+    size = "small",
+    srcs = _ANSWERS_TESTS,
+    before = _UNPACK_BUILT,
+    data = _TEST_DATA + [":built"],
+    env = _BUILT_ENV,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_artifacts",
+    size = "small",
+    srcs = _ARTIFACT_TESTS,
+    before = _UNPACK_BUILT,
+    data = _TEST_DATA + _PACKS + [":built"],
+    env = _BUILT_ENV,
     script = "test:main",
     store_in_copy = True,
-    tags = [
-        "cpu:4",
-        "no-sandbox",
-        "requires-network",
-    ],
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_channel",
+    size = "small",
+    srcs = _CHANNEL_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex",
+    size = "small",
+    srcs = _CODEX_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_codex_shared",
+    size = "small",
+    srcs = _CODEX_SHARED_TESTS,
+    data = _TEST_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
     tmpdir_left_empty = True,
 )
 
@@ -250,55 +316,21 @@ bun_script_test(
     env = _BUILT_ENV,
 )
 
-# Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on
-# tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
-# stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
-# names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
-# runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
-# runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
-# the data for the test's key. It runs outside the sandbox, as the session-stall suites of
-# //packages/envoy-client do, so the natsd of every stack on the runner claims its loopback address
-# in the one claim directory under /tmp.
+# The stall suite starts its own loopback stack from the Bazel-built binaries.
 bun_test(
     name = "bun_test_stall",
+    size = "medium",
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 900,
+    deadline = 300,
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_E2E_DISPATCH_STACK": "1",
         "LEGION_E2E_ENVOY_STACK": "1",
     },
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = "test:stall",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
     tmpdir_left_empty = True,
-)
-
-# The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
-# fields a read in them names.
-filegroup(
-    name = "reads_pi_shared",
-    srcs = glob(["src/**"]),
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
-
-# community-packages.test.ts reads this pin and each package's shipped agent definitions.
-filegroup(
-    name = "reads_pi_shared_community",
-    srcs = ["package.json"] + glob(
-        [
-            "agents/**",
-            "profiles/*/agents/**",
-        ],
-        allow_empty = True,
-    ),
-    visibility = ["//packages/pi-shared:__pkg__"],
+    tools = ["envoy_stack"],
 )
 
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
@@ -318,9 +350,7 @@ filegroup(
 
 # The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts reads when its
 # module loads: the browser group that runs that spec takes them through the spec's entry in
-# packages/dispatch/e2e/browser-reads.bzl, and the harness lane's
-# e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads it
-# (//packages/dispatch:bun_test_harness).
+# packages/dispatch/e2e/browser-reads.bzl.
 filegroup(
     name = "reads_dispatch",
     srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
@@ -365,7 +395,10 @@ exports_files(
 
 filegroup(
     name = "owner_client",
-    srcs = glob(["src/**"], exclude = ["**/*.test.ts"]) + ["package.json"],
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
     visibility = ["//scripts:__pkg__"],
 )
 

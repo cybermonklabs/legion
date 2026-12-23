@@ -27,9 +27,4 @@ The script still makes each of its own checks and prints its own PASS or FAIL li
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
 A proof is `medium`, under a 280-second deadline, unless its uncached run on the build cluster took over 120 seconds; then it is `large`, under 840 seconds.
 
-`CLI_PROOFS` lists the entry scripts whose driver also runs a program of the checkout under bun: the `dispatch` command, as a person or a session runs it, and for some a driver of a plugin's own code (`handoff-records.sh`'s `completion-head.ts`, `register-gate-basis.sh`'s driver of the legion tool, `forward-count-control.sh`'s count).
-Such a target names the `source_tree` and `bun_checkout` tools, and `//bazel/sh:checkout.sh` runs the script from the tree of its declared files that with-tools.sh copies under `TEST_TMPDIR`, with the declared Bun install published into it; its data names the CLI's sources and what else each driver runs.
-A driver that runs the operator's `legion` is handed Bazel's build of it in `LEGION_E2E_LEGION_BINARY` (`legion = True`).
-Each is `medium`, as no uncached run of one on the build cluster took over 120 seconds.
-
 `fixture_proof_test` makes a test of an entry script that judges committed fixtures (`consumer-lag-judge-fixtures.sh`, `trees-in-flight-judge-fixtures.sh`): the judges it runs and its directory of `scripts/e2e/testdata`, with `jq`.

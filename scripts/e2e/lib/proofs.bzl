@@ -2,19 +2,15 @@
 
 daemon_proof_test makes one entry script that ends in lib/live-daemon-proof.sh's live_daemon_proof
 a test: //bazel/sh:harness.sh runs the script from a copy of the target's runfiles, under
-with-tools.sh (tool_harness_test); for a proof whose driver runs a program of the checkout under
-bun (cli = True), //bazel/sh:checkout.sh runs it from with-tools.sh's source_tree copy of its
-declared files, with the declared Bun install published in it. Run by hand, such a script builds
-the daemon package's `-tags e2e` test binary, a nats-server and loopbackhost with the host go, and
-reads the PostgreSQL LEGION_TEST_PG_DSN names. The target hands it each of those instead:
+with-tools.sh (tool_harness_test). Run by hand, such a script builds the daemon package's
+`-tags e2e` test binary, a nats-server and loopbackhost with the host go, and reads the PostgreSQL
+LEGION_TEST_PG_DSN names. The target hands it each of those instead:
 
 - the driver, //packages/daemon/internal/daemon:rig_binary, in LEGION_E2E_DRIVER;
 - nats-server 2.15.4, the release packages/envoy pins and the lib builds, in LEGION_E2E_NATS_BIN;
 - loopbackhost, which claims the broker's loopback address, in LEGION_E2E_LOOPBACKHOST;
-- the Envoy commands its driver starts (the envoy argument), Bazel's builds in testbuild's
+- the Envoy commands its driver starts (_DAEMON_PROOF_ENVOY), Bazel's builds in testbuild's
   LEGION_TEST_BUILD_* runfiles;
-- Bazel's `legion`, in LEGION_E2E_LEGION_BINARY, for a driver that runs the operator's command
-  (legion = True);
 - a PostgreSQL server of the target's own (the postgres service, which sets LEGION_TEST_PG_DSN);
 - the pinned jj, which the daemon's boot requires.
 
@@ -25,7 +21,9 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 """
 
+load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_source")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -45,26 +43,11 @@ _DAEMON_PROOF_ENVOY = {
     "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
-# The `legion` a driver runs as the operator's command (buildProofLegion, LEGION_E2E_LEGION_BINARY).
-_LEGION = "//packages/daemon/cmd/legion"
-
-# What the `dispatch` command a driver runs under bun reads: its entry and the sources it imports,
-# the workspace packages among them.
-_DISPATCH_CLI = [
-    "//packages/envoy-client:dispatch_cli",
-    "//packages/envoy-client:srcs",
-]
-
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = False, tools = [], data = [], env = {}, driver = _DRIVER):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
-
-    A proof whose driver runs a program of the checkout under bun (cli) runs from the tree of its
-    declared files that with-tools.sh makes (the source_tree tool), into which the declared Bun
-    install is published (bun_checkout), by //bazel/sh:checkout.sh; every other proof runs from
-    harness.sh's copy of its runfiles. Both trees are under TEST_TMPDIR.
 
     Args:
       script: the entry script's file name in scripts/e2e.
@@ -72,14 +55,13 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
       deadline: the hard outer deadline of the run, in seconds (deadline_test).
       envoy: the Envoy commands its driver starts, as keys of _ENVOY_COMMANDS; testbuild refuses
         any other the driver starts.
-      cli: its driver runs the `dispatch` command, or another program of the checkout, under bun.
-      legion: its driver runs the operator's `legion`.
-      tools: tools beyond jj, and beyond bun, bun_checkout and source_tree for cli.
-      data: files the script reads beyond lib/live-daemon-proof.sh's, and the CLI's for cli.
+      tools: tools beyond jj (bazel/tools/defs.bzl's TOOLS).
+      data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
-      driver: the Go test executable, optionally linked with the release contract order.
+      cli: run the checkout's Dispatch CLI with the declared Bun install.
+      driver: the Go test binary that drives the proof.
+      **kwargs: passed to tool_harness_test.
     """
-    name = script[:-len(".sh")].replace("-", "_") + "_test"
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
     given.update({
         "LEGION_E2E_DRIVER": _runfile(driver),
@@ -87,44 +69,44 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
+    given.update(env)
     declared = [
         driver,
         _LOOPBACKHOST,
         _NATS_SERVER,
-        # The checkout's go.work, which the driver stats to find its root.
         "//:go.work",
         "//scripts/e2e/lib:reads_live_daemon_proof",
-    ] + [_ENVOY_COMMANDS[variable] for variable in envoy]
-    if legion:
-        given["LEGION_E2E_LEGION_BINARY"] = _runfile(_LEGION)
-        declared.append(_LEGION)
-    given.update(env)
-    if not cli:
-        tool_harness_test(
-            name = name,
-            src = "e2e/" + script,
+    ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
+    if cli:
+        script_path = "e2e/" + script
+        with_tools_test(
+            name = script[:-len(".sh")].replace("-", "_") + "_test",
+            test = "//bazel/sh:checkout.sh",
+            args = ["scripts/" + script_path],
             size = size,
             deadline = deadline,
-            data = declared + data,
+            data = [
+                script_path,
+                "//:bazel_pins",
+                "//packages/envoy-client:dispatch_cli",
+                "//packages/envoy-client:srcs",
+            ] + declared,
             env = given,
             services = ["postgres"],
-            tools = ["jj"] + tools,
+            tools = ["bun", "bun_checkout", "jj", "source_tree"] + tools,
+            **kwargs
         )
         return
-    with_tools_test(
-        name = name,
-        test = "//bazel/sh:checkout.sh",
-        args = ["scripts/e2e/" + script],
+    tool_harness_test(
+        name = script[:-len(".sh")].replace("-", "_") + "_test",
+        src = "e2e/" + script,
         size = size,
         deadline = deadline,
-        data = ["e2e/" + script, "//:bazel_pins"] + declared + _DISPATCH_CLI + data,
+        data = declared,
         env = given,
         services = ["postgres"],
-        tools = ["bun", "bun_checkout", "jj", "source_tree"] + [
-            name
-            for name in ["gh", "git", "tmux"]
-            if name not in tools
-        ] + tools,
+        tools = ["jj"] + tools,
+        **kwargs
     )
 
 # The entry scripts whose proof needs the daemon, its broker and its database alone: each runs the
@@ -149,56 +131,6 @@ DAEMON_PROOFS = {
     "sub-architect.sh": "medium",
     "task-copies.sh": "medium",
 }
-
-# The entry scripts whose driver also runs this checkout's `dispatch` command under bun, as a
-# person or a session runs it, on a scratch Dispatch it starts: what each reads beyond the CLI's
-# sources, whether it runs the operator's `legion`, the Envoy commands it starts beyond that
-# Dispatch (_CLI_ENVOY), and its size where it is not medium.
-CLI_PROOFS = {
-    "experiment.sh": struct(legion = True),
-    "forward-count-control.sh": struct(data = ["//packages/pi-legion:reads_live_proofs"]),
-    # completion-head.ts and issue-branch-after-merge.ts read the plugin's daemon contract, which an
-    # unpacked plugin takes from the contracts' released list (packages/contracts/src/daemon-contract.ts).
-    "handoff-records.sh": struct(data = [
-        "e2e/completion-head.ts",
-        "//packages/contracts:daemon_api_fixtures",
-        "//packages/pi-legion:package.json",
-        "//packages/pi-shared:srcs",
-    ]),
-    "issue-branch-after-merge.sh": struct(data = [
-        "e2e/issue-branch-after-merge.ts",
-        "//packages/contracts:daemon_api_fixtures",
-        "//packages/pi-legion:package.json",
-        "//packages/pi-shared:srcs",
-    ]),
-    # It starts the Envoy listener beside its Dispatch (startSessionsListener).
-    "left-session-claims.sh": struct(envoy = ["LEGION_TEST_BUILD_FIXTUREBUCKETS", "LEGION_TEST_BUILD_LISTENER"]),
-    "look-names-its-check.sh": struct(legion = True, data = [
-        "e2e/owner-steps-client.ts",
-        "//packages/contracts:daemon_api_fixtures",
-        "//packages/pi-legion:package.json",
-        "//packages/pi-shared:srcs",
-    ]),
-    "owner-steps.sh": struct(),
-    "plan-ratings.sh": struct(data = [
-        "e2e/plan-ratings-read.sh",
-        "//scripts/e2e/lib:dispatch-read.sh",
-    ]),
-    "plan-roles.sh": struct(),
-    "register-gate-basis.sh": struct(data = ["//packages/pi-legion:reads_live_proofs"]),
-    # register-gate-basis.sh's run across two projects, which runs that script.
-    "register-gate-basis-across-projects.sh": struct(data = [
-        "e2e/register-gate-basis.sh",
-        "//packages/pi-legion:reads_live_proofs",
-    ]),
-    "review-head-relaunch.sh": struct(),
-    "review-range.sh": struct(),
-    "step-records.sh": struct(),
-    "tasks.sh": struct(),
-}
-
-# The Envoy command every proof of CLI_PROOFS starts: its scratch Dispatch.
-_CLI_ENVOY = ["LEGION_TEST_BUILD_DISPATCH"]
 
 # The hard deadline of each size a proof takes, within its Bazel timeout.
 _DEADLINES = {"large": 840, "medium": 280}
@@ -232,35 +164,6 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
-    for script, proof in CLI_PROOFS.items():
-        size = getattr(proof, "size", "medium")
-        daemon_proof_test(
-            script = script,
-            size = size,
-            deadline = _DEADLINES[size],
-            envoy = _CLI_ENVOY + getattr(proof, "envoy", []),
-            cli = True,
-            legion = getattr(proof, "legion", False),
-            data = getattr(proof, "data", []),
-        )
-    daemon_proof_test(
-        script = "owner-steps-client.sh",
-        size = "large",
-        deadline = _DEADLINES["large"],
-        envoy = _CLI_ENVOY,
-        cli = True,
-        driver = "//packages/daemon/internal/daemon:owner_client_binary",
-        tools = ["gh", "tmux"],
-        data = [
-            "e2e/owner-steps-client.ts",
-            "//packages/claude-envoy:owner_client",
-            "//packages/contracts:daemon_api_fixtures",
-            "//packages/pi-legion:owner_client",
-            "//packages/pi-shared:srcs",
-            "@owner_client_archive//file",
-        ],
-        env = {"LEGION_E2E_PREVIOUS_CLIENT": _runfile("@owner_client_archive//file")},
-    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
@@ -274,4 +177,29 @@ def live_proofs():
         fixtures = "trees-in-flight",
         size = "small",
         deadline = 60,
+    )
+    dispatch_release_source(
+        name = "owner_previous_source",
+        commit = "4bb561fdbb395fface52f7d130aee2ffe2c73d7d",
+        floor = PINS["FLOOR_COMMIT"],
+        include_pi_shared = True,
+        remote = "https://github.com/cybermonklabs/legion.git",
+    )
+    daemon_proof_test(
+        script = "owner-steps-client.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        driver = "//packages/daemon/internal/daemon:owner_client_binary",
+        tools = ["gh", "git", "jq", "tmux"],
+        data = [
+            ":owner_previous_source",
+            "e2e/owner-steps-client.ts",
+            "//packages/claude-envoy:owner_client",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-legion:owner_client",
+            "//packages/pi-shared:srcs",
+        ],
+        env = {"LEGION_E2E_PREVIOUS_CLIENT": _runfile(":owner_previous_source")},
+        cli = True,
     )

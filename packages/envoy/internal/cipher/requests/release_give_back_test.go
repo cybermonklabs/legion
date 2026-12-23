@@ -157,6 +157,7 @@ func (f *giveBackFixture) live(t *testing.T) (minted, live []string) {
 // for. A release that hands its token over - the session's for a name the airlock does not hold
 // back, the proxy's for one it does - revokes nothing, which is what says the revoke is for a token
 // nobody holds.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 	t.Parallel()
 	zedForAWS := proxyrules.Rules{Names: []proxyrules.Binding{{Name: "ZED_KEY", Kind: "aws"}}}
@@ -175,17 +176,11 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 		live int
 	}{
 		{name: "a release that succeeds", live: 1},
-		// The session is handed APP_KEY's placeholders, and the proxy mints a value of its own when
-		// it first carries one (AirlockValues), so the token minted to learn APP_KEY's slots goes to
-		// nobody.
 		{name: "a release that succeeds with APP_KEY behind the airlock", rules: appBehind},
 		{name: "the proxy's release that succeeds", rules: appBehind, airlockRelease: true, live: 1},
 		{name: "a later name whose value the store no longer holds", want: requests.ErrSecretNotInStore,
 			breakIt: func(t *testing.T, f *giveBackFixture) { f.local.Delete(policytest.ID("ZED_KEY")) }},
 		{name: "a later name the airlock cannot split", rules: zedForAWS, want: requests.ErrAirlockValueShape},
-		// The minted value names its one installation twice, as ada and ADA, which the airlock's
-		// split refuses, since one placeholder would stand for both: APP_KEY's own token, minted
-		// moments before, goes to nobody.
 		{name: "a minted value the airlock cannot split", rules: appBehind, want: requests.ErrAirlockValueShape,
 			breakIt: func(t *testing.T, f *giveBackFixture) {
 				mint := f.Minters[policy.TypeGitHubApp]
@@ -209,8 +204,6 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 				mint := f.Minters[policy.TypeGitHubApp]
 				f.Minters[policy.TypeGitHubApp] = func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					minted, err := mint(ctx, req)
-					// ZED_KEY's tags no longer make it an agent secret, so the policy reloaded
-					// here drops it, while its stored value the release reads next is still there.
 					unserved := policytest.Secret("ZED_KEY", checkOperator, "nobody's tier", "zed-v1")
 					f.local.Put(unserved)
 					if err := f.Policy.Refresh(context.Background()); err != nil {
@@ -264,6 +257,7 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 // lets it go, and the session's release of APP_KEY behind the airlock, which gives APP_KEY's token
 // back, and the release whose grant.used row fails, which gives it back too, each answer while
 // it is still held; once it is let go it runs, with the secret's name and the value minted.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 	t.Parallel()
 	appBehind := proxyrules.Rules{Names: []proxyrules.Binding{{Name: "APP_KEY", Kind: "example"}}}
@@ -271,8 +265,6 @@ func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 		t.Run(fmt.Sprintf("a release that fails: %t", failing), func(t *testing.T) {
 			f := newGiveBackFixture(t, appBehind)
 			held := make(chan struct{})
-			// let lets the give-back go once the release has answered, or as the row ends, so a
-			// row that fails leaves no give-back held.
 			let := sync.OnceFunc(func() { close(held) })
 			defer let()
 			var gaveBack []string

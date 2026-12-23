@@ -14,6 +14,15 @@ single_version_override(
     patches = [
         "//patches:rules_go-action-memory.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
+        "//patches:rules_go-nogo-facts-decoder.patch",
+        "//patches:rules_go-nogo-no-nolint.patch",
+        "//patches:rules_go-nogo-vet-files.patch",
+        "//patches:rules_go-nogo-read-file.patch",
+        "//patches:rules_go-nogo-xtest-path.patch",
+        "//patches:rules_go-nogo-cgo-line-paths.patch",
+        "//patches:rules_go-tool-gc-goopts.patch",
+        "//patches:rules_go-nogo-list-analyzers.patch",
+        "//patches:rules_go-test-archive-nogo.patch",
     ],
     version = "0.65.0",
 )
@@ -32,677 +41,29 @@ single_version_override(
     ],
 )
 
-# The container images a requires-docker test starts (bazel/sh/defs.bzl, bazel/images), each the
-# copy .github/ci-images.yaml holds, fetched by its index digest for both CPU types. The repository
-# of each pull's name is rules_oci's alias over its platforms, which picks the target CPU's image;
-# bazel/images/defs.bzl makes a loader of that name from it, which oci_load streams into the test's
-# Docker before the test runs, so the image is a declared input and no test pulls it. The loader's
-# tag (bazel/images/tags.bzl) is the one the row of this digest gives
-# (.github/scripts/check-ci-images.sh holds both), and a pull is added with the first test that
-# starts the image. An index whose arm64 image is linux/arm64/v8 is named so: rules_oci matches the
-# platform string whole. A new image's oci.pull also needs its per-platform repositories
-# (<name>_linux_amd64, and <name>_linux_arm64 or <name>_linux_arm64_v8) in the use_repo call
-# below, which `bazel mod tidy` adds.
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
-oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
-
-oci.pull(
-    name = "ci_pgvector_textsearch",
-    digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
-
-# The busybox row: the container the requires-docker canary runs
-# (//packages/envoy/internal/dockercanary).
-oci.pull(
-    name = "ci_busybox",
-    digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
-    ],
-)
-
-# The nats-2.10 row: the test server of packages/envoy-client/test/nats-server.ts, which
-# //packages/envoy-client:bun_test starts.
-oci.pull(
-    name = "ci_nats_2_10",
-    digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
-    ],
-)
-
-# The clickhouse-server row: the Image of the event store's image helper
-# (packages/envoy/internal/eventstoreimage), the ClickHouse the event store's container tests start
-# (the telemetry_containers_*_test parts of internal/dispatch/telemetry and the
-# event_store_containers_test of cmd/dispatch and cmd/listener).
-oci.pull(
-    name = "ci_clickhouse_server",
-    digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
-
-# The nats-2.15.4 row: the NATS scratch image used by Envoy's live tests.
-oci.pull(
-    name = "ci_nats_2_15_4",
-    digest = "sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
-    ],
-)
-
-# The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
-oci.pull(
-    name = "ci_nats_2_15_4_alpine",
-    digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
-    ],
-)
-
-# The connect-4.123.0 row: the ReaderImage of telemetrytest's image helper, the reader the event
-# store's container tests start.
-oci.pull(
-    name = "ci_redpanda_connect",
-    digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
-
-# The ubuntu-534baea6 row: rig.sh's judge_image, the container each judge of
-# //packages/pi-legion:bun_test_judge_docker runs in.
-oci.pull(
-    name = "ci_ubuntu_24_04",
-    digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64/v8",
-    ],
-)
-
-# The playwright-v1.64.1-noble row: the container //packages/dispatch:e2e_visual runs Playwright in
-# (packages/dispatch/e2e/visual-run.sh), whose fonts, freetype and browser builds draw every pixel
-# of the visual baselines.
-oci.pull(
-    name = "ci_playwright_v1_64_1_noble",
-    digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
-    image = "ghcr.io/cybermonklabs/legion/ci",
-    platforms = [
-        "linux/amd64",
-        "linux/arm64",
-    ],
-)
-
-use_repo(
-    oci,
-    "ci_busybox",
-    "ci_busybox_linux_amd64",
-    "ci_busybox_linux_arm64_v8",
-    "ci_clickhouse_server",
-    "ci_clickhouse_server_linux_amd64",
-    "ci_clickhouse_server_linux_arm64",
-    "ci_nats_2_10",
-    "ci_nats_2_10_linux_amd64",
-    "ci_nats_2_10_linux_arm64_v8",
-    "ci_nats_2_15_4",
-    "ci_nats_2_15_4_alpine",
-    "ci_nats_2_15_4_alpine_linux_amd64",
-    "ci_nats_2_15_4_alpine_linux_arm64_v8",
-    "ci_nats_2_15_4_linux_amd64",
-    "ci_nats_2_15_4_linux_arm64_v8",
-    "ci_pgvector_textsearch",
-    "ci_pgvector_textsearch_linux_amd64",
-    "ci_pgvector_textsearch_linux_arm64",
-    "ci_playwright_v1_64_1_noble",
-    "ci_playwright_v1_64_1_noble_linux_amd64",
-    "ci_playwright_v1_64_1_noble_linux_arm64",
-    "ci_redpanda_connect",
-    "ci_redpanda_connect_linux_amd64",
-    "ci_redpanda_connect_linux_arm64",
-    "ci_ubuntu_24_04",
-    "ci_ubuntu_24_04_linux_amd64",
-    "ci_ubuntu_24_04_linux_arm64_v8",
-)
-
-# The tools tests run as declared inputs, one repository for each CPU type, which
-# bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
-# tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
-# its order, held to the row's digest (bazel/ci_tools.bzl's ci_tools_archive); {version} in a path
-# is the row's version. The real-hub topology test runs the nats-server rows' server too.
-ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
-
-ci_tools_archive(
-    name = "nats_server_linux_amd64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server",
-    strip_prefix = "nats-server-v{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "nats_server_linux_arm64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-aarch64",
-    strip_prefix = "nats-server-v{version}-linux-arm64",
-)
-
-ci_tools_archive(
-    name = "nats_server_2_10_29_linux_amd64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-2.10.29",
-    strip_prefix = "nats-server-v{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "nats_server_2_10_29_linux_arm64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-2.10.29-aarch64",
-    strip_prefix = "nats-server-v{version}-linux-arm64",
-)
-
-ci_tools_archive(
-    name = "jj_linux_amd64",
-    build_file_content = 'exports_files(["jj"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "jj",
-    row = "jj",
-)
-
-ci_tools_archive(
-    name = "jj_linux_arm64",
-    build_file_content = 'exports_files(["jj"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "jj",
-    row = "jj-aarch64",
-)
-
-# The watchman the worker image ships as jj's filesystem monitor: the row's digest is of the binary
-# itself, the member of the release zip, so the repository holds that one file.
-ci_tools_archive(
-    name = "watchman_linux_amd64",
-    build_file_content = 'exports_files(["watchman"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "watchman",
-    row = "watchman",
-)
-
-ci_tools_archive(
-    name = "watchman_linux_arm64",
-    build_file_content = 'exports_files(["watchman"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "watchman",
-    row = "watchman-aarch64",
-)
-
-ci_tools_archive(
-    name = "changie_linux_amd64",
-    build_file_content = 'exports_files(["changie"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "changie",
-)
-
-ci_tools_archive(
-    name = "changie_linux_arm64",
-    build_file_content = 'exports_files(["changie"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "changie-aarch64",
-)
-
-ci_tools_archive(
-    name = "helm_linux_amd64",
-    build_file_content = 'exports_files(["helm"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "helm",
-    strip_prefix = "linux-amd64",
-)
-
-ci_tools_archive(
-    name = "helm_linux_arm64",
-    build_file_content = 'exports_files(["helm"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "helm-aarch64",
-    strip_prefix = "linux-arm64",
-)
-
-# The Pulumi CLI's language hosts and plugins sit beside it, where it looks for them.
-ci_tools_archive(
-    name = "pulumi_cli_linux_amd64",
-    build_file_content = 'filegroup(name = "cli", srcs = ["pulumi"], data = glob(["pulumi-*"]), visibility = ["//visibility:public"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "pulumi-cli",
-    strip_prefix = "pulumi",
-)
-
-ci_tools_archive(
-    name = "pulumi_cli_linux_arm64",
-    build_file_content = 'filegroup(name = "cli", srcs = ["pulumi"], data = glob(["pulumi-*"]), visibility = ["//visibility:public"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "pulumi-cli-aarch64",
-    strip_prefix = "pulumi",
-)
-
-ci_tools_archive(
-    name = "shellcheck_linux_amd64",
-    build_file_content = 'exports_files(["shellcheck"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "shellcheck",
-    strip_prefix = "shellcheck-v{version}",
-)
-
-ci_tools_archive(
-    name = "shellcheck_linux_arm64",
-    build_file_content = 'exports_files(["shellcheck"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "shellcheck-aarch64",
-    strip_prefix = "shellcheck-v{version}",
-)
-
-ci_tools_archive(
-    name = "shellcheck_darwin_amd64",
-    build_file_content = 'exports_files(["shellcheck"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "shellcheck-darwin-amd64",
-    strip_prefix = "shellcheck-v{version}",
-)
-
-ci_tools_archive(
-    name = "shellcheck_darwin_arm64",
-    build_file_content = 'exports_files(["shellcheck"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "shellcheck-darwin-arm64",
-    strip_prefix = "shellcheck-v{version}",
-)
-
-ci_tools_archive(
-    name = "actionlint_linux_amd64",
-    build_file_content = 'exports_files(["actionlint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "actionlint",
-)
-
-ci_tools_archive(
-    name = "actionlint_linux_arm64",
-    build_file_content = 'exports_files(["actionlint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "actionlint-aarch64",
-)
-
-ci_tools_archive(
-    name = "actionlint_darwin_amd64",
-    build_file_content = 'exports_files(["actionlint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "actionlint-darwin-amd64",
-)
-
-ci_tools_archive(
-    name = "actionlint_darwin_arm64",
-    build_file_content = 'exports_files(["actionlint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "actionlint-darwin-arm64",
-)
-
-ci_tools_archive(
-    name = "conftest_linux_amd64",
-    build_file_content = 'exports_files(["conftest"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "conftest",
-)
-
-ci_tools_archive(
-    name = "conftest_linux_arm64",
-    build_file_content = 'exports_files(["conftest"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "conftest-aarch64",
-)
-
-ci_tools_archive(
-    name = "conftest_darwin_amd64",
-    build_file_content = 'exports_files(["conftest"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "conftest-darwin-amd64",
-)
-
-ci_tools_archive(
-    name = "conftest_darwin_arm64",
-    build_file_content = 'exports_files(["conftest"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "conftest-darwin-arm64",
-)
-
-ci_tools_archive(
-    name = "sqruff_linux_amd64",
-    build_file_content = 'exports_files(["sqruff"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "sqruff",
-)
-
-ci_tools_archive(
-    name = "sqruff_linux_arm64",
-    build_file_content = 'exports_files(["sqruff"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "sqruff-aarch64",
-)
-
-ci_tools_archive(
-    name = "ryl_linux_amd64",
-    build_file_content = 'exports_files(["ryl"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "ryl",
-)
-
-ci_tools_archive(
-    name = "ryl_linux_arm64",
-    build_file_content = 'exports_files(["ryl"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "ryl-aarch64",
-)
-
-ci_tools_archive(
-    name = "squawk_linux_amd64",
-    build_file_content = 'exports_files(["squawk"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "squawk",
-    row = "squawk",
-)
-
-ci_tools_archive(
-    name = "squawk_linux_arm64",
-    build_file_content = 'exports_files(["squawk"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "squawk",
-    row = "squawk-aarch64",
-)
-
-ci_tools_archive(
-    name = "jq_linux_amd64",
-    build_file_content = 'exports_files(["jq"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "jq",
-    row = "jq",
-)
-
-ci_tools_archive(
-    name = "jq_linux_arm64",
-    build_file_content = 'exports_files(["jq"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "jq",
-    row = "jq-aarch64",
-)
-
-# shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with: the
-# release binary itself, which the shfmt tool of bazel/tools/defs.bzl names to the scan.
-ci_tools_archive(
-    name = "shfmt_linux_amd64",
-    build_file_content = 'exports_files(["shfmt"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "shfmt",
-    row = "shfmt",
-)
-
-ci_tools_archive(
-    name = "shfmt_linux_arm64",
-    build_file_content = 'exports_files(["shfmt"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "shfmt",
-    row = "shfmt-aarch64",
-)
-
-ci_tools_archive(
-    name = "quint_linux_amd64",
-    build_file_content = 'exports_files(["quint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "quint",
-    row = "quint",
-)
-
-ci_tools_archive(
-    name = "quint_linux_arm64",
-    build_file_content = 'exports_files(["quint"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "quint",
-    row = "quint-aarch64",
-)
-
-# Quint's evaluator where Quint and modelreplay look for it: $QUINT_HOME/rust-evaluator-v<version>,
-# QUINT_HOME being the repository's root, which its ci_tools_row.txt names.
-ci_tools_archive(
-    name = "quint_evaluator_linux_amd64",
-    build_file_content = 'filegroup(name = "evaluator", srcs = ["rust-evaluator-v{version}/quint_evaluator"], visibility = ["//visibility:public"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    output = "rust-evaluator-v{version}",
-    row = "quint-evaluator",
-)
-
-ci_tools_archive(
-    name = "quint_evaluator_linux_arm64",
-    build_file_content = 'filegroup(name = "evaluator", srcs = ["rust-evaluator-v{version}/quint_evaluator"], visibility = ["//visibility:public"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    output = "rust-evaluator-v{version}",
-    row = "quint-evaluator-aarch64",
-)
-
-ci_tools_archive(
-    name = "docker_compose_2_12_2_linux_amd64",
-    build_file_content = 'exports_files(["docker-compose"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "docker-compose",
-    row = "docker-compose-2.12.2",
-)
-
-ci_tools_archive(
-    name = "docker_compose_2_12_2_linux_arm64",
-    build_file_content = 'exports_files(["docker-compose"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "docker-compose",
-    row = "docker-compose-2.12.2-aarch64",
-)
-
-# Standalone Compose for the deploy config tests. The release publishes a SHA-256 for each binary.
-http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
-
-http_file(
-    name = "docker_compose_2_40_3_linux_amd64",
-    downloaded_file_path = "docker-compose",
-    executable = True,
-    sha256 = "dba9d98e1ba5bfe11d88c99b9bd32fc4a0624a30fafe68eea34d61a3e42fd372",
-    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64"],
-)
-
-http_file(
-    name = "docker_compose_2_40_3_linux_arm64",
-    downloaded_file_path = "docker-compose",
-    executable = True,
-    sha256 = "d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137",
-    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
-)
-
-ci_tools_archive(
-    name = "bazel_linux_amd64",
-    build_file_content = 'exports_files(["bazel"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "bazel",
-    row = "bazel",
-)
-
-ci_tools_archive(
-    name = "bazel_linux_arm64",
-    build_file_content = 'exports_files(["bazel"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "bazel",
-    row = "bazel-aarch64",
-)
-
-ci_tools_archive(
-    name = "bazelisk_linux_amd64",
-    build_file_content = 'exports_files(["bazelisk"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "bazelisk",
-    row = "bazelisk",
-)
-
-ci_tools_archive(
-    name = "bazelisk_linux_arm64",
-    build_file_content = 'exports_files(["bazelisk"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "bazelisk",
-    row = "bazelisk-aarch64",
-)
-
-ci_tools_archive(
-    name = "crane_linux_amd64",
-    build_file_content = 'exports_files(["crane"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "crane",
-)
-
-ci_tools_archive(
-    name = "crane_linux_arm64",
-    build_file_content = 'exports_files(["crane"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "crane-aarch64",
-)
-
-# The uv the worker image ships, which the sandbox's UV_LINK_MODE proof runs: the row's digest is
-# of the binary itself, the member of the release tarball, so the repository holds that one file.
-# The release has no arm64 build this row pins, and the proof's target is x86_64 (bazel/tools's
-# linux_tool, arm64 = False).
-ci_tools_archive(
-    name = "uv_linux_amd64",
-    build_file_content = 'exports_files(["uv"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "uv",
-    row = "uv",
-)
-
-# The gh the worker image ships, which the stand-in GitHub's tests and the answer proof run
-# (bazel/tools/defs.bzl's gh tool, testbin.GH): the row's digest is of the binary itself, the
-# member of the release tarball, so the repository holds that one file. The row pins the amd64
-# build alone, as ARG GH_SHA256 does, and those tests are x86_64 (bazel/tools's linux_tool,
-# arm64 = False).
-ci_tools_archive(
-    name = "gh_linux_amd64",
-    build_file_content = 'exports_files(["gh"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    executable = "gh",
-    row = "gh",
-)
-
-# The Lean toolchain lean-toolchain names, whole: lean and lake find their library beside them.
-ci_tools_archive(
-    name = "lean_linux_amd64",
-    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    pin_file = "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
-    pin_prefix = "leanprover/lean4:v",
-    row = "lean",
-    strip_prefix = "lean-{version}-linux",
-)
-
-ci_tools_archive(
-    name = "lean_linux_arm64",
-    build_file_content = 'exports_files(["bin/lean", "bin/lake"])\nfilegroup(name = "toolchain", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    pin_file = "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
-    pin_prefix = "leanprover/lean4:v",
-    row = "lean-aarch64",
-    strip_prefix = "lean-{version}-linux_aarch64",
-)
-
-# PyYAML's yaml package, the source distribution's lib/ directory: pure Python, so one repository
-# serves both CPUs. Its root, the directory of ci_tools_row.txt, is what PYTHONPATH names
-# (bazel/tools/defs.bzl's pyyaml tool).
-ci_tools_archive(
-    name = "pyyaml",
-    build_file_content = 'filegroup(name = "yaml", srcs = glob(["yaml/**"]), visibility = ["//visibility:public"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "pyyaml",
-    strip_prefix = "pyyaml-{version}/lib",
-)
-
-# Oh My Pi, the build .omp-pin names, held to the worker image's ARG OMP_SHA256 as
-# .github/actions/install-omp holds it. The fork's only Linux archive is linux-x64.
-pinned_release_archive = use_repo_rule("//bazel:ci_tools.bzl", "pinned_release_archive")
-
-pinned_release_archive(
-    name = "omp_linux_amd64",
-    build_file_content = 'exports_files(["bin/omp"])',
-    digest_arg = "OMP_SHA256",
-    digest_file = "//packages/daemon:docker/worker.Dockerfile",
-    pin = "//:.omp-pin",
-    strip_prefix = "omp-v{version}-linux-x64",
-    url = "https://github.com/{owner}/{repo}/releases/download/v{version}/omp-v{version}-linux-x64.tar.gz",
-)
-
-# Claude Code and Codex, the native builds of the npm releases .claude-code-pin and .codex-pin
-# name, each held to the integrity the npm registry gives for its tarball. .codex-pin carries the
-# linux-arm64 tarball's own; the others are here, by the pinned version, so a pin moved without
-# its integrity fails the fetch by name.
-npm_pinned_tarball = use_repo_rule("//bazel:ci_tools.bzl", "npm_pinned_tarball")
-
-npm_pinned_tarball(
-    name = "claude_code_linux_amd64",
-    build_file_content = 'exports_files(["claude"])',
-    integrity = {"2.1.311": "sha512-dk1lVMt7n+NlYucKM7dLp/PfrK32pa/4oKQkacfazlSj8rG+hkH67wnDnaFG9Gs2al3OjK8PTVHgZ2WGHXoWUg=="},
-    package = "@anthropic-ai/claude-code-linux-x64",
-    pin = "//:.claude-code-pin",
-)
-
-npm_pinned_tarball(
-    name = "claude_code_linux_arm64",
-    build_file_content = 'exports_files(["claude"])',
-    integrity = {"2.1.311": "sha512-yZwDmtXmoZcFcCjCaoznOKqjrjjdQyc6PVuh6brANqQcaKpP+WZGuFlgUjgQh86u8HBybHZBB60WWOumKpO6uQ=="},
-    package = "@anthropic-ai/claude-code-linux-arm64",
-    pin = "//:.claude-code-pin",
-)
-
-npm_pinned_tarball(
-    name = "codex_linux_amd64",
-    build_file_content = 'filegroup(name = "codex", srcs = glob(["vendor/*/bin/codex"]), data = glob(["vendor/**"]), visibility = ["//visibility:public"])',
-    integrity = {"0.171.0": "sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw=="},
-    package = "@openai/codex",
-    pin = "//:.codex-pin",
-    version = "{version}-linux-x64",
-)
-
-npm_pinned_tarball(
-    name = "codex_linux_arm64",
-    build_file_content = 'filegroup(name = "codex", srcs = glob(["vendor/*/bin/codex"]), data = glob(["vendor/**"]), visibility = ["//visibility:public"])',
-    package = "@openai/codex",
-    pin = "//:.codex-pin",
-    pin_integrity = True,
-    version = "{version}-linux-arm64",
-)
-
-# Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
-# root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
+# The tar rule that makes the nats-hub image's layer (//bazel/images/nats-hub).
+bazel_dep(name = "tar.bzl", version = "0.7.0")
+
+include("//bazel/images:images.MODULE.bazel")
+include("//bazel/tools:tools.MODULE.bazel")
+
+# Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
+# root workspace (packages/daemon, packages/daemon/stockgit, packages/envoy, packages/envoy/infra
+# and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+go_sdk.nogo(
+    includes = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy:__subpackages__",
+        "//tools:__subpackages__",
+    ],
+    nogo = "//bazel/go:nogo",
+)
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a
@@ -716,6 +77,8 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
 )
 
@@ -748,6 +111,17 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
+# The module lists of the root workspace, the worker image's workspace and each module alone,
+# plus the go.mod files sync and tidy read over the workspace's import skeleton.
+# //bazel/go:check_go_work_sum uses this tree instead of the network.
+go_module_proxy_repository(
+    name = "go_module_proxy_graph",
+    srcs = ["@@//:go_work"],
+    graph = True,
+    skeleton = "@@//bazel/go:workspace_import_skeleton",
+    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
@@ -776,14 +150,6 @@ go_deps.gazelle_override(
     path = "github.com/pulumi/appdash",
 )
 
-# Export the Storage module's two upstream signing fixtures without replacing its generated Go
-# rules. go_deps still takes the module version and checksum from go.work's modules.
-go_deps.module_override(
-    patch_strip = 1,
-    patches = ["//patches:cloud_storage-conformance-fixtures.patch"],
-    path = "cloud.google.com/go/storage",
-)
-
 # pg_query_go's root package holds libpg_query's generated parse-tree types,
 # which internal/pgmigrate reads. parser.go names its include tree with a
 # relative `#cgo CFLAGS: -Iinclude`, which
@@ -801,7 +167,111 @@ go_deps.module_override(
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
-use_repo(go_deps, "cc_mvdan_sh_v3", "com_authelia_provider_oauth2", "com_github_1password_onepassword_sdk_go", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_buildtools", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_github_v93", "com_github_google_pprof", "com_github_google_shlex", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgerrcode", "com_github_jackc_pgservicefile", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_kms", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_mod", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools", "org_uber_go_goleak")
+use_repo(
+    go_deps,
+    "cc_mvdan_sh_v3",
+    "com_authelia_provider_oauth2",
+    "com_github_1password_onepassword_sdk_go",
+    "com_github_anthropics_anthropic_sdk_go",
+    "com_github_aws_aws_sdk_go_v2",
+    "com_github_aws_aws_sdk_go_v2_config",
+    "com_github_aws_aws_sdk_go_v2_credentials",
+    "com_github_aws_aws_sdk_go_v2_feature_rds_auth",
+    "com_github_aws_aws_sdk_go_v2_service_bedrockruntime",
+    "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider",
+    "com_github_aws_aws_sdk_go_v2_service_kms",
+    "com_github_aws_aws_sdk_go_v2_service_s3",
+    "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+    "com_github_aws_aws_sdk_go_v2_service_sso",
+    "com_github_aws_aws_sdk_go_v2_service_ssooidc",
+    "com_github_aws_aws_sdk_go_v2_service_sts",
+    "com_github_aws_smithy_go",
+    "com_github_bazelbuild_buildtools",
+    "com_github_blang_semver",
+    "com_github_coreos_go_oidc_v3",
+    "com_github_docker_docker",
+    "com_github_docker_go_connections",
+    "com_github_go_jose_go_jose_v4",
+    "com_github_go_logr_logr",
+    "com_github_go_logr_stdr",
+    "com_github_google_go_github_v93",
+    "com_github_google_pprof",
+    "com_github_google_shlex",
+    "com_github_google_uuid",
+    "com_github_googleapis_enterprise_certificate_proxy",
+    "com_github_googleapis_gax_go_v2",
+    "com_github_gorilla_websocket",
+    "com_github_grafana_ai_sdk",
+    "com_github_grafana_ai_sdk_providers_anthropic",
+    "com_github_grafana_ai_sdk_providers_azure",
+    "com_github_grafana_ai_sdk_providers_openai",
+    "com_github_grafana_ai_sdk_providers_openai_compatible",
+    "com_github_jackc_pgerrcode",
+    "com_github_jackc_pgservicefile",
+    "com_github_jackc_pgx_v5",
+    "com_github_jackc_puddle_v2",
+    "com_github_klauspost_compress",
+    "com_github_nats_io_jwt_v2",
+    "com_github_nats_io_nats_go",
+    "com_github_nats_io_nats_server_v2",
+    "com_github_nats_io_nkeys",
+    "com_github_nats_io_nuid",
+    "com_github_openai_openai_go_v3",
+    "com_github_pganalyze_pg_query_go_v6",
+    "com_github_pires_go_proxyproto",
+    "com_github_pmezard_go_difflib",
+    "com_github_pulumi_pulumi_aws_sdk_v7",
+    "com_github_pulumi_pulumi_command_sdk",
+    "com_github_pulumi_pulumi_docker_sdk_v5",
+    "com_github_pulumi_pulumi_gcp_sdk_v10",
+    "com_github_pulumi_pulumi_go_provider",
+    "com_github_pulumi_pulumi_kubernetes_sdk_v4",
+    "com_github_pulumi_pulumi_random_sdk_v4",
+    "com_github_pulumi_pulumi_sdk_v3",
+    "com_github_pulumi_pulumi_tailscale_sdk",
+    "com_github_reearth_ygo",
+    "com_github_santhosh_tekuri_jsonschema_v6",
+    "com_github_spf13_cobra",
+    "com_github_spf13_pflag",
+    "com_github_spf13_viper",
+    "com_github_stretchr_testify",
+    "com_github_swaggest_jsonschema_go",
+    "com_github_swaggest_openapi_go",
+    "com_github_testcontainers_testcontainers_go",
+    "com_github_testcontainers_testcontainers_go_modules_nats",
+    "com_github_wasilibs_go_pgquery",
+    "com_github_yuin_goldmark",
+    "com_github_zricethezav_gitleaks_v8",
+    "com_google_cloud_go_auth",
+    "com_google_cloud_go_auth_oauth2adapt",
+    "com_google_cloud_go_cloudsqlconn",
+    "com_google_cloud_go_compute_metadata",
+    "com_google_cloud_go_iam",
+    "com_google_cloud_go_kms",
+    "com_google_cloud_go_secretmanager",
+    "com_google_cloud_go_storage",
+    "in_gopkg_evanphx_json_patch_v4",
+    "in_gopkg_yaml_v3",
+    "io_k8s_api",
+    "io_k8s_apimachinery",
+    "io_k8s_client_go",
+    "io_opentelemetry_go_otel",
+    "org_golang_google_api",
+    "org_golang_google_grpc",
+    "org_golang_google_protobuf",
+    "org_golang_x_crypto",
+    "org_golang_x_exp",
+    "org_golang_x_mod",
+    "org_golang_x_net",
+    "org_golang_x_oauth2",
+    "org_golang_x_sync",
+    "org_golang_x_sys",
+    "org_golang_x_term",
+    "org_golang_x_text",
+    "org_golang_x_time",
+    "org_golang_x_tools",
+    "org_uber_go_goleak",
+)
 
 # Bun (bazel/bun/repositories.bzl): the binary .bun-version pins, and the workspace's install.
 bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")
@@ -834,61 +304,34 @@ bun_install(
     package_json = "//packages/daemon:docker/codegraph/package.json",
 )
 
+include("//bazel:archives.MODULE.bazel")
+
+# GNU wget from Debian bookworm, called by the ClickHouse backup and restore test.
+wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
+
+wget_deb(
+    name = "wget_linux_amd64",
+    sha256 = "b389052d1d8a8cacec4f0380d9ee54e8082bfbebe374299be95b5286c9380f80",
+    url = "https://deb.debian.org/debian/pool/main/w/wget/wget_1.21.3-1+deb12u1_amd64.deb",
+)
+
+wget_deb(
+    name = "wget_linux_arm64",
+    sha256 = "a5ff67df5132ab6792524b18b7139833d5fabc85512976bdd1ebf9eac695921c",
+    url = "https://deb.debian.org/debian/pool/main/w/wget/wget_1.21.3-1+deb12u1_arm64.deb",
+)
+
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
-use_repo(postgres, "pgbouncer_aarch64", "pgbouncer_x86_64", "postgresql16_aarch64", "postgresql16_x86_64", "postgresql_aarch64", "postgresql_x86_64")
-
-# SeaweedFS 3.97's weed, the S3-compatible server the file store's tests run (bazel/seaweedfs), one
-# archive for each CPU type, each checked by the sha256 GitHub shows for the release's asset (the
-# release publishes only .md5 files). The binary is static: the release builds it with
-# CGO_ENABLED=0 and -extldflags -static. //bazel/seaweedfs:weed picks the host's.
-http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-
-# The released CLI that //packages/envoy/cmd/dispatch:issue_create_clients_test runs.
-http_archive(
-    name = "issue_create_cli",
-    build_file_content = 'exports_files(["bin/dispatch", "dist/dispatch.js"], visibility = ["//visibility:public"])',
-    integrity = "sha512-iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==",
-    strip_prefix = "package",
-    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz"],
-)
-
-http_archive(
-    name = "seaweedfs_linux_amd64",
-    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
-    sha256 = "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
-    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_amd64.tar.gz"],
-)
-
-http_archive(
-    name = "seaweedfs_linux_arm64",
-    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
-    sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
-    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
-)
-
-# Zig supplies CC for tests that run cgo inside a Bazel test.
-http_archive(
-    name = "zig_linux_amd64",
-    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
-    sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a",
-    strip_prefix = "zig-x86_64-linux-0.17.1",
-    urls = [
-        "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz",
-        "https://pkg.hexops.org/zig/zig-x86_64-linux-0.17.1.tar.xz",
-    ],
-)
-
-http_archive(
-    name = "zig_linux_arm64",
-    build_file_content = 'exports_files(["zig"])\nfilegroup(name = "lib", srcs = glob(["lib/**"]), visibility = ["//visibility:public"])',
-    sha256 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795",
-    strip_prefix = "zig-aarch64-linux-0.17.1",
-    urls = [
-        "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz",
-        "https://pkg.hexops.org/zig/zig-aarch64-linux-0.17.1.tar.xz",
-    ],
+use_repo(
+    postgres,
+    "pgbouncer_aarch64",
+    "pgbouncer_x86_64",
+    "postgresql16_aarch64",
+    "postgresql16_x86_64",
+    "postgresql_aarch64",
+    "postgresql_x86_64",
 )
 
 prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
@@ -907,39 +350,29 @@ use_repo(firefox, "playwright_firefox_linux_amd64")
 webkit = use_extension("//bazel:chromium.bzl", "webkit")
 use_repo(webkit, "playwright_webkit_linux_amd64")
 
-# The source of each commit production Dispatch served that pi-legion's replay tests build a parser
-# of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
-# its digest, whose packages/envoy the build reads. Repository resolution fetches it once; no test
-# and no build action reaches GitHub.
-http_archive(
-    name = "legion_served_36267ca7",
-    build_file_content = """
-filegroup(
-    name = "envoy",
-    srcs = glob(["packages/envoy/**"]),
-    visibility = ["//visibility:public"],
-)
-""",
-    sha256 = "8462a5f26667d5c9db61c1e480a71375d76a580e67a30ddb2eca3b4757bf417c",
-    strip_prefix = "legion-36267ca7f326fe9dc622d65c27a76e24c028df27",
-    urls = ["https://github.com/cybermonklabs/legion/archive/36267ca7f326fe9dc622d65c27a76e24c028df27.tar.gz"],
-)
-
 # The checkout install uses @bun_deps' existing public manifest, with its actual
 # dependency bytes archived as a runfile. Targets also hold //:bun_install_inputs.
 bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-# The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
-# log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a
-# build action's output, in a repository of its own (.github/scripts/proof_sdk_offline.bzl).
+# The cold frozen install behind the fault proxy, its Bun cache, and the proxy log
+# that //.github/scripts:proof_sdk_offline reads.
 proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
-# Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
+quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl", "npm_cache")
+
+quality_npm_cache(name = "quality_npm_cache")
+
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+
+deb_package(
+    name = "bubblewrap",
+    executables = {"bwrap": "usr/bin/bwrap"},
+    lock = "//bazel/deb:bubblewrap.lock.json",
+)
 
 deb_package(
     name = "postgresql",
@@ -948,23 +381,24 @@ deb_package(
         "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
         "psql": "usr/lib/postgresql/18/bin/psql",
     },
-    package = "postgresql",
+    lock = "//bazel/deb:postgresql.lock.json",
+)
+
+deb_package(
+    name = "tmux",
+    executables = {"tmux": "usr/bin/tmux"},
+    lock = "//bazel/deb:tmux.lock.json",
 )
 
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
 # apply-order test pairs the head's, the rows of .github/ci-images.yaml whose base digest
-# //.github/scripts:check_ci_images_package admits for a row only main builds, and the Bun list of
-# the sleep rule of the TypeScript tests, which //packages/test-fixtures/sleep-rule:policy holds to
-# shrink only: at its path, or at the path a base older than that path holds it.
+# //.github/scripts:check_ci_images_package admits for a row only main builds, the Bun sleep list
+# //packages/test-fixtures/sleep-rule:policy holds to shrink only, and the Envoy module sources
+# and module files from which //packages/envoy/internal/dispatch/pmdoc/gen:differential builds
+# pmdoc's test binary at the base.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
-
-change_base(
-    name = "dispatch_clone_base",
-    paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
-)
 
 change_base(
     name = "dispatch_migrations_base",
@@ -976,6 +410,52 @@ change_base(
     paths = [".github/ci-images.yaml"],
 )
 
+# The envoy module's go.mod and go.sum and the packages pmdoc's test imports, at the change base:
+# //packages/envoy/internal/dispatch/pmdoc/gen:differential builds pmdoc's test binary from them
+# (packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl) and holds the head's reading to it.
+# A directory takes each file below it, its subpackages among them; each holds a BUILD file, so the
+# repository holds them as one archive. The head's build fails where its test imports a package
+# below none of these paths, so the base it becomes holds each; a path stays while the base still
+# imports its package. pmdoc_base_modules holds the same go.mod and go.sum as files, from which the
+# base's module tree is downloaded.
+change_base(
+    name = "pmdoc_base",
+    archive = True,
+    paths = [
+        "packages/envoy/checknames/",
+        "packages/envoy/commitid/",
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+        "packages/envoy/httpoutage/",
+        "packages/envoy/internal/alonetest/",
+        "packages/envoy/internal/cipher/oauthwire/",
+        "packages/envoy/internal/contracts/",
+        "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/bytelru/",
+        "packages/envoy/internal/dispatch/memorybudget/",
+        "packages/envoy/internal/dispatch/model/",
+        "packages/envoy/internal/dispatch/pmdoc/",
+        "packages/envoy/internal/dispatch/text/",
+        "packages/envoy/internal/fold/",
+        "packages/envoy/internal/id/",
+        "packages/envoy/internal/logtest/",
+        "packages/envoy/internal/stacktest/",
+        "packages/envoy/internal/testwait/",
+        "packages/envoy/internal/weborigin/",
+        "packages/envoy/listenerwire/",
+        "packages/envoy/testcheckout/",
+        "packages/envoy/testwait/",
+    ],
+)
+
+change_base(
+    name = "pmdoc_base_modules",
+    paths = [
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+    ],
+)
+
 change_base(
     name = "sleep_rule_base",
     paths = [
@@ -984,17 +464,26 @@ change_base(
     ],
 )
 
+# The list and seed at the change base that //packages/envoy/internal/lint/testsleep:testsleep_test
+# holds the head's list to.
+change_base(
+    name = "testsleep_base",
+    paths = [
+        "packages/envoy/internal/lint/testsleep/seed.txt",
+        "packages/envoy/internal/lint/testsleep/sleeps.txt",
+    ],
+)
+
+# The maps of tools/moves/registry since the change base, in the order main's first-parent history
+# applies them, which the sleep lists' tests follow (packages/envoy/internal/lint/testsleep/moves.bzl).
+moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
+
+moves_since_base(name = "moves_since_base")
+
 # The move registry test reads the comparison's directory and history facts in the sandbox.
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
-
-# Ubuntu 24.04's tmux with its pinned libevent, libtinfo and libutempter packages.
-deb_package(
-    name = "tmux",
-    executables = {"tmux": "usr/bin/tmux"},
-    package = "tmux",
-)
 
 # Git, with its pinned libraries and templates.
 alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
@@ -1009,6 +498,12 @@ alpine_tools(
     arch = "aarch64",
 )
 
+deb_package(
+    name = "zsh",
+    executables = {"zsh": "bin/zsh"},
+    lock = "//bazel/deb:zsh.lock.json",
+)
+
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as
 # @dispatch_build_pins//:pins.bzl's PINS, from packages/envoy/scripts/dispatch-build-pins.txt
 # (bazel/dispatch_pins.bzl), for the builds of packages/envoy/scripts/BUILD.bazel.
@@ -1017,14 +512,6 @@ dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build
 dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
-)
-
-# //scripts:owner_steps_client_test runs the release immediately before the newest API contract.
-http_file(
-    name = "owner_client_archive",
-    downloaded_file_path = "owner-client.tar.gz",
-    sha256 = "d3b8ad91d3b0379d82c775abe797aff8edfa1d554a483cdfec396baac911f8c3",
-    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/329f79015d8303252463b2a4d4a4b836636ab0c2"],
 )
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")

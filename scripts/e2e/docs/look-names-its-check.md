@@ -1,7 +1,5 @@
 # look-names-its-check.sh
 
-Run `bazel test //scripts:look_names_its_check_test` for the real client and daemon proof with Bazel's PostgreSQL, NATS and Dispatch. The manual invocation below uses the caller's checkout.
-
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/look-names-its-check.sh

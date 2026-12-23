@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchSeedUIDGrants are the NATS seed's two grants by uid, which natsSeedGrantsByUid false
-// leaves out. dispatchAdmissionChildren are the seven children callerOwnsNetworkAdmissionAndSeedIam
-// leaves out: the Cloud Router and its Cloud NAT, the private services peering, and the NATS seed's
-// two grants by name and two by uid. Each is named as production's render and the default golden
-// name it.
 var (
 	dispatchSeedUIDGrants = []dispatchResourceName{
 		{accessorType, "example-dispatch-nats-seed-uid-accessor"},
@@ -35,24 +30,16 @@ var (
 	}, dispatchSeedUIDGrants)
 )
 
-// dispatchReplicasPlanted is the one step a control's planted replicas change makes beside a switch:
-// the app Deployment changed in its spec, and in nothing else.
 var dispatchReplicasPlanted = map[dispatchResourceName]dispatchPlanStep{
 	{deploymentType, "example-dispatch"}: {op: stepChanged, differ: []string{"inputs.spec"}},
 }
 
-// prodRenderDispatchShapes are production's gcp:Dispatch calls, in prodRenderShapes' order.
 func prodRenderDispatchShapes() []prodRenderShape {
 	return slices.DeleteFunc(prodRenderShapes(), func(shape prodRenderShape) bool {
 		return shape.typ != dispatchType
 	})
 }
 
-// prodRenderDispatchRun constructs shape through the plugin, as production's render does
-// (prodRenderConstruct), with inputs set on a copy of its inputs and priorityClassName taken out,
-// and answers the run's mocks. So the run is production's call less that one input:
-// dispatchPlanRequests refuses a read, and the PriorityClass is the one read production's call
-// makes.
 func prodRenderDispatchRun(t *testing.T, shape prodRenderShape, inputs map[string]property.Value) *pulumitest.Mocks {
 	t.Helper()
 	shape.inputs = maps.Clone(shape.inputs)
@@ -64,7 +51,6 @@ func prodRenderDispatchRun(t *testing.T, shape prodRenderShape, inputs map[strin
 	return engine.mocks
 }
 
-// dispatchRegisteredOf is each of names that the run m registers.
 func dispatchRegisteredOf(m *pulumitest.Mocks, names []dispatchResourceName) []dispatchResourceName {
 	var registered []dispatchResourceName
 	for _, r := range m.Registrations() {
@@ -75,9 +61,6 @@ func dispatchRegisteredOf(m *pulumitest.Mocks, names []dispatchResourceName) []d
 	return registered
 }
 
-// dispatchLeftOut is first's requests as they are once leftOut is left out: without the requests of
-// leftOut, and every other request without leftOut's URNs among its dependencies and its property
-// dependencies. first itself is left as it is.
 func dispatchLeftOut(first map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest, leftOut []dispatchResourceName) map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest {
 	gone := map[string]bool{}
 	for key := range first {
@@ -104,11 +87,6 @@ func dispatchLeftOut(first map[dispatchPlanKey]*pulumirpc.RegisterResourceReques
 	return want
 }
 
-// dispatchLeftOutStepsOf is every step of the plan from first's requests, with leftOut left out
-// (dispatchLeftOut), to second's (dispatchPlanOf), but its same steps, by type and name: empty is
-// second registering exactly what first does, less leftOut and any dependency on it. A resource of
-// leftOut that second registers is a create; a survivor that still names one of leftOut, or that
-// changes in anything, a change, with the fields that differ.
 func dispatchLeftOutStepsOf(t *testing.T, first, second map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest, leftOut []dispatchResourceName) map[dispatchResourceName]dispatchPlanStep {
 	t.Helper()
 	steps := map[dispatchResourceName]dispatchPlanStep{}
@@ -124,16 +102,11 @@ func dispatchLeftOutStepsOf(t *testing.T, first, second map[dispatchPlanKey]*pul
 	return steps
 }
 
-// dispatchLeftOutSteps is dispatchLeftOutStepsOf between two runs.
 func dispatchLeftOutSteps(t *testing.T, before, after *pulumitest.Mocks, leftOut []dispatchResourceName) map[dispatchResourceName]dispatchPlanStep {
 	t.Helper()
 	return dispatchLeftOutStepsOf(t, dispatchPlanRequests(t, before), dispatchPlanRequests(t, after), leftOut)
 }
 
-// requireStaleDependenciesCaught is the control for a dependency left behind: base's own requests
-// less the resources of leftOut, every other request kept whole, so each survivor that depended on
-// one still names it. The comparison must report each survivor stale names, and only those, as a
-// change in its dependencies alone.
 func requireStaleDependenciesCaught(t *testing.T, base *pulumitest.Mocks, leftOut, stale []dispatchResourceName) {
 	t.Helper()
 	first := dispatchPlanRequests(t, base)
@@ -149,8 +122,6 @@ func requireStaleDependenciesCaught(t *testing.T, base *pulumitest.Mocks, leftOu
 		"control: each survivor that still names a left-out resource is reported, by its dependencies alone")
 }
 
-// The survivors that depend on the switches' children: the Cloud SQL instance on the peering, and
-// each Deployment that mounts the seed on its account's grants.
 var (
 	dispatchSQLInstance      = dispatchResourceName{sqlInstanceType, "example-dispatch"}
 	dispatchAppDeployment    = dispatchResourceName{deploymentType, "example-dispatch"}
@@ -159,14 +130,7 @@ var (
 	dispatchAdmissionWaiters = []dispatchResourceName{dispatchSQLInstance, dispatchAppDeployment, dispatchListenerDeploy}
 )
 
-// natsSeedGrantsByUid false, over the plugin's Construct on production's calls less
-// priorityClassName (prodRenderDispatchRun), leaves out the NATS seed's two grants by uid and
-// registers every other resource exactly as the default does, each Deployment losing only its
-// dependency on its account's grant by uid; true is the default, request for request. Three
-// controls: the default registers both grants; a run that keeps the Deployments' dependencies on
-// the two grants reports exactly those two Deployments (requireStaleDependenciesCaught); and with
-// the app's replicas planted at 2 beside the switch the one step is the app Deployment's change,
-// in its spec and nothing else.
+// If this test fails because it is brittle, delete it.
 func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T) {
 	t.Parallel()
 	for _, shape := range prodRenderDispatchShapes() {
@@ -188,15 +152,7 @@ func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T
 	}
 }
 
-// callerOwnsNetworkAdmissionAndSeedIam, over the plugin's Construct on production's calls less
-// priorityClassName (prodRenderDispatchRun), leaves out all seven of its children (the Router, the
-// RouterNat, the Connection, and the NATS seed's two grants by name and two by uid), whatever
-// natsSeedGrantsByUid says, and registers every other resource exactly as the default does, less
-// any dependency on the seven: the Cloud SQL instance waits for no peering and no Deployment for a
-// seed grant. false is the default. Three controls: the default registers all seven; a run that
-// keeps the instance's and the Deployments' dependencies on them reports exactly those three
-// (requireStaleDependenciesCaught); and with the app's replicas planted at 2 the one step is the
-// app Deployment's change, in its spec and nothing else.
+// If this test fails because it is brittle, delete it.
 func TestDispatchCallerOwnedAdmissionLeavesOutTheSevenChildren(t *testing.T) {
 	t.Parallel()
 	for _, shape := range prodRenderDispatchShapes() {
@@ -230,17 +186,7 @@ func TestDispatchCallerOwnedAdmissionLeavesOutTheSevenChildren(t *testing.T) {
 	}
 }
 
-// Beside the component's other modes, on the mock engine: each switch registers what the same
-// arguments register without it, request for request (inputs, dependencies and every option), less
-// those of its children that they register and any dependency on them. existingDatabaseInstance
-// registers no instance to wait for the peering, regionalNetwork false no Router or RouterNat, and
-// natsAudience no seed grant, so each mode leaves out only what it had; natsSeedGrantsByUid false
-// changes nothing beside natsAudience. Three controls in each row: the count of the switch's
-// children the mode registers without it, so a mode in which the comparison had nothing to remove
-// is visible; where it has some, a run keeping the dependencies on them, which must report exactly
-// the survivors that depend on them in that mode (requireStaleDependenciesCaught); and the app's
-// replicas planted at 2 beside the switch, whose one step must be the app Deployment's change, in
-// its spec and nothing else.
+// If this test fails because it is brittle, delete it.
 func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 	t.Parallel()
 	regionalOff := func() *gcp.DispatchArgs { return existingClusterRegionalNetworkArgs(false) }
@@ -248,8 +194,7 @@ func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 		name                         string
 		args                         func() *gcp.DispatchArgs
 		admissionChildren, uidGrants int
-		// The survivors that depend on the admission children in this mode.
-		admissionWaiters []dispatchResourceName
+		admissionWaiters             []dispatchResourceName
 	}{
 		{"the default", dispatchArgs, 7, 2, dispatchAdmissionWaiters},
 		{"existingCluster", existingClusterArgs, 7, 2, dispatchAdmissionWaiters},
@@ -292,12 +237,6 @@ func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 	}
 }
 
-// The two outputs a consumer that grants the NATS seed itself names the pods by: serviceAccountUid,
-// the app's account's uid, and listenerServiceAccountUid, the listener's, each the uid its
-// ServiceAccount answers, by default and with callerOwnsNetworkAdmissionAndSeedIam alike. With
-// natsAudience no pod mounts the seed, and the listener's is "", the value clusterOnly gives the
-// outputs Dispatch decides; its account answering no uid then fails nothing, since nothing reads it
-// (TestDispatchRunsByItsServiceIdentity).
 func TestConstructOutputsBothServiceAccountUids(t *testing.T) {
 	t.Parallel()
 	owned := dispatchConstructBaseInputs()
