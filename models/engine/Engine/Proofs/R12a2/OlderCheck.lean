@@ -1,6 +1,11 @@
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.FairContinuation.Script
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12a2.ReadyFork
+import Engine.Proofs.R12a2.SettledTail
+
+import Engine.Proofs.R12a2.OriginalClose
+noncomputable section
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -67,6 +72,12 @@ private def originalAfterClose (merge : OpaqueMerge.State) : RuleRunner.State :=
 private def mutantAfterClose (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := submittedBoth merge
   capture s answer (creditedAfter s)
+
+private theorem checkedIssueElsewhere (merge : OpaqueMerge.State) {i : IssueId} (different : i ≠ 0) :
+    (world (submittedBoth merge)).dispatch.issues i = none := by
+  change put (put (put (put (fun _ : IssueId => none) 0 (some _)) 0 (some active))
+    0 (some unchecked)) 0 (some checked) i = none
+  simp [put, different]
 
 private theorem modesAfterIssue {s : TimedFleet.State} {old row : Issue}
     (prior : (NativeDrain.world s).dispatch.issues 0 = some old)
@@ -278,7 +289,7 @@ private def stopBad (merge : OpaqueMerge.State) : RuleRunner.State :=
   let f := { s.fleet.fleet with
     finalReplies := put s.fleet.fleet.finalReplies 8 (some .refused)
     refusalActs := put s.fleet.fleet.refusalActs 8 (some 0) }
-  capture s stopAnswer { s.fleet with fleet := f }
+  capture s stopAnswer (s.fleet.afterBase (.terminal (.answer 8)) f)
 
 private theorem stopAfterRefusal (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (originalAfterClose merge) .dispatch (.fleet stopAnswer) (stopGood merge) := by
@@ -287,7 +298,7 @@ private theorem stopAfterRefusal (merge : OpaqueMerge.State) :
   have commit : TerminalCommit stop (world s) (world (stopGood merge)) :=
     .stop _ _ _ _ _ checked rfl rfl (.inl rfl) rfl rfl (by intro _ impossible; cases impossible)
   have move : TimedFleet.Step s.fleet .dispatch stopAnswer t :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.accept _ _ stop _ rfl rfl commit) trivial) trivial trivial
+    .base _ _ _ _ (.terminal _ _ _ _ (.accept _ 8 stop _ rfl rfl commit) trivial) trivial trivial
   refine .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
     ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
   · intro i x found
@@ -296,8 +307,9 @@ private theorem stopAfterRefusal (merge : OpaqueMerge.State) :
       have same : checked = x := Option.some.inj found
       subst x
       exact ⟨stopped, rfl, rfl, rfl⟩
-    · change put (put (put (fun _ : IssueId => none) 0 (some _)) 0 (some active)) 0 (some checked) i = some x at found
-      simp [put, atIssue] at found
+    · change (world (submittedBoth merge)).dispatch.issues i = some x at found
+      rw [checkedIssueElsewhere merge atIssue] at found
+      cases found
   · rintro _ ⟨kind, _⟩ _ impossible
     cases kind <;> cases impossible
   · rintro i ⟨kind, id⟩ recorded
@@ -362,6 +374,7 @@ private def slotReleasedFleet (s : RuleRunner.State) : TimedFleet.State :=
 private def slotReleased (s : RuleRunner.State) : RuleRunner.State := capture s slotRelease (slotReleasedFleet s)
 
 private theorem releaseObsolete {rules : Rules} {s : RuleRunner.State} {row : Issue}
+    (parent : rules.parent = .original)
     (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
     (stale : row.key 0 ≠ close.key) (held : (fleet s).occupied = [reservation])
@@ -376,7 +389,7 @@ private theorem releaseObsolete {rules : Rules} {s : RuleRunner.State} {row : Is
   have move : TimedFleet.Step s.fleet .daemon slotRelease (slotReleasedFleet s) :=
     .base _ _ _ _ (.admission _ _ _ _ edge trivial trivial) trivial trivial
   refine .fleet _ (.native move) (by intro i attached; rw [unattached] at attached; cases attached)
-    ungapped trivial (.inl rfl) ?_ ?_
+    ungapped trivial (.inl parent) ?_ ?_
   · rw [Rules.permitsNativeFleet, cfg]
     exact ⟨by simp [Rules.allowsNormal, unbuffered], trivial⟩
   · rw [Rules.permitsDrainFleet, cfg]
@@ -401,9 +414,9 @@ theorem configuredOlderCheckClearsBothSlots (merge : OpaqueMerge.State) :
   let g := retirement (stopGood merge)
   let b := retirement (stopBad merge)
   have dg : RuleRunner.Step Original g .daemon (.fleet slotRelease) (slotReleased g) :=
-    releaseObsolete (row := stopped) rfl rfl rfl rfl rfl (by intro impossible; cases impossible) rfl rfl
+    releaseObsolete (row := stopped) rfl rfl rfl rfl rfl rfl (by intro impossible; cases impossible) rfl rfl
   have db : RuleRunner.Step mutant b .daemon (.fleet slotRelease) (slotReleased b) :=
-    releaseObsolete (row := closed) rfl rfl rfl rfl rfl (by intro impossible; cases impossible) rfl rfl
+    releaseObsolete (row := closed) rfl rfl rfl rfl rfl rfl (by intro impossible; cases impossible) rfl rfl
   exact ⟨slotReleased g, slotReleased b, .next (.next (.next .initial (stopAfterRefusal merge)) (retireGood merge)) dg,
     .next (.next (.next .initial (staleStopAfterWrongClose merge)) (retireBad merge)) db,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -613,9 +626,9 @@ private theorem closePrefixStep (merge : OpaqueMerge.State) (wrong : Bool) (n : 
     · exact normalComposed (retireGood merge) rfl
     · exact normalComposed (retireBad merge) rfl
   · cases wrong
-    · exact normalComposed (releaseObsolete (row := stopped) rfl rfl rfl rfl rfl
+    · exact normalComposed (releaseObsolete (row := stopped) rfl rfl rfl rfl rfl rfl
         (by intro impossible; cases impossible) rfl rfl) rfl
-    · exact normalComposed (releaseObsolete (row := closed) rfl rfl rfl rfl rfl
+    · exact normalComposed (releaseObsolete (row := closed) rfl rfl rfl rfl rfl rfl
         (by intro impossible; cases impossible) rfl rfl) rfl
   · exact (allMailEdges merge wrong).1.1
   · exact (allMailEdges merge wrong).1.2.1
@@ -637,6 +650,224 @@ def olderCheckPrefix (merge : OpaqueMerge.State) (wrong : Bool) :
   event := prefixEvent
   senderEvent := prefixSenderEvent
   valid := closePrefixStep merge wrong
+
+private def cleanedRow (wrong : Bool) : Issue := if wrong then closed else stopped
+
+private theorem cleanedIssue (merge : OpaqueMerge.State) (wrong : Bool) (i : IssueId) :
+    (world (cleaned merge wrong)).dispatch.issues i = if i = 0 then some (cleanedRow wrong) else none := by
+  by_cases same : i = 0
+  · subst i
+    cases wrong <;> rfl
+  · rw [ite_eq_right same]
+    have absent := checkedIssueElsewhere merge same
+    cases wrong
+    · change ((world (submittedBoth merge)).stopFamily close.key checked (.person 0)).dispatch.issues i = none
+      simp [World.stopFamily, put, close, same, absent]
+    · change put (world (submittedBoth merge)).dispatch.issues 0 (some closed) i = none
+      simpa [put, same] using absent
+
+private theorem cleanedAttempt (merge : OpaqueMerge.State) (wrong : Bool) (id : SessionId) :
+    (world (cleaned merge wrong)).daemon.attempts id =
+      if id = 3 then some { oldArchitect with phase := .ended } else none := by
+  by_cases same : id = 3
+  · subst id
+    cases wrong <;> rfl
+  · rw [ite_eq_right same]
+    cases wrong <;>
+      change put (put (put (fun _ : SessionId => none) 3 (some _)) 3 (some oldArchitect))
+        3 (some { oldArchitect with phase := .ended }) id = none <;>
+      simp [put, same]
+
+private theorem noCandidateAtCloseCut (merge : OpaqueMerge.State) (wrong : Bool) (i : IssueId)
+    (x : Issue) (route : Admission.Route) : ¬ (fleet (cleaned merge wrong)).admission.candidate i x route := by
+  rintro ⟨⟨found, _, _⟩, launch, _⟩
+  change (world (cleaned merge wrong)).dispatch.issues i = some x at found
+  rw [cleanedIssue] at found
+  by_cases same : i = 0
+  · subst i
+    have known : cleanedRow wrong = x := Option.some.inj found
+    subst x
+    cases wrong <;> cases route <;> first
+    | cases launch
+    | rcases launch with h | h | h | h <;> cases h
+  · rw [ite_eq_right same] at found
+    cases found
+
+private theorem cleanedGrant (merge : OpaqueMerge.State) (wrong : Bool) (id : Nat) :
+    (fleet (cleaned merge wrong)).grants id = put (fun _ : Nat => none) 3 (some reservation) id ∧
+    (fleet (cleaned merge wrong)).grantReplies id =
+      put (fun _ : Nat => none) 3 (some (.committed ⟨0, 2⟩)) id := by
+  cases wrong <;> exact ⟨rfl, rfl⟩
+
+private theorem cleanedTerminal (merge : OpaqueMerge.State) (wrong : Bool) (id : Nat) :
+    (fleet (cleaned merge wrong)).finalRequests id =
+      put (put (fun _ : Nat => none) 7 (some close.payload)) 8 (some stop) id ∧
+    (fleet (cleaned merge wrong)).finalReplies id =
+      put (put (fun _ : Nat => none) 7 (some (if wrong then .committed else .refused)))
+        8 (some (if wrong then .refused else .committed)) id := by
+  cases wrong <;> exact ⟨rfl, rfl⟩
+
+private theorem closeMailIsSettled (merge : OpaqueMerge.State) (wrong : Bool) (req : RequestRef)
+    (durable : DurableReply (cleaned merge wrong) req ≠ none) : (allRead wrong).reply req ≠ none := by
+  cases req with
+  | work id => cases wrong <;> exact (durable rfl).elim
+  | parent key => cases wrong <;> exact (durable rfl).elim
+  | grant id =>
+    by_cases same : id = 3
+    · subst id; cases wrong <;> intro missing <;> cases missing
+    · change ((fleet (cleaned merge wrong)).grantReplies id).map ReplyPayload.grant ≠ none at durable
+      rw [(cleanedGrant merge wrong id).2] at durable
+      exact (durable (by simp [put, same])).elim
+  | terminal id =>
+    by_cases atClose : id = 7
+    · subst id; cases wrong <;> intro missing <;> cases missing
+    · by_cases atStop : id = 8
+      · subst id; cases wrong <;> intro missing <;> cases missing
+      · change ((fleet (cleaned merge wrong)).finalReplies id).map ReplyPayload.terminal ≠ none at durable
+        rw [(cleanedTerminal merge wrong id).2] at durable
+        exact (durable (by simp [put, atClose, atStop])).elim
+
+private theorem cleanCutHasNoOutstandingHandlers (merge : OpaqueMerge.State) (wrong : Bool) :
+    SettledTail.Settled (cleaned merge wrong) (allRead wrong) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, noCandidateAtCloseCut merge wrong, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, closeMailIsSettled merge wrong, ?_, ?_⟩
+  · cases wrong <;> rfl
+  · cases wrong <;> rfl
+  · cases wrong <;> rfl
+  · cases wrong <;> rfl
+  · cases wrong <;> rfl
+  · cases wrong <;> rfl
+  · exact ⟨0, by cases wrong <;> rfl⟩
+  · intro id a found
+    rw [cleanedAttempt] at found
+    by_cases same : id = 3
+    · subst id
+      have fixed := Option.some.inj found
+      subst a
+      rfl
+    · rw [ite_eq_right same] at found
+      cases found
+  · cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _; cases wrong <;> rfl
+  · intro _ _; cases wrong <;> rfl
+  · intro key result found; cases wrong <;> cases found
+  · intro key result found; cases wrong <;> cases found
+  · intro i
+    have absent : (cleaned merge wrong).native.drain.control i = none := by cases wrong <;> rfl
+    unfold NativeDrain.State.ledger
+    rw [absent]
+    cases row : (world (cleaned merge wrong)).dispatch.issues i <;> intro impossible <;> cases impossible
+  · intro id res recorded none
+    obtain ⟨requests, replies⟩ := cleanedGrant merge wrong id
+    rw [requests] at recorded
+    rw [replies] at none
+    by_cases same : id = 3
+    · subst id; cases none
+    · simp [put, same] at recorded
+  · intro id req recorded none
+    obtain ⟨requests, replies⟩ := cleanedTerminal merge wrong id
+    rw [requests] at recorded
+    rw [replies] at none
+    by_cases atClose : id = 7
+    · subst id; cases wrong <;> cases none
+    · by_cases atStop : id = 8
+      · subst id; cases wrong <;> cases none
+      · simp [put, atClose, atStop] at recorded
+  · exact CloseMail.receivedClearsOffers
+      (CloseMail.receivedClearsOffers (CloseMail.receivedClearsOffers (fun _ => rfl)))
+  · exact CloseMail.receivedClearsExpirations
+      (CloseMail.receivedClearsExpirations (CloseMail.receivedClearsExpirations (fun _ => rfl)))
+
+#print axioms cleanCutHasNoOutstandingHandlers
+
+private def olderCheckTail (merge : OpaqueMerge.State) (wrong : Bool) : Runner (closePolicy wrong) := by
+  cases wrong
+  · exact SettledTail.quietRun (cleanCutHasNoOutstandingHandlers merge false) .original
+  · exact SettledTail.quietRun (cleanCutHasNoOutstandingHandlers merge true) .olderCheck
+
+private theorem olderCheckCarry (merge : OpaqueMerge.State) (wrong : Bool) :
+    (olderCheckPrefix merge wrong).ReleaseCarry := by
+  intro n before episode active _
+  have ready : (fleet (prefixState merge wrong n)).release = .ready 0 := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+    all_goals cases wrong <;> rfl
+  change (fleet (prefixState merge wrong n)).release = .active episode at active
+  rw [ready] at active
+  cases active
+
+private theorem oldestTailInitial (merge : OpaqueMerge.State) (wrong : Bool) :
+    (olderCheckTail merge wrong).originalUntil = 0 ∧
+    (olderCheckTail merge wrong).state 0 = (olderCheckPrefix merge wrong).state 25 ∧
+    (olderCheckTail merge wrong).sender 0 = (olderCheckPrefix merge wrong).sender 25 := by
+  cases wrong <;> exact ⟨rfl, rfl, rfl⟩
+
+private def olderCheckRun (merge : OpaqueMerge.State) (wrong : Bool) : Runner (closePolicy wrong) :=
+  let initial := oldestTailInitial merge wrong
+  (olderCheckPrefix merge wrong).join (olderCheckTail merge wrong) initial.1 initial.2.1 initial.2.2
+
+private theorem olderCheckFair (merge : OpaqueMerge.State) (wrong : Bool) :
+    Temporal (olderCheckRun merge wrong) := by
+  let initial := oldestTailInitial merge wrong
+  have fair : Temporal (olderCheckTail merge wrong) := by
+    cases wrong
+    · exact SettledTail.quietRunTemporal (cleanCutHasNoOutstandingHandlers merge false) .original
+    · exact SettledTail.quietRunTemporal (cleanCutHasNoOutstandingHandlers merge true) .olderCheck
+  exact (olderCheckPrefix merge wrong).temporalJoin (olderCheckTail merge wrong) initial.1 initial.2.1 initial.2.2
+    (olderCheckCarry merge wrong) fair
+
+private theorem olderCheckBefore (merge : OpaqueMerge.State) (wrong : Bool) :=
+  let initial := oldestTailInitial merge wrong
+  (olderCheckPrefix merge wrong).joinBefore (olderCheckTail merge wrong) initial.1 initial.2.1 initial.2.2
+
+private theorem olderCheckMetadata (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) :
+    (olderCheckRun merge wrong).owner n = (if n < 25 then prefixOwner n else .daemon) ∧
+    (olderCheckRun merge wrong).event n = (if n < 25 then prefixEvent n else .fleet .tick) ∧
+    (olderCheckRun merge wrong).senderEvent n = prefixSenderEvent n := by
+  by_cases before : n < 25
+  · simpa only [before, ite_true] using (olderCheckBefore merge wrong).2 n before
+  · let k := n - 25
+    have shift : n = 25 + k := by dsimp [k]; omega
+    have noTag : prefixSenderEvent n = none := by
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+        _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+    have defEq (owner : Part) (event : RuleRunner.Event) (tag : Option SenderAction)
+        (joined : (olderCheckRun merge wrong).owner (25 + k) = owner ∧
+          (olderCheckRun merge wrong).event (25 + k) = event ∧
+          (olderCheckRun merge wrong).senderEvent (25 + k) = tag) :
+        (olderCheckRun merge wrong).owner n = owner ∧ (olderCheckRun merge wrong).event n = event ∧
+          (olderCheckRun merge wrong).senderEvent n = tag := by rw [shift]; exact joined
+    rw [ite_eq_right before, ite_eq_right before, noTag]
+    apply defEq
+    let initial := oldestTailInitial merge wrong
+    refine ⟨?_, ?_, ?_⟩
+    · exact (olderCheckPrefix merge wrong).joinOwnerAtTail (olderCheckTail merge wrong)
+        initial.1 initial.2.1 initial.2.2 k |>.trans (by cases wrong <;> rfl)
+    · exact (olderCheckPrefix merge wrong).joinEventAtTail (olderCheckTail merge wrong)
+        initial.1 initial.2.1 initial.2.2 k |>.trans (by cases wrong <;> rfl)
+    · exact (olderCheckPrefix merge wrong).joinSenderEventAtTail (olderCheckTail merge wrong)
+        initial.1 initial.2.1 initial.2.2 k |>.trans (by cases wrong <;> rfl)
+
+private theorem olderCheckBoot (merge : OpaqueMerge.State) (wrong : Bool) : Boots (olderCheckRun merge wrong) := by
+  have ⟨state, sender⟩ := (olderCheckBefore merge wrong).1 0 (Nat.zero_le _)
+  unfold Boots
+  dsimp only
+  rw [state, sender]
+  exact ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, (by intro _ impossible; cases impossible),
+    (by intro _ impossible; cases impossible), rfl, rfl⟩
+
+#print axioms olderCheckFair
+#print axioms olderCheckBoot
 
 #print axioms olderCheckPrefix
 
