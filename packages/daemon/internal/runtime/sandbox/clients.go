@@ -70,12 +70,14 @@ func clientConfigs(rc *rest.Config) (informers, requests *rest.Config) {
 // bounded by apiTimeout. client-go waits on a client's limiter before it starts that client's
 // timeout (rest/request.go, Request.request), so a request's wait to be let go is bounded by its
 // caller's context alone, a launch's own deadline, and a launch the limiter holds back waits its
-// turn rather than failing; the 30 s bound is the request's own once it is sent. Each call makes a
-// limiter of its own: the runtime's two client sets share one (clientConfigs), and each boot check
-// paces itself at the same rate (CheckInstalled, CensusLegacyIssueSandboxes).
+// turn rather than failing; the 30 s bound is the request's own once it is sent. Without a limiter
+// in rc, each call makes one of its own: the runtime's two client sets share one (clientConfigs),
+// and each boot check paces itself at the same rate (CheckInstalled, CensusLegacyIssueSandboxes).
 func requestConfig(rc *rest.Config) *rest.Config {
 	requests := rest.CopyConfig(rc)
-	requests.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(clientQPS, clientBurst)
+	if requests.RateLimiter == nil {
+		requests.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(clientQPS, clientBurst)
+	}
 	requests.Timeout = apiTimeout
 	return requests
 }
