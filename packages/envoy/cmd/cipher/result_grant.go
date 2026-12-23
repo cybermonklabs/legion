@@ -117,9 +117,6 @@ func cmdResultGrant(args []string, stdout, stderr io.Writer) int {
 	dispatchURL := os.Getenv("DISPATCH_URL")
 	host := dispatchHost(dispatchURL)
 	if !proxyrules.HostBound(hosts, host) {
-		// No host of the broker's answer goes in this line: it prints before the mask, on stderr,
-		// which a GitHub job's log shows, so such a host could write a workflow command there or
-		// show the placeholder unmasked.
 		fmt.Fprintf(stderr, "agent-secrets result-grant: DISPATCH_URL names %s, which the airlock does not bind, so the command's writes would go around it; nothing was run\n",
 			redact.OneLine(cmp.Or(host, "no host")))
 		return 1
