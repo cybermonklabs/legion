@@ -14,6 +14,14 @@ It records the caller and request timing without logging token or cookie values,
 See “Field names in the order write emits them” in [`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) for the meaning of each field.
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
+Dispatch can use short-lived, repository-scoped tokens from the secrets broker to read GitHub for check result comparisons without a GitHub App key.
+Architecture reads and the App's background jobs still use the configured App.
+
+For a broker-backed result read, the Dispatch access line, the `dispatch: broker-backed GitHub token used` line, and the `dispatch: broker-backed GitHub comparison answered` line share `log_id`.
+Join the token-use line's `grant_id` to `grant` on the broker's `broker: released a grant` line.
+That line's `request` matches `request_id` on the broker's `broker: grant log` decision line.
+The comparison line names the repository and the compared `base` and `head`, but not the authorization header or the response body.
+
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line; the doc comment of `accesslog.Member` says which fields it carries and when it writes none.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
 
