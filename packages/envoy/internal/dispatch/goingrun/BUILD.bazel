@@ -22,7 +22,10 @@ go_library(
 
 go_test(
     name = "goingrun_test",
-    srcs = ["goingrun_test.go"],
+    srcs = [
+        "goingrun_test.go",
+        "stop_hold_test.go",
+    ],
     embed = [":goingrun"],
     services = ["postgres"],
     deps = [
