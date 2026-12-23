@@ -253,6 +253,7 @@ go_test(
         "merges_test.go",
         "open_heads_owed_test.go",
         "parent_agent_test.go",
+        "parent_move_hold_test.go",
         "parent_pull_requests_owed_test.go",
         "parent_pull_requests_test.go",
         "parent_pull_requests_timer_test.go",

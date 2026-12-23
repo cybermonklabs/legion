@@ -1125,6 +1125,7 @@
       "api.writeUserAgentState",
       "api.writeUserIssueState",
       "dashboard.Prune",
+      "delivery.Reconcile.moveParentRow",
       "delivery.RecordDeploy",
       "delivery.RecordMergedHeadCI",
       "delivery.WindowReconcile.answerApprovalCheckAsks",

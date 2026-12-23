@@ -17,18 +17,16 @@ import (
 // spelling runs under it, and the store of a completed pull request try it in their transactions
 // (TryPullRequestHeadLock) and wait for a held one outside them (PullRequestHeadKey); the walk
 // tries each of its pull requests' locks and leaves a pull request whose lock is held for a later
-// pass; the park and the CI reconcile's write of what GitHub answered (delivery.HoldPullRequestHead)
-// hold it before any transaction of theirs begins (PullRequestHeadKey), waiting for a held one
-// outside any transaction.
+// pass; the park, the CI reconcile's write of what GitHub answered (delivery.HoldPullRequestHead)
+// and the move of a parent's pull request to its own repository (both of its keys) hold it before
+// any transaction of theirs begins (PullRequestHeadKey), waiting for a held one outside any
+// transaction.
 func PullRequestHeadLockKeyOf(repo string) string {
 	return `hashtextextended('pull-request-link-read:' || lower(` + repo + `) || '#' || number::text, 0)`
 }
 
 // PullRequestHeadLockKey is that key over the first bound parameter.
 var PullRequestHeadLockKey = PullRequestHeadLockKeyOf("$1")
-
-// PullRequestHeadLock waits for the lock of the pull request $1#$2 for the rest of its transaction.
-var PullRequestHeadLock = `select pg_advisory_xact_lock(` + PullRequestHeadLockKey + `) from (values ($2::bigint)) pr(number)`
 
 // PullRequestHeadsLock takes multiple publication locks in the canonical key order.
 var PullRequestHeadsLock = `
