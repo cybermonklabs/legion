@@ -434,10 +434,19 @@ def ReleaseGap {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
     let noLongerOwed := fun m key => IssueReplaced r m key ∨
       ∃ x y, (world s).dispatch.issues key.issue = some x ∧
         (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch
+    let eligibleAt := fun due m => due ≤ (timed (r.state m)).now ∧ (fleet (r.state m)).startsOpen
+    let clears := fun m key => noLongerOwed m key ∨ (world (r.state m)).openPersonWait key
+    let starts := fun begin m key => ∃ before id ticket, begin ≤ before ∧ before < m ∧
+      ticket.key = key ∧ ticket.role = .architect ∧ SubmittedStart r b before id ticket ∧ StartSent r m id key
     (∀ key, ArchitectOwed s key →
-      ∃ m, inGap m ∧ (noLongerOwed m key ∨ (world (r.state m)).openPersonWait key ∨
-        ∃ before id ticket, n < before ∧ before < m ∧ ticket.key = key ∧ ticket.role = .architect ∧
-          SubmittedStart r b before id ticket ∧ StartSent r m id key)) ∧
+      let due := ((fleet s).engine.retries key |>.getD {}).nextAt
+      (due ≤ (timed s).now → ∃ m, inGap m ∧ (clears m key ∨ starts (n + 1) m key)) ∧
+      ((timed s).now < due →
+        (∃ m ≥ n + 1, clears m key ∧ ∀ k, n < k → k < m → ¬ eligibleAt due k) ∨
+        ∃ begin ≥ n + 1, ∃ nextEpisode, eligibleAt due begin ∧
+          (∀ k, n < k → k < begin → ¬ eligibleAt due k) ∧
+          ∃ m ≥ begin, (∀ k, begin ≤ k → k ≤ m → (fleet (r.state k)).release = .ready nextEpisode) ∧
+            (clears m key ∨ starts begin m key))) ∧
     (∀ key id, WorkerOwed s key id →
       ∃ m, inGap m ∧ (noLongerOwed m key ∨ b.cancelledStart m id ∨
         ∃ before ticket, n < before ∧ before < m ∧ ticket.key = key ∧ ticket.role = .worker ∧
