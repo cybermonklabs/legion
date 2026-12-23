@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// sendRefusal is a late refusal of the recorded send p, arriving live on the connection numbered seq.
 func sendRefusal(h *harness, p fake.Prompt, outcome runtime.Outcome, seq uint64) StreamLateRefusal {
 	return StreamLateRefusal{Claim: h.token, DeliveryID: p.DeliveryID, SendID: p.SendID, Error: "agent busy",
 		Outcome: outcome, ConnSequence: seq}
 }
 
-// A worker that acknowledges a prompt and then refuses it (Oh My Pi's refusal after the
-// acknowledgement, the Claude Code bridge's busy answer) leaves a send whose result read sent: the
-// lane records the refusal under that send, so it reads as not delivered, and the task sent again
-// goes under a send of its own, which reads as delivered.
 func TestAPromptRefusedAfterItsAcknowledgementIsRecordedUnderItsSend(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -56,10 +51,6 @@ func TestAPromptRefusedAfterItsAcknowledgementIsRecordedUnderItsSend(t *testing.
 	}
 }
 
-// A refusal of a send still in flight is recorded under that send however it falls against the
-// process's end, each read before the send returns: with the process running, before the process
-// is let go, and after the process was let go and its send forgotten. Each time the lane holds one
-// refusal of the send and it reads as not delivered.
 func TestARefusalReadDuringItsSendIsRecordedUnderItsSend(t *testing.T) {
 	type step int
 	const (
@@ -118,10 +109,6 @@ func TestARefusalReadDuringItsSendIsRecordedUnderItsSend(t *testing.T) {
 	}
 }
 
-// A late refusal of an earlier send of the task, still outstanding after the wait for its turn ran
-// out and the task went again under its own id, is recorded under that earlier send: it reads as
-// not delivered, and the later send, which nothing refused, as delivered. A task keeps its one
-// delivery id across the take-back (Delivery), so only the send ids tell the two sends apart.
 func TestALateRefusalOfAnEarlierOutstandingPromptIsRecordedUnderItsSend(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -152,8 +139,6 @@ func TestALateRefusalOfAnEarlierOutstandingPromptIsRecordedUnderItsSend(t *testi
 	}
 }
 
-// One send's refusal can reach the daemon live and again replayed on a later connection: the lane
-// records one refusal of the send.
 func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -176,8 +161,6 @@ func TestARefusalReadTwiceIsRecordedOnce(t *testing.T) {
 	}
 }
 
-// A refusal whose answer carries no machine-readable code (OutcomeUnrecognised, which is "") still
-// names a reason, as the lane's contract requires of every refusal.
 func TestARefusalWithNoCodeNamesItUnrecognised(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -197,10 +180,6 @@ func TestARefusalWithNoCodeNamesItUnrecognised(t *testing.T) {
 	}
 }
 
-// The steps of TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet, read on the worker lane. A restart
-// re-sends the delivery the earlier daemon's send was acknowledged under, and the shim replays Oh
-// My Pi's refusal of that earlier send while the re-send is in flight. The refusal names the
-// earlier send, so the re-send, which the worker acknowledged, reads as delivered.
 func TestAReplayedRefusalOfAnEarlierSendLeavesTheReSendDelivered(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -235,19 +214,12 @@ func TestAReplayedRefusalOfAnEarlierSendLeavesTheReSendDelivered(t *testing.T) {
 	if !delivered(got, resend.ID) {
 		t.Fatalf("facts of the re-send = %v, want it read as delivered: the replayed refusal answered the earlier send", factsOf(got, resend.ID))
 	}
-	// The restart left this machine no record of the earlier send, so its refusal is that send's
-	// result (recordPromptRefused).
 	if facts := factsOf(got, first.SendID); !slices.Contains(facts, "prompt_result:refused") || sendReading(got, first.SendID) != readNotDelivered {
 		t.Fatalf("facts of the earlier send = %v, read %q; want its refusal recorded and the send read %q",
 			facts, sendReading(got, first.SendID), readNotDelivered)
 	}
 }
 
-// The steps of TestAReplayedCopyOfAnAnsweredRefusalChargesNothing, read on the worker lane. A send
-// lost in transit is sent again, and Oh My Pi refuses the delivery outright; the shim answers the
-// re-send and replays the same answer for the lost send. Neither send was accepted, so the lane
-// records no prompt_refused: the lost send's result is the transport's error, and the re-send's is
-// refused.
 func TestAReplayedCopyOfAnOutrightRefusalRecordsNoRefusal(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -276,10 +248,6 @@ func TestAReplayedCopyOfAnOutrightRefusalRecordsNoRefusal(t *testing.T) {
 	}
 }
 
-// The steps of TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered, read on the worker lane,
-// with the replayed refusal of the earlier daemon's send read before and after the re-send's
-// acknowledgement: in both orders the refusal names the earlier send, and the re-send reads as
-// delivered.
 func TestAReplayedRefusalLeavesTheReSendDeliveredInEitherOrder(t *testing.T) {
 	for _, refusalFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("refusal before the acknowledgement %t", refusalFirst), func(t *testing.T) {
@@ -326,11 +294,6 @@ func TestAReplayedRefusalLeavesTheReSendDeliveredInEitherOrder(t *testing.T) {
 	}
 }
 
-// A send whose wait ran out was never answered, so a refusal of it is its answer: one the shim
-// replays on a later connection (StreamLateRefusal.Replayed) is recorded under the send, which
-// reads not delivered. A refusal on the connection that sent the send reaches the same record, and
-// is tested end to end, through the stream, in
-// TestARefusalOnTheConnectionOfASendWhoseWaitRanOutIsRecorded.
 func TestAReplayedRefusalOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -357,9 +320,6 @@ func TestAReplayedRefusalOfASendWhoseWaitRanOutIsRecorded(t *testing.T) {
 	}
 }
 
-// A refusal of a send this machine never made, an earlier daemon's whose prompt that daemon
-// recorded on this lane, is that send's result, `refused`: this machine never saw the worker
-// accept it, so it cannot say the worker took it first.
 func TestARefusalOfASendThisDaemonNeverMadeIsItsResult(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
@@ -387,8 +347,6 @@ func TestARefusalOfASendThisDaemonNeverMadeIsItsResult(t *testing.T) {
 	}
 }
 
-// A refusal whose write the store refuses is recorded by the next refusal of that send: the send
-// is marked refused only once its write lands.
 func TestARefusalWhoseWriteFailsIsRecordedByTheNextOne(t *testing.T) {
 	h := newBareHarness(t)
 	var mu sync.Mutex
@@ -423,8 +381,6 @@ func TestARefusalWhoseWriteFailsIsRecordedByTheNextOne(t *testing.T) {
 	}
 }
 
-// recordedRefusal fails t unless the lane holds the agent's busy refusal of send (prompt_refused,
-// agent_busy), whatever the decision that read it made of it.
 func recordedRefusal(t *testing.T, events []workerevent.Event, send fake.Prompt) {
 	t.Helper()
 	if facts := factsOf(events, send.SendID); !slices.Contains(facts, "prompt_refused:agent_busy") {
@@ -432,9 +388,6 @@ func recordedRefusal(t *testing.T, events []workerevent.Event, send fake.Prompt)
 	}
 }
 
-// A late refusal is recorded under its send when the decision that reads it ends because the read
-// a refused claim write owes has not landed (handle's awaitRead): the refusal is a fact of the
-// worker whatever the machine makes of it.
 func TestALateRefusalIsRecordedWhileAReadIsOwed(t *testing.T) {
 	var events func() []workerevent.Event
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) { events = workerFacts(h) })
@@ -463,8 +416,6 @@ func TestALateRefusalIsRecordedWhileAReadIsOwed(t *testing.T) {
 	recordedRefusal(t, events(), sent)
 }
 
-// A late refusal is recorded under its send when the decision that reads it ends at a repair the
-// store refuses: the claim write an earlier decision left owed.
 func TestALateRefusalIsRecordedWhenItsRepairIsRefused(t *testing.T) {
 	var events func() []workerevent.Event
 	h, s := refusingHarness(t, queuedClaim(), func(h *harness) { events = workerFacts(h) })
@@ -493,9 +444,6 @@ func TestALateRefusalIsRecordedWhenItsRepairIsRefused(t *testing.T) {
 	recordedRefusal(t, events(), sent)
 }
 
-// A late refusal is recorded under its send when the decision that reads it ends at a settle that
-// fails: a suspended claim's unconfirmed production check task is put to the look fence, whose read
-// fails.
 func TestALateRefusalIsRecordedWhenItsSettleFails(t *testing.T) {
 	h := newBareHarness(t)
 	events := workerFacts(h)
