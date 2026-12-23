@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-// session manages JSON-RPC request/response correlation and MCP handshake.
-// Transports provide send/receive functions; session handles protocol logic.
 type session struct {
 	serverName string
 	nextID     atomic.Int32
@@ -98,7 +96,6 @@ func (s *session) call(method string, params any) (json.RawMessage, error) {
 	}
 }
 
-// handleMessage processes an incoming JSON-RPC message (response or notification).
 func (s *session) handleMessage(data []byte) {
 	var resp jsonrpcResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
@@ -106,13 +103,11 @@ func (s *session) handleMessage(data []byte) {
 		return
 	}
 
-	// Notification (no ID).
 	if resp.ID == nil && resp.Method != "" {
 		s.handleNotification(resp)
 		return
 	}
 
-	// Response to a pending request.
 	if resp.ID != nil {
 		s.mu.Lock()
 		ch, ok := s.pending[*resp.ID]
@@ -153,7 +148,6 @@ func (s *session) initialize() error {
 		return err
 	}
 
-	// Send initialized notification (no ID — true JSON-RPC notification).
 	return s.sendNotification("notifications/initialized")
 }
 
@@ -162,7 +156,6 @@ func (s *session) subscribe(uri string) error {
 	return err
 }
 
-// readResource calls resources/read and returns the content.
 func (s *session) readResource(uri string) ([]resourceContent, error) {
 	raw, err := s.call("resources/read", readParams{URI: uri})
 	if err != nil {

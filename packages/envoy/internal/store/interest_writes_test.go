@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// UpsertPlanned returns the failure of its preliminary bucket read rather than comparing the
-// unread row's zero revision against the plan's revision and reporting ErrInterestPlanConflict,
-// and it leaves the stored row unchanged.
 func TestUpsertPlannedPreservesItsPreliminaryReadErrorAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

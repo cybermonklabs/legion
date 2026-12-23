@@ -192,7 +192,6 @@ func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
 	}
 }
 
-// daemonFamily is DaemonFamily(project), failing the test when DaemonFamily refuses it.
 func daemonFamily(t testing.TB, project string) string {
 	t.Helper()
 	family, err := DaemonFamily(project)
