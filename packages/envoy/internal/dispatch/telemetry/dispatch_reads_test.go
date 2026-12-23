@@ -86,7 +86,9 @@ func segment(t *testing.T, issueType string, position int, kind, name, from, to 
 // login.
 func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	t.Helper()
-	store := migratedStore(t)
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
 	holdTimelineRefreshes(t, store)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: readsProject, Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/app", "acme/lib", "acme/shared"}},
@@ -245,13 +247,34 @@ func moment(value *time.Time) string {
 	return value.UTC().Format("01-02 15:04")
 }
 
+func TestDispatchReads(t *testing.T) {
+	store, reader := readsStore(t)
+	t.Run("TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits", func(t *testing.T) {
+		dispatchIssueFigures(t, reader)
+	})
+	t.Run("TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction", func(t *testing.T) {
+		dispatchProjectCIViews(t, reader)
+	})
+	t.Run("TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge", func(t *testing.T) {
+		dispatchLeadTimes(t, reader)
+	})
+	t.Run("TestLegionReaderReadsNoDispatchNumberOfAPrivateProject", func(t *testing.T) {
+		dispatchPublicReads(t, store)
+	})
+	t.Run("TestALimitedMembersBoardReadsNoNumberOfAHiddenProject", func(t *testing.T) {
+		dispatchHiddenBoard(t, reader)
+	})
+	t.Run("TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers", func(t *testing.T) {
+		dispatchHiddenBoardWithoutFilter(t, reader)
+	})
+}
+
 // Each issue's figures, as Dispatch's board reads them, are its stored segments by kind and name
 // and its stored visits by stage (events.issue_segment_figures, events.issue_stage_figures): DR-1's
 // tester has two segments, the second open, which runs to now at the read; two visits, one sent
 // back, one a repeat, and one open since 10:45; DR-2's reviewer has two visits, the first sent back,
 // the second a repeat of 10 minutes. An issue the read does not name gives no row.
-func TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchIssueFigures(t *testing.T, reader *telemetry.Reader) {
 	scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}
 	since := time.Since(fixtureTime(t, "12-15 10:45")).Minutes()
 	segments, err := reader.IssueSegments(t.Context(), scope, []string{"DR-1", "DR-2"})
@@ -313,8 +336,7 @@ func TestDispatchsIssueFiguresAreEachIssuesStoredSegmentsAndVisits(t *testing.T)
 // and a repository the project's snapshot does not name count nowhere. Runs give a row for each day
 // of their starts and one for the window; jobs one for each workflow and job name, with the newest
 // failure and its run.
-func TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchProjectCIViews(t *testing.T, reader *telemetry.Reader) {
 	scope := telemetry.Scope{Project: readsProject, Visible: []string{readsProject, hiddenProject}}
 	runs, err := reader.CIRuns(t.Context(), scope, readsSince, readsUntil)
 	if err != nil {
@@ -362,8 +384,7 @@ func TestTheProjectCIViewsCountEachRunAndJobByItsNewestAction(t *testing.T) {
 // events.issue_pull_requests dates them: the opening by its earliest copy, the merge by its
 // merged_at; a pull request merged before the window or not merged counts nowhere, and another
 // project's pull request is not the project's. A row for each merge day and one for the window.
-func TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
 	rows, err := reader.LeadTimes(t.Context(), telemetry.Scope{Project: readsProject, Visible: []string{readsProject}}, readsSince, readsUntil)
 	if err != nil {
 		t.Fatal(err)
@@ -388,8 +409,7 @@ func TestTheLeadTimesRunFromEachCreditedPullRequestsOpeningToItsMerge(t *testing
 // keep out acme/shared, a repository DH names too. The control: legion_dispatch_reader reads DH's
 // rows, and DR's acme/shared rows, in the views under the twins, so the twins' want of them is their
 // filter's doing.
-func TestLegionReaderReadsNoDispatchNumberOfAPrivateProject(t *testing.T) {
-	store, _ := readsStore(t)
+func dispatchPublicReads(t *testing.T, store *telemetrytest.Store) {
 	// read counts the rows of project in view as login, those filter keeps; a project view is read
 	// over the fixture's window.
 	read := func(login telemetry.Login, view, project, filter string) int {
@@ -475,8 +495,7 @@ func boardNumbers(t *testing.T, reader *telemetry.Reader, scope telemetry.Scope,
 // summaries) give no row, while DR's board gives a row in each read, and a viewer who sees DH reads
 // DH's numbers, so DH has numbers to hide. TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers
 // is the control.
-func TestALimitedMembersBoardReadsNoNumberOfAHiddenProject(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchHiddenBoard(t *testing.T, reader *telemetry.Reader) {
 	if found := hiddenProjectNumbers(t, reader); len(found) > 0 {
 		t.Errorf("a viewer who sees DR alone reads DH's board numbers: %q", found)
 	}
@@ -491,8 +510,7 @@ func TestALimitedMembersBoardReadsNoNumberOfAHiddenProject(t *testing.T) {
 // The control of TestALimitedMembersBoardReadsNoNumberOfAHiddenProject: with the viewer's filter
 // dropped from every statement of the reader, the viewer who sees DR alone reads DH's numbers, so
 // that test's check fails.
-func TestTheBoardReadWithoutTheViewersFilterFindsTheHiddenProjectsNumbers(t *testing.T) {
-	_, reader := readsStore(t)
+func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	telemetry.DropViewerFilter(t)
 	if found := hiddenProjectNumbers(t, reader); len(found) != 4 {
 		t.Errorf("control: without the viewer's filter, a viewer who sees DR alone reads DH's board numbers in %q, want a row in each of the 4 reads, so the check cannot fail", found)

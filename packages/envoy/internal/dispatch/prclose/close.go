@@ -1,4 +1,3 @@
-// Package prclose closes stale pull requests during Dispatch's delivery reconcile.
 package prclose
 
 import (
@@ -23,15 +22,8 @@ const (
 	freshReadsPerPass = 20
 )
 
-// ownCommentEcho is how far after its own comment an idle retry treats GitHub's updated_at
-// as an echo of that comment. GitHub can write a pull request's updated_at up to a second
-// after a comment's created_at.
-// A person who changes the pull request within this minute can still reopen it after the
-// retry closes it; reopening counts as a change under R2. A shorter allowance can leave
-// the pull request open under a comment that says it closed, then post again seven days later.
 const ownCommentEcho = time.Minute
 
-// Closer closes stale pull requests under the delivery reconcile's lease.
 type Closer struct {
 	pool       *store.Pool
 	github     *githubapp.Client
@@ -40,7 +32,6 @@ type Closer struct {
 	envoy      *envoy.Client
 }
 
-// New builds the delivery close step. With no Envoy client, R2 does not close any pull requests.
 func New(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *envoy.Client) *Closer {
 	return &Closer{pool: pool, github: github, broker: broker, attributor: attributor, envoy: envoyClient}
 }
@@ -62,8 +53,6 @@ type pass struct {
 	incomplete, commitReadRefused                                                                           int
 }
 
-// ClosePass limits GitHub reads and writes during both the first sweep and later passes.
-// A rate limit stops the pass (R3); a missing grant leaves the rest of the repositories eligible (R5).
 func (c *Closer) ClosePass(ctx context.Context, now time.Time) error {
 	p := pass{Closer: c, now: now, envoyUnavailable: c.envoy == nil}
 	rows, err := c.candidates(ctx, now)
@@ -97,7 +86,6 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		return err
 	}
 	key, ownerKey := strings.ToLower(row.repo), strings.ToLower(owner)
-	// A stored closed head or sent close can still need repair without the write grant.
 	if _, missing := p.missingOwners[ownerKey]; missing && row.storedHeadState != "closed" && !row.attempt.closeSent {
 		p.missing++
 		return nil
@@ -107,7 +95,6 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		return nil
 	}
 	if row.attempt.id == 0 {
-		// Save a fresh read for a new candidate that can still qualify.
 		if row.rule == ruleIdle && p.envoyUnavailable {
 			return nil
 		}
@@ -171,7 +158,6 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 			return p.dropAttempt(ctx, row.attempt.id)
 		}
 	}
-	// A fork, including one whose repository GitHub no longer names, is outside R1 and R2.
 	if head.FromFork() {
 		p.forks++
 		slog.DebugContext(ctx, "dispatch pull request close: fork", "repo", row.repo, "number", row.number, "head_repo", head.HeadRepository)
@@ -180,14 +166,6 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 		}
 		return p.abandonAttempt(ctx, row)
 	}
-	// Do not act on an incomplete attribution or an unavailable commit list. A title can
-	// settle attribution without commits, but the close still waits or defers. Do not
-	// drop an attempt here: a dropped attempt is never made again for its entry.
-	// A commit list GitHub failed to return now (an outage status, a timeout, a broken connection)
-	// waits for a later pass to read the head again. One GitHub refuses for good meets the same
-	// answer at every read, so waiting on it would spend one of the pass's fresh reads on it at
-	// every pass, ahead of the other candidates; it is deferred behind new work instead, as a
-	// locked head is (deferAttempt). A later complete read lets the attempt proceed.
 	if !head.AttributionComplete || head.CloseCommitReadFailed {
 		if head.CommitReadUnanswered {
 			p.incomplete++
@@ -261,11 +239,6 @@ func (p *pass) try(ctx context.Context, row candidate) error {
 	return p.finish(ctx, row, commentURL)
 }
 
-// deferAttempt puts an entry whose fresh head the step cannot act on now behind new work, where
-// later passes read it again with the reads left, oldest refusal first (candidates). It marks an
-// attempt refused, keeping any posted comment and its sent marker, and records a new entry of an
-// open pull request as a refused attempt. A new idle entry whose GitHub update time still
-// qualifies is recorded under that time (acceptFreshTime).
 func (p *pass) deferAttempt(ctx context.Context, row candidate, head delivery.FreshHead) error {
 	if row.attempt.id != 0 {
 		return p.markRefused(ctx, row.attempt.id, false)
@@ -279,8 +252,6 @@ func (p *pass) deferAttempt(ctx context.Context, row candidate, head delivery.Fr
 	return p.recordUnwritable(ctx, &row, startRefused)
 }
 
-// acceptFreshTime uses GitHub's timestamp, not the old cached time, for a new idle attempt (R2, R3).
-// A retry allows GitHub's update in response to the pass's own comment.
 func (row *candidate) acceptFreshTime(updated *time.Time, now time.Time) bool {
 	if row.rule != ruleIdle {
 		return true
@@ -301,8 +272,6 @@ func (row *candidate) acceptFreshTime(updated *time.Time, now time.Time) bool {
 	return updated.Equal(*row.idleSince)
 }
 
-// eligible checks that the store still covers this entry before and after the GitHub read (R3).
-// An unavailable Envoy listener prevents later R2 closes in this pass, not R1 closes (R2).
 func (p *pass) eligible(ctx context.Context, row *candidate) (bool, error) {
 	ok, err := p.storeEligible(ctx, row, p.now)
 	if err != nil || !ok || row.rule != ruleIdle {
@@ -326,13 +295,10 @@ func (p *pass) eligible(ctx context.Context, row *candidate) (bool, error) {
 	case err != nil:
 		return false, err
 	default:
-		// An unknown state is not evidence that the claim holder is gone.
 		return session.State == envoy.StateGone, nil
 	}
 }
 
-// closeToken keeps the write token scoped to one repository and pass (R5). A missing grant is
-// logged once per installation, even when several of its repositories need the permission.
 func (p *pass) closeToken(ctx context.Context, row candidate, key, ownerKey, owner, repo string) (string, error) {
 	if _, missing := p.missingOwners[ownerKey]; missing {
 		p.missing++
@@ -379,8 +345,6 @@ func (p *pass) githubRefusal(ctx context.Context, row candidate, operation strin
 	return nil
 }
 
-// githubWriteRefusal defers a retry on a non-limit HTTP error. A 5xx does not
-// prove the close failed, so keep the sent marker for the next fresh read.
 func (p *pass) githubWriteRefusal(ctx context.Context, row candidate, operation string, err error, closeWrite bool) error {
 	if limit := p.githubRefusal(ctx, row, operation, err); limit != nil {
 		return limit
