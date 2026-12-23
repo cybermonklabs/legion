@@ -1,4 +1,11 @@
 import {
+  type ActionValue,
+  type ButtonActionValue,
+  type NoticeValue,
+  PlaceActions,
+  PlaceStatusMessage,
+} from "@legion/design/compositions";
+import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
@@ -73,7 +80,7 @@ export interface SelectionBarProps {
   readonly count: number;
   /** What stands after the count in one group with it, which moves as one when the line wraps:
    *  the project List's **Select all N matching**. Unset, the count stands alone. */
-  readonly countAction?: ReactNode;
+  readonly countAction?: ReactNode | ButtonActionValue;
   /** The toolbar's accessible name. */
   readonly label: string;
   /** The rows the page's own selection holds, as the page draws them now: the element of each
@@ -86,12 +93,12 @@ export interface SelectionBarProps {
   readonly marked: () => readonly Element[];
   /** A refusal, or anything else the reader must read before pressing again: its own line inside
    *  the bar, so it never squeezes the actions off the end of theirs. */
-  readonly notice?: ReactNode;
+  readonly notice?: ReactNode | NoticeValue;
   /** Replaces the phone Inbox's own top bar. Over an opened item, the leading item controls,
    *  count and Clear selection stay in the line; Snooze and Dismiss move to More selection
    *  actions, above Select all. On the list, only Select all and notices go in that panel. */
   readonly phone?: {
-    readonly leading?: ReactNode;
+    readonly leading?: ReactNode | readonly ActionValue[];
     readonly overflowAction?: { readonly label: string; readonly run: () => void };
     readonly overflowActions?: readonly PhoneOverflowAction[];
     readonly overflowRef?: RefObject<SelectionOverflow | null>;
@@ -134,7 +141,7 @@ export interface SelectionBarProps {
   /** The bar's own words in place of the count, for what a count cannot say: the Inbox's
    *  `Every row selected`, which covers rows a fold or a page is holding back, and its
    *  `Snoozing 3…`, which is the press that is in the air rather than what is still marked. */
-  readonly state?: ReactNode;
+  readonly state?: ReactNode | { readonly words: string; readonly pending?: boolean };
 }
 
 /** A list the selection bar stands over, as the bar's hand-off reads it (`useLastMarkedPlace`).
@@ -1274,6 +1281,30 @@ function armOnBarKey(
   }
 }
 
+function isActionList(value: unknown): value is readonly ActionValue[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item: unknown) => typeof item === "object" && item !== null && "kind" in item)
+  );
+}
+
+function SelectionNotice({ notice }: { readonly notice: SelectionBarProps["notice"] }) {
+  if (typeof notice === "object" && notice !== null && "tone" in notice) {
+    return (
+      <div role="alert">
+        <PlaceStatusMessage
+          message={{ word: notice.words, tone: notice.tone, action: notice.action }}
+        />
+      </div>
+    );
+  }
+  return (
+    <p className={dangerText} role="alert">
+      {notice}
+    </p>
+  );
+}
+
 /** The bar itself, mounted exactly while it is drawn, so its going is its own unmount. */
 function DrawnBar({
   barRef,
@@ -1418,7 +1449,14 @@ function DrawnBar({
       overflowPress.current = id === undefined ? null : { id, press: pressOfWrite(), trigger };
     }
   };
-  const selectionText = state ?? `${count} selected`;
+  const typedState = typeof state === "object" && state !== null && "words" in state;
+  const stateWords = typedState ? state.words : state;
+  const selectionText =
+    typedState && state.pending ? (
+      <PlaceStatusMessage message={{ word: state.words, tone: "progress", role: "status" }} />
+    ) : (
+      (stateWords ?? `${count} selected`)
+    );
   return (
     <div
       aria-label={label}
@@ -1459,7 +1497,11 @@ function DrawnBar({
             // The count's group: the count and what stands after it, which move as one.
             <span className="flex flex-wrap items-center gap-2">
               <span className="mr-1 font-semibold">{selectionText}</span>
-              {countAction}
+              {typeof countAction === "object" && countAction !== null && "kind" in countAction ? (
+                <PlaceActions actions={[countAction]} />
+              ) : (
+                countAction
+              )}
             </span>
           )}
           {children}
@@ -1469,10 +1511,10 @@ function DrawnBar({
           {/* Over an opened item: Back, Previous, Next, the item's More, the count, Clear, then
               More selection actions, which holds the selection's Snooze and Dismiss. The line
               has no gaps there, so the count gets the room between the 44 px buttons. */}
-          {phone.leading}
+          {isActionList(phone.leading) ? <PlaceActions actions={phone.leading} /> : phone.leading}
           <span
             className="min-w-0 flex-1 truncate font-semibold"
-            title={typeof state === "string" ? state : undefined}
+            title={typeof stateWords === "string" ? stateWords : undefined}
           >
             {selectionText}
           </span>
@@ -1490,11 +1532,7 @@ function DrawnBar({
             >
               {(close) => (
                 <div className="contents" ref={overflowContent}>
-                  {hasPhoneNotice ? (
-                    <p className={dangerText} role="alert">
-                      {notice}
-                    </p>
-                  ) : null}
+                  {hasPhoneNotice ? <SelectionNotice notice={notice} /> : null}
                   {overflowActions?.map(({ id, draw }) => (
                     <Fragment key={id}>{draw(() => closeOverflow(close, id))}</Fragment>
                   ))}
@@ -1516,11 +1554,7 @@ function DrawnBar({
           )}
         </>
       )}
-      {notice === undefined || hasPhoneNotice ? null : (
-        <p className={dangerText} role="alert">
-          {notice}
-        </p>
-      )}
+      {notice === undefined || hasPhoneNotice ? null : <SelectionNotice notice={notice} />}
     </div>
   );
 }

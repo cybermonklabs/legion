@@ -1,4 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { EmptyValue } from "@legion/design/compositions";
+import { Link, Priority as DesignPriority, Status } from "@legion/design/forms";
+import { Button, Count } from "@legion/design/ui";
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -21,8 +24,11 @@ import {
   type ColumnFilterRenderer,
   DataTable,
   DataTableCells,
+  DataTableGroupRow,
+  type DataTableModel,
   type DataTableNames,
   type DataTableProps,
+  type DisplayRow,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
@@ -153,6 +159,7 @@ function Deploys({
   rows = DEPLOYS,
   size,
   stackColumn,
+  tablePlaces,
   trailingWidth,
 }: {
   columns?: ColumnDef<Deploy>[];
@@ -187,6 +194,7 @@ function Deploys({
   /** The size the page draws its controls at, which the table hands its own. */
   size?: ControlSize;
   stackColumn?: string;
+  tablePlaces?: (model: DataTableModel<Deploy>) => ReactNode;
   /** The width of the action cell each row draws after its columns. */
   trailingWidth?: number;
 }): ReactNode {
@@ -222,6 +230,7 @@ function Deploys({
     state,
     viewKey: JSON.stringify(state),
   });
+  if (tablePlaces !== undefined) return tablePlaces(model);
   return (
     <section aria-label={layoutKey}>
       {focusTarget === undefined ? null : (
@@ -338,6 +347,213 @@ test("draws the rows it is given, of a type that is not an issue, under its labe
   expect(listed(table)).toEqual(["d1", "d2", "d3"]);
   expect(within(table).getByText("billing")).toBeInTheDocument();
   expect(screen.getByText("3 of 3 deploys")).toBeInTheDocument();
+});
+
+type TablePlace = "children" | "empty" | "group" | "heading" | "trailing";
+
+function TablePlaces({
+  place,
+  recordPress,
+  typed,
+}: {
+  place: TablePlace;
+  recordPress: () => void;
+  typed: boolean;
+}) {
+  const action = { kind: "button", label: "Inspect deploys", onPress: recordPress } as const;
+  const drawAction = (
+    <Button key={action.label} onClick={recordPress} variant="ghost">
+      {action.label}
+    </Button>
+  );
+  const empty: EmptyValue = { label: "Deploy results", message: "No matching deploys", action };
+  const trailing = typed ? [action] : [drawAction];
+  return (
+    <Deploys
+      grouping={place === "group" || place === "heading" ? ["region"] : []}
+      rows={place === "empty" ? [] : DEPLOYS}
+      tablePlaces={(model) => {
+        const drawRow: NonNullable<DataTableProps<Deploy>["renderRow"]> = ({
+          row,
+          index,
+          measure,
+        }) => (
+          <tr data-deploy-row={row.id} data-index={index} ref={measure}>
+            <DataTableCells
+              row={row}
+              trailing={place !== "trailing" ? undefined : row.id === "d1" ? trailing : null}
+            />
+          </tr>
+        );
+        const groupValue = ({ row }: DisplayRow<Deploy>) => ({
+          label: `${row.getIsExpanded() ? "Collapse" : "Expand"} ${row.groupingValue}`,
+          words: `Region ${row.groupingValue}`,
+          count: row.getLeafRows().length,
+          status: { domain: "issue", state: "in_progress" } as const,
+          priority: { level: 1 } as const,
+          stateCounts: [{ status: { domain: "issue", state: "done" } as const, count: 1 }],
+          link: { href: `/deploys/${row.groupingValue}`, words: "Region details" },
+          actions: [action],
+        });
+        const drawGroup: NonNullable<DataTableProps<Deploy>["renderGroup"]> = ({
+          entry,
+          index,
+          measure,
+        }) => {
+          const value = groupValue(entry);
+          const heading = (
+            <>
+              <Status value={value.status} />
+              <DesignPriority value={value.priority} />
+              {value.words}
+              <Count value={value.count} />
+            </>
+          );
+          return (
+            <DataTableGroupRow
+              columns={COLUMNS.length}
+              expanded={entry.row.getIsExpanded()}
+              heading={typed && place === "heading" ? value : heading}
+              index={index}
+              label={value.label}
+              measure={measure}
+              onToggle={entry.row.getToggleExpandedHandler()}
+              slot={
+                typed && place === "heading" ? undefined : (
+                  <>
+                    {value.stateCounts.map(({ status, count }) => (
+                      <span className="flex items-center gap-1" key={status.state}>
+                        <Status value={status} />
+                        <Count value={count} />
+                      </span>
+                    ))}
+                    <Link href={value.link.href}>{value.link.words}</Link>
+                    {drawAction}
+                  </>
+                )
+              }
+              width={380}
+            />
+          );
+        };
+        return (
+          <DataTable
+            {...(typed && place === "children" ? { children: drawRow } : { renderRow: drawRow })}
+            {...(typed && place === "group" ? { group: groupValue } : { renderGroup: drawGroup })}
+            empty={
+              place !== "empty" ? null : typed ? (
+                empty
+              ) : (
+                <>
+                  <span>{empty.message}</span>
+                  {drawAction}
+                </>
+              )
+            }
+            filterCounts={NO_COUNTS}
+            label="Deploy results"
+            model={model}
+            noun={DEPLOY_NOUN}
+            onOpenFilterChange={() => {}}
+            openFilter={undefined}
+            scrollTestId="places-scroll"
+            trailingWidth={place === "trailing" ? 104 : 0}
+          />
+        );
+      }}
+    />
+  );
+}
+
+for (const place of ["children", "empty", "group", "heading", "trailing"] as const) {
+  test(`typed table ${place} preserves the seeded element behavior`, async () => {
+    const user = userEvent.setup();
+    const presses: string[] = [];
+    const recordPress = () => presses.push(place);
+    const view = draw(<TablePlaces place={place} recordPress={recordPress} typed={false} />, 400);
+    const read = async (typed: boolean) => {
+      const table = await screen.findByRole("table", { name: "Deploy results" });
+      if (place === "empty") {
+        expect(listed(table)).toEqual([]);
+        const box = screen.getByTestId("places-scroll");
+        const content = typed ? within(box).getByRole("region", { name: "Deploy results" }) : box;
+        const message = within(content).getByText("No matching deploys").textContent;
+        const action = within(content).getByRole("button", { name: "Inspect deploys" });
+        await user.click(action);
+        return [message, action.outerHTML];
+      }
+      if (place === "group" || place === "heading") {
+        const toggle = within(table).getByRole("button", { name: "Collapse eu" });
+        const row = toggle.closest("tr");
+        if (row === null) throw new Error("No group row");
+        const group = within(row);
+        expect(within(toggle).getByText("Region eu")).toBeInTheDocument();
+        expect(within(toggle).getByText("2")).toBeInTheDocument();
+        expect(within(toggle).getByText("P1")).toBeInTheDocument();
+        expect(within(toggle).getByRole("img", { name: "In progress" })).toBeInTheDocument();
+        expect(group.getByRole("img", { name: "Done" }).parentElement?.textContent).toBe("1");
+        const link = group.getByRole("link", { name: "Region details" });
+        expect(link).toHaveAttribute("href", "/deploys/eu");
+        expect(toggle.contains(link)).toBe(false);
+        const action = group.getByRole("button", { name: "Inspect deploys" });
+        expect(toggle.contains(action)).toBe(false);
+        await user.click(action);
+        const markup = row.outerHTML;
+        await user.click(toggle);
+        expect(listed(table)).toEqual(["d2"]);
+        await user.click(group.getByRole("button", { name: "Expand eu" }));
+        expect(listed(table)).toEqual(["d1", "d3", "d2"]);
+        return markup;
+      }
+      expect(listed(table)).toEqual(["d1", "d2", "d3"]);
+      const row = table.querySelector('[data-deploy-row="d1"]');
+      if (!(row instanceof HTMLElement)) throw new Error("No deploy row");
+      expect(row).toHaveAttribute("aria-rowindex", "2");
+      if (place === "trailing") {
+        const cell = within(row).getAllByRole("cell").at(-1);
+        if (cell === undefined) throw new Error("No trailing cell");
+        await user.click(within(cell).getByRole("button", { name: "Inspect deploys" }));
+        expect(table.querySelector('[data-deploy-row="d2"]')?.lastElementChild?.textContent).toBe(
+          ""
+        );
+      }
+      return row.outerHTML;
+    };
+    const element = await read(false);
+    view.rerender(<TablePlaces place={place} recordPress={recordPress} typed />);
+    expect(await read(true)).toEqual(element);
+    expect(presses).toEqual(place === "children" ? [] : [place, place]);
+  });
+}
+
+void ((model: DataTableModel<Deploy>) => {
+  const base = {
+    empty: null,
+    filterCounts: NO_COUNTS,
+    label: "Deploy results",
+    model,
+    noun: DEPLOY_NOUN,
+    onOpenFilterChange: () => {},
+    openFilter: undefined,
+    scrollTestId: "places-scroll",
+  };
+  const drawRow = () => null;
+  const renderGroup = () => null;
+  const bothRows = { ...base, children: drawRow, renderRow: drawRow, renderGroup };
+  const bothGroups = {
+    ...base,
+    renderRow: drawRow,
+    renderGroup,
+    group: () => ({ label: "Group", words: "Group" }),
+  };
+  // @ts-expect-error A table cannot receive both row callbacks.
+  void (bothRows satisfies DataTableProps<Deploy>);
+  // @ts-expect-error A table must receive one row callback.
+  void ({ ...base, renderGroup } satisfies DataTableProps<Deploy>);
+  // @ts-expect-error A table cannot receive both group callbacks.
+  void (bothGroups satisfies DataTableProps<Deploy>);
+  // @ts-expect-error A table must receive one group callback.
+  void ({ ...base, renderRow: drawRow } satisfies DataTableProps<Deploy>);
 });
 
 test("sorts by a column's value when its header is pressed", async () => {

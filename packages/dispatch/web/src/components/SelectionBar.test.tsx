@@ -1,4 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ButtonActionValue, NoticeValue } from "@legion/design/compositions";
+import { Button } from "@legion/design/ui";
 import {
   act,
   type RenderHookResult,
@@ -128,6 +130,94 @@ test("a notice is drawn in the bar, announced, and beside no action", () => {
     view.unmount();
   }
 });
+
+for (const place of ["count action", "notice", "phone leading", "pending state"] as const) {
+  test(`typed selection bar ${place} preserves the seeded element behavior`, async () => {
+    const presses: string[] = [];
+    const action: ButtonActionValue = {
+      kind: "button",
+      label: "Review the selected deploys",
+      onPress: () => presses.push(place),
+    };
+    const notice: NoticeValue = {
+      words: "One deploy could not be snoozed.",
+      tone: "danger",
+      action,
+    };
+    const button = (
+      <Button key={action.label} onClick={action.onPress} variant="ghost">
+        {action.label}
+      </Button>
+    );
+    const words = "Snoozing 2 deploys…";
+    const bar = (typed: boolean) => (
+      <SelectionBar
+        count={place === "pending state" ? 0 : 2}
+        countAction={place === "count action" ? (typed ? action : button) : undefined}
+        label="Selected deploys"
+        marked={tickedRows}
+        notice={
+          place !== "notice" ? undefined : typed ? (
+            notice
+          ) : (
+            <>
+              <span className="text-xs text-danger">{notice.words}</span>
+              {button}
+            </>
+          )
+        }
+        phone={place === "phone leading" ? { leading: typed ? [action] : [button] } : undefined}
+        state={
+          place !== "pending state" ? undefined : typed ? (
+            { words, pending: true }
+          ) : (
+            <span className="text-xs text-progress" role="status">
+              {words}
+            </span>
+          )
+        }
+      >
+        <button type="button">Clear selection</button>
+      </SelectionBar>
+    );
+    const user = userEvent.setup();
+    const view = render(bar(false));
+    try {
+      const read = async () => {
+        const toolbar = screen.getByRole("toolbar", { name: "Selected deploys" });
+        const controls = within(toolbar);
+        if (place === "pending state") {
+          expect(toolbar.textContent).not.toContain("0 selected");
+          const status = controls.getByRole("status");
+          expect(status.textContent).toBe(words);
+          return status.outerHTML;
+        }
+        const count = controls.getByText("2 selected");
+        const press = controls.getByRole("button", { name: action.label });
+        if (place === "count action") {
+          expect(press.parentElement).toBe(count.parentElement);
+          expect(count.nextElementSibling).toBe(press);
+        } else if (place === "phone leading") {
+          expect(toolbar.firstElementChild).toBe(press);
+          expect(press.nextElementSibling).toBe(count);
+        } else {
+          const alert = controls.getByRole("alert");
+          expect(within(alert).getByText(notice.words)).toBeInTheDocument();
+          expect(alert.parentElement).toBe(toolbar);
+          expect(alert.contains(press)).toBe(true);
+        }
+        await user.click(press);
+        return press.outerHTML;
+      };
+      const element = await read();
+      view.rerender(bar(true));
+      expect(await read()).toBe(element);
+      expect(presses).toEqual(place === "pending state" ? [] : [place, place]);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("the bar's box takes the page's size: the comfortable padding by default, the compact padding at the compact size", () => {
   const bar = (size?: ControlSize) => (

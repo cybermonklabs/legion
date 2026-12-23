@@ -16,14 +16,16 @@ export {
   type CardHeaderWriteFailure,
 } from "./CardHeader";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
-export type {
-  ActionValue,
-  ButtonActionValue,
-  CopyActionValue,
-  MenuActionValue,
-  NoticeValue,
-  StatusMessageValue,
-  StatusTone,
+export {
+  type ActionValue,
+  type ButtonActionValue,
+  type CopyActionValue,
+  type MenuActionValue,
+  type NoticeValue,
+  PlaceActions,
+  PlaceStatusMessage,
+  type StatusMessageValue,
+  type StatusTone,
 } from "./places";
 export {
   type CompactRowProps,
