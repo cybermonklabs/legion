@@ -45,10 +45,17 @@ for (const stops of [1, 3]) {
     const meaning = "The check that compares the ledger with its mirror.";
     const reply = defineRule(words, meaning, []);
     const held = { ...reply, reply: { ...reply.reply, held: true } };
-    await setModelRules(stops === 1 ? [{ ...held, once: true }, reply] : [held]);
+    const recovered = { ...reply, reply: { ...reply.reply, chunkMs: 350 } };
+    await setModelRules(stops === 1 ? [{ ...held, once: true }, recovered] : [held]);
     const alice = await asUser(browser, "alice");
     await alice.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
     const page = await alice.newPage();
+    const subscriptions: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/v1/definitions/") && path.endsWith("/stream"))
+        subscriptions.push(path);
+    });
     const calls = async () =>
       (await modelRequests()).filter((call) => call.text.includes(DEFINE_PROMPT));
     try {
@@ -82,15 +89,23 @@ for (const stops of [1, 3]) {
         await deregisterKilledProcess(owner);
         stopped = owner;
         owner = owner === "a" ? "b" : "a";
-        // A new subscriber reads the same draft after its prior process died.
-        // The original popover still has to pick up the completed read itself.
-        await page.evaluate((definition) => {
-          void fetch(`/api/v1/definitions/${definition}/stream`)
-            .then((response) => response.text())
-            .catch(() => undefined);
-        }, id);
+        await expect
+          .poll(
+            () =>
+              subscriptions.filter((path) => path === `/api/v1/definitions/${id}/stream`).length,
+            {
+              timeout: 25_000,
+              message: "the original popover reconnects after its serving process stops",
+            }
+          )
+          .toBeGreaterThanOrEqual(attempt + 1);
       }
       const popover = page.locator("[data-define-popover]");
+      if (stops === 1) {
+        const draft = popover.getByRole("status").locator("[data-definition-meaning]");
+        await expect(draft).toBeVisible({ timeout: 25_000 });
+        expect(await draft.textContent()).not.toBe(meaning);
+      }
       await expect(popover).toContainText(stops === 1 ? meaning : "the definition did not finish", {
         timeout: 30_000,
       });

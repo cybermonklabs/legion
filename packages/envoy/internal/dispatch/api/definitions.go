@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -226,7 +227,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusCreated, read)
 	s.detached.Go(func() {
-		s.runDefinition(definitionRun{id: id, attempt: 1, started: started, words: words, model: chosen}, &record)
+		s.runDefinition(definitionRun{id: id, person: person.ID, attempt: 1, started: started, words: words, model: chosen}, &record, caller)
 	})
 }
 
@@ -259,14 +260,26 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 	if !ok {
 		return
 	}
-	if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID)
+	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if read.State == definitionDefining {
+		if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		read, err = s.loadDefinition(r.Context(), point.DefinitionID, person.ID, viewer)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	s.writeRefreshed(w, r, http.StatusCreated, stored, read)
 }
@@ -785,10 +798,10 @@ func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 	return read, nil
 }
 
-func (s *server) loadDefinition(ctx context.Context, id, person string) (definitionRead, error) {
+func (s *server) loadDefinition(ctx context.Context, id, person string, viewer model.Viewer) (definitionRead, error) {
 	read, err := scanDefinition(s.deps.Store.Pool.QueryRow(ctx, `
-		select `+definitionColumns+` from definitions where id = $1::uuid and person = $3`,
-		id, intervalOf(sideQuestionWait), person))
+		select `+definitionColumns+` from definitions where id = $1::uuid and person = $3 and `+definitionVisible("definitions", "$4"),
+		id, intervalOf(sideQuestionWait), person, access.VisibilityArgument(viewer)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return definitionRead{}, errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
 	}
@@ -800,7 +813,12 @@ func (s *server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok || !requireUUIDPath(w, r, "definition", apicode.DefinitionNotFound) {
 		return
 	}
-	read, err := s.loadDefinition(r.Context(), r.PathValue("id"), person.ID)
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	read, err := s.loadDefinition(r.Context(), r.PathValue("id"), person.ID, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -815,10 +833,16 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[myDefinitionsQuery](r).pageQuery
 	ctx := r.Context()
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return
+	}
+	visibility := access.VisibilityArgument(viewer)
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select `+definitionColumns+`, count(*) over () from definitions where person = $1
+		select `+definitionColumns+`, count(*) over () from definitions where person = $1 and `+definitionVisible("definitions", "$5")+`
 		order by created_at desc, id desc limit $3 offset $4`,
-		person.ID, intervalOf(sideQuestionWait), query.Limit, query.Offset)
+		person.ID, intervalOf(sideQuestionWait), query.Limit, query.Offset, visibility)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -838,8 +862,8 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(items) == 0 && query.Offset > 0 {
-		if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from definitions where person = $1`,
-			person.ID).Scan(&total); err != nil {
+		if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from definitions where person = $1 and `+
+			definitionVisible("definitions", "$2"), person.ID, visibility).Scan(&total); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

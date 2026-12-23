@@ -42,7 +42,37 @@ type definitionDraft struct {
 	Meaning string `json:"meaning"`
 }
 
-func (s *server) runDefinition(run definitionRun, record *reviewer.Record) {
+// The issue and document reads use these same owner clauses. The saved project
+// also has to remain readable: a moved subject can still have an old draft.
+func definitionVisible(alias, viewer string) string {
+	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
+		(case when ` + alias + `.ask_id is not null then exists (
+			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
+		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + `)
+		else exists (
+			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
+		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + `) end)`
+}
+
+var visibleDefinitionByID = `from definitions where id = $1 and person = $2 and ` + definitionVisible("definitions", "$3")
+
+func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, caller model.Actor) error {
+	viewer, err := s.viewerOf(ctx, caller)
+	if err != nil {
+		return err
+	}
+	var visible bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select 1 `+visibleDefinitionByID+`)`,
+		id, person, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
+		return err
+	}
+	if !visible {
+		return errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
+	}
+	return nil
+}
+
+func (s *server) runDefinition(run definitionRun, record *reviewer.Record, caller model.Actor) {
 	lifetime := s.postContext()
 	ctx, cancel := s.clock().WithDeadline(lifetime, run.started.Add(s.defineBound()))
 	defer cancel()
@@ -61,6 +91,9 @@ func (s *server) runDefinition(run definitionRun, record *reviewer.Record) {
 			s.log().Warn("dispatch: read the words of a stopped Define", "definition", run.id, "error", err)
 			failure = "Dispatch could not read the words of this definition"
 		}
+	} else if err := s.checkDefinitionAccess(ctx, run.id, run.person, caller); err != nil {
+		s.log().Warn("dispatch: check access before a Define's model call", "definition", run.id, "error", err)
+		failure = "Dispatch could not read the words of this definition"
 	}
 
 	var defined reviewer.Defined
@@ -211,7 +244,7 @@ func (s *server) resumeDefinition(ctx context.Context, id, person string) error 
 		return fmt.Errorf("claim a stopped Define: %w", err)
 	}
 	if !ended {
-		s.detached.Go(func() { s.runDefinition(run, nil) })
+		s.detached.Go(func() { s.runDefinition(run, nil, model.Actor{}) })
 	}
 	return nil
 }
@@ -222,26 +255,28 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	var owns bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-		select exists (select 1 from definitions where id = $1 and person = $2)`, id, person.ID).Scan(&owns); err != nil {
-		s.writeHandlerError(w, r, err)
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if !owns {
-		writeError(w, r, apicode.DefinitionNotFound, "you have no definition with the id "+id)
+	if err := s.checkDefinitionAccess(r.Context(), id, person.ID, caller); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	options := draftstream.Options{Poll: draftStreamPoll, Bound: s.defineBound(), Clock: s.clock()}
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
-		err := s.deps.Store.Pool.QueryRow(ctx, `
-			select draft, `+pendingDefinition+`, (`+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`)
-			from definitions d where id = $1 and person = $2`, id, person.ID).Scan(&draft, &pending, &stopped)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, true, nil
+		// Resolve the caller anew; a request's cached viewer outlives revocation.
+		viewer, err := s.viewerOf(ctx, caller)
+		if err != nil {
+			return nil, false, err
 		}
+		err = s.deps.Store.Pool.QueryRow(ctx, `
+			select draft, `+pendingDefinition+`, (`+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`)
+			from definitions d where id = $1 and person = $2 and `+definitionVisible("d", "$3"),
+			id, person.ID, access.VisibilityArgument(viewer)).Scan(&draft, &pending, &stopped)
 		if err != nil || !pending {
 			return nil, !pending, err
 		}

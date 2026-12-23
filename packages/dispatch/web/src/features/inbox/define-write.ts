@@ -1,7 +1,14 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
-import { api, apiErrorCodeIn, type WriteBounds } from "../../api/client";
+import {
+  ApiError,
+  api,
+  apiErrorCodeIn,
+  NetworkError,
+  RequestTimeoutError,
+  type WriteBounds,
+} from "../../api/client";
 import { streamDraft } from "../../api/model-draft";
 import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";
@@ -78,6 +85,16 @@ export function useRunningDefineDraft(run: RunningDefine | undefined) {
   return useSyncExternalStore(drafts.subscribe, drafts.current, drafts.current);
 }
 
+async function pauseDefine(signal: AbortSignal, ms: number): Promise<void> {
+  if (signal.aborted) return;
+  const next = Promise.withResolvers<void>();
+  const timer = setTimeout(next.resolve, ms);
+  signal.addEventListener("abort", next.resolve, { once: true });
+  await next.promise;
+  signal.removeEventListener("abort", next.resolve);
+  clearTimeout(timer);
+}
+
 async function waitForDefinition(
   pending: Definition,
   drafts: WritableDefineDrafts,
@@ -91,40 +108,81 @@ async function waitForDefinition(
   const timeout = new WriteBoundError(DEFINE_BOUND_MS);
   const timer = setTimeout(() => controller.abort(timeout), Math.max(deadline - Date.now(), 0));
   const quiet = Promise.withResolvers<void>();
-  let readingStream = true;
   let quietTimer = setTimeout(quiet.resolve, DEFINE_STREAM_QUIET_MS);
-  try {
-    // A proxy can leave a dead server's stream open. Check the final read
-    // when the stream is quiet, without giving up on drafts from a slow model.
-    await Promise.race([
-      quiet.promise,
-      streamDraft<Draft>(
-        `/api/v1/definitions/${encodeURIComponent(pending.id)}/stream`,
+  let waitingForQuiet = true;
+  let connection: AbortController | undefined;
+  let lastDraft = Date.now();
+  const signal = controller.signal;
+  const path = `/api/v1/definitions/${encodeURIComponent(pending.id)}/stream`;
+  signal.addEventListener("abort", quiet.resolve, { once: true });
+  const followDrafts = async () => {
+    let backoff = 1_000;
+    while (!signal.aborted) {
+      connection = new AbortController();
+      lastDraft = Date.now();
+      const readSignal = AbortSignal.any([signal, connection.signal]);
+      const outcome = await streamDraft<Draft>(
+        path,
         (draft) => {
+          if (readSignal.aborted) return;
+          lastDraft = Date.now();
+          backoff = 1_000;
           drafts.show(draft);
-          if (readingStream) {
+          if (waitingForQuiet) {
             clearTimeout(quietTimer);
             quietTimer = setTimeout(quiet.resolve, DEFINE_STREAM_QUIET_MS);
           }
         },
-        controller.signal
-      ).catch(() => undefined),
-    ]);
-    readingStream = false;
+        readSignal
+      ).catch(() => "gone" as const);
+      connection = undefined;
+      quiet.resolve();
+      if (outcome === "end") return;
+      await pauseDefine(signal, backoff);
+      backoff = Math.min(backoff * 2, 5_000);
+    }
+  };
+  try {
+    // The two readers are independent: a proxy can leave a dead worker's
+    // stream open, and a failed completion read must not close a live stream.
+    void followDrafts();
+    await quiet.promise;
+    waitingForQuiet = false;
     clearTimeout(quietTimer);
+    let backoff = 1_000;
     for (;;) {
       controller.signal.throwIfAborted();
-      const read = await api.getDefinition(pending.id, controller.signal);
-      if (!("state" in read) || read.state !== "defining") return read;
-      const next = Promise.withResolvers<void>();
-      setTimeout(next.resolve, Math.min(1_000, Math.max(0, deadline - Date.now())));
-      await next.promise;
+      let delay = 1_000;
+      try {
+        const read = await api.getDefinition(pending.id, controller.signal);
+        if (read.state === "defined" || read.state === "failed") return read;
+        // A rolling server may not know `state`. A missing state cannot
+        // finish a request whose POST already said it was pending.
+        if (Date.now() - lastDraft >= 3 * DEFINE_STREAM_QUIET_MS) connection?.abort();
+        backoff = 1_000;
+      } catch (error) {
+        controller.signal.throwIfAborted();
+        const transient =
+          error instanceof NetworkError ||
+          error instanceof RequestTimeoutError ||
+          (error instanceof ApiError &&
+            (error.status === 408 || error.status === 429 || error.status >= 500));
+        if (!transient) {
+          drafts.show(null);
+          throw error;
+        }
+        delay = backoff;
+        backoff = Math.min(backoff * 2, 5_000);
+      }
+      await pauseDefine(signal, Math.min(delay, Math.max(0, deadline - Date.now())));
     }
   } catch (error) {
     controller.signal.throwIfAborted();
     throw error;
   } finally {
     clearTimeout(timer);
+    clearTimeout(quietTimer);
+    signal.removeEventListener("abort", quiet.resolve);
     controller.abort();
   }
 }
