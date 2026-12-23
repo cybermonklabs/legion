@@ -730,7 +730,7 @@ function toolSchema(pi: PiApi): unknown {
     settings: z.boolean().optional(),
     claim: z
       .string()
-      .describe("The claim token from read_state, selecting one agent for a controller action")
+      .describe("The agent token from `read_state`, required for an agent action")
       .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
@@ -1400,9 +1400,7 @@ export function createLegionTool(deps: {
         "reaches, or left working under a relaunch the wake pacing parked " +
         "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
         "and for role controller. " +
-        "The six agent actions are stop, retry, suspend, resume_agent, compact and fresh_session. Each takes `issue` and `role`. " +
-        "When several agents on the issue share a role, add `planTask` (current plan task ID) or `claim` (agent token from `read_state`). " +
-        "If neither selector is present and the role is ambiguous, `CLAIM_REQUIRED` lists the claim tokens or `TASK_REQUIRED` lists the task IDs. " +
+        "The stop, retry, suspend, resume_agent, compact and fresh_session actions require only `claim`, the agent token from `read_state`. " +
         "The four lifecycle actions are the operator's own. Each answers " +
         "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
         "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +
