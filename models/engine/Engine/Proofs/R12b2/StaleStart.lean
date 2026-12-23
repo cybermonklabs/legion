@@ -587,8 +587,9 @@ private theorem finishNativeAfterDispositions (rules : Rules) {s : RuleRunner.St
       (.finishSwitch 0 1 .a1) = s.native.dutyDrain := by
     change rules.afterDutyDrain s 0 (s.native.drain.ledger s.fleet 0).phase
       (s.native.drain.ledger s.fleet 0).epoch (some (some .a1)) = s.native.dutyDrain
-    rw [draining, epoch, typedEmpty]
+    rw [draining, epoch]
     unfold RuleRunner.Rules.afterDutyDrain
+    rw [typedEmpty]
     split
     · rfl
     · exact emptyDutyConclusion _ _ _ _ _
