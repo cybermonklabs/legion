@@ -34,6 +34,7 @@ go_inner_test(
 # keep
 step_test(
     name = "formal_model_dispatch_fence",
+    size = "small",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -57,8 +58,9 @@ step_test(
         "//tests/models:tree",
         "//tools/models/cmd/models",
     ],
-    deadline = 900,
+    deadline = 60,
     tags = [
+        "cpu:4",
         "no-sandbox",
         "requires-network",
     ],
