@@ -14,6 +14,7 @@ theorem dueNudgeOffered (s : RuleRunner.State) (id : Nat) (owed : OwedRecord) (a
     (stored : (world s).dispatch.obligations id = some owed)
     (pending : (world s).dispatch.decided id = none) (due : owed.deadline ≤ s.fleet.now)
     (notNudged : (world s).daemon.nudged id = none)
+    (noInherited : ¬ s.pendingInheritedWorkerNudge id)
     (current : s.fleet.current owed.key) (reader : NativeSilentArchitect s owed.key attempt)
     (quiet : s.native.pendingInput = none) (keeps : s.keepsMode s.fleet)
     (replay : ∀ cursor, s.gap = some cursor → cursor.connected = true) :
@@ -36,7 +37,7 @@ theorem dueNudgeOffered (s : RuleRunner.State) (id : Nat) (owed : OwedRecord) (a
     unfold RuleRunner.Rules.permitsNativeFleet
     split
     · trivial
-    · exact ⟨regular, ⟨owed, attempt, stored, pending, current, reader.1, reader.2⟩, written, trivial⟩
+    · exact ⟨regular, ⟨owed, attempt, stored, pending, current, reader.1, reader.2⟩, written, noInherited, trivial⟩
   have drain : Original.permitsDrainFleet s event t := by
     unfold RuleRunner.Rules.permitsDrainFleet
     split
@@ -91,8 +92,12 @@ theorem deliveredSilentReplacementOffered (s : RuleRunner.State) (limits : Limit
   obtain ⟨live, owner, stamp⟩ := reader
   let t := { s with fleet := { s.fleet with
     fleet := s.fleet.afterFailure attempt ⟨owed.key, .architect, s.fleet.now⟩ .endedWithoutAct } }
+  have noInherited : ¬ s.pendingInheritedWorkerNudge id := by
+    rintro ⟨_, _, _, _, _, _, absent⟩
+    rw [nudged] at absent
+    cases absent
   refine ⟨t, .replaceSilent s id attempt owed limits nudge configured stored pending current live nudged noWait
-    (Or.inl ⟨delivery, received, sampled, elapsed⟩) notRetained (Or.inl ⟨owner, stamp⟩),
+    (Or.inl ⟨delivery, received, sampled, elapsed⟩) notRetained (Or.inl ⟨owner, stamp⟩) noInherited,
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet])), ?_, stored, nudged, rfl⟩
   change put (world s).daemon.attempts attempt (some ⟨owed.key, .architect, .ended⟩) attempt = _
   simp [put]
@@ -107,7 +112,7 @@ theorem persistentDueNudgeSelected (r : Runner Original) (n id : Nat) (d : OwedR
       (world (r.state k)).dispatch.obligations id = some d ∧
       (world (r.state k)).dispatch.decided id = none ∧ d.deadline ≤ (timed (r.state k)).now ∧
       (world (r.state k)).daemon.nudged id = none ∧ (timed (r.state k)).current d.key ∧
-      NativeSilentArchitect (r.state k) d.key reader) :
+      NativeSilentArchitect (r.state k) d.key reader ∧ ¬ (r.state k).pendingInheritedWorkerNudge id) :
     ∃ k ≥ n, r.owner k = .daemon ∧ Nudged r k id := by
   apply Classical.byContradiction
   intro missing
@@ -116,10 +121,10 @@ theorem persistentDueNudgeSelected (r : Runner Original) (n id : Nat) (d : OwedR
   intro k since
   obtain ⟨sample, enough, quiet, connected⟩ := nextQuietReplaySample r limits envoy configured n k since mode
   have later := Nat.le_trans since enough
-  obtain ⟨stored, openDuty, due, notNudged, current, installed⟩ :=
+  obtain ⟨stored, openDuty, due, notNudged, current, installed, noInherited⟩ :=
     pending sample later (fun j after picked => missing ⟨j, after, picked⟩)
   obtain ⟨event, t, label, edge, legal⟩ := dueNudgeOffered (r.state sample) id d reader stored openDuty
-    due notNudged current installed quiet (modeFramePersists r n mode sample later) connected
+    due notNudged noInherited current installed quiet (modeFramePersists r n mode sample later) connected
   have fixed : r.policy sample = Original := by simp [Runner.policy]
   exact ⟨sample, enough, event, t, label, fixed.symm ▸ edge, fixed.symm ▸ legal⟩
 

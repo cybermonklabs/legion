@@ -43,8 +43,8 @@ private theorem workNudgeUnchangedAtFence (r : Runner Original) (fence issue id 
     (world (r.state (fence+1))).daemon.nudged id = (world (r.state fence)).daemon.nudged id := by
   apply Classical.byContradiction
   intro changed
-  have selected := workNudgeChangeHasWriter r fence id changed
-  rcases fenced with label | ⟨_, label⟩ <;> rw [label] at selected <;> cases selected
+  rcases workNudgeChangeHasWriter r fence id changed with selected | ⟨_, selected⟩ <;>
+    rcases fenced with label | ⟨_, label⟩ <;> rw [label] at selected <;> cases selected
 
 /-- During the exact drain of a current A2 run, each frozen work row can
 be recorded with precisely its frozen clock and nudge, even after decision. -/

@@ -9,7 +9,7 @@ private theorem replacementHasCurrentReader {s t : RuleRunner.State} {p id attem
     ∃ owed, (world s).dispatch.obligations id = some owed ∧ s.fleet.current owed.key ∧
       (world s).currentArchitect owed.key attempt := by
   cases edge with
-  | replaceSilent _ _ owed _ _ _ stored _ current reader _ _ _ _ _ =>
+  | replaceSilent _ _ owed _ _ _ stored _ current reader _ _ _ _ _ _ =>
     exact ⟨owed, stored, current, reader⟩
 
 private theorem replacementPreservesObligation {s t : RuleRunner.State} {p id attempt}
@@ -19,7 +19,7 @@ private theorem replacementPreservesObligation {s t : RuleRunner.State} {p id at
     (unique : ∀ other phase, (world s).daemon.attempts other = some ⟨owed.key, .architect, phase⟩ →
       phase ≠ .ended → other = attempt) : ArchitectOwed t owed.key := by
   cases edge with
-  | replaceSilent _ _ actual _ _ _ found _ current _ _ noWait _ _ owned =>
+  | replaceSilent _ _ actual _ _ _ found _ current _ _ noWait _ _ owned _ =>
     have same := Option.some.inj (found.symm.trans stored)
     subst actual
     obtain ⟨row, visible, currentKey, active⟩ := current
