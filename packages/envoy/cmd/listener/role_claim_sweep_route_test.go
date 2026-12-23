@@ -23,14 +23,13 @@
 // the process it states, and a claim that names no process is freed by nothing but the DELETE's
 // force.
 //
-// A third case drives the DELETE over a role bucket of about 20,000 claims with the role claim
+// A third case drives the DELETE over a role bucket of about 2,000 claims with the role claim
 // view held where it cannot be served, which is the state a listener warming up, or one whose
 // copy has fallen past its stale bound, serves deregistrations in. The sweep then reads no view
 // at all: it falls back to a scan of the whole role bucket
-// (store.Registry.releaseAllRoleClaimsByScan), which this change made release each claim from the
-// record that scan carried rather than read each key back. That is the path the issue's
-// acceptance criterion A3 is about, and it is driven here through the same mux, over the bucket
-// size the per-key read was measured answering 503 at.
+// (store.Registry.releaseAllRoleClaimsByScan), which releases each claim from the record that
+// scan carried rather than read each key back. That is the path the issue's acceptance criterion
+// A3 is about, and it is driven here through the same mux.
 
 package main
 
@@ -86,9 +85,8 @@ const (
 // sweepRouteRoleKV is the role bucket's legacy handle with every Get and Delete counted, per key
 // and in total, and each delayed by sweepRouteCallDelay, the latency of a stand-in that answers
 // late on purpose (testwait.Pause). It is how these cases read what a request cost the bucket:
-// the delay is what turns the old sweep's cost into the route's 503, and the counts say exactly
-// which keys the request touched, so a sweep that read another session's claim is a failure here
-// rather than a slow route.
+// the counts say exactly which keys the request touched, so a sweep that read another session's
+// claim is a failure here rather than a slow route.
 //
 // The counters are the only state a call writes and they are guarded, because the calls run on
 // the goroutines bus.BoundedOn makes while the test reads the counts on its own, which -race would
@@ -207,13 +205,13 @@ func seedOtherSessionsRoleClaims(t *testing.T, kv natsgo.KeyValue, count int) {
 // Both deregistration routes answer inside the route's own budget over a role bucket of about
 // 5,000 claims held by other sessions, and release the two claims their session holds.
 //
-// What this case turns on is the deadline: every role bucket Get and Delete takes
-// sweepRouteCallDelay, so the pass over every key of the bucket that the sweep used to make cannot
-// answer inside sendRequestBudget and the route answers the bus-unavailable 503 rather than its
-// 204 or 200 - which is what the negative control, this file's own test run against the commit
-// before the fix, reports. The call counts are asserted beside the deadline, and say the same
-// thing more sharply: two Gets and two Deletes, one of each on each role the session holds and
-// nothing at all on any other key, so no other session's claim was so much as read.
+// What this case reads that by is the call counts, not a clock: two Gets and two Deletes, one of
+// each on each role the session holds and nothing at all on any other key, so no other session's
+// claim was so much as read. The pass over every key of the bucket that the sweep used to make
+// sends a Get for each of the 5,004 claims, which the counts refuse. The routes' budgets are held
+// on a clock nothing moves (holdRouteBounds) and no assertion reads a clock, so a machine that
+// slows the request does not decide the verdict: at sweepRouteCallDelay a call, the four calls the
+// counts allow are what keeps a deployed route inside sendRequestBudget.
 //
 // The fixture is built once and the two cases share it, because 5,004 claims cost too much to seed
 // twice. They run in order, not in parallel, since each installs a counting handle over the one
@@ -277,7 +275,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 	// the handler the listener serves rather than a handler built for the test. consumers is nil,
 	// as it is in every test that builds the deps without session delivery: the unsubscribe
 	// route's refollow answers nothing for a session with no consumer.
-	registerV1Routes(mux, &listenerDeps{registry: registry, sessions: sessions}, "test-machine", logging.New("test"))
+	registerV1Routes(mux, holdRouteBounds(&listenerDeps{registry: registry, sessions: sessions}), "test-machine", logging.New("test"))
 
 	roleKV := registryRoleKV(t, registry)
 	for _, testCase := range cases {
@@ -300,24 +298,26 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 
 	wantClaims := sweepRouteOtherClaims + sweepRouteClaimsHeld*len(cases)
 	viewStarted := time.Now()
-	testwait.Eventually(t, "the role claim view to name every claim in the bucket", func() bool {
+	// The wait ends on its fact or at the test's give-up (testwait.Until), with no minute of its
+	// own: the view takes in all 5,004 claims first, which a loaded machine slows.
+	testwait.Until(t, "the role claim view to name every claim in the bucket", func() (int, bool) {
 		held, err := registry.RolesBySession()
 		if err != nil {
-			return false
+			return 0, false
 		}
 		named := 0
 		for _, roles := range held {
 			named += len(roles)
 		}
 		if named != wantClaims {
-			return false
+			return named, false
 		}
 		for _, testCase := range cases {
 			if len(held[testCase.sessionID]) != sweepRouteClaimsHeld {
-				return false
+				return named, false
 			}
 		}
-		return true
+		return named, true
 	})
 	t.Logf("the role claim view names all %d claims, %d of them held by a session under test, %s after the seeding finished",
 		wantClaims, sweepRouteClaimsHeld*len(cases), time.Since(viewStarted))
@@ -330,8 +330,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 
 			recorder := httptest.NewRecorder()
 			request := httptest.NewRequest(testCase.method, testCase.path, strings.NewReader(testCase.body))
-			// The elapsed time is the verdict below on the route's production budget
-			// (sendRequestBudget).
+			// The request's elapsed time is read for the log line alone.
 			started := time.Now()
 			mux.ServeHTTP(recorder, request)
 			elapsed := time.Since(started)
@@ -342,10 +341,6 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 			t.Logf("%s %s answered %d in %s after %d Gets and %d Deletes on a role bucket of %d claims; body %q",
 				testCase.method, testCase.path, recorder.Code, elapsed, gets, deletes, wantClaims, body)
 
-			if elapsed >= sendRequestBudget {
-				t.Fatalf("%s %s answered %d after %s, outside the route's own budget of %s: a deregistration must cost the roles its session holds, not the %d claims in the bucket",
-					testCase.method, testCase.path, recorder.Code, elapsed, sendRequestBudget, wantClaims)
-			}
 			if recorder.Code != testCase.wantStatus {
 				t.Fatalf("%s %s: status %d, body %s; want %d", testCase.method, testCase.path, recorder.Code, recorder.Body.String(), testCase.wantStatus)
 			}
@@ -386,7 +381,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 
 // Acceptance criterion A3. A deregistration whose role claim view cannot be served costs one scan
 // of the role bucket and not a read of each of its claims, and releases the two claims its
-// session holds, through the real route and under the real budget that route carries.
+// session holds, through the real route with that route's budgets held.
 //
 // This is the degraded path, the one the issue's measurement was taken on. While that view cannot
 // be served - a listener warming up, or a copy past its stale bound - every deregistration takes
@@ -395,10 +390,9 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 // reads every claim's value and revision from the one scan it already makes, so past that scan it
 // sends nothing but the deletes it owes, and the same request answers 204.
 //
-// What this case reads that by is the counts, not a clock of its own. The route carries
-// sendRequestBudget and refuses what overruns it, so a fallback that went back to a read per key
-// fails the 204 below; and the Gets counted below name it outright whether or not the clock ever
-// noticed. The case once asserted the elapsed time as well, over a bucket of 20,000 claims sized
+// What this case reads that by is the counts, not a clock: the route's budgets are held
+// (holdRouteBounds), and the Gets counted below name a fallback that went back to a read per key
+// outright. The case once asserted the elapsed time as well, over a bucket of 20,000 claims sized
 // so that the old per-key read would just miss the budget, and that made its verdict a property
 // of the machine: 20 of 20 executions failed in a loaded two-CPU pod, at main's head as much as
 // on a branch, landing between 3.50 s and 3.54 s against 3.5 s, while CI's faster runner passed
@@ -458,16 +452,18 @@ func TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotARea
 
 	wantClaims := sweepRouteDegradedOtherClaims + sweepRouteClaimsHeld
 	viewStarted := time.Now()
-	testwait.Eventually(t, "the role claim view to name every claim in the bucket", func() bool {
+	// The wait ends on its fact or at the test's give-up (testwait.Until), with no minute of its
+	// own: the view takes in all 2,002 claims first, which a loaded machine slows.
+	testwait.Until(t, "the role claim view to name every claim in the bucket", func() (int, bool) {
 		held, err := registry.RolesBySession()
 		if err != nil {
-			return false
+			return 0, false
 		}
 		named := 0
 		for _, roles := range held {
 			named += len(roles)
 		}
-		return named == wantClaims && len(held[sessionID]) == sweepRouteClaimsHeld
+		return named, named == wantClaims && len(held[sessionID]) == sweepRouteClaimsHeld
 	})
 	t.Logf("the role claim view names all %d claims, %d of them held by the session under test, %s after the seeding finished",
 		wantClaims, sweepRouteClaimsHeld, time.Since(viewStarted))
