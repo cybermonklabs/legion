@@ -437,7 +437,7 @@ private theorem pendingEstablishesMode {s t : RuleRunner.State} {p event key dut
     cases ‹TimedFleet.Step _ _ _ _›
     exact carried (prior pending)
 
-private theorem bootedParentMode (r : Runner Original) (boot : Boots r) (key : ParentDutyKey)
+theorem bootedParentMode (r : Runner Original) (boot : Boots r) (key : ParentDutyKey)
     (duty : ParentDuty) (n : Nat) :
     (fleet (r.state n)).engine.pending key = some duty → (r.state n).keepsMode (r.state n).fleet := by
   induction n with
@@ -485,6 +485,7 @@ theorem parentOutboxProgress (r : Runner Original) (input : InputTrace) (boot : 
 #print axioms parentOutboxEventuallySettles
 
 #print axioms exactParentHandlerEnabled
+#print axioms bootedParentMode
 #print axioms exactParentRearmEnabled
 
 end Engine.V7.Contracts.Proofs.R9
