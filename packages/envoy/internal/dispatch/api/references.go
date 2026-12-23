@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -51,12 +52,22 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	query, ref, unknownKinds, err := parseReferencesQuery(r, s.deps.Origins)
+	values := r.URL.Query()
+	query, ref, unknownKinds, err := parseReferencesQuery(values, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, human)
+	view := values["view"]
+	if len(view) > 1 || (len(view) == 1 && view[0] != "node") {
+		s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "view must be given once, as node"))
+		return
+	}
+	nodeOnly := len(view) == 1
+	if nodeOnly {
+		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"view", "node"}}})
+	}
+	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, human, nodeOnly)
 	if !ok {
 		return
 	}
@@ -64,7 +75,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readReferences(
-	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
 	hidden, err := s.hiddenDocumentRefs(r.Context(), []text.Ref{ref})
@@ -148,7 +159,7 @@ func (s *server) readReferences(
 			return graphReferencesRead{}, false
 		}
 	}
-	readEdges := len(query.Kinds) > 0 || len(unknownKinds) == 0
+	readEdges := !nodeOnly && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
 		safe, err := s.sinceHorizon(r.Context())
 		if err != nil {
@@ -934,8 +945,7 @@ func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 	return ref, nil
 }
 
-func parseReferencesQuery(r *http.Request, origins text.Origins) (refs.Query, text.Ref, []string, error) {
-	values := r.URL.Query()
+func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, text.Ref, []string, error) {
 	query, ref, unknownKinds, err := referencesQueryFor(values.Get("to"), values.Get("from"), values.Get("kind"), origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
