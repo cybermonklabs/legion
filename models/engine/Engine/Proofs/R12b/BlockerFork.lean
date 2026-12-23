@@ -301,7 +301,7 @@ theorem staleBlockerViewReserves :
 
 #print axioms staleBlockerViewReserves
 
-private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue} {actor : StopActor}
+theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue} {actor : StopActor}
     (root : w.dispatch.issues issue = some x) (found : w.dispatch.issues j = some y) :
     ∃ row, (w.stopFamily (x.key issue) x actor).dispatch.issues j = some row ∧
       row.modeEpoch = y.modeEpoch ∧ row.stepless = y.stepless := by
@@ -320,7 +320,7 @@ private theorem stopFamilyKeepsMode {w : World} {issue j : IssueId} {x y : Issue
 
 def stopLabel (i : IssueId) : TimedFleet.Event := .base (.admission (.stopWaiting i))
 
-private def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
+def stoppedState (s : RuleRunner.State) (i : IssueId) (row : Issue) (actor : StopActor) : RuleRunner.State :=
   let w := (world s).stopFamily (row.key i) row actor
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
@@ -372,7 +372,7 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
 
 def refusalEdge (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
 
-private def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
+def refusedState (s : RuleRunner.State) (res : Admission.Reservation) (reason : Admission.Refusal) :
     RuleRunner.State :=
   let f : TimedFleet.State := {
     s.fleet with fleet := { (fleet s) with grantReplies := put (fleet s).grantReplies res.id (some (.refused reason)) } }
@@ -435,7 +435,7 @@ theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
 
 #print axioms answerStoppedReservation
 
-private def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
+def releasedState (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
   let e : TimedFleet.Event := .base (.admission (.release res.id))
   let w := { (world s) with daemon := { (world s).daemon with
     slots := (world s).daemon.slots.filter (· != res.key.issue) } }
@@ -749,6 +749,19 @@ def blockerPrefix (faulty : Bool) : FairContinuation.Prefix (rules faulty) 11 wh
         · exact ⟨rfl, ⟨rfl, arriveBad⟩, Or.inr (Or.inl trivial)⟩
         · exact ⟨rfl, ⟨rfl, receiveBad⟩, Or.inr (Or.inl trivial)⟩
 
+/-- The protected-delivery control preserves creation and the blocker edit. -/
+theorem protectedVerdictBootStep (faulty : Bool) (n : Nat) (early : n < 4) :
+    RuleRunner.Step (if faulty then { admission := .missesProtectedVerdict } else Original)
+      (sample false n) (owner false n) (event false n) (sample false (n + 1)) := by
+  rcases n with _ | _ | _ | _ | later
+  · exact birthStep _ 0 rfl rfl rfl rfl rfl
+  · exact birthStep _ 1 rfl rfl rfl rfl rfl
+  · exact eligibilityStep rfl initialVerdict _ (by cases faulty <;> intro lost <;> cases lost)
+  · exact eligibilityStep rfl openBlocker _ (by cases faulty <;> intro lost <;> cases lost)
+  · omega
+
+#print axioms protectedVerdictBootStep
+
 theorem sharedBeforeBlockerEdit (n : Nat) (before : n ≤ 3) :
     sample false n = sample true n ∧ sender false n = sender true n := by
   rcases n with _ | _ | _ | _ | later <;> first | exact ⟨rfl, rfl⟩ | omega
@@ -831,7 +844,9 @@ theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11
     noAge := ?_, noRetry := ?_,
     noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
+    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_,
+    outcomeRecorded := (fun _ _ impossible => by cases faulty <;> cases impossible),
+    recordPublished := (fun _ _ impossible => by cases faulty <;> cases impossible),
     ledgerActive := fun i => (settledLedger faulty i).1, ledgerRunning := fun i => (settledLedger faulty i).2,
     grantAnswered := settledGrantAnswered faulty,
     terminalAnswered := ?_, mailReceived := settledMailReceived faulty, notOffered := ?_, notExpired := ?_ }
