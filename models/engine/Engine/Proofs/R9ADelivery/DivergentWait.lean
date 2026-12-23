@@ -7,8 +7,9 @@ open Engine.V6 TimedFleet
 noncomputable section
 
 private def key : EscalationKey := ⟨0, 0⟩
-private def row : Issue := {row := ⟨.in_progress, true, ⟨2, 0⟩⟩,
-  closeBasis := {issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds)}}
+private def row : Issue :=
+  { row := ⟨.in_progress, true, ⟨2, 0⟩⟩
+    closeBasis := {issueRevision := 2, results := put (fun _ => none) ⟨0, 2⟩ (some .holds)} }
 private def ask : PersonAsk := ⟨key, 4, .workDecision 4⟩
 private abbrev label (e : V6.Event) : TimedFleet.Event := .base (.engine (.engine e))
 private def first (merge : OpaqueMerge.State) := R9.dutyDepartureState merge 10
@@ -82,16 +83,18 @@ private structure LiveCut (s : RuleRunner.State) : Prop where
   active : (s.native.drain.ledger s.fleet 0).phase = .active .a2
 
 private theorem ownsWaitWriter {s : RuleRunner.State} (cut : LiveCut s) : Original.permitsWaitWriter s key 3 := by
-  exact Or.inl ⟨cut.owner, cut.stamp⟩
+  refine Or.inl ⟨cut.owner, ?_⟩
+  change (s.native.drain.rows 0).effects (.start, 3) = some ⟨3, .start, .a2, (s.native.drain.ledger s.fleet 0).epoch⟩
+  rw [cut.epoch]
+  exact cut.stamp
 
 private theorem authorEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     (newAsk : (world s).agents.personAskIntents id = none)
-    (newEffect : (s.native.drain.rows 0).effects (.personAsk, id) = none)
-    (newDisposition : (s.native.drain.rows 0).dispositions (.personAsk, id) = none) :
+    (newEffect : (s.native.drain.rows 0).effects (.personAsk, id) = none) :
     RuleRunner.Step Original s .agent (.fleet (label (.authorAsk id 3))) (authored s id) := by
   have native : Original.permitsNativeFleet s (label (.authorAsk id 3)) (authored s id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], ask, by simp [authored, update, world, fleet, put],
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], ask, by simp [authored, update, world, fleet, put],
       cut.current, cut.admitted, cut.architect, ownsWaitWriter cut⟩
   refine lift (.authorAsk _ id 0 3 ask row cut.found rfl rfl newAsk cut.architect cut.slot)
     rfl trivial trivial trivial trivial cut.gap cut.mode native ?_
@@ -99,25 +102,24 @@ private theorem authorEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
   refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, j⟩ effect captured
     cases kind <;> try cases captured
+    change (if decide (id = j ∧ (world s).agents.personAskIntents j = none) &&
+      ((world (authored s id)).agents.personAskIntents j).any (fun a => decide (a.key.issue = i)) then
+      ((world s).dispatch.issues i).map (fun x => ⟨j, .personAsk, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some effect at captured
     by_cases exactId : j = id
     · subst j
+      have stored : (world (authored s id)).agents.personAskIntents id = some ask := by
+        change put (world s).agents.personAskIntents id (some ask) id = _
+        simp [put]
+      rw [stored] at captured
       by_cases exactIssue : i = 0
       · subst i
-        have written : NativeDrain.captureQueue s.native.drain s.fleet (authored s id).fleet
-            (label (.authorAsk id 3)) 0 (.personAsk, id) = some ⟨id, .personAsk, .a2, 0⟩ := by
-          have stored : (world (authored s id)).agents.personAskIntents id = some ask := by
-            change put (world s).agents.personAskIntents id (some ask) id = _
-            simp [put]
-          simp [NativeDrain.captureQueue, newAsk, stored, NativeDrain.world, cut.found, ask, key, row,
-            NativeDrain.issueMode]
-        have exactEffect := Option.some.inj (written.symm.trans captured)
+        rw [ite_eq_left (by simp [newAsk, ask, key]), cut.found] at captured
+        have exactEffect : (⟨id, .personAsk, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
         subst effect
-        exact ⟨rfl, newEffect, row, cut.found, ⟨cut.alive, cut.active, cut.epoch, rfl, newDisposition⟩⟩
-      · have stored : (world (authored s id)).agents.personAskIntents id = some ask := by
-          change put (world s).agents.personAskIntents id (some ask) id = _
-          simp [put]
-        simp [NativeDrain.captureQueue, newAsk, stored, NativeDrain.world, ask, key, Ne.symm exactIssue] at captured
-    · simp [NativeDrain.captureQueue, Ne.symm exactId] at captured
+        exact ⟨rfl, newEffect, row, cut.found, ⟨cut.alive, cut.active, cut.epoch, rfl, rfl⟩⟩
+      · simp [ask, key, Ne.symm exactIssue] at captured
+    · simp [Ne.symm exactId] at captured
   · rintro _ ⟨kind, _⟩ consumed
     cases kind <;> cases consumed
 
@@ -125,11 +127,12 @@ private theorem commitEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     (intent : (world s).agents.personAskIntents id = some ask)
     (fresh : (world s).dispatch.personAsks id = none)
     (stamped : (s.native.drain.rows 0).effects (.personAsk, id) = some ⟨id, .personAsk, .a2, 0⟩)
+    (unreceived : (s.native.drain.rows 0).receipts (.personAsk, id) = none)
     (undisposed : (s.native.drain.rows 0).dispositions (.personAsk, id) = none) :
     RuleRunner.Step Original s .dispatch (.fleet (label (.commitAsk id))) (committed s id) := by
   have native : Original.permitsNativeFleet s (label (.commitAsk id)) (committed s id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], trivial⟩
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], trivial⟩
   refine lift (.commitAsk _ id ask row intent cut.found rfl fresh) rfl trivial trivial trivial trivial
     cut.gap cut.mode native ?_
   rw [RuleRunner.Rules.permitsDrainFleet, cut.config]
@@ -148,18 +151,20 @@ private theorem commitEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     rw [present] at written
     have exactIssue : i = 0 := (of_decide_eq_true (Bool.and_eq_true_iff.mp written).2).symm
     subst i
-    refine ⟨?_, fun impossible => by cases impossible⟩
+    refine ⟨?_, fun impossible => ?_⟩
+    swap
+    · cases stamped.symm.trans impossible
     intro effect stored
     have same := Option.some.inj (stamped.symm.trans stored)
     subst effect
-    exact ⟨row, cut.found, Or.inl ⟨cut.alive, cut.active, cut.epoch, rfl, undisposed⟩, rfl, rfl, trivial⟩
+    exact ⟨row, cut.found, Or.inl ⟨cut.alive, cut.active, cut.epoch, rfl, rfl⟩, unreceived, undisposed, trivial⟩
 
 private theorem declareEdge (s : RuleRunner.State) (id : Nat) (cut : LiveCut s)
     (shown : (world s).dispatch.personAsks id = some ask) :
     RuleRunner.Step Original s .agent (.fleet (label (.declarePersonWait 0 id 3))) (declared s id) := by
   have native : Original.permitsNativeFleet s (label (.declarePersonWait 0 id 3)) (declared s id).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], ask, shown, rfl, cut.current, cut.admitted,
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], ask, shown, rfl, cut.current, cut.admitted,
       cut.architect, ownsWaitWriter cut⟩
   exact lift (.declarePersonWait _ id 0 3 ask row shown cut.found rfl rfl cut.architect cut.slot)
     rfl trivial trivial trivial trivial cut.gap cut.mode native
@@ -171,7 +176,7 @@ private theorem registerEdge (s : RuleRunner.State) (cut : LiveCut s)
     RuleRunner.Step Original s .daemon (.fleet (label (.acceptPersonWait 0))) (registered s) := by
   have native : Original.permitsNativeFleet s (label (.acceptPersonWait 0)) (registered s).fleet := by
     rw [RuleRunner.Rules.permitsNativeFleet, cut.config]
-    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet], 5, ask, declared, shown, rfl, rfl,
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, cut.quiet, label], 5, ask, declared, shown, rfl, rfl,
       cut.current, cut.admitted⟩
   exact lift (.acceptPersonWait _ 0 5 declared fresh) rfl trivial trivial trivial trivial cut.gap cut.mode native
     (blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
@@ -210,16 +215,15 @@ theorem departureUnderDivergentWait (merge : OpaqueMerge.State) :
       (grant : (fleet s).grantReplies 3 = some (.committed ⟨0, 2⟩)) : (fleet s).hasAdmittedSlot key :=
     ⟨_, x.symm ▸ List.mem_cons_self .., rfl, Or.inr ⟨_, grant⟩⟩
   have cuts : LiveCut init ∧ LiveCut a ∧ LiveCut b ∧ LiveCut c ∧ LiveCut d ∧ LiveCut e ∧ LiveCut f ∧ LiveCut g := by
-    repeat' first
-      | exact ⟨rfl, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩,
-          List.mem_cons_self .., openSlot _ rfl rfl, ⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl,
-          (by intro h; cases h), rfl, rfl⟩
-      | constructor
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;>
+      exact ⟨rfl, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, ⟨rfl, rfl⟩,
+        List.mem_cons_self .., openSlot _ rfl rfl, ⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl,
+        (by intro h; cases h), rfl, rfl⟩
   obtain ⟨ci, ca, cb, cc, cd, ce, cf, cg⟩ := cuts
-  have aEdge := authorEdge init 5 ci rfl rfl rfl
-  have bEdge := commitEdge a 5 ca rfl rfl rfl rfl
-  have cEdge := authorEdge b 6 cb rfl rfl rfl
-  have dEdge := commitEdge c 6 cc rfl rfl rfl rfl
+  have aEdge := authorEdge init 5 ci rfl rfl
+  have bEdge := commitEdge a 5 ca rfl rfl rfl rfl rfl
+  have cEdge := authorEdge b 6 cb rfl rfl
+  have dEdge := commitEdge c 6 cc rfl rfl rfl rfl rfl
   have eEdge := declareEdge d 5 cd rfl
   have fEdge := registerEdge e ce rfl rfl rfl
   have gEdge := declareEdge f 6 cf rfl
@@ -229,12 +233,12 @@ theorem departureUnderDivergentWait (merge : OpaqueMerge.State) :
       (blankCapture (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
   have waiting : (world z).openPersonWait key := ⟨5, ask, rfl, rfl, rfl, rfl⟩
   refine ⟨init, g, z, prefixTo 10 (by decide), ?_,
-    (((((((RuleRunner.Path.initial.next aEdge).next bEdge).next cEdge).next dEdge).next eEdge).next fEdge).next gEdge),
+    .next (.next (.next (.next (.next (.next (.next .initial aEdge) bEdge) cEdge) dEdge) eEdge) fEdge) gEdge,
     cg.architect, endEdge, ⟨_, rfl, rfl, rfl⟩, rfl, waiting, rfl, ?_, ?_, ?_⟩
   · refine ⟨⟨_, rfl, rfl, rfl⟩, ci.current, ci.admitted, ?_, Or.inl ⟨3, ci.architect⟩⟩
     rintro ⟨_, _, absent, _⟩
     cases absent
-  · rintro id ⟨_, _, _, old, new, _⟩
+  · rintro id ⟨_, _, _, _, old, new, _⟩
     have impossible : 5 = 6 := (Option.some.inj old).trans (Option.some.inj new).symm
     cases impossible
   · rintro ⟨⟨_, _, _, _, _, _, _, denied, _⟩, _⟩
