@@ -101,6 +101,9 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 			return nil
 		}
 		session := attempt.SessionID
+		if session == "" && attempt.RequestID != "" && attempt.AgentKey != "" && attempt.Cause != record.SessionKeyLost {
+			session = c.Session
+		}
 		if session == "" {
 			session = uuid.NewString()
 		}

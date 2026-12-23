@@ -188,7 +188,8 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 				fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
 			}))
 			defer listener.Close()
-			w.dispatch = dispatch.New(listener.URL, 1, nil)
+			client := dispatch.New(listener.URL, 1, nil)
+			w.dispatch, w.engineFacts = client, client
 			applyEngineRequestAndStart(t, ctx, w, requested)
 			spawns := rt.CallsOf("Spawn")
 			if len(spawns) != 1 {
@@ -221,7 +222,7 @@ func TestA2CancelEndsOnReceiptOrAtGrace(t *testing.T) {
 			}
 			settle := func() *time.Time {
 				t.Helper()
-				due, err := w.engineWaitPass(ctx)
+				due, err := w.engineWaitPass(ctx, make(engineDeliveryRetries))
 				if err != nil {
 					t.Fatal(err)
 				}

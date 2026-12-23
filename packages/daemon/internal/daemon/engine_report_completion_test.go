@@ -50,7 +50,8 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 				fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":10,"result":null}`, fact.RequestID)
 			}))
 			defer listener.Close()
-			w.dispatch = dispatch.New(listener.URL, 1, nil)
+			client := dispatch.New(listener.URL, 1, nil)
+			w.dispatch, w.engineFacts = client, client
 
 			request.Payload.AgentKey = new("builder")
 			applyEngineRequestAndStart(t, ctx, w, request)
@@ -113,7 +114,8 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := w.engineWaitPass(ctx); err != nil {
+			retries := make(engineDeliveryRetries)
+			if _, err := w.engineWaitPass(ctx, retries); err != nil {
 				t.Fatal(err)
 			}
 			if len(rt.CallsOf("Release")) != 0 || len(rt.CallsOf("Resume")) != 0 || len(rt.CallsOf("Spawn")) != 1 {
@@ -123,7 +125,7 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 			if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.engineWaitPass(ctx); err != nil {
+			if _, err := w.engineWaitPass(ctx, retries); err != nil {
 				t.Fatal(err)
 			}
 			resumes, releases := rt.CallsOf("Resume"), rt.CallsOf("Release")
