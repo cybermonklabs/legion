@@ -45,6 +45,11 @@ These transactions notify without an earlier notify of their own, exceptions to 
   names the repository, through the same trigger.
 - A session's tie to its person (`access.TieSession`): `dispatch_session_access_changed`
   (`events.SessionAccessChannel`) where it writes a tie, the first of a session to its person.
+- A command-bar run's create (`goingrun.Create`, through POST /api/v2/going-runs):
+  `dispatch_going_runs` (`goingrun.RunsChannel`) with the run's id.
+- A command-bar run's end (`goingrun`'s `endRun`, through `Stop`, `Finish` and `Recover`):
+  `dispatch_going_runs` with the run's id; and each append of a run's frames (`appendFrames`,
+  through `Step`, `Append` and `endRun`): `dispatch_going_run_events` (`goingrun.EventsChannel`).
 
 A deploy's write (`delivery.RecordDeploy`, `RecordProductionDeploys`) appends `deploy.written` in a
 transaction that notifies its fan-out already (`notifyDeployFanOut`), so it is no exception.
