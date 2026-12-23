@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"syscall"
 	"testing"
 	"time"
 
@@ -55,6 +57,22 @@ func checkChangeOutboxBootDrain(t *testing.T, mode string) {
 		answer := process.send(t, http.MethodGet, applicationPath, "", asUser(dispatchTestLogin))
 		if answer.status != http.StatusServiceUnavailable || answer.code() != "NOT_READY" {
 			t.Fatalf("application response while the drain is held = %s, want NOT_READY", answer)
+		}
+	} else {
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(probe, http.MethodGet, process.url(applicationPath), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = asUser(dispatchTestLogin)
+		response, err := dispatchTestClient.Do(req)
+		if err == nil {
+			response.Body.Close()
+			t.Fatalf("application replied %s while the drain is held; want no listener", response.Status)
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("request while the drain is held: %v; want connection refused", err)
 		}
 	}
 	if err := lock.Commit(ctx); err != nil {

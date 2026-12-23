@@ -43,43 +43,37 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSettingsSubcommandDescribesRequiredAndFileSettings(t *testing.T) {
+func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	if code := runSubcommand(context.Background(), []string{"settings"}, envGetter(nil), &stdout, &stderr); code != 0 {
 		t.Fatalf("envoy-dispatch settings: exit %d, stderr %q", code, stderr.String())
 	}
 	var printed struct {
-		Settings []struct {
-			Name     string  `json:"name"`
-			File     *string `json:"file"`
-			Default  *string `json:"default"`
-			Required string  `json:"required"`
-		} `json:"settings"`
+		Settings []settingEntry `json:"settings"`
 	}
 	if err := json.Unmarshal(stdout.Bytes(), &printed); err != nil {
 		t.Fatalf("decode %s: %v", stdout.String(), err)
 	}
-	required := map[string]string{"DATABASE_URL": "yes", "NATS_NKEY_SEED": "no"}
-	for _, entry := range printed.Settings {
-		want, sample := required[entry.Name]
-		if !sample {
-			continue
-		}
-		if entry.Required != want || entry.Default != nil {
-			t.Errorf("%s: required = %q, default = %v; want %q and no default", entry.Name, entry.Required, entry.Default, want)
-		}
-		if entry.Name == "NATS_NKEY_SEED" {
-			if entry.File == nil || *entry.File != "NATS_NKEY_SEED_FILE" {
-				t.Errorf("NATS_NKEY_SEED file = %v, want NATS_NKEY_SEED_FILE", entry.File)
-			}
-		} else if entry.File != nil {
-			t.Errorf("%s has a file variant: %q", entry.Name, *entry.File)
-		}
-		delete(required, entry.Name)
+	rows := settings()
+	if len(printed.Settings) != len(rows) {
+		t.Fatalf("printed %d settings, want %d", len(printed.Settings), len(rows))
 	}
-	if len(required) != 0 {
-		t.Errorf("settings response is missing %v", required)
+	for index, row := range rows {
+		entry := printed.Settings[index]
+		want := settingEntry{Name: row.Name, Required: row.Required, Description: row.Description}
+		if row.File {
+			file := row.Name + "_FILE"
+			want.File = &file
+		}
+		if row.Default != "" {
+			want.Default = &row.Default
+		}
+		if !reflect.DeepEqual(entry, want) {
+			gotJSON, _ := json.Marshal(entry)
+			wantJSON, _ := json.Marshal(want)
+			t.Errorf("settings[%d]: got %s, want %s", index, gotJSON, wantJSON)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,16 +49,45 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 			got := github.requests(true)
 			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
 		})
+		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
+			t.Fatalf("with %s named, merge-window evaluator running = %t, reconcile running = %t; want both", windowOffRepo, evaluator, reconcile)
+		}
 	})
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, false)
+		if evaluator, reconcile := windowLoops(t, process); evaluator || reconcile {
+			t.Fatalf("with no repository named, merge-window evaluator running = %t, reconcile running = %t; want neither", evaluator, reconcile)
+		}
 		process.Terminate(t)
 		process.WaitExit(t, "the server to finish processing with no repository configured")
 		if got := github.requests(true); len(got) != 0 {
 			t.Errorf("GitHub saw window requests with no repository named: %q", got)
 		}
 	})
+}
+
+func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
+	t.Helper()
+	listening := pprofListening.FindStringSubmatch(process.Output.String())
+	if listening == nil {
+		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
+	}
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listening[1]+"/debug/pprof/goroutine?debug=2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read goroutine stacks: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "goroutine ") {
+		t.Fatalf("read goroutine stacks: %d, %v: %.300s", response.StatusCode, err, body)
+	}
+	stacks := string(body)
+	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run(")
 }
 
 func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
@@ -91,6 +121,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
+		"DISPATCH_PPROF_PORT":                       "0",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
