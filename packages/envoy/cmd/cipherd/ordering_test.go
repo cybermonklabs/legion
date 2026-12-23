@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The steps the rows below record, written as an operator reads them in a failure message.
 const (
 	theFirstLoad               = "the first policy load"
 	theCatchUpReturned         = "the catch-up policy load returned"
@@ -35,96 +34,41 @@ const (
 	theStoreClosed             = "the store closed"
 )
 
-// steps is the order one row's collaborators ran in. It is a record rather than a set of
-// timestamps: boot and stop call each collaborator on the one goroutine, so what ran first ran
-// first, and nothing here has to hold a tolerance a loaded machine could break. The mutex is for
-// the rows whose steps run on a goroutine of their own.
 type steps struct {
 	mu   sync.Mutex
 	seen []string
 }
 
-// record notes that step has just run.
 func (s *steps) record(step string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.seen = append(s.seen, step)
 }
 
-// order answers what has run so far, in the order it ran.
 func (s *steps) order() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.seen)
 }
 
-// is reports whether the steps recorded are exactly want.
 func (s *steps) is(want ...string) bool { return slices.Equal(s.order(), want) }
 
-// has reports whether step has run, which a fake reads to fail the moment a step it depends on
-// has already happened - a dependency the recorded order alone cannot show, since a sequence
-// that ran that step on a goroutine of its own could still record the expected order.
 func (s *steps) has(step string) bool { return slices.Contains(s.order(), step) }
 
-// String renders the order for a failure message.
 func (s *steps) String() string { return strings.Join(s.order(), " -> ") }
 
-// orderingLog is the logger these rows give boot and stop. Both sequences log what they do; what
-// they log is pinned elsewhere, and a row here reads the order rather than the lines.
 func orderingLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// bootListenWait is what the boot rows other than the catch-up row hand boot for the bound on its
-// wait for the first LISTEN. Those rows let the bound decide nothing, because each has the LISTEN
-// in hand before the wait begins: its StartListener answers onConnected in the call itself, so
-// what this names there is a hang guard on a wait that is already over. The catch-up row's wait
-// is a real one, against a real dial and a real LISTEN on a real Postgres, and it hands boot
-// listenHangGuard instead: it was these thirty seconds until dispatch://INFRA-1248, and a
-// merge-queue runner whose listener was redialing on pglisten's backoff reached them, which
-// failed that row for its own setup rather than for the catch-up it is about.
 const bootListenWait = 30 * time.Second
 
-// listenHangGuard is what the catch-up row hands boot for that same bound. There the wait is the
-// whole of what the row reads back, so the bound has to be out of reach of an ordinary slow dial
-// and reachable by a hang alone: that LISTEN is one dial and one statement on a local Postgres,
-// milliseconds of work, and a listener that has to redial climbs pglisten's backoff - a second,
-// doubling to thirty - so five minutes is several of those ladders and nothing a Postgres that
-// answers at all approaches. A row that did reach it would have boot bind on the arm that skips
-// the catch-up, and would fail on the read of that LISTEN below, naming the LISTEN that never
-// came, rather than passing for the wrong reason or hanging until go test's own deadline.
 const listenHangGuard = 5 * time.Minute
 
-// stopDrain is the drain the stop rows run. It is long enough to be told apart from no drain at
-// all and short enough to cost each row a twentieth of a second.
 const stopDrain = 50 * time.Millisecond
 
-// retaggedWhileBooting is the secret the catch-up row narrows while the booting process is held
-// inside its first policy load. The name is this row's alone, so no other test's reread on the
-// shared test server can name it.
 const retaggedWhileBooting = "RETAGGED_WHILE_BOOTING"
 
-// narrowedOwner is who the secret belongs to after the retag: one person, at human tier, in
-// place of shared at agent tier. That is the narrowing direction - the one where a pod serving
-// the tags from before the retag hands out a secret the retag has taken away.
 const narrowedOwner = "ada@example.com"
 
-// TestBootLoadsThePolicyAgainAfterTheFirstListen is the catch-up, and the race it exists for.
-//
-// A booting pod reads the whole namespace once, and only then does its reread listener LISTEN.
-// Postgres delivers nothing to a session for a notification committed before that session's
-// LISTEN, so a retag another pod served in that window reaches this pod through neither the
-// first load (taken before the retag) nor the fan-out (committed before the LISTEN). The
-// catch-up - one more whole-namespace load, taken once the LISTEN is in place - is the only
-// thing that closes it, and this row holds the process exactly there: the first load has read
-// the secret store and is held; the retag and a real NOTIFY on a real Postgres are both
-// committed; then the load is released and the LISTEN happens. What the booted process serves
-// must be the narrowed tags.
-//
-// Nothing in the row orders that catch-up: its StartListener returns at once, as brokerBoot's
-// contract says and as production does, and boot's own wait on the first LISTEN is the only
-// thing holding the catch-up and the bind behind that LISTEN. The row reads the order back once
-// boot has returned.
-//
-// The named revert: remove the Catchup call from boot.
 func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
@@ -213,13 +157,6 @@ func TestBootLoadsThePolicyAgainAfterTheFirstListen(t *testing.T) {
 	}
 }
 
-// TestBootBindsOnlyAfterTheCatchUp is the other half of that ordering: an address the load
-// balancer can reach is an address a retag has already reached. The bind is the moment this pod
-// becomes one of the pods a caller is sent to, so it comes after the catch-up load has returned,
-// never beside it and never before it.
-//
-// The named revert: move the bind above the catch-up (Listen called before Catchup returns, the
-// catch-up kept).
 // If this test fails because it is brittle, delete it.
 func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
 	t.Parallel()
@@ -258,12 +195,6 @@ func TestBootBindsOnlyAfterTheCatchUp(t *testing.T) {
 	}
 }
 
-// TestBootReportsAFirstLoadFailureASignalMet: a first policy load that fails while the process's
-// signal arrives is still a refused start, answered with the load's own error. Only a stop asked
-// for before anything failed is a clean early return; a store that refused the load is a fault an
-// operator has to read, whatever else the process was told meanwhile.
-//
-// The named revert: read the signal before the first load's error.
 func TestBootReportsAFirstLoadFailureASignalMet(t *testing.T) {
 	t.Parallel()
 	ctx, signal := context.WithCancel(t.Context())
@@ -286,13 +217,6 @@ func TestBootReportsAFirstLoadFailureASignalMet(t *testing.T) {
 	}
 }
 
-// TestStopDrainsBeforeShutdown pins the first of the stop's three orderings. A pod leaves its
-// Service's EndpointSlice at about the moment the kubelet starts terminating it, not before, so
-// for a while after SIGTERM new connections still arrive here. The drain is that window: the
-// broker fails readiness and goes on answering. A shutdown taken at the signal would cut those
-// callers off.
-//
-// The named revert: call Shutdown at the first signal, before the drain.
 // If this test fails because it is brittle, delete it.
 func TestStopDrainsBeforeShutdown(t *testing.T) {
 	t.Parallel()
@@ -320,13 +244,6 @@ func TestStopDrainsBeforeShutdown(t *testing.T) {
 	}
 }
 
-// TestStopEndsServingOnlyAfterShutdownReturns pins the second. The reread listener and the
-// five-minute policy reload run on the serving context, and they have to outlive the drain: a
-// draining pod is still being sent requests, so it is still a pod a peer's retag has to reach.
-// Shutdown returning - the last request answered, or the shutdown's own budget spent - is what
-// says there is nothing left to serve.
-//
-// The named revert: call EndServing at the first signal.
 func TestStopEndsServingOnlyAfterShutdownReturns(t *testing.T) {
 	t.Parallel()
 	var ran steps
@@ -352,12 +269,6 @@ func TestStopEndsServingOnlyAfterShutdownReturns(t *testing.T) {
 	}
 }
 
-// TestStopClosesTheStoreOnlyAfterServingEnds pins the third. Closing the store releases the two
-// pools, and the work on the serving context reads through them: the five-minute reload and the
-// reread listener's own rereads. Ending that work first is what makes the close safe, so this
-// row's store refuses to be closed while the serving context is still live.
-//
-// The named revert: call CloseStore before EndServing.
 func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
 	t.Parallel()
 	serving, endServing := context.WithCancel(context.Background())
@@ -385,14 +296,6 @@ func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
 	}
 }
 
-// TestStopDrainsTheAirlockBesideTheAPI pins the two ports' drain. Both are this one process's,
-// both have callers in flight at the signal - a command streaming an answer through the proxy is
-// one - and both have to be finished before the work that outlived the drain stops, since the
-// proxy reads the same policy and the same pools the API does. They drain beside each other out
-// of the one shutdown budget rather than one after the other, so neither is handed only what the
-// other left.
-//
-// The named revert: drop ShutdownAirlock from stop, or call it after EndServing.
 func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
 	t.Parallel()
 	var ran steps
@@ -425,12 +328,6 @@ func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
 	}
 }
 
-// TestBootRefusesWithNoMetricsPort: main serves the metrics port on every deployment and reads
-// the listener the boot answers with no check, so a boot given no bind for that port refuses
-// before it runs anything - no policy load, no reread listener, no socket - rather than answering
-// a listener main meets as nil once it is already serving.
-//
-// The named revert: drop the check of ListenMetrics at the top of boot.
 func TestBootRefusesWithNoMetricsPort(t *testing.T) {
 	t.Parallel()
 	var ran steps
@@ -462,13 +359,6 @@ func TestBootRefusesWithNoMetricsPort(t *testing.T) {
 	}
 }
 
-// TestStopDrainsTheMetricsPortBesideTheAPI pins the metrics port's drain: it closes out of the
-// one shutdown budget beside the API rather than after it, and before the work that outlived the
-// drain stops. The API's fake shutdown here returns only once the metrics port's has begun, so a
-// stop that drained the metrics port after the API's is caught by the shared wait for that
-// beginning, which names it, rather than read as an order.
-//
-// The named revert: drop ShutdownMetrics from stop, or call it after Shutdown has returned.
 func TestStopDrainsTheMetricsPortBesideTheAPI(t *testing.T) {
 	t.Parallel()
 	var ran steps

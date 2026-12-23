@@ -16,11 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// pubReason names an issue of PUB, a public project, so a request signed with it touches a
-// project and is hidden from nobody.
 const pubReason = "PUB-3: rotate the wiki key"
 
-// privAndPubDispatch is privDispatch with PUB beside it, public and owned by testApprover.
 func privAndPubDispatch(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -29,10 +26,6 @@ func privAndPubDispatch(t *testing.T) *projectaccesstest.Server {
 	}, nil)
 }
 
-// sessionAs enrolls a session of operator on a box of its own, records the person as its owner,
-// as enroll.Service.Create records a person's (exchange.PersonPrincipal), so every session of one
-// person shares an owner, and has its enrollment name projects, as a session started with
-// AGENT_SECRETS_PROJECTS does.
 func (ts *testServer) sessionAs(t *testing.T, box, operator string, projects ...string) enrolled {
 	t.Helper()
 	id, key := ts.newSessionEnrollment(t, "session-"+box+"-"+t.Name(), operator)
@@ -45,14 +38,12 @@ func (ts *testServer) sessionAs(t *testing.T, box, operator string, projects ...
 	return enrolled{id: id, key: key}
 }
 
-// as is e's call of method path with no body, read as readAnswer reads an answer.
 func (ts *testServer) as(t *testing.T, e enrolled, method, path string) answerRead {
 	t.Helper()
 	status, body := ts.session(t, e.key, e.id, method, path, nil)
 	return answerOf(t, status, body)
 }
 
-// askWith has e ask for name with reason and fails t unless the request is in state want.
 func (ts *testServer) askWith(t *testing.T, e enrolled, reason, name, want string) wireCreateRequestResponse {
 	t.Helper()
 	status, body := ts.session(t, e.key, e.id, http.MethodPost, "/v1/requests",
@@ -64,8 +55,6 @@ func (ts *testServer) askWith(t *testing.T, e enrolled, reason, name, want strin
 	return created
 }
 
-// sessionRoute is one of the four session routes that take an id, with the answer it gives an id
-// nothing has.
 type sessionRoute struct {
 	name, method string
 	path         func(id string) string
@@ -81,17 +70,6 @@ var sessionRoutes = []sessionRoute{
 	{"revoke", http.MethodPost, func(id string) string { return "/v1/grants/" + id + "/revoke" }, true, http.StatusNotFound, "NOT_FOUND"},
 }
 
-// heldReadsOnFake is the clock of newSessionHiddenRig's server: its clocktest.Fake for the time
-// and every timer, and the wall clock (clock.Real()) for every deadline context. readHeld reads a
-// held read's arrival (answer.Recorder.Arrived) and the time it has left with Now and arms each of
-// its steps with NewTimer, so the holder's ?wait=1 read runs on the fake and its row moves the
-// fake step by step (heldToTheEnd) rather than waiting the read's second out. Every bound
-// server.handle arms for a route (routeHandler.bound) is a WithTimeout, which stays on the wall
-// clock: wire.ReleaseDeadline on POST /v1/grants/{id}/values among them, so a release, and the
-// reads of Dispatch a non-holder's call of it makes, each ending its reserve before that deadline
-// (projectaccess.ReadContext), run under real deadlines. A fake's deadline context keeps its
-// deadline to itself (clock.WithShownDeadline), so on the fake those reserves would end nothing.
-// It also leaves a held read's steps the only timers armed on the fake, as nextOf reads them.
 type heldReadsOnFake struct{ *clocktest.Fake }
 
 var _ clock.Clock = heldReadsOnFake{}
@@ -108,20 +86,6 @@ func (heldReadsOnFake) WithDeadline(ctx context.Context, at time.Time) (context.
 	return clock.Real().WithDeadline(ctx, at)
 }
 
-// sessionHiddenRig is a broker whose Dispatch holds PRIV, private and testApprover's with carol on
-// its list, and PUB, public, and these sessions: holder, testApprover's, naming PRIV, which asked
-// for SHARED_KEY with privReason (hiddenRequest, pending) and holds DEEL_API_KEY's grant asked
-// with privReason too (hiddenGrant); sameNaming and sameBlind, two more sessions of testApprover,
-// the first naming PRIV and the second naming nothing; other, mallory's, naming nothing; and
-// plain, testApprover's, naming nothing, which asked for SHARED_KEY with pubReason
-// (publicRequest, pending) and holds WORKER_TOKEN's grant asked with pubReason (publicGrant).
-//
-// Its token exchange maps workerAccount to PRIV and otherAccount to PUB, both for testApprover, as
-// BROKER_EXCHANGE_ACCOUNTS maps a private project's agents, and the Legion daemon's login enrols
-// four pods of one claim, so all four share an owner: two of workerAccount that each asked for
-// DEEL_API_KEY with a reason naming no issue (podHidden, podServed: pending, and PRIV's only
-// because the credential that asked names PRIV), and two that ask nothing, podMapped of
-// workerAccount and podElsewhere of otherAccount.
 type sessionHiddenRig struct {
 	ts                            *testServer
 	access                        *projectaccesstest.Swappable
@@ -172,7 +136,6 @@ func newSessionHiddenRig(t *testing.T) *sessionHiddenRig {
 	return r
 }
 
-// ids is the hidden id and the missing id route takes, by what each names.
 func (r *sessionHiddenRig) ids(route sessionRoute) map[string]string {
 	if route.grant {
 		return map[string]string{"the hidden grant": r.hiddenGrant, "a grant id no grant has": r.missingGrant}
@@ -180,7 +143,6 @@ func (r *sessionHiddenRig) ids(route sessionRoute) map[string]string {
 	return map[string]string{"the hidden request": r.hiddenRequest, "a request id no request has": r.missingRequest}
 }
 
-// requireUntouched fails t unless the hidden request is still pending and the hidden grant live.
 func (r *sessionHiddenRig) requireUntouched(t *testing.T) {
 	t.Helper()
 	if got := r.ts.column(t, `select state from requests where id=$1`, r.hiddenRequest); len(got) != 1 || got[0] != "pending" {
@@ -191,7 +153,6 @@ func (r *sessionHiddenRig) requireUntouched(t *testing.T) {
 	}
 }
 
-// requirePending fails t unless request id is still pending.
 func (r *sessionHiddenRig) requirePending(t *testing.T, id, what string) {
 	t.Helper()
 	if got := r.ts.column(t, `select state from requests where id=$1`, id); len(got) != 1 || got[0] != "pending" {
@@ -199,8 +160,6 @@ func (r *sessionHiddenRig) requirePending(t *testing.T, id, what string) {
 	}
 }
 
-// requireHiddenFrom fails t unless every session route answers s the hidden id exactly as it
-// answers an id nothing has, in status and body.
 func (r *sessionHiddenRig) requireHiddenFrom(t *testing.T, s enrolled, who string) {
 	t.Helper()
 	for _, route := range sessionRoutes {
@@ -217,10 +176,6 @@ func (r *sessionHiddenRig) requireHiddenFrom(t *testing.T, s enrolled, who strin
 	}
 }
 
-// TestASessionsRoutesAnswerAnIDOfAProjectItCannotSeeAsAnIDNothingHas holds every row of the
-// session routes' project check, in one broker so each row reads the same ids. Its subtests run in
-// order: the rows that must leave the hidden requests and grant as they are come first, and the
-// rows that cancel and release them last.
 func TestASessionsRoutesAnswerAnIDOfAProjectItCannotSeeAsAnIDNothingHas(t *testing.T) {
 	t.Parallel()
 	r := newSessionHiddenRig(t)

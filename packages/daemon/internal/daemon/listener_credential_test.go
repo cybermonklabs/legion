@@ -277,9 +277,18 @@ func TestOneBrokerTokenServesDispatchAndTheListener(t *testing.T) {
 	for _, request := range listener.received() {
 		requireDPoP(t, listener.URL, request, daemonBrokerToken)
 	}
-	whoami := dispatchServer.received()
-	if len(whoami) != 1 || whoami[0].header.Get("Authorization") != "DPoP "+daemonBrokerToken {
-		t.Fatalf("Dispatch received %+v, want boot's one whoami carrying the same broker token", whoami)
+	requests := dispatchServer.received()
+	want := []string{"GET /api/v1/whoami", "GET /api/v1/projects/EXAMPLE/legion/daemon"}
+	if len(requests) != len(want) {
+		t.Fatalf("Dispatch received %+v, want the boot's whoami and project read", requests)
+	}
+	for i, request := range requests {
+		if got := request.method + " " + request.target; got != want[i] {
+			t.Errorf("Dispatch request %d = %s, want %s", i, got, want[i])
+		}
+		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken {
+			t.Errorf("%s %s carried Authorization %q, want the same broker token", request.method, request.target, request.header.Get("Authorization"))
+		}
 	}
 	if trades := broker.trades.Load(); trades != 1 {
 		t.Fatalf("the broker was asked %d trades, want one for Dispatch and the listener together", trades)

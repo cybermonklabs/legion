@@ -286,7 +286,6 @@ func TestTheImageProbeRequiresTheRolePromptsReferences(t *testing.T) {
 }
 
 func TestTheImageProbeResolvesARelativePluginRoot(t *testing.T) {
-	// Not parallel: it changes the whole process's working directory.
 	f := newImageOmp(t, []string{"available"}, []string{"yes"}, []string{"refuses"})
 	home := imageHome(t, contractCurrent)
 	t.Chdir(home)
