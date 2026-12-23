@@ -1320,10 +1320,8 @@ func TestProbeImageReplacesOnlyItsOwnProjectsLeftover(t *testing.T) {
 	}
 }
 
-// Every boot probes the image: no pass is remembered, since the probe pod's spec cannot show the
-// operator's ConfigMap and Secret contents, which decide whether the agents' models resolve. A
-// second boot on the same image creates its own probe pod, and refuses when the operator's
-// configuration stopped resolving an agent's model in between.
+// Without a verdict supplied by a rollout, each boot runs a live probe. A second boot on the
+// same image still refuses if the operator's mounted configuration has changed since the last.
 func TestEveryBootProbesTheImage(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)
@@ -2184,6 +2182,37 @@ func TestProbeNameIsTheProjectAndTheImage(t *testing.T) {
 	longRun := probeName(strings.Repeat("widgets", 12), testDigestHex, "0a1b2c3d")
 	if len(longRun) > maxNameLength || !strings.HasPrefix(longRun, "legion-probe-widgetswidgets") || !strings.HasSuffix(longRun, "-1d10089a0000-0a1b2c3d") {
 		t.Errorf("probeName of a long project with a run = %q (%d characters), want a DNS label ending in the digest and the run", longRun, len(longRun))
+	}
+}
+
+func TestPreflightAndBootFingerprintTheSameEffectiveProbe(t *testing.T) {
+	t.Parallel()
+	opts := goldenOptions()
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-a.toml"}
+	boot, err := configure(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight, err := configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight.probeRun = "preflight"
+	input := probeOptions(t)
+	want, err := boot.ProbeInputDigest(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := (&Prober{r: preflight}).ProbeInputDigest(input); err != nil || got != want || got == "" {
+		t.Fatalf("preflight digest = %q, %v; want the boot's %q", got, err, want)
+	}
+	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion/overlay-b.toml"}
+	changed, err := configureProber(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := changed.ProbeInputDigest(input); err != nil || got == want {
+		t.Fatalf("changed container environment digest = %q, %v; want a distinct digest", got, err)
 	}
 }
 
