@@ -1,6 +1,6 @@
 /** @stack real the `/ws/live` socket's own behaviour */
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
@@ -8,6 +8,7 @@ import {
   LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
 
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -19,6 +20,7 @@ import {
   createProject,
   disconnectLiveSockets,
   e2eAgentToken,
+  editArtifact,
   getDashboardBuilds,
   getIssue,
   getIssueEvents,
@@ -31,6 +33,11 @@ import { seedDeliveryFixture } from "./delivery-seed";
 import { listTrigger, pickFromList } from "./filters";
 import { entryChunkOf, webDistOf } from "./harness-processes";
 import { keptEntry, outage, pendingWrites, watchAnswers, watchWrites } from "./keyed-writes";
+import {
+  ensureLegacyPre6421WebDist,
+  LEGACY_PRE_6421_COMMIT,
+  routeLegacyDist,
+} from "./legacy-web-dist";
 import {
   connect,
   isLiveSocket,
@@ -1025,4 +1032,222 @@ test.describe("page names its build", () => {
       await alice.close();
     }
   });
+});
+
+// SLOW(>=2s): provisions (when uncached) and serves the pinned historical web bundle, primes a real
+// question-map read, advances through the 120 s refusal window, and verifies unsent work and zero
+// automatic reloads or post-refusal question-map reads.
+test("old bundle keeps unsent work when its upgrade is refused", async ({
+  context: alice,
+}, testInfo) => {
+  // Covers a cold historical SPA build on a shallow checkout when DISPATCH_E2E_LEGACY_WEB_DIST is
+  // unset; a warm cache or explicit DISPATCH_E2E_LEGACY_WEB_DIST finishes in seconds.
+  test.setTimeout(300_000);
+
+  // Playwright closes its context when the row times out or is cancelled.
+  // Use that same cancellation to stop provisioning, including the builder's descendants.
+  const provisioning = new AbortController();
+  const cancelProvisioning = () =>
+    provisioning.abort(new Error("The browser row ended during legacy web provisioning"));
+  alice.once("close", cancelProvisioning);
+  const legacy = await ensureLegacyPre6421WebDist(provisioning.signal).finally(() =>
+    alice.off("close", cancelProvisioning)
+  );
+  const currentEntry = entryChunkOf(webDistOf("a"));
+  expect(legacy.dist.entry).not.toBe(currentEntry);
+  const expectedEntrySha256 = legacy.dist.files.get(legacy.dist.entry);
+  expect(expectedEntrySha256, "the legacy dist lists its entry chunk hash").toBeTruthy();
+
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: fixture("ask").markdown,
+    title: "Legacy bundle refusal target",
+  });
+  await expect
+    .poll(
+      async () =>
+        ((await getIssue(issue.key)).open_asks ?? []).filter((ask) => ask.block_id !== null).length,
+      { message: "the issue's question block settles before the legacy page loads" }
+    )
+    .toBe(1);
+  await createComment(issue.key, { body: "Initial comment citing #ask-1 before refusal." }, bob);
+
+  const page = await alice.newPage();
+  try {
+    const handshakes = await watchLiveSocketHandshakes(page);
+    try {
+      const sockets = watchLiveSockets(page);
+      const loaded = trackDocumentLoads(page);
+      const traffic = trackApiRequests(page);
+      const questionMapReads: string[] = [];
+      let loadedEntrySha256: string | undefined;
+
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/api/v1/references/questions") {
+          questionMapReads.push(url.search);
+        }
+      });
+      page.on("response", (response) => {
+        const url = new URL(response.url());
+        if (url.pathname !== legacy.dist.entry || response.status() !== 200) return;
+        void response
+          .body()
+          .then((body) => {
+            loadedEntrySha256 = createHash("sha256").update(body).digest("hex");
+          })
+          .catch(() => undefined);
+      });
+      const routed = await routeLegacyDist(page, legacy.dist, new URL(baseUrl).origin);
+      await page.clock.install();
+      await page.goto(`/issues/${issue.key}/conversation`);
+
+      const composer = page
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("textbox", { name: "Comment" });
+      await expect(composer).toBeVisible();
+      await expect(page.getByText("Initial comment citing", { exact: false })).toBeVisible();
+      await expect
+        .poll(
+          () => questionMapReads.length,
+          "the legacy page primed at least one real GET /api/v1/references/questions read"
+        )
+        .toBeGreaterThan(0);
+      await waitForReads(traffic);
+
+      // The browser ran unmodified HTML and entry chunk bytes from before build attribution.
+      expect(await loadedModuleScripts(page)).toEqual([legacy.dist.entry]);
+      expect(routed.navigationCount).toBe(1);
+      await expect.poll(() => loadedEntrySha256).toBe(expectedEntrySha256);
+
+      // Real HTTP 400 refusal observed directly over Chromium CDP (no 101, no 4002, no fake socket).
+      await expect
+        .poll(
+          () => handshakes.attempts.find((attempt) => attempt.status !== undefined)?.status,
+          "the legacy page's live socket upgrade received an HTTP status"
+        )
+        .not.toBeUndefined();
+      expect(
+        handshakes.attempts.find((attempt) => attempt.status !== undefined)?.status,
+        "Dispatch refused the historical bundle's first answered live socket upgrade"
+      ).toBe(400);
+      await expect
+        .poll(
+          () =>
+            handshakes.attempts.filter((attempt) => attempt.status === 400 && attempt.closed)
+              .length,
+          "Dispatch refused the historical bundle's /ws/live upgrade with HTTP 400"
+        )
+        .toBeGreaterThan(0);
+      expect(handshakes.attempts.every((attempt) => attempt.status !== 101)).toBe(true);
+      expect(
+        handshakes.attempts.every(
+          (attempt) => !new URL(attempt.url).searchParams.has(LIVE_SOCKET_WEB_BUILD_PARAM)
+        )
+      ).toBe(true);
+      expect(sockets.received).toEqual([]);
+
+      // Type unsent work into both the comment composer AND the genuinely unpersisted Create issue
+      // dialog (Title and Spec stay in React state alone, so any automatic reload loses them).
+      const commentDraft = "Unsent comment draft kept after HTTP 400 refusal";
+      const dialogTitle = "Unsent create-issue title lost on any automatic reload";
+      const dialogSpec = "Unsent create-issue spec lost on any automatic reload";
+      await composer.fill(commentDraft);
+      await expect(composer).toHaveValue(commentDraft);
+      await composer.blur();
+      await page.locator("body").focus();
+      await page.keyboard.press("c");
+
+      const dialog = page.getByRole("dialog", { name: "Create issue" });
+      await expect(dialog).toBeVisible();
+      const titleInput = dialog.getByRole("textbox", { name: "Title" });
+      const specInput = dialog.getByRole("textbox", { name: "Spec (optional)" });
+      await titleInput.fill(dialogTitle);
+      await specInput.fill(dialogSpec);
+      await waitForReads(traffic);
+
+      const questionMapsBeforeWindow = questionMapReads.length;
+      expect(loaded).toHaveLength(1);
+
+      // Later writer events that would trigger a question-map refresh if live updates ran or the
+      // page reloaded.
+      await createComment(
+        issue.key,
+        { body: "Later writer comment after refusal mentioning #ask-1." },
+        bob
+      );
+      await editArtifact(
+        issue.primary_artifact_id,
+        { ops: [{ after: "end", markdown: "Later spec edit after refusal.\n", op: "insert" }] },
+        bob
+      );
+
+      // The pinned historical bundle's stuck threshold is 120 s, independent of this tree's timers.
+      // Advance in steps so its reconnect attempts and existing connection pill's timer run normally.
+      const legacyStuckMs = 120_000;
+      const stepMs = 15_000;
+      for (let elapsed = 0; elapsed < legacyStuckMs + stepMs; elapsed += stepMs) {
+        await page.clock.fastForward(stepMs);
+        await page.clock.runFor(1);
+      }
+
+      // Both unpersisted dialog fields and the comment composer draft survive the full 120 s window.
+      await expect(
+        dialog,
+        "unsent Create issue dialog survived without an automatic reload"
+      ).toBeVisible();
+      await expect(titleInput, "unsent Create issue title survived").toHaveValue(dialogTitle);
+      await expect(specInput, "unsent Create issue spec survived").toHaveValue(dialogSpec);
+      await dialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(composer, "unsent comment draft survived").toHaveValue(commentDraft);
+
+      const pill = page.getByTestId("connection-pill");
+      await expect(pill).toBeVisible();
+      await expect(pill).toContainText("Live updates are not reaching this page");
+      await expect(pill.getByRole("button", { exact: true, name: "Reload" })).toBeVisible();
+      await expect(page.getByRole("status", { name: "A new version is available" })).toHaveCount(0);
+      expect(loaded, "the old bundle did not reload automatically").toHaveLength(1);
+      expect(
+        questionMapReads.slice(questionMapsBeforeWindow),
+        "no question-map GET ran after refusal or after the later writer events"
+      ).toEqual([]);
+      expect(handshakes.attempts.every((attempt) => attempt.status !== 101)).toBe(true);
+      expect(sockets.received).toEqual([]);
+
+      // Known-refused handshake control: the exact URL the browser attempted answers 400
+      // WEB_BUILD_REQUIRED under the same signed-in cookie.
+      const firstAttemptUrl = handshakes.attempts[0]?.url;
+      expect(firstAttemptUrl, "at least one /ws/live upgrade URL was captured").toBeTruthy();
+      const probeUrl = new URL(firstAttemptUrl ?? "ws://none/ws/live");
+      probeUrl.protocol = probeUrl.protocol === "wss:" ? "https:" : "http:";
+      const refusalResponse = await alice.request.get(probeUrl.href);
+      expect(refusalResponse.status()).toBe(400);
+      const refusalBody = (await refusalResponse.json()) as { readonly code?: string };
+      expect(refusalBody.code).toBe("WEB_BUILD_REQUIRED");
+
+      writeFileSync(
+        testInfo.outputPath("legacy-bundle-provenance.json"),
+        `${JSON.stringify(
+          {
+            attemptedUrls: handshakes.attempts.map((attempt) => attempt.url),
+            commit: LEGACY_PRE_6421_COMMIT,
+            entry: legacy.dist.entry,
+            entrySha256: loadedEntrySha256,
+            handshakes: handshakes.attempts,
+            indexSha256: legacy.dist.indexSha256,
+            refusalCode: refusalBody.code,
+            source: legacy.source,
+          },
+          null,
+          2
+        )}\n`
+      );
+    } finally {
+      await handshakes.stop();
+    }
+  } finally {
+    await page.close();
+  }
 });

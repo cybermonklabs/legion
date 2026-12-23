@@ -47,6 +47,27 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+count_cases() {
+  local events=$1
+  shift
+  DISPATCH_E2E_GITHUB_EVENTS=$events TEST_UNDECLARED_OUTPUTS_DIR='' XML_OUTPUT_FILE='' \
+    "${playwright[@]}" --list "$@" | sed -n 's/^Total: \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p'
+}
+
+count_cases "" "${ui[@]}" >"$logs/ui-count" &
+ui_lister=$!
+count_cases 1 "${cache[@]}" >"$logs/cache-count" &
+cache_lister=$!
+wait "$ui_lister"
+wait "$cache_lister"
+ui_cases=$(<"$logs/ui-count")
+cache_cases=$(<"$logs/cache-count")
+if ! ((${ui_cases:-0} > 0 && ${cache_cases:-0} > 0)); then
+  printf '::error::a verified GitHub profile selected no case: UI %s, cache %s\n' "${ui_cases:-0}" "${cache_cases:-0}" >&2
+  exit 1
+fi
+printf 'verified GitHub cases: UI %s, cache %s\n' "$ui_cases" "$cache_cases"
+
 start_shards() {
   local lane=$1 events=$2 count=$3 shard name report
   shift 3
