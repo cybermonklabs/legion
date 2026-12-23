@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // relaySocketNoticeCheckWait bounds the whole check of one frame that claims to be a too-large
@@ -29,9 +30,10 @@ const relaySocketNoticeCheckWait = 2 * time.Second
 
 // withheldNoticeUnread is why the relay socket holds a frame that claims to be a too-large notice
 // whose message it could not read from the stream by the frame's own headers: a header missing,
-// named twice or spelt in another case, a sequence that is none, no message at that sequence on
-// that subject, a stream whose identity is another, or a read that did not answer in time
-// (relaySocket.noticeVerdict).
+// named twice or spelt in another case, a sequence that is none, no message at that sequence that
+// the relay shows under that subject (relayShownSubject: the subject itself, or for the session's
+// agent subject one of the session's own per-session forms too), a stream whose identity is
+// another, or a read that did not answer in time (relaySocket.noticeVerdict).
 const withheldNoticeUnread = "notice_unread"
 
 // withheldNoticeNotCanonical is why the relay socket holds a frame that claims to be the too-large
@@ -48,11 +50,17 @@ func noticeHold(reason string) frameVerdict {
 
 // frameVerdict is the edge's verdict on msg, a relay frame of the socket's session whose
 // Envoy-Subject header names subject, under the token the socket was opened with, and, for a hold,
-// why it was held. A frame is judged as it stands (edgeFrameVerdict), unless it claims to be a
-// too-large notice (relayNoticeClaimed): a notice's own fields are the relay's and not the
+// why it was held. A frame that shows a per-session form's subject is withheld
+// (withheldShownFormSubject), a claimed notice among them: the relay shows every copy on a form,
+// and its notice, under the session's agent subject (relayShownSubject), and nothing on the relay
+// subject is the relay's word. A frame is judged as it stands (edgeFrameVerdict), unless it claims
+// to be a too-large notice (relayNoticeClaimed): a notice's own fields are the relay's and not the
 // message's, and a bare notice keeps no repository, project or role mark of it, so such a frame is
 // judged by the message the stream holds (noticeVerdict).
 func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVerdict, error) {
+	if contracts.UnderPerSessionFormPrefix(subject) {
+		return frameDrops(withheldShownFormSubject), nil
+	}
 	if !relayNoticeClaimed(msg.Data) {
 		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
 	}
@@ -60,22 +68,28 @@ func (socket *relaySocket) frameVerdict(subject string, msg *nats.Msg) (frameVer
 }
 
 // noticeVerdict is the edge's verdict on msg, a frame that claims to be the relay's too-large notice
-// of the message stored at its Envoy-Subject and Envoy-Stream-Seq in the stream its Envoy-Stream-Id
-// names (publishTooLargeNotice). Nothing on the relay subject is the relay's word: whoever the
-// edge's grant lets publish there writes the frame and its headers alike. So the stream decides,
-// under one context of relaySocketNoticeCheckWait:
+// of the message stored at its Envoy-Stream-Seq in the stream its Envoy-Stream-Id names, which the
+// relay shows under its Envoy-Subject (publishTooLargeNotice). Nothing on the relay subject is the
+// relay's word: whoever the edge's grant lets publish there writes the frame and its headers alike.
+// So the stream decides, under one context of relaySocketNoticeCheckWait:
 //
 //   - each of the three headers is there once (relayNoticeIdentity), the stream holds a message at
-//     that sequence on that very subject (readStoredAt, and the subject compared, since the read
-//     takes the next message on any subject a wildcard matches), and the stream's identity, read
-//     after the message so a stream made again since the relay's pull is caught, is the header's;
-//     a frame that fails any of this is held (withheldNoticeUnread);
+//     that sequence that the relay shows under that subject (relayShownSubject), and the stream's
+//     identity, read after the message so a stream made again since the relay's pull is caught, is
+//     the header's; a frame that fails any of this is held (withheldNoticeUnread). A notice under
+//     the session's agent subject may stand for a copy on one of its own forms, which the relay
+//     shows under that subject, so it is read at its sequence on any subject, and taken where the
+//     subject it is stored on is the agent subject or such a form; a copy stored on the session's
+//     agent subject of a project is shown under that subject, so it is not taken under this one.
+//     A notice under any other subject is read on that subject (readStoredAt, and the subject
+//     compared, since the read takes the next message on any subject a wildcard matches);
 //   - a frame byte for byte the stored message is that message relayed as itself, however much it
-//     looks like a notice, and is judged as every frame is, so a message stored to look like one is
-//     not held for good;
+//     looks like a notice, and is judged as every frame is, by the subject it is stored on, so a
+//     message stored to look like one is not held for good;
 //   - otherwise the stored message is judged under the socket's own token and repository reader,
-//     by every rule of edgeFrameVerdict: a message this socket withholds is withheld, answered and
-//     counted as that message would be, and neither it nor its notice reaches the session;
+//     by every rule of edgeFrameVerdict on the subject it is stored on: a message this socket
+//     withholds is withheld, answered and counted as that message would be, and neither it nor its
+//     notice reaches the session;
 //   - the notice of a message that passes reaches the session only as the notice the relay sends of
 //     it, which only a frame past a known max payload has (canonicalNotice); any other is held
 //     (withheldNoticeNotCanonical).
@@ -89,9 +103,15 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	original, err := readStoredAt(ctx, socket.sockets.client, subject, seq)
-	if err == nil && original.Subject != subject {
-		err = fmt.Errorf("the stream holds sequence %d on %s, not on %s", seq, original.Subject, subject)
+	read := subject
+	if subject == contracts.LegacyAgentSubject(socket.session) {
+		read = ">"
+	}
+	original, err := readStoredAt(ctx, socket.sockets.client, read, seq)
+	if err == nil {
+		if shown := relayShownSubject(socket.session, original.Subject); shown != subject {
+			err = fmt.Errorf("the stream holds sequence %d on %s, which the relay shows as %s, not %s", seq, original.Subject, shown, subject)
+		}
 	}
 	if err == nil {
 		var current string
@@ -103,13 +123,13 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 		return noticeHold(withheldNoticeUnread), err
 	}
 	if bytes.Equal(msg.Data, original.Data) {
-		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data), nil
+		return edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, msg.Data), nil
 	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, original.Data)
+	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, original.Subject, original.Data)
 	if verdict.action != framePass {
 		return verdict, nil
 	}
-	if err := socket.canonicalNotice(msg, original, streamID); err != nil {
+	if err := socket.canonicalNotice(msg, subject, original, streamID); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
 	socket.endNoticeHolds()
@@ -144,19 +164,21 @@ func relayNoticeIdentity(header nats.Header) (subject string, seq uint64, stream
 }
 
 // canonicalNotice is why msg, the frame of a notice of original, a message the stream streamID
-// holds, is not the notice the relay sends of it (relayTooLargeNotice), and nil when it is that
-// notice byte for byte. The numbers the relay built from are taken on this side: the frame's size
-// is original's bytes and the bytes the frame's headers take as it arrived (bus.MessageBytes),
-// which are the relay's frame headers unchanged, and the max payload the one this socket's
-// connection holds every send to (bus.Client.PayloadLimit), so the room the notice may take is that
-// max payload less those headers, and the form, full or bare, is the one the relay chooses in it.
+// holds, which the frame shows under subject, is not the notice the relay sends of it
+// (relayTooLargeNotice), and nil when it is that notice byte for byte. The relay builds the notice
+// of the subject its frame shows, so it is built here of subject too. The numbers the relay built
+// from are taken on this side: the frame's size is original's bytes and the bytes the frame's
+// headers take as it arrived (bus.MessageBytes), which are the relay's frame headers unchanged, and
+// the max payload the one this socket's connection holds every send to (bus.Client.PayloadLimit),
+// so the room the notice may take is that max payload less those headers, and the form, full or
+// bare, is the one the relay chooses in it.
 // A message stands for no notice unless that max payload is known and the frame is past it: a
 // connection that knows no max payload refuses nothing, and a frame the max payload takes is
 // relayed as itself, so a notice of either is none the relay sends. Only the notice's issued_at is
 // read from the frame, by its exact key, which the relay stamped as it built it and which says
 // nothing of the message. A relay and a socket of builds whose notices differ, or whose
 // connections hold sends to different max payloads, so hold each notice until both agree.
-func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMessage, streamID string) error {
+func (socket *relaySocket) canonicalNotice(msg *nats.Msg, subject string, original bus.StoredMessage, streamID string) error {
 	limit := socket.sockets.client.PayloadLimit()
 	headerBytes := int64(bus.MessageBytes(msg) - len(msg.Data))
 	frameSize := int64(len(original.Data)) + headerBytes
@@ -174,7 +196,7 @@ func (socket *relaySocket) canonicalNotice(msg *nats.Msg, original bus.StoredMes
 	if err != nil {
 		return fmt.Errorf("the notice's issued_at %.40s is no time in milliseconds", raw)
 	}
-	message := bus.SessionMessage{StreamSeq: original.Sequence, Subject: original.Subject, Data: original.Data}
+	message := bus.SessionMessage{StreamSeq: original.Sequence, Subject: subject, Data: original.Data}
 	notice, _, err := relayTooLargeNotice(message, streamID, frameSize, limit, limit-headerBytes, issuedAt)
 	if err != nil {
 		return fmt.Errorf("build the notice of the message at stream sequence %d: %w", original.Sequence, err)

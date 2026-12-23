@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // relayRig is a listener's /v1 routes over the in-process server, its session consumers relayed as
@@ -53,11 +55,15 @@ func newRelayRig(t *testing.T) *relayRig {
 // newRelayRigReceipt is newRelayRig with the backoff a paused relay waits before it sends the
 // session's unanswered messages again bounded by first and max, and the receipt wait set to
 // receipt: how long the oldest frame a session has not answered may wait before the relay pauses.
-// A row that must not pause while it holds its frames names a wait longer than the row.
-func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayRig {
+// A row that must not pause while it holds its frames names a wait longer than the row. Each of
+// configureRelay changes the relay before it starts.
+func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration, configureRelay ...func(*sessionRelays)) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnowned(t, first, max)
 	rig.relays.receiptWait = receipt
+	for _, configure := range configureRelay {
+		configure(rig.relays)
+	}
 	rig.relays.setOwned(true)
 	return rig
 }
@@ -68,10 +74,10 @@ func newRelayRigReceipt(t *testing.T, first, max, receipt time.Duration) *relayR
 // unanswered frames again from the ack floor, the at-least-once resend a session dedupes, and the
 // row reads that resend as a repeat. #10053's merge-group run 50038701036 failed this way.
 // TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff checks the pause and the
-// resend.
-func newRelayRigPatient(t *testing.T) *relayRig {
+// resend. Each of configureRelay changes the relay before it starts.
+func newRelayRigPatient(t *testing.T, configureRelay ...func(*sessionRelays)) *relayRig {
 	t.Helper()
-	return newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, math.MaxInt64)
+	return newRelayRigReceipt(t, relayPauseFirst, relayPauseMax, math.MaxInt64, configureRelay...)
 }
 
 // newRelayRigOnFakeClock keeps the relay's production durations without waiting
@@ -3449,5 +3455,88 @@ func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
 		if err := decodeStoredEnvelope(body, &item); err != nil {
 			t.Errorf("%s: decodeStoredEnvelope = %v; want the envelope decoded with no format", member, err)
 		}
+	}
+}
+
+// A copy on each per-session form for A, and one under Dispatch's form that names no session, are
+// stored where A's consumer and B's both take them: B follows Dispatch's lane and A's merge-state
+// copy and two envoy lanes by name, and A follows Dispatch's lane. B's follow of GitHub's lane
+// takes no merge-state copy, since a GitHub follow with a wildcard is filtered on GitHub's kinds
+// (contracts.GithubSessionTopics), so the merge-state copy is followed by its subject, as a session
+// may follow another's. A's host gets its four, each under Envoy-Subject notifications.agent.<A>,
+// the subject every deployed client takes as its own, with the bytes the stream stored; B's host
+// gets none of them, neither host gets the copy that names no session, and the relay counts each
+// copy it withheld under another_session_form. The stream first captures the two envoy lanes, and
+// each copy on one carries its writer's message id.
+func TestTheRelayWithholdsAnotherSessionsFormAndShowsItsOwnUnderItsAgentSubject(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) { relays.privateWithheld = newPrivateWithheldCounter(met) })
+	js := rig.harness.client.JS()
+	addStreamSubject(t, js, native.BrokerWakePrefix+">")
+	addStreamSubject(t, js, native.NoticePrefix+">")
+	const a, b = "ses_relay_forms_a", "ses_relay_forms_b"
+	ownA, ownB := contracts.LegacyAgentSubject(a), contracts.LegacyAgentSubject(b)
+	wake, notice := "notifications.envoy.brokerwake."+a, "notifications.envoy.notice.PRIV."+a
+	mergeState := "notifications.github._._.merge_state." + a + ".acme.widgets.7"
+	standInA := startSessionStandIn(t, rig.url, a, answerDone)
+	standInB := startSessionStandIn(t, rig.url, b, answerDone)
+	rig.subscribe(t, consumerRegistration(a, "epoch-1", "notifications.dispatch.>"))
+	rig.subscribe(t, consumerRegistration(b, "epoch-1", "notifications.dispatch.>", "notifications.github.>", mergeState, wake, notice))
+
+	type stored struct {
+		eventID string
+		data    []byte
+		seq     uint64
+	}
+	// store stores a copy on subject whose topic is topic, under the message id lane builds of a
+	// fresh nonce where lane is set.
+	store := func(subject, topic string, lane func(nonce string) (string, error)) stored {
+		t.Helper()
+		item := listenerTestEnvelope(topic, "relay-form-"+id.New())
+		msg := &natsgo.Msg{Subject: subject, Header: natsgo.Header{}, Data: marshalListenerEnvelope(t, item)}
+		if lane != nil {
+			msgID, err := lane(id.New())
+			if err != nil {
+				t.Fatalf("build the lane's message id: %v", err)
+			}
+			msg.Header.Set(natsgo.MsgIdHdr, msgID)
+		}
+		ack, err := js.PublishMsg(msg)
+		if err != nil {
+			t.Fatalf("store a copy on %s: %v", subject, err)
+		}
+		return stored{eventID: item.EventID, data: msg.Data, seq: ack.Sequence}
+	}
+	copies := []stored{
+		store("notifications.dispatch.agent.PRIV."+a, contracts.AgentSubject("PRIV", a), nil),
+		store(mergeState, ownA, nil),
+		store(wake, ownA, native.BrokerWakeMessageID),
+		store(notice, ownA, native.NoticeKeptMessageID),
+	}
+	store("notifications.dispatch.agent."+a, ownA, nil)
+	markerA, _ := rig.storeEvent(t, ownA)
+	markerB, _ := rig.storeEvent(t, ownB)
+
+	for i, frame := range standInA.receive(t, len(copies)) {
+		want := copies[i]
+		if frame.item.EventID != want.eventID || frame.seq != want.seq {
+			t.Fatalf("A's frame %d is event %s at %d, want %s at %d", i, frame.item.EventID, frame.seq, want.eventID, want.seq)
+		}
+		if shown := frame.msg.Header.Values(bus.RelayHeaderSubject); !slices.Equal(shown, []string{ownA}) {
+			t.Errorf("A's frame of the copy at %d names %s %v, want %s alone", want.seq, bus.RelayHeaderSubject, shown, ownA)
+		}
+		if !bytes.Equal(frame.msg.Data, want.data) {
+			t.Errorf("A's frame of the copy at %d carries %s, want the stored bytes %s", want.seq, frame.msg.Data, want.data)
+		}
+	}
+	// Each relay judges its session's frames in stream order, so a copy it withheld before the
+	// marker is counted by the time the marker's frame arrives.
+	standInA.noneBefore(t, markerA)
+	standInB.noneBefore(t, markerB)
+	recorder := httptest.NewRecorder()
+	met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if got, want := counterValue(t, recorder.Body.String(), `envoy_private_frames_withheld_total{reason="`+withheldAnotherSessionForm+`"}`), int64(len(copies)+2); got != want {
+		t.Errorf("the relay counted %d frames withheld under %s, want %d: B's copy of each of A's forms and each session's copy that names no session", got, withheldAnotherSessionForm, want)
 	}
 }

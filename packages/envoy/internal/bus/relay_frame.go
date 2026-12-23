@@ -17,7 +17,9 @@ import (
 // less room than the relay's headers take reaches no session whole: the relay sends the session
 // a notice in its place. These are the names of the relay's headers.
 const (
-	// RelayHeaderSubject is the subject the stream stored the message on.
+	// RelayHeaderSubject is the subject the stream stored the message on, or the session's agent
+	// subject (contracts.LegacyAgentSubject) for a copy on one of the session's own per-session
+	// forms (contracts.PerSessionFormOf), the one subject every deployed client takes as its own.
 	RelayHeaderSubject = "Envoy-Subject"
 	// RelayHeaderStreamSeq is the message's stream sequence, in decimal.
 	RelayHeaderStreamSeq = "Envoy-Stream-Seq"
@@ -65,12 +67,12 @@ var relayGapReasonNames = [RelayGapReasonCount]string{RelayGapRepositoryWithheld
 // none.
 func (r RelayGapReason) Name() string { return relayGapReasonNames[r] }
 
-// RelayFrameHeader is the header of the frame of a message stored on subject at stream sequence
-// seq of the stream streamID, delivered for the delivered-th time and stored at storedAt, gap
-// marking it the first after a gap that gapReason names when it is not the stream's retention
-// gap. It is the one writer of a relay frame's headers: cmd/listener's relay frames every message
-// under it (sessionRelays.publishFrame), and the room the listener's checks reserve for those
-// headers is its largest block (relayFrameHeaderBase), so its largest is
+// RelayFrameHeader is the header of the frame, naming subject (RelayHeaderSubject), of a message at
+// stream sequence seq of the stream streamID, delivered for the delivered-th time and stored at
+// storedAt, gap marking it the first after a gap that gapReason names when it is not the stream's
+// retention gap. It is the one writer of a relay frame's headers: cmd/listener's relay frames every
+// message under it (sessionRelays.publishFrame), and the room the listener's checks reserve for
+// those headers is its largest block (relayFrameHeaderBase), so its largest is
 // RelayFrameHeaderBytes(subject). Each call returns a header of its own, which the caller holds.
 func RelayFrameHeader(subject string, seq uint64, streamID string, delivered uint64, storedAt time.Time, gap bool, gapReason RelayGapReason) nats.Header {
 	header := nats.Header{}

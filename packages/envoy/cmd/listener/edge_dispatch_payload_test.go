@@ -137,6 +137,17 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+// withTopic is frame, an envelope, with its topic replaced by topic.
+func withTopic(t *testing.T, frame []byte, topic string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Topic = topic
+	return []byte(payloadJSON(t, item))
+}
+
 // TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject holds the edge's frame rule to the
 // project of the Dispatch event a frame carries (dispatchFrameWithheld, dispatchEventProject).
 // Dispatch sends an issue's event to a session by the session's name - the owner route, the
@@ -151,7 +162,8 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 // project, as Dispatch sends them, so their project is the one the issue key names. A payload the
 // plugin does not read as an event, one with no project, one whose project and issue key disagree,
 // and a key of the payload that readers disagree on are withheld; a frame of another source passes
-// by its topic whatever its payload says.
+// by its topic whatever its payload says. On the session's own Dispatch form a copy passes only for
+// a project the token lists, by the form and by the event alike.
 func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -276,13 +288,46 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 			}
 		})
 	}
+
+	// The session's own Dispatch form is judged by the project it names and then as the session's
+	// agent subject: Dispatch's copy of the token's project passes under either form of that
+	// subject as its topic, and one of a project the token does not list is withheld, by its form or
+	// by the event it carries.
+	privForm, pubForm := "notifications.dispatch.agent.PRIV."+payloadSession, "notifications.dispatch.agent.PUB."+payloadSession
+	privComment := issueEvent("PRIV", "comment.created", comment("PRIV-1", "PRIV's comment"))
+	for _, tc := range []struct {
+		name    string
+		subject string
+		data    []byte
+		want    frameVerdict
+	}{
+		{"owner route on the session's Dispatch form of PRIV, its topic the session's agent subject in PRIV's form", privForm,
+			routed(t, privComment, contracts.AgentSubject("PRIV", payloadSession), ""), framePasses()},
+		{"owner route on the session's Dispatch form of PRIV, its topic the session's agent subject", privForm, routed(t, privComment, own, ""), framePasses()},
+		{"mention, the API's send, on the session's Dispatch form of PRIV", privForm,
+			sent(t, apiEvent("PRIV-1", "comment.created", comment("PRIV-1", "PRIV's comment")), mention, mentionKey, ""), framePasses()},
+		{"owner route on the session's Dispatch form of PUB: PUB's issue event", pubForm,
+			routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), contracts.AgentSubject("PUB", payloadSession), ""), notHeld},
+		{"PUB's issue event on the session's Dispatch form of PRIV", privForm,
+			routed(t, issueEvent("PUB", "comment.created", comment("PUB-1", "PUB's comment")), contracts.AgentSubject("PRIV", payloadSession), ""), notHeld},
+		{"PRIV's issue event on the session's Dispatch form of PUB", pubForm, routed(t, privComment, contracts.AgentSubject("PUB", payloadSession), ""), notHeld},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict := edgeFrameVerdict(nil, payloadSession, projects, tc.subject, tc.data)
+			if verdict != tc.want {
+				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
+			}
+		})
+	}
 }
 
 // TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation holds the edge's frame
 // rule to a message that names no project (dispatchDirectMessage): a person's message to the
 // session in its own conversation (POST /api/v1/agents/{session_id}/messages, the dashboard's
 // conversation send, a broadcast's copy), which belongs to no issue, passes on the session's own
-// agent subject, as Dispatch's API delivers it (finishPendingMessageDelivery). The outbox sends no
+// agent subject, as Dispatch's API delivers it (finishPendingMessageDelivery), and on the session's
+// own Dispatch form of no project, whatever form of its agent subject is its topic. The outbox sends no
 // copy of such a message, or of a reply in such a conversation (its batch reads an event with no
 // owner alone and finds it no destination). A message aimed at another session or in another
 // session's thread, one carrying a key no direct message carries, one on a role's lane, and a
@@ -295,6 +340,7 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
+	ownForm := "notifications.dispatch.agent._." + payloadSession
 	privLane := contracts.RoleTopicPrefix + payloadPrivRole
 	projects := []string{"PRIV"}
 	unread := frameDrops(withheldDispatchProjectUnread)
@@ -338,6 +384,9 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 			payload.BodyTruncated = true
 		}), framePasses()},
 		{"the same message in the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), conversation(nil), framePasses()},
+		{"the same message on the session's Dispatch form of no project", ownForm, conversation(nil), framePasses()},
+		{"the same message on the session's Dispatch form, its topic the session's agent subject of no project", ownForm,
+			withTopic(t, conversation(nil), contracts.AgentSubject(contracts.NoProject, payloadSession)), framePasses()},
 
 		{"a message on no issue aimed at another session", own, sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")),
 			targeted, "m-1:steer", ""), unread},
@@ -353,6 +402,9 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		}), unread},
 		{"a message on no issue on the token's role's lane", privLane, conversation(nil), unread},
 		{"a message on no issue on another session's subject", contracts.LegacyAgentSubject("ses_w"), conversation(nil), unread},
+		{"a message on no issue on another session's Dispatch form", "notifications.dispatch.agent._.ses_w", conversation(nil), unread},
+		{"a message on no issue aimed at another session, on the session's Dispatch form", ownForm, sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")),
+			targeted, "m-1:steer", ""), unread},
 		{"a message on no issue naming a document", own, func() []byte {
 			event := apiEvent("", "message.created", message("", "hi", target))
 			artifact := documentID
@@ -364,6 +416,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"a message on no issue delivered as a comment's mention", own, sent(t, apiEvent("", "message.created", message("", "hi", target)),
 			mention, "m-1:steer", ""), unread},
 		{"a comment mention on the token's project's document whose event names no project (the re-send before #4683)", own, documentMention(""), unread},
+		{"a comment mention on the token's project's document whose event names no project, on the session's Dispatch form", ownForm, documentMention(""), unread},
 		{"control: the same mention with the document's project on its event (as sent since #4683)", own, documentMention("PRIV"), framePasses()},
 		{"control: the same mention on another project's document", own, documentMention("PUB"), frameDrops(withheldProjectNotHeld)},
 	} {

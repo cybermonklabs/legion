@@ -142,7 +142,9 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 // session's subject or on a role lane whose name holds no project. A frame of PRIV is dropped for
 // a token naming only INFRA; the token's own role, a public project's event, a person's message in
 // the session's own conversation and a session's send, which name no private project, pass; and a
-// session registered with no broker token is handed every one of them.
+// session registered with no broker token is handed every one of them. On the session's own
+// Dispatch form the form's project counts too, and a person's message passes there as on its agent
+// subject.
 func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 	t.Parallel()
 	private := newPrivateProjects(nil, nil)
@@ -177,6 +179,11 @@ func TestPrivateProjectFramesOnAnAgentSubjectAreWithheld(t *testing.T) {
 		{"the token's role", own, []byte(`{"topic":"notifications.role.INFRA.lead-reviewer"}`), framePass},
 		{"a person's message in its own conversation", own, person, framePass},
 		{"a direct send", own, []byte(`{"topic":"` + own + `","source":"agent","payload":"{\"project\":\"PRIV\"}"}`), framePass},
+		{"Dispatch issue on the session's Dispatch form of PRIV", "notifications.dispatch.agent.PRIV." + payloadSession,
+			routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", payloadSession), ""), frameDrop},
+		{"a person's message on the session's Dispatch form", "notifications.dispatch.agent._." + payloadSession, person, framePass},
+		{"a person's message on the session's Dispatch form, its topic the session's agent subject of no project", "notifications.dispatch.agent._." + payloadSession,
+			withTopic(t, person, contracts.AgentSubject(contracts.NoProject, payloadSession)), framePass},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			msg := bus.SessionMessage{Subject: row.subject, Data: row.data}
@@ -330,28 +337,94 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 }
 
 // A misrouted role message of PRIV's role - stored on the agent subject of a session whose token
-// names only INFRA while PRIV's own session holds the role - is moved to the holder rather than
+// names only INFRA while PRIV's own session holds the role, or on that session's Dispatch form of
+// PRIV, as Dispatch's keep-again forward of a role copy is - is moved to the holder rather than
 // dropped: on a listener that holds private projects, the relay reads the role's claim before it
-// judges a frame on an agent subject (judgeFrame). The INFRA session receives nothing of it before
-// a marker, and PRIV's holder receives it.
+// judges a frame on an agent subject or on the session's own form (judgeFrame). The INFRA session
+// receives nothing of it before a marker, and PRIV's holder receives it.
 func TestAMisroutedPrivateRoleFrameIsKeptForItsCurrentHolder(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateRig(t)
-	intruder := startSessionStandIn(t, rig.url, privIntruder, answerDone)
-	owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
-	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, infraEvent), http.StatusOK, "the INFRA registration")
-	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "the PRIV registration")
-	requireStatus(t, rig.claimAs(t, rig.namedToken(privOwner, "PRIV"), privOwner, privRole), http.StatusOK, "the private role's current holder")
-	rig.makePrivate(t, "PRIV")
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+privRole, "private-misrouted-role")
-	if _, err := rig.harness.client.JS().Publish(contracts.LegacyAgentSubject(privIntruder), marshalListenerEnvelope(t, item)); err != nil {
-		t.Fatal(err)
+	for _, row := range []struct{ name, subject string }{
+		{"on the session's agent subject", contracts.LegacyAgentSubject(privIntruder)},
+		{"on the session's Dispatch form of PRIV", "notifications.dispatch.agent.PRIV." + privIntruder},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			intruder := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+			owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
+			requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "INFRA"), privIntruder, infraEvent), http.StatusOK, "the INFRA registration")
+			requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "the PRIV registration")
+			requireStatus(t, rig.claimAs(t, rig.namedToken(privOwner, "PRIV"), privOwner, privRole), http.StatusOK, "the private role's current holder")
+			rig.makePrivate(t, "PRIV")
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+privRole, "private-misrouted-role")
+			if _, err := rig.harness.client.JS().Publish(row.subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatal(err)
+			}
+			marker, _ := rig.storeEvent(t, infraEvent)
+			intruder.noneBefore(t, marker)
+			frames := receiveFrames(t, owner, 1)
+			if frames[0].item.EventID != item.EventID {
+				t.Errorf("the private role's holder received %s, want %s", frames[0].item.EventID, item.EventID)
+			}
+		})
 	}
-	marker, _ := rig.storeEvent(t, infraEvent)
-	intruder.noneBefore(t, marker)
-	frames := receiveFrames(t, owner, 1)
-	if frames[0].item.EventID != item.EventID {
-		t.Errorf("the private role's holder received %s, want %s", frames[0].item.EventID, item.EventID)
+}
+
+// A copy on a session's own Dispatch form is held to the project the form names, as one on its
+// agent subject is held to the project its envelope names: with PRIV private and the session's
+// token naming only INFRA, Dispatch's copy of a PRIV event on the session's Dispatch form of PRIV is
+// dropped and counted, while a person's message in the session's own conversation on its Dispatch
+// form of no project reaches it. The control, a token naming PRIV, receives both.
+func TestTheSessionsDispatchFormOfAPrivateProjectItsTokenDoesNotNameIsWithheld(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		token    func(*privateRig) string
+		withheld bool
+	}{
+		{"a token naming only INFRA", func(rig *privateRig) string { return rig.namedToken(privIntruder, "INFRA") }, true},
+		{"a token naming PRIV (control)", func(rig *privateRig) string { return rig.personToken(privIntruder, "INFRA", "PRIV") }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			standIn := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+			requireStatus(t, rig.subscribe(t, row.token(rig), privIntruder), http.StatusOK, "the session's registration")
+			rig.makePrivate(t, "PRIV")
+			store := func(subject string, data []byte) string {
+				t.Helper()
+				var item contracts.Envelope
+				if err := json.Unmarshal(data, &item); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := rig.harness.client.JS().Publish(subject, data); err != nil {
+					t.Fatalf("store %s on %s: %v", item.EventID, subject, err)
+				}
+				return item.EventID
+			}
+			private := store("notifications.dispatch.agent.PRIV."+privIntruder,
+				routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", privIntruder), ""))
+			person := store("notifications.dispatch.agent._."+privIntruder, withTopic(t, sent(t, apiEvent("", "message.created", message("", "Look at the build.", "session:"+privIntruder)),
+				map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, privIntruder)))
+			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privIntruder))
+			want := []string{private, person, marker.EventID}
+			if row.withheld {
+				want = []string{person, marker.EventID}
+			}
+			var got []string
+			for _, frame := range receiveFrames(t, standIn, len(want)) {
+				got = append(got, frame.item.EventID)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("the session received %v, want %v", got, want)
+			}
+			if row.withheld {
+				if withheld := rig.withheld(t, withheldPrivateProject); withheld != 1 {
+					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, withheld)
+				}
+			}
+		})
 	}
 }
 

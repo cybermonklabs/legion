@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The notice of a GitHub event the relay could not publish whole names the event's repository
@@ -98,6 +99,8 @@ func newNoticeIsolationRig(t *testing.T, limit int64, bare bool) *noticeIsolatio
 	}
 	held := []bus.ConnectOption{bus.WithMaxPayloadCap(limit)}
 	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, held), url, relayPauseFirst, relayPauseMax, grant)
+	addStreamSubject(t, relay.harness.client.JS(), native.BrokerWakePrefix+">")
+	addStreamSubject(t, relay.harness.client.JS(), native.NoticePrefix+">")
 	window := newNoticeAckWindow(t)
 	fake := clocktest.New(time.Unix(0, 0))
 	owner := newEdgeRigServingOn(t, []string{"PRIV"}, relay, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
@@ -130,18 +133,27 @@ func (rig *noticeIsolationRig) register(t *testing.T, session string, topics ...
 	rig.window.require(t, rig.owner.consumers, session)
 }
 
-// store stores item on subject as a message in the band of the rig's limit - its event id 160
-// runes of '<', which a full notice carries escaped and a bare one leaves out, and its summary past
-// the limit - and returns the message, its bytes and its stream sequence. It fails the test unless
-// the message's frame is past the limit and the relay's notice of it takes the rig's form: the full
-// notice within the room the frame leaves, or, on a bare rig, the bare notice alone.
-func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contracts.Envelope) (contracts.Envelope, []byte, uint64) {
+// store stores item on subject, under the message id lane builds of a fresh nonce where lane is
+// set, as a message in the band of the rig's limit - its event id 160 runes of '<', which a full
+// notice carries escaped and a bare one leaves out, and its summary past the limit - and returns
+// the message, its bytes and its stream sequence. It fails the test unless the message's frame,
+// whose Envoy-Subject names shown, is past the limit and the relay's notice of it takes the rig's
+// form: the full notice within the room the frame leaves, or, on a bare rig, the bare notice alone.
+func (rig *noticeIsolationRig) store(t *testing.T, subject, shown string, item contracts.Envelope, lane func(nonce string) (string, error)) (contracts.Envelope, []byte, uint64) {
 	t.Helper()
 	item.EventID = strings.Repeat("<", relayNoticeFieldRunes)
 	item.PayloadSummary = strings.Repeat("s", int(rig.limit)+1024)
 	data := marshalListenerEnvelope(t, item)
+	msg := &natsgo.Msg{Subject: subject, Header: natsgo.Header{}, Data: data}
+	if lane != nil {
+		msgID, err := lane(id.New())
+		if err != nil {
+			t.Fatalf("build the lane's message id: %v", err)
+		}
+		msg.Header.Set(natsgo.MsgIdHdr, msgID)
+	}
 	client := rig.owner.harness.client
-	ack, err := client.JS().Publish(subject, data)
+	ack, err := client.JS().PublishMsg(msg)
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}
@@ -150,8 +162,8 @@ func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contract
 		t.Fatalf("read the message at stream sequence %d: %v", ack.Sequence, err)
 	}
 	streamID := rig.owner.streamID(t)
-	header := int64(bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, ack.Sequence, streamID, 1, stored.Time, false, bus.RelayGapRetention)}))
-	message := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: subject, Data: data}, streamID, int64(len(data))+header, rig.limit, relayNoticeTestIssuedAt)
+	header := int64(bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(shown, ack.Sequence, streamID, 1, stored.Time, false, bus.RelayGapRetention)}))
+	message := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: shown, Data: data}, streamID, int64(len(data))+header, rig.limit, relayNoticeTestIssuedAt)
 	full, err := message.fullNotice()
 	bare, bareErr := message.bareNotice()
 	err = errors.Join(err, bareErr)
@@ -164,11 +176,12 @@ func (rig *noticeIsolationRig) store(t *testing.T, subject string, item contract
 }
 
 // requireNotice fails the test unless frame, a msg frame the socket's client received, is the
-// relay's notice of item, the message of data stored on subject at seq, in the rig's form, with repo
-// the repository a full notice carries. Each field is read from the frame itself and held to the
-// message, not to the builder: the frame's headers name the message, the notice is envoy's naming
-// its sequence and size against the rig's limit, a full one carries the message's topic, event
-// id, repository and role mark, and a bare one carries none of them and names the stored subject.
+// relay's notice of item, the message of data stored at seq that its frame shows under subject, in
+// the rig's form, with repo the repository a full notice carries. Each field is read from the frame
+// itself and held to the message, not to the builder: the frame's headers name the message, the
+// notice is envoy's naming its sequence and size against the rig's limit, a full one carries the
+// message's topic, event id, repository and role mark, and a bare one carries none of them and
+// names the subject its frame shows.
 func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead, subject string, item contracts.Envelope, data []byte, seq uint64, repo string) {
 	t.Helper()
 	if frame.Op != "msg" {
@@ -183,7 +196,7 @@ func (rig *noticeIsolationRig) requireNotice(t *testing.T, frame relayFrameRead,
 	}
 	if rig.bare {
 		if notice.Topic != subject || payload.OriginalTopic != subject || payload.EventID != "" || payload.Repo != "" || notice.Role != "" {
-			t.Errorf("the bare notice is on %s naming %q, event %q, repo %q and role %q, want the stored subject %s and none of the message's texts",
+			t.Errorf("the bare notice is on %s naming %q, event %q, repo %q and role %q, want the subject its frame shows, %s, and none of the message's texts",
 				notice.Topic, payload.OriginalTopic, payload.EventID, payload.Repo, notice.Role, subject)
 		}
 	} else if notice.Topic != item.Topic || payload.OriginalTopic != item.Topic || payload.EventID != item.EventID || payload.Repo != repo || notice.Role != item.Role {
@@ -232,7 +245,8 @@ func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 //     naming another project's repository, another project's Dispatch event, a forward on another
 //     project's role lane and a send under another project's role mark - before any notice: the
 //     relay subject carries nothing before a later marker, the socket's client sees nothing before
-//     it, and the owner counts each.
+//     it, and the owner counts each. So it withholds a copy on another session's Dispatch form of
+//     PRIV, which the session follows by name, under another_session_form.
 //   - The socket withholds a message its own token's project does not hold though the relay passed
 //     it: the session registers at the owner for PRIV and opens its socket for OTHER, the relay
 //     sends the notice of a PRIV message, and the socket judges the message the stream holds, not
@@ -240,6 +254,10 @@ func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 //   - Under PRIV at both, the notices of PRIV's repository's event, its Dispatch event, its role
 //     lane's forward, its role mark's send and a person's direct message on the session's own
 //     subject each reach the client, in the rig's form, and the client's done settles the message.
+//     So do the notices of the session's own per-session form copies - Dispatch's copy of PRIV's
+//     event, a person's direct message on its Dispatch form of no project, a merge-state copy of
+//     PRIV's repository, the broker's wake and the notice of PRIV, each lane copy under its writer's
+//     message id - each frame and notice under the session's agent subject, never the form's.
 //   - A replacement altered alone - the relay's honest notice of an authorized message, published
 //     again under its own headers and receipt with another project's repository and topic, or with
 //     its dedupe key spelt twice or beside a spelling of it in another case, so a reader may take
@@ -294,24 +312,70 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		return decoded(t, edgeDispatchPayloadTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
 			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""))
 	}
+	// dispatchForm is Dispatch's copy of project's event on session's Dispatch form, its topic the
+	// session's agent subject in that project's form.
+	dispatchForm := func(project string) func(*testing.T, string) contracts.Envelope {
+		return func(t *testing.T, session string) contracts.Envelope {
+			return decoded(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), contracts.AgentSubject(project, session), ""))
+		}
+	}
+	formDirectMessage := func(t *testing.T, session string) contracts.Envelope {
+		item := directMessage(t, session)
+		item.Topic = contracts.AgentSubject(contracts.NoProject, session)
+		return item
+	}
+	mergeStateCopy := func(_ *testing.T, session string) contracts.Envelope {
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(session), "notice-isolation-"+id.New())
+		item.Source = "github"
+		item.Payload = `{"kind":"merge_state","repo":"acme/pub"}`
+		return item
+	}
+	envoyCopy := func(_ *testing.T, session string) contracts.Envelope {
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(session), "notice-isolation-"+id.New())
+		item.Source = "envoy"
+		return item
+	}
+	formOf := func(prefix string) func(session string) string {
+		return func(session string) string { return prefix + session }
+	}
+	const otherSession = "ses_notice_other_session"
 	type original struct {
 		name   string
 		github bool
 		item   func(*testing.T, string) contracts.Envelope
 		repo   string
 		reason string
+		// form is the subject the message is stored on for a session, nil for the session's agent
+		// subject or a GitHub row's topic; follow registers the session with that subject as a
+		// follow; tick passes the owner's repository refresh first, as a GitHub row does, since a
+		// merge-state copy is judged by the repository its payload names; lane builds the message's
+		// id as its writer does on the broker's lane or the notice lane.
+		form   func(session string) string
+		follow bool
+		tick   bool
+		lane   func(nonce string) (string, error)
 	}
 	authorized := []original{
-		{"a GitHub event of PRIV's repository", true, githubEvent("acme/pub"), "acme/pub", withheldNotInProject},
-		{"a Dispatch event of PRIV", false, dispatchEvent("PRIV"), "", withheldProjectNotHeld},
-		{"a forward on PRIV's role lane", false, roleLane(privRole), "", withheldProjectNotHeld},
-		{"a send under PRIV's role mark", false, roleMark(privRole), "", withheldProjectNotHeld},
+		{name: "a GitHub event of PRIV's repository", github: true, item: githubEvent("acme/pub"), repo: "acme/pub", reason: withheldNotInProject},
+		{name: "a Dispatch event of PRIV", item: dispatchEvent("PRIV"), reason: withheldProjectNotHeld},
+		{name: "a forward on PRIV's role lane", item: roleLane(privRole), reason: withheldProjectNotHeld},
+		{name: "a send under PRIV's role mark", item: roleMark(privRole), reason: withheldProjectNotHeld},
 	}
 	unauthorized := []original{
-		{"a GitHub event naming OTHER's repository", true, githubEvent("acme/priv"), "", withheldNotInProject},
-		{"a Dispatch event of OTHER", false, dispatchEvent("OTHER"), "", withheldProjectNotHeld},
-		{"a forward on OTHER's role lane", false, roleLane(otherRole), "", withheldProjectNotHeld},
-		{"a send under OTHER's role mark", false, roleMark(otherRole), "", withheldProjectNotHeld},
+		{name: "a GitHub event naming OTHER's repository", github: true, item: githubEvent("acme/priv"), reason: withheldNotInProject},
+		{name: "a Dispatch event of OTHER", item: dispatchEvent("OTHER"), reason: withheldProjectNotHeld},
+		{name: "a forward on OTHER's role lane", item: roleLane(otherRole), reason: withheldProjectNotHeld},
+		{name: "a send under OTHER's role mark", item: roleMark(otherRole), reason: withheldProjectNotHeld},
+		{name: "a copy on another session's Dispatch form of PRIV", item: func(t *testing.T, _ string) contracts.Envelope { return dispatchForm("PRIV")(t, otherSession) },
+			form: func(string) string { return "notifications.dispatch.agent.PRIV." + otherSession }, follow: true, reason: withheldAnotherSessionForm},
+	}
+	ownForms := []original{
+		{name: "the session's copy on its Dispatch form of PRIV", item: dispatchForm("PRIV"), form: formOf("notifications.dispatch.agent.PRIV.")},
+		{name: "a person's direct message on the session's Dispatch form of no project", item: formDirectMessage, form: formOf("notifications.dispatch.agent._.")},
+		{name: "the session's merge-state copy of PRIV's repository", item: mergeStateCopy, repo: "acme/pub", tick: true,
+			form: func(session string) string { return "notifications.github._._.merge_state." + session + ".acme.pub.1" }},
+		{name: "the session's broker wake", item: envoyCopy, form: formOf(native.BrokerWakePrefix), lane: native.BrokerWakeMessageID},
+		{name: "the session's notice of PRIV", item: envoyCopy, form: formOf(native.NoticePrefix + "PRIV."), lane: native.NoticeKeptMessageID},
 	}
 	counted := func(read func() int64) int64 { return max(read(), 0) }
 	// watchRelay subscribes session's relay subject straight, as a session holding a NATS
@@ -342,29 +406,40 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 			t.Parallel()
 			rig := newNoticeIsolationRig(t, form.limit, form.bare)
 			// begin opens session's socket under a token of project and registers the session at
-			// the owner, following the repository's topics for a GitHub row, after a pass of the
-			// owner's repository refresh, so its relay judges the event by an answer no older than
-			// the row; and answers the socket's client, row's message for session and the subject
-			// it is stored on.
-			begin := func(t *testing.T, session, project string, row original) (*relaySocketClient, contracts.Envelope, string) {
+			// the owner, following the repository's topics for a GitHub row and the row's subject
+			// for a row that follows one, after a pass of the owner's repository refresh for a row
+			// judged by its repository, so its relay judges the event by an answer no older than
+			// the row; and answers the socket's client, row's message for session, the subject it
+			// is stored on and the subject its frame shows: the session's agent subject for a copy
+			// on one of its own forms.
+			begin := func(t *testing.T, session, project string, row original) (*relaySocketClient, contracts.Envelope, string, string) {
 				t.Helper()
 				client := rig.open(t, session, project)
 				item, subject := row.item(t, session), contracts.LegacyAgentSubject(session)
+				shown := subject
 				var topics []string
-				if row.github {
+				switch {
+				case row.github:
+					topics, subject, shown = githubTopics, item.Topic, item.Topic
+				case row.form != nil:
+					subject = row.form(session)
+					if row.follow {
+						topics, shown = []string{subject}, subject
+					}
+				}
+				if row.github || row.tick {
 					rig.owner.tick(t)
-					topics, subject = githubTopics, item.Topic
 				}
 				rig.register(t, session, topics...)
-				return client, item, subject
+				return client, item, subject, shown
 			}
 			for i, row := range unauthorized {
 				t.Run("the relay withholds "+row.name, func(t *testing.T) {
 					session := fmt.Sprintf("ses_notice_relay_withholds_%s_%d", form.name, i)
 					_, relayed := watchRelay(t, rig, session)
-					client, item, subject := begin(t, session, "PRIV", row)
+					client, item, subject, shown := begin(t, session, "PRIV", row)
 					before := counted(func() int64 { return rig.owner.withheld(t, row.reason) })
-					rig.store(t, subject, item)
+					rig.store(t, subject, shown, item, row.lane)
 					rig.requireMarkerNext(t, client, session)
 					var marker contracts.Envelope
 					if err := json.Unmarshal(nextRelayed(t, relayed).Data, &marker); err != nil || !strings.HasPrefix(marker.DedupeKey, "relay-test-") {
@@ -380,9 +455,9 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 			for i, row := range authorized {
 				t.Run("the socket withholds "+row.name+" from a token of OTHER", func(t *testing.T) {
 					session := fmt.Sprintf("ses_notice_socket_withholds_%s_%d", form.name, i)
-					client, item, subject := begin(t, session, "OTHER", row)
+					client, item, subject, shown := begin(t, session, "OTHER", row)
 					before := counted(func() int64 { return withheldOn(t, rig.met, row.reason) })
-					_, _, seq := rig.store(t, subject, item)
+					_, _, seq := rig.store(t, subject, shown, item, row.lane)
 					markerSeq := rig.requireMarkerNext(t, client, session)
 					requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 					// The same noticeAckWindow covers the socket's judgement and its done to the owner.
@@ -392,14 +467,15 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					}
 				})
 			}
-			delivered := append(slices.Clone(authorized), original{"a person's direct message", false, directMessage, "", ""})
+			delivered := append(slices.Clone(authorized), original{name: "a person's direct message", item: directMessage})
+			delivered = append(delivered, ownForms...)
 			for i, row := range delivered {
 				t.Run("the socket delivers the notice of "+row.name, func(t *testing.T) {
 					session := fmt.Sprintf("ses_notice_delivers_%s_%d", form.name, i)
-					client, item, subject := begin(t, session, "PRIV", row)
-					item, data, seq := rig.store(t, subject, item)
+					client, item, subject, shown := begin(t, session, "PRIV", row)
+					item, data, seq := rig.store(t, subject, shown, item, row.lane)
 					frame := client.next(listenerWaitBound(t))
-					rig.requireNotice(t, frame, subject, item, data, seq, row.repo)
+					rig.requireNotice(t, frame, shown, item, data, seq, row.repo)
 					if floor := ackFloorOf(t, rig.owner.consumers, session); floor >= seq {
 						t.Errorf("before the client answered the notice the consumer has everything through %d acknowledged, want the message at %d unacknowledged", floor, seq)
 					}
@@ -444,7 +520,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 					watch, relayed := watchRelay(t, rig, session)
 					rig.owner.tick(t)
 					rig.register(t, session, githubTopics...)
-					item, data, seq := rig.store(t, github, githubEvent("acme/pub")(t, session))
+					item, data, seq := rig.store(t, github, github, githubEvent("acme/pub")(t, session), nil)
 					honest := nextRelayed(t, relayed)
 					if !relayNoticeClaimed(honest.Data) {
 						t.Fatalf("UNKNOWN: the relay published %.300s, want its notice of the message", honest.Data)

@@ -37,6 +37,12 @@ func TestEdgeFrameVerdict(t *testing.T) {
 	// without the record family's row, and the passing row is the one that row decides.
 	ownRecord := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "step.recorded")
 	otherRecord := contracts.DispatchRecordSubject("PUB", "PUB-1", "step.recorded")
+	// The session's per-session forms, each with the topic its writer gives the copy: the broker's
+	// wake and the notice its session's agent subject, and Dispatch's copy the agent subject in the
+	// form of its project.
+	wake := "notifications.envoy.brokerwake." + session
+	ownDispatch := "notifications.dispatch.agent.PRIV." + session
+	ownNoProject := contracts.AgentSubject(contracts.NoProject, session)
 
 	frame := func(topic, role string) []byte {
 		fields := map[string]string{"source": "agent"}
@@ -79,6 +85,18 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"a relay header of the token's project whose envelope names another project is withheld", ownIssue, otherIssue, "", frameDrops(withheldProjectNotHeld)},
 		{"a record of a run of the token's project passes", ownRecord, ownRecord, "", framePasses()},
 		{"a record of a run of a project the token does not list is withheld", otherRecord, otherRecord, "", frameDrops(withheldProjectNotHeld)},
+		{"the session's broker wake passes as a frame of no project", wake, own, "", framePasses()},
+		{"a broker wake whose topic is its own form subject is withheld", wake, wake, "", frameDrops(withheldProjectNotHeld)},
+		{"a forward on the token's project's role lane on the session's Dispatch form of that project passes", ownDispatch, contracts.RoleSubject("PRIV", privRole), "", framePasses()},
+		{"a forward on the token's project's lane naming another project's role, on the session's Dispatch form of that project, is withheld", ownDispatch, contracts.RoleSubject("PRIV", pubRole), "", frameDrops(withheldProjectNotHeld)},
+		{"a send on the session's Dispatch form of no project whose topic is its agent subject of no project passes", "notifications.dispatch.agent._." + session, ownNoProject, "", framePasses()},
+		{"the session's notice of the token's project passes", "notifications.envoy.notice.PRIV." + session, own, "", framePasses()},
+		{"the session's notice of a project the token does not list is withheld", "notifications.envoy.notice.PUB." + session, own, "", frameDrops(withheldProjectNotHeld)},
+		{"another session's Dispatch form is withheld", "notifications.dispatch.agent.PRIV.ses_other", contracts.AgentSubject("PRIV", "ses_other"), "", frameDrops(withheldAnotherSessionForm)},
+		{"a subject under Dispatch's form that names no session is withheld", ownDispatch + ".extra", own, "", frameDrops(withheldAnotherSessionForm)},
+		{"a frame on the session's own subject whose topic is its agent subject of no project passes", own, ownNoProject, "", framePasses()},
+		{"a frame on the session's own subject whose topic is another session's agent subject of no project is withheld", own, contracts.AgentSubject(contracts.NoProject, "ses_other"), "", frameDrops(withheldProjectNotHeld)},
+		{"a frame stored on the session's agent subject of no project is withheld", ownNoProject, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict := edgeFrameVerdict(nil, session, projects, tc.subject, frame(tc.topic, tc.role))
@@ -319,6 +337,19 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 			data: object(field{"nested", string(object(field{"topic", text(ownIssue)}, field{"Topic", text(ownIssue)}))}, field{"topic", text(otherIssue)}), want: notHeld, goTopic: otherIssue},
 		{name: "control: nested topic keys of any case beside the token's project's own topic", subject: ownIssue,
 			data: object(field{"nested", string(object(field{"Topic", text(otherIssue)}))}, field{"list", `[{"topic":1},"]"]`}, field{"topic", text(ownIssue)}), want: framePasses()},
+
+		// A merge-state copy names its repository in its payload's repo, as every GitHub event does,
+		// and the subject's tokens decide nothing: its topic is the session's own agent subject.
+		{name: "the session's merge-state copy of the token's repository passes", subject: "notifications.github._._.merge_state.ses_v.acme.pub.1",
+			data: object(field{"topic", text(own)}, field{"payload", pubRepo}), want: passed},
+		{name: "the session's merge-state copy whose payload names another repository than its subject is withheld", subject: "notifications.github._._.merge_state.ses_v.acme.pub.1",
+			data: object(field{"topic", text(own)}, field{"payload", secretRepo}), want: frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}},
+		{name: "the session's merge-state copy whose payload names the token's repository and its subject another passes", subject: "notifications.github._._.merge_state.ses_v.acme.secret.1",
+			data: object(field{"topic", text(own)}, field{"payload", pubRepo}), want: passed},
+		{name: "the session's merge-state copy with repeated payload keys, the last of the token's repository", subject: "notifications.github._._.merge_state.ses_v.acme.pub.1",
+			data: object(field{"topic", text(own)}, field{"payload", secretRepo}, field{"payload", pubRepo}), want: ambiguous, goRepo: "acme/pub"},
+		{name: "another session's merge-state copy of the token's repository is withheld", subject: "notifications.github._._.merge_state.ses_other.acme.pub.1",
+			data: object(field{"topic", text(contracts.LegacyAgentSubject("ses_other"))}, field{"payload", pubRepo}), want: frameDrops(withheldAnotherSessionForm)},
 	}
 	for _, variant := range []string{"Topic", "TOPIC", "tOpIc"} {
 		rows = append(rows,
@@ -375,6 +406,39 @@ func TestEdgeFrameVerdictReadsEachFieldByItsExactKey(t *testing.T) {
 					tc.subject, tc.data[:min(len(tc.data), 200)], verdict.action, verdict.reason, verdict.answered, tc.want.action, tc.want.reason, tc.want.answered)
 			}
 		})
+	}
+}
+
+// TestEdgeFrameVerdictReadsTheMergeStateFormsRepositoryFromItsSeventhAndEighthTokens holds the
+// edge's read of a GitHub subject's repository (githubSubjectRepository), which its topic rule
+// takes a follow by, to the merge-state form: the owner and name are the tokens after the session,
+// the seventh and eighth of the subject, for a session named after a GitHub kind too, and the _ and
+// _ before them are never a repository. Every other GitHub subject keeps its third and fourth.
+func TestEdgeFrameVerdictReadsTheMergeStateFormsRepositoryFromItsSeventhAndEighthTokens(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		subject     string
+		owner, name string
+		ok          bool
+	}{
+		{"notifications.github._._.merge_state.ses_v.acme.pub.1", "acme", "pub", true},
+		{"notifications.github._._.merge_state.ci.acme.widgets.7", "acme", "widgets", true},
+		{"notifications.github._._.merge_state.stream.acme.widgets.7", "acme", "widgets", true},
+		{"notifications.github._._.merge_state.pr.acme.widgets.7", "acme", "widgets", true},
+		{"notifications.github._._.merge_state.*.acme.pub.1", "acme", "pub", true},
+		{"notifications.github._._.merge_state.ses_v.acme", "", "", false},
+		{"notifications.github._._.merge_state.ses_v", "", "", false},
+		{"notifications.github._._.merge_state.ses_v.*.pub.1", "", "", false},
+		{"notifications.github._._.merge_state.>", "", "", false},
+		{"notifications.github._._.>", "", "", false},
+		{"notifications.github._._.pr.1", "", "", false},
+		{"notifications.github.acme.pub.pr.1", "acme", "pub", true},
+		{"notifications.github.acme._.push.branch.main", "acme", "_", true},
+	} {
+		owner, name, ok := githubSubjectRepository(tc.subject)
+		if owner != tc.owner || name != tc.name || ok != tc.ok {
+			t.Errorf("githubSubjectRepository(%q) = %q, %q, %t, want %q, %q, %t", tc.subject, owner, name, ok, tc.owner, tc.name, tc.ok)
+		}
 	}
 }
 

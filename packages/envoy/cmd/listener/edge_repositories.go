@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -149,11 +150,13 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 // newEdgeWithheldCounter registers envoy_edge_github_withheld_total, which counts every frame the
 // edge withholds: a GitHub frame by the repository rule, any frame of a project the session's
 // token does not list (withheldProjectNotHeld, edge_frames.go), any frame that names a field the
-// edge judges by under a key readers disagree on (withheldAmbiguousKey, withheldPrototypeKey), and
-// a Dispatch frame the edge cannot place in a project (withheldDispatchProjectUnread).
+// edge judges by under a key readers disagree on (withheldAmbiguousKey, withheldPrototypeKey), a
+// Dispatch frame the edge cannot place in a project (withheldDispatchProjectUnread), a copy on
+// another session's per-session form (withheldAnotherSessionForm), and at the relay socket a frame
+// that shows a form's subject (withheldShownFormSubject).
 func newEdgeWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_edge_github_withheld_total",
-		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key and dispatch_project_unread acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
+		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key, dispatch_project_unread, another_session_form and shown_form_subject acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
 }
 
 // read asks the broker for project's repositories now, and keeps the answer when it is a whole
@@ -458,15 +461,19 @@ func repositoryNamed(repositories []string, owner, name string) bool {
 }
 
 // githubSubjectRepository is the owner and name a GitHub subject or topic names, its third and
-// fourth tokens, and false for one that names no single repository: fewer tokens, or a wildcard
-// or an empty token in either place.
+// fourth tokens, or for the merge-state form the seventh and eighth, after its session; false for
+// one that names no single repository: fewer tokens, a wildcard or an empty token in either place,
+// or the _ and _ a merge-state copy writes where every other GitHub subject names its repository.
 func githubSubjectRepository(subject string) (owner, name string, ok bool) {
 	rest, found := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
 	if !found {
 		return "", "", false
 	}
+	if form, mergeState := strings.CutPrefix(subject, native.GithubMergeStatePrefix); mergeState {
+		_, rest, _ = strings.Cut(form, ".")
+	}
 	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) {
+	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) || (tokens[0] == "_" && tokens[1] == "_") {
 		return "", "", false
 	}
 	return tokens[0], tokens[1], true

@@ -2956,16 +2956,24 @@ func (m *sessionRelays) forgetRepositoryGap(sessionID string) {
 
 // judgeFrame is the relay's verdict on msg for sessionID (edgeWithholds), and the role takeover it
 // made of the frame (takeOverFrame), whose handled frame the relay neither sends nor judges again.
-// A frame the edge or the private rule withholds is judged before the takeover, so a withheld frame
-// is never copied to a role's lane, with one exception: on a listener that holds private projects,
-// a frame on an agent subject is judged after it. Such a frame may be a role message forwarded to
+// A frame stored under a per-session form's prefix that names another session, or none, is
+// withheld first (withheldAnotherSessionForm), on every listener: a follow or an interest takes such
+// a copy into a consumer, and the copy is the named session's alone. A frame on one of sessionID's
+// own forms is judged as one on its agent subject. A frame the edge or the private rule withholds
+// is judged before the takeover, so a withheld frame is never copied to a role's lane, with one
+// exception: on a listener that holds private projects, a frame on an agent subject or on the
+// session's own form is judged after it. Such a frame may be a role message forwarded to
 // the session while it held the role; one whose role another session holds now is moved to that
 // holder rather than dropped, and the private rule judges a role message the session still holds
 // by the list as it stands once the claim read has answered, so a project made private while that
 // read waited holds the frame. reserve is takeOverFrame's: the probe's reservation of the frame's
 // reply token, nil for a frame the relay loop pulled.
 func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) (frameVerdict, roleFrameResult) {
-	afterTakeover := m.private != nil && strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix)
+	formOf, underForm := formSession(msg.Subject)
+	if underForm && formOf != sessionID {
+		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
+	}
+	afterTakeover := m.private != nil && (underForm || strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix))
 	// A passing verdict carries what the relay does beside sending the frame - an edge's answer
 	// that ends a run of give-backs (frameVerdict.answered) - so it is the one returned.
 	verdict := framePasses()
@@ -3026,7 +3034,12 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 		return
 	}
 	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
-	m.logger.Info(who+" withheld a frame from a session",
+	level := slog.LevelInfo
+	if reason == withheldAnotherSessionForm {
+		// A follower of a publisher's lane meets one for each copy addressed to another session.
+		level = slog.LevelDebug
+	}
+	m.logger.LogEvent(level, who+" withheld a frame from a session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
 }
 
@@ -3161,8 +3174,11 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 // message sends its notice again, as its first send did (publishFrame), and a probe that fits sends
 // the whole frame under reply. The frame keeps the receipt it owes its sender either way: onReply
 // sends it only for a done under reply, the whole frame's, since a notice stands for a message the
-// session never receives (settleOwedReceipt).
+// session never receives (settleOwedReceipt). The frame and its notice name the subject the session
+// takes as its own (relayShownSubject), the session's agent subject for a copy on one of its forms,
+// after every judgement of msg read the subject it is stored on.
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, reply string) error {
+	msg.Subject = relayShownSubject(run.sessionID, msg.Subject)
 	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   reply,

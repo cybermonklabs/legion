@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -1308,4 +1310,94 @@ func TestANonEdgeListenerServesNoRelaySocket(t *testing.T) {
 
 	rig := newRelaySocketRig(t)
 	rig.open(t, session)
+}
+
+// A session's own per-session form copies reach its relay socket under its agent subject, with the
+// bytes the stream stored, whatever form of that subject is their topic, while its token holds
+// PRIV: Dispatch's direct message on Dispatch's form of no project whose topic is the session's
+// agent subject of no project, Dispatch's copy of PRIV's event on Dispatch's form of PRIV whose
+// topic is the session's agent subject in PRIV's form, and a merge-state copy whose topic is the
+// session's agent subject. A frame shown under the session's agent subject whose topic is another
+// session's agent subject of no project is withheld as before. A frame whose Envoy-Subject is a
+// form's subject is no frame the relay sends, and is withheld as shown_form_subject whatever it
+// carries: another session's Dispatch-form copy, a forward on a role lane of a project the token
+// does not list under the session's own broker-wake form, and a direct message to the session under
+// its own Dispatch form, a body the socket passes under its agent subject.
+func TestTheRelaySocketPassesTheSessionsOwnFormsShownUnderItsAgentSubject(t *testing.T) {
+	t.Parallel()
+	rig := newRelaySocketRig(t)
+	met := metrics.New()
+	at := time.Now()
+	rig.sockets.repositories = &edgeRepositories{now: func() time.Time { return at }, withheld: newEdgeWithheldCounter(met), answers: map[string]repositoryAnswer{
+		relaySocketProject: {repositories: []string{"acme/pub"}, readAt: at},
+	}}
+	const session, other = "ses_edge_own_forms", "ses_edge_other_forms"
+	own := contracts.LegacyAgentSubject(session)
+	rig.owner.subscribe(t, consumerRegistration(session, "epoch-1"))
+	client, _ := rig.open(t, session)
+	client.subscribeOwn(session)
+
+	directTo := func(session string) []byte {
+		return withTopic(t, edgeDispatchPayloadTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
+			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""), contracts.AgentSubject(contracts.NoProject, session))
+	}
+	mergeState := listenerTestEnvelope(own, "merge-state-"+id.New())
+	mergeState.Source = "github"
+	mergeState.Payload = `{"kind":"merge_state","repo":"acme/pub"}`
+	for _, row := range []struct {
+		name, subject string
+		data          []byte
+	}{
+		{"Dispatch's direct message on its Dispatch form of no project", "notifications.dispatch.agent._." + session, directTo(session)},
+		{"Dispatch's copy of PRIV's event on its Dispatch form of PRIV", "notifications.dispatch.agent." + relaySocketProject + "." + session,
+			routed(t, issueEvent(relaySocketProject, "comment.created", comment(relaySocketProject+"-1", "a comment")), contracts.AgentSubject(relaySocketProject, session), "")},
+		{"a merge-state copy", "notifications.github._._.merge_state." + session + ".acme.pub.1", marshalListenerEnvelope(t, mergeState)},
+	} {
+		ack, err := rig.owner.harness.client.JS().Publish(row.subject, row.data)
+		if err != nil {
+			t.Fatalf("store %s on %s: %v", row.name, row.subject, err)
+		}
+		frame := client.next(listenerWaitBound(t))
+		if frame.Op != "msg" {
+			t.Fatalf("the socket sent %s, want the frame of %s", frame.raw, row.name)
+		}
+		if shown := frame.Headers[bus.RelayHeaderSubject]; !slices.Equal(shown, []string{own}) {
+			t.Errorf("the frame of %s names %s %v, want %s alone", row.name, bus.RelayHeaderSubject, shown, own)
+		}
+		if seqs := frame.Headers[bus.RelayHeaderStreamSeq]; !slices.Equal(seqs, []string{strconv.FormatUint(ack.Sequence, 10)}) || !bytes.Equal(frame.data(t), row.data) {
+			t.Errorf("the frame of %s is at %v carrying %.200s, want the bytes stored at %d", row.name, seqs, frame.data(t), ack.Sequence)
+		}
+		client.pub(frame.Reply, relayReplyDone)
+		awaitAcked(t, rig.owner.consumers, session, ack.Sequence)
+	}
+
+	publisher := testnats.Connect(t, rig.owner.url)
+	for _, fault := range []struct {
+		shown string
+		data  []byte
+	}{
+		{"notifications.dispatch.agent._." + other, directTo(other)},
+		{own, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.AgentSubject(contracts.NoProject, other), "fault-"+id.New()))},
+		{"notifications.envoy.brokerwake." + session, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleSubject(relaySocketOtherProject, "lead-reviewer"), "fault-"+id.New()))},
+		{"notifications.dispatch.agent._." + session, directTo(session)},
+	} {
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session),
+			Header: natsgo.Header{bus.RelayHeaderSubject: []string{fault.shown}}, Data: fault.data}); err != nil {
+			t.Fatalf("publish a frame shown under %s: %v", fault.shown, err)
+		}
+	}
+	if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the frames: %v", err)
+	}
+	marker, _ := rig.owner.storeEvent(t, own)
+	frame := client.next(listenerWaitBound(t))
+	var item contracts.Envelope
+	if frame.Op != "msg" || json.Unmarshal(frame.data(t), &item) != nil || item.EventID != marker.EventID {
+		t.Fatalf("the socket sent %.300s before the marker %s, want nothing before it", frame.raw, marker.EventID)
+	}
+	for reason, want := range map[string]int64{withheldShownFormSubject: 3, withheldProjectNotHeld: 1} {
+		if got := withheldOn(t, met, reason); got != want {
+			t.Errorf("the socket counted %d frames withheld under %s, want %d", got, reason, want)
+		}
+	}
 }

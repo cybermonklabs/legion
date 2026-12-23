@@ -35,10 +35,12 @@ const withheldPrivateProject = "private_project_not_named"
 const withheldFrameUnread = "frame_unread"
 
 // newPrivateWithheldCounter is envoy_private_frames_withheld_total, the frames the relay of a
-// listener that is not an edge dropped from a session, by reason.
+// listener that is not an edge dropped from a session, by reason; another_session_form is a copy
+// on another session's per-session form (withheldAnotherSessionForm), which the relay withholds
+// before the private rule judges it.
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none")
 }
 
 // privateWithholds is the relay's verdict on msg for sessionID on a listener that is not an edge.
@@ -105,10 +107,11 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 // privateFrameProjects is the projects msg is a frame of, read with the readers the edge's frame
 // rule uses (edgeFrameVerdict), or, for a frame they cannot place, the reason the edge withholds it
 // under. The projects are those its subject names (topicNamedProjects) - the listener's own lanes
-// among them, a failed delivery's report being the project's of the subject it reports on - those
-// its envelope's topic names, and, for a Dispatch frame, the project of the event its payload
-// carries (dispatchFrameEvent, dispatchEventProject), on any subject, since Dispatch routes an
-// issue's event to a session or a role under a topic that names no project. A frame on an agent
+// among them, a failed delivery's report being the project's of the subject it reports on, and the
+// session's own Dispatch form and notice lane being the project's they name - those its envelope's
+// topic names, and, for a Dispatch frame, the project of the event its payload carries
+// (dispatchFrameEvent, dispatchEventProject), on any subject, since Dispatch routes an issue's
+// event to a session or a role under a topic that names no project. A frame on an agent
 // subject is a message to the session, which its subject says nothing about: a role forward, a
 // role-marked send, a kept or a taken copy and a targeted Dispatch event all arrive there. It is
 // judged by what its envelope carries instead: the projects its topic names, unless the topic is an
@@ -123,7 +126,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 // agent subject whose topic or role mark no read can tell (withheldFrameUnread); and a Dispatch
 // frame whose payload is no event and no announcement (dispatchAnnouncement), whose event's project
 // and issue key disagree, or whose event names neither and is no person's message in the session's
-// own conversation on its own agent subject (withheldDispatchProjectUnread).
+// own conversation on its own agent subject or its own Dispatch form (withheldDispatchProjectUnread).
 func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string) {
 	topic, _, err := exactFrameTopic(msg.Data)
 	if err != nil {
@@ -227,10 +230,11 @@ func dispatchAnnouncement(subject, topic string, data []byte) bool {
 const dispatchStartedSubject = "notifications.dispatch.server.started"
 
 // sessionsOwnAgentSubject reports whether subject is sessionID's own agent subject, in the old
-// form or the new one under any project token: the subject a person's message in the session's own
-// conversation is stored on.
+// form or the new one under any project token, or its own Dispatch form
+// (sessionsOwnDispatchForm): the subjects a person's message in the session's own conversation is
+// stored on.
 func sessionsOwnAgentSubject(sessionID, subject string) bool {
-	if subject == contracts.LegacyAgentSubject(sessionID) {
+	if subject == contracts.LegacyAgentSubject(sessionID) || sessionsOwnDispatchForm(sessionID, subject) {
 		return true
 	}
 	rest, found := strings.CutPrefix(subject, contracts.AgentTopicPrefix)

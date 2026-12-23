@@ -53,7 +53,7 @@ var errRelayNoticeTooLarge = errors.New("the notice of a frame too large to publ
 // as the message's, and judges the message the stream holds (relaySocket.noticeVerdict).
 //
 // cut names each text of the message the notice does not carry as the message holds it - cut
-// short, left out, or a topic replaced by the subject the stream stored the message on - so a
+// short, left out, or a topic replaced by the subject the message's frame names - so a
 // reader can tell a value the message held whole from one the notice changed; it is absent when
 // the notice carries every text the message holds whole. A text is named where the notice carries
 // it: by its name in this payload for the six this payload carries (event_id, original_topic,
@@ -108,13 +108,14 @@ func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID str
 }
 
 // relayTooLargeNotice is the envelope, encoded, that the relay sends a session in place of msg, a
-// message stored at stream sequence msg.StreamSeq of stream streamID whose frame of frameSize bytes
-// is past maxPayload, issued at issuedAt, with the payload it carries (relayTooLargePayload). room
-// is the most bytes the notice may take: the max payload less the frame's own headers, which it
-// goes under. It is the full notice where that fits room, and the bare one, built only then,
-// otherwise (tooLargeMessage); a bare notice still past room is errRelayNoticeTooLarge, and nothing
-// is published. An edge listener's relay socket builds it again from the message the stream holds
-// and passes a notice only as these bytes (relaySocket.canonicalNotice).
+// message stored at stream sequence msg.StreamSeq of stream streamID whose frame, naming
+// msg.Subject (relayShownSubject), of frameSize bytes is past maxPayload, issued at issuedAt, with
+// the payload it carries (relayTooLargePayload). room is the most bytes the notice may take: the
+// max payload less the frame's own headers, which it goes under. It is the full notice where that
+// fits room, and the bare one, built only then, otherwise (tooLargeMessage); a bare notice still
+// past room is errRelayNoticeTooLarge, and nothing is published. An edge listener's relay socket
+// builds it again from the message the stream holds and passes a notice only as these bytes
+// (relaySocket.canonicalNotice).
 func relayTooLargeNotice(msg bus.SessionMessage, streamID string, frameSize, maxPayload, room, issuedAt int64) ([]byte, relayTooLargePayload, error) {
 	message := newTooLargeMessage(msg, streamID, frameSize, maxPayload, issuedAt)
 	full, err := message.fullNotice()
@@ -142,11 +143,11 @@ type relayNoticeForm struct {
 }
 
 // tooLargeMessage is msg, a message stored at stream sequence msg.StreamSeq of stream streamID
-// whose frame of frameSize bytes is past maxPayload, read once for its two notices (fullNotice and
-// bareNotice), each issued at issuedAt and built only when asked for. It holds nothing but its
-// arguments, the clock among them, so the relay that sends a notice (relayTooLargeNotice) and an
-// edge listener's relay socket that checks one against the message the stream holds
-// (relaySocket.canonicalNotice) build the same bytes from the same message.
+// whose frame, naming msg.Subject, of frameSize bytes is past maxPayload, read once for its two
+// notices (fullNotice and bareNotice), each issued at issuedAt and built only when asked for. It
+// holds nothing but its arguments, the clock among them, so the relay that sends a notice
+// (relayTooLargeNotice) and an edge listener's relay socket that checks one against the message the
+// stream holds (relaySocket.canonicalNotice) build the same bytes from the same message.
 //
 // A notice is the listener's own (source envoy), and it stands for the message where the session's
 // plugin reads a frame: the frame's headers are the message's own (publishFrame), its topic is the
@@ -164,9 +165,9 @@ type relayNoticeForm struct {
 // escaped once and the payload's original_topic, a string inside the envelope, escaped again at
 // seven bytes a byte, so such a topic takes some 52 KB of the notice, and the texts cut to one line
 // some 10 KB more, under 64 KB in all. The bare notice leaves out every text of the message and
-// names the stored subject for its topic, for a frame whose room the full one is past. Both are
-// built from the same parts (notice), and each names in its cut every text it does not carry as
-// the message holds it (noticeTexts.cut).
+// names the subject its frame names for its topic, for a frame whose room the full one is past.
+// Both are built from the same parts (notice), and each names in its cut every text it does not
+// carry as the message holds it (noticeTexts.cut).
 type tooLargeMessage struct {
 	msg bus.SessionMessage
 	// held is each text the message holds, decoded once (heldNoticeTexts).
@@ -196,8 +197,8 @@ func (m tooLargeMessage) fullNotice() (relayNoticeForm, error) {
 	return m.notice(m.held.carried(m.msg.Subject))
 }
 
-// bareNotice is the notice that carries no text of the message: the topic the stored subject,
-// which the frame's own Envoy-Subject header already carries, and the numbers kept.
+// bareNotice is the notice that carries no text of the message: the topic the subject its frame
+// names, which the frame's own Envoy-Subject header already carries, and the numbers kept.
 func (m tooLargeMessage) bareNotice() (relayNoticeForm, error) {
 	return m.notice(noticeTexts{originalTopic: m.msg.Subject})
 }
@@ -282,10 +283,10 @@ type noticeTexts struct {
 	repoUnread bool
 }
 
-// heldNoticeTexts is each text of original, the message the stream stored as data on subject, as
-// the message holds it (noticeTexts). Its repo is the repository the GitHub event names
-// (eventRepository, which reads a CI delivery's by its subject), owner/name, and none for an event
-// that names none; an event that names one in a way readers disagree on holds one no notice
+// heldNoticeTexts is each text of original, the message the stream stored as data, whose frame
+// names subject, as the message holds it (noticeTexts). Its repo is the repository the GitHub event
+// names (eventRepository, which reads a CI delivery's by its subject), owner/name, and none for an
+// event that names none; an event that names one in a way readers disagree on holds one no notice
 // carries (repoUnread).
 func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) noticeTexts {
 	held := noticeTexts{
@@ -311,7 +312,7 @@ func heldNoticeTexts(original contracts.Envelope, subject string, data []byte) n
 // id, source, source session, summary and trace id cut to one line of relayNoticeFieldRunes
 // (noticeField); the topic whole up to what NATS takes as a subject (contracts.SubjectMaxBytes),
 // and one that is empty or past that, which no publish of the bus made, replaced by subject, the
-// one the stream stored the message on; a repo whole, or left out whole past GitHub's own limits
+// one the message's frame names; a repo whole, or left out whole past GitHub's own limits
 // (noticeRepo), and so is one readers disagree on; and a role mark whole, or left out whole where
 // the notice would change it, since a role mark cut short would name another role to the session
 // that reads it.
@@ -338,9 +339,9 @@ func (held noticeTexts) carried(subject string) noticeTexts {
 
 // cut is relayTooLargePayload's cut of a notice that carries carried of a message that holds held:
 // the name of each text the message holds that the notice does not carry as the message holds it
-// - cut short, left out, or a topic replaced by the stored subject - in the order the payload and
-// then the envelope carry them, and nil when the notice carries every text the message holds
-// whole. A text the message does not hold is no cut, whatever the notice carries in its place.
+// - cut short, left out, or a topic replaced by the subject the frame names - in the order the
+// payload and then the envelope carry them, and nil when the notice carries every text the message
+// holds whole. A text the message does not hold is no cut, whatever the notice carries in its place.
 func (held noticeTexts) cut(carried noticeTexts) []string {
 	var cut []string
 	for _, text := range []struct {

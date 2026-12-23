@@ -34,6 +34,12 @@ import (
 // message stored to look like a notice and relayed as itself, byte for byte what the stream holds,
 // is judged as every frame is and passes on the session's own subject, never held for good; and a
 // frame whose source readers disagree on claims no notice and is withheld as every such frame is.
+// A notice under the session's agent subject is read at its sequence whatever subject the stream
+// stored it on, and taken only where the relay shows that subject as the session's agent subject:
+// the relay's notice of a copy on the session's own Dispatch form passes, and a notice at the
+// sequence of another session's form copy, or of a copy on the session's agent subject of a
+// project, which the relay shows under that subject itself, is held. A frame that shows a form's
+// subject is no frame the relay sends, and is withheld, its notice among them.
 // The holds a socket answers are logged once for the run, which a verified notice ends with a line
 // of its own.
 func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T) {
@@ -47,18 +53,18 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	if held := client.PayloadLimit(); held != limit {
 		t.Fatalf("UNKNOWN: the socket's connection holds sends to %d bytes, want the cap's %d", held, limit)
 	}
-	const session = "ses_socket_claimed_notice"
+	const session, other = "ses_socket_claimed_notice", "ses_socket_claimed_other"
 	agent := contracts.LegacyAgentSubject(session)
 	streamID, err := client.StreamID(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the stream's identity: %v", err)
 	}
-	store := func(item contracts.Envelope) (uint64, []byte) {
+	store := func(subject string, item contracts.Envelope) (uint64, []byte) {
 		t.Helper()
 		data := marshalListenerEnvelope(t, item)
-		ack, err := client.JS().Publish(agent, data)
+		ack, err := client.JS().Publish(subject, data)
 		if err != nil {
-			t.Fatalf("store a message on %s: %v", agent, err)
+			t.Fatalf("store a message on %s: %v", subject, err)
 		}
 		return ack.Sequence, data
 	}
@@ -66,12 +72,12 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		return bus.RelayFrameHeader(agent, seq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
 	}
 	// noticeOf is the notice the relay sends of the message of data stored at seq, framed under
-	// header, on a connection held to limit (relayTooLargeNotice), whether or not its frame is past
-	// limit.
+	// header, whose Envoy-Subject names the subject the frame shows, on a connection held to limit
+	// (relayTooLargeNotice), whether or not its frame is past limit.
 	noticeOf := func(seq uint64, data []byte, header natsgo.Header) []byte {
 		t.Helper()
 		headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-		notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: seq, Subject: agent, Data: data}, streamID,
+		notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: seq, Subject: header.Get(bus.RelayHeaderSubject), Data: data}, streamID,
 			int64(len(data))+headerBytes, limit, limit-headerBytes, relayNoticeTestIssuedAt)
 		if err != nil {
 			t.Fatalf("build the notice of sequence %d: %v", seq, err)
@@ -80,7 +86,7 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	}
 	original := listenerTestEnvelope(agent, "socket-claimed-"+id.New())
 	original.PayloadSummary = strings.Repeat("s", limit)
-	seq, data := store(original)
+	seq, data := store(agent, original)
 	header := func(change func(natsgo.Header)) natsgo.Header {
 		header := headerOf(seq)
 		if change != nil {
@@ -110,13 +116,24 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		return []byte(respelt)
 	}
 	fitting := listenerTestEnvelope(agent, "socket-fitting-"+id.New())
-	fittingSeq, fittingData := store(fitting)
+	fittingSeq, fittingData := store(agent, fitting)
 	if frame := len(fittingData) + bus.MessageBytes(&natsgo.Msg{Header: headerOf(fittingSeq)}); frame > limit {
 		t.Fatalf("UNKNOWN: the fitting message reaches the session in a frame of %d bytes, past the max payload of %d", frame, limit)
 	}
 	resembling := listenerTestEnvelope(agent, relayNoticeDedupePrefix+"stored-to-look-like-one")
 	resembling.Source = "envoy"
-	resemblingSeq, resemblingData := store(resembling)
+	resemblingSeq, resemblingData := store(agent, resembling)
+	// tooLarge is a message on topic whose frame is past limit, as original is.
+	tooLarge := func(topic string) contracts.Envelope {
+		item := listenerTestEnvelope(topic, "socket-claimed-"+id.New())
+		item.PayloadSummary = strings.Repeat("s", limit)
+		return item
+	}
+	ownForm := "notifications.dispatch.agent.PRIV." + session
+	formSeq, formData := store(ownForm, tooLarge(contracts.AgentSubject("PRIV", session)))
+	otherFormSeq, otherFormData := store("notifications.dispatch.agent.PRIV."+other, tooLarge(contracts.AgentSubject("PRIV", other)))
+	projectSeq, projectData := store(contracts.AgentSubject("PRIV", session), tooLarge(contracts.AgentSubject("PRIV", session)))
+	shownForm := bus.RelayFrameHeader(ownForm, formSeq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
 	doubled := []byte(`{"source":"envoy","source":"agent","dedupe_key":"` + relayNoticeDedupePrefix + `x","topic":"` + agent + `"}`)
 	logs := &cmdtest.LockedBuffer{}
 	socket := &relaySocket{sockets: &relaySockets{client: client, logger: logging.NewWithWriter("test", logs)}, session: session,
@@ -143,6 +160,10 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 		{"the relay's notice of a message whose frame the max payload takes", headerOf(fittingSeq), noticeOf(fittingSeq, fittingData, headerOf(fittingSeq)), uncanonical},
 		{"a message stored to look like a notice, relayed as itself", headerOf(resemblingSeq), resemblingData, framePasses()},
 		{"a frame whose source readers disagree on", honest, doubled, frameDrops(withheldAmbiguousKey)},
+		{"the relay's notice of the session's own form copy, under the session's agent subject", headerOf(formSeq), noticeOf(formSeq, formData, headerOf(formSeq)), framePasses()},
+		{"a notice under the session's agent subject at the sequence of another session's form copy", headerOf(otherFormSeq), noticeOf(otherFormSeq, otherFormData, headerOf(otherFormSeq)), unread},
+		{"a notice under the session's agent subject at the sequence of a copy on its agent subject of a project", headerOf(projectSeq), noticeOf(projectSeq, projectData, headerOf(projectSeq)), unread},
+		{"a notice of the session's own form copy framed under that form", shownForm, noticeOf(formSeq, formData, shownForm), frameDrops(withheldShownFormSubject)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: row.header, Data: row.data}

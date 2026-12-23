@@ -53,6 +53,18 @@ const withheldPrototypeKey = "prototype_key"
 // and this reason, never its content.
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
+// withheldAnotherSessionForm is the reason a relay counts a frame under that is stored under a
+// per-session form's prefix and names another session, or none (contracts.PerSessionFormOf): such
+// a copy reaches only the session its form names, whatever follow or interest took it into this
+// session's consumer (sessionRelays.judgeFrame, edgeFrameVerdict).
+const withheldAnotherSessionForm = "another_session_form"
+
+// withheldShownFormSubject is the reason an edge listener's relay socket counts a frame under whose
+// Envoy-Subject is under a per-session form's prefix: the relay shows every copy on a form under
+// the session's agent subject (relayShownSubject), so a frame that shows a form's subject is no
+// frame the relay sends (relaySocket.frameVerdict).
+const withheldShownFormSubject = "shown_form_subject"
+
 // frameKeyWithheld is the verdict on a frame whose read of a field the edge judges by answered err
 // (exactFrameField): withheld, counted under withheldPrototypeKey for a "__proto__" key and under
 // withheldAmbiguousKey for a key readers disagree on, so the log and the count say why.
@@ -123,9 +135,16 @@ func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} 
 // is never a task-subagent frame. On other subjects it is withheld unless its payload is an
 // event the session's plugin shows (contracts.DispatchPayloadIsEvent) of a project the token lists
 // (dispatchFrameWithheld, dispatchEventProject), or a person's message in the session's own
-// conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
-// project is withheld under dispatch_project_unread.
+// conversation on its own agent subject or its own Dispatch form (dispatchDirectMessage); one the
+// edge cannot place in a project is withheld under dispatch_project_unread.
 //
+//   - a copy on a per-session form passes only on the session's own form (edgeFormVerdict): on
+//     Dispatch's form and the notice lane for a project the token lists or for none, on the
+//     merge-state form for the repository its payload names, by the repository rule, and on the
+//     broker's wake as a frame of no project; it is then judged by the rules of the session's
+//     agent subject below, its role and then its topic, as if stored there
+//     (ownSubjectFrameVerdict). A subject under a form's prefix that names another session, or
+//     none, is withheld under another_session_form;
 //   - a GitHub event is the repository rule's (relayVerdict), with no reader withheld
 //     answer_unknown, and one whose envelope names a topic that is no GitHub event's is withheld;
 //   - a message on an agent subject passes only on the session's own (ownFrameAgentSubject): a
@@ -138,11 +157,12 @@ func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} 
 //     withheld wherever its topic points; one whose topic is neither, or names no topic, is
 //     judged by its topic, as a frame with no role mark. Any other frame, a message whose role
 //     that read cannot tell among them, as the relay sends one, passes by the topic its envelope
-//     names: the session's own agent subject is a message to the session, a send or a dead
-//     letter, which passes, and any other topic is judged as a frame of that topic. A forward of
-//     a GitHub event or of another agent subject, an envelope that names no topic, and a frame
-//     encoding/json does not read (frameIsJSON) that is no role message whose topic is a role lane
-//     or an agent subject, are withheld;
+//     names: the session's own agent subject, in a form a message is stored on or under no
+//     project, is a message to the session, a send or a dead letter, which passes, and any other
+//     topic is judged as a frame of that topic. A forward of a GitHub event or of another agent
+//     subject, an envelope that names no topic, and a frame encoding/json does not read
+//     (frameIsJSON) that is no role message whose topic is a role lane or an agent subject, are
+//     withheld;
 //   - every other frame passes when contracts.SubjectProject gives it a project the token lists
 //     and, where its envelope names a topic, that topic is of the same project: the subject a
 //     relay header names and the envelope it carries are both what a publisher on the relay
@@ -178,6 +198,16 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	if verdict, withheld := dispatchFrameWithheld(data, sessionID, projects, subject); withheld {
 		return verdict
 	}
+	if contracts.UnderPerSessionFormPrefix(subject) {
+		verdict := edgeFormVerdict(repositories, sessionID, projects, subject, data)
+		if verdict.action != framePass {
+			return verdict
+		}
+		if judged := ownSubjectFrameVerdict(sessionID, projects, topic, named, data); judged.action != framePass {
+			return judged
+		}
+		return verdict
+	}
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
@@ -194,46 +224,62 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		// A role message - a role-lane forward, whose topic names the lane, or a role-marked
-		// send, whose role mark names the role - is judged by the project its role's claim works
-		// for (roleOfProjects), not by the subject the frame is stored on. A forged role claim can
-		// name the session for another project's role and have Dispatch send that role's message
-		// on the session's own subject, and a kept or a taken copy of the session's own project's
-		// role keeps the previous holder's subject as its topic; both reach the session on its own
-		// agent subject. The role is read as the session relay, a takeover pass and the kept
-		// lane's walk read it (readRoleFrame): its topic, as the plugins' transport reads it, and
-		// its role mark, each by its exact key, past a byte order mark and at any depth, so a frame
-		// the relay tells a role message is judged by that role here, whatever encoding/json makes
-		// of its other fields. It holds a role lane to the project edgeTopicRule does
-		// (contracts.RoleClaimOf). A frame whose role mark readers disagree on - one under more
-		// than one "role" key, or under a key that differs from "role" only in case, which
-		// readRoleFrame passes over and encoding/json takes - is withheld first, as one whose topic
-		// they disagree on is above (exactFrameField). A role mark is judged by its role only
-		// where a role message's topic is (roleFrameVerdict): the plugin shows the frame by its
-		// topic, so a mark of the token's project on another project's event would pass that
-		// event. A message whose role that read cannot tell is no role message, as the relay sends
-		// it, and is judged by its topic below, and so is a role-marked frame roleFrameVerdict
-		// leaves to it; one encoding/json does not read (frameIsJSON) is withheld there, as it was
-		// when the edge read the topic with encoding/json.
-		if _, _, err := exactFrameField(data, "role"); err != nil {
-			return frameKeyWithheld(err)
-		}
-		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
-			if verdict, judged := roleFrameVerdict(frame, projects); judged {
-				return verdict
-			}
-		}
-		if !named || !frameIsJSON(data) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if ownFrameAgentSubject(sessionID, projects, topic) {
-			return framePasses()
-		}
-		if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		subject = topic
+		return ownSubjectFrameVerdict(sessionID, projects, topic, named, data)
 	}
+	return projectFrameVerdict(projects, subject, topic, named)
+}
+
+// ownSubjectFrameVerdict is edgeFrameVerdict's rule for a frame on sessionID's own agent subject,
+// or on its own per-session form once the form's own rule passed it, whose envelope names topic
+// where named: its role, then its topic.
+func ownSubjectFrameVerdict(sessionID string, projects []string, topic string, named bool, data []byte) frameVerdict {
+	// A role message - a role-lane forward, whose topic names the lane, or a role-marked
+	// send, whose role mark names the role - is judged by the project its role's claim works
+	// for (roleOfProjects), not by the subject the frame is stored on. A forged role claim can
+	// name the session for another project's role and have Dispatch send that role's message
+	// on the session's own subject, and a kept or a taken copy of the session's own project's
+	// role keeps the previous holder's subject as its topic; both reach the session on its own
+	// agent subject. The role is read as the session relay, a takeover pass and the kept
+	// lane's walk read it (readRoleFrame): its topic, as the plugins' transport reads it, and
+	// its role mark, each by its exact key, past a byte order mark and at any depth, so a frame
+	// the relay tells a role message is judged by that role here, whatever encoding/json makes
+	// of its other fields. It holds a role lane to the project edgeTopicRule does
+	// (contracts.RoleClaimOf). A frame whose role mark readers disagree on - one under more
+	// than one "role" key, or under a key that differs from "role" only in case, which
+	// readRoleFrame passes over and encoding/json takes - is withheld first, as one whose topic
+	// they disagree on is in edgeFrameVerdict (exactFrameField). A role mark is judged by its role
+	// only where a role message's topic is (roleFrameVerdict): the plugin shows the frame by its
+	// topic, so a mark of the token's project on another project's event would pass that
+	// event. A message whose role that read cannot tell is no role message, as the relay sends
+	// it, and is judged by its topic below, and so is a role-marked frame roleFrameVerdict
+	// leaves to it; one encoding/json does not read (frameIsJSON) is withheld there, as it was
+	// when the edge read the topic with encoding/json.
+	if _, _, err := exactFrameField(data, "role"); err != nil {
+		return frameKeyWithheld(err)
+	}
+	if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
+		if verdict, judged := roleFrameVerdict(frame, projects); judged {
+			return verdict
+		}
+	}
+	if !named || !frameIsJSON(data) {
+		return frameDrops(withheldProjectNotHeld)
+	}
+	// The agent subject of no project is the session's own as a topic: Dispatch's copy of no
+	// project and catch-up's dead letter of none name it, and it is no session's private subject.
+	if ownFrameAgentSubject(sessionID, projects, topic) || ownNoProjectAgentSubject(sessionID, topic) {
+		return framePasses()
+	}
+	if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+		return frameDrops(withheldProjectNotHeld)
+	}
+	return projectFrameVerdict(projects, topic, topic, named)
+}
+
+// projectFrameVerdict is edgeFrameVerdict's rule for a frame judged as one of subject, whose
+// envelope names topic where named: it passes when contracts.SubjectProject gives subject a project
+// projects lists and the topic is of that project too.
+func projectFrameVerdict(projects []string, subject, topic string, named bool) frameVerdict {
 	project, _, ok := contracts.SubjectProject(subject)
 	if !ok || !slices.Contains(projects, project) {
 		return frameDrops(withheldProjectNotHeld)
@@ -360,15 +406,15 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 // when it withholds it: under withheldProjectNotHeld when the project of the event it carries
 // (dispatchFrameEvent, dispatchEventProject) is not one of projects, under
 // withheldDispatchProjectUnread when the edge cannot place the event in a project and it is no
-// person's message to the session on its own agent subject (dispatchDirectMessage), and under
-// ambiguous_key or prototype_key when the source, the payload or a field of the event is a key
-// readers disagree on. It answers false for any other frame, for a Dispatch frame of one of
-// projects, and for such a direct message, each of which the rest of the rule then judges; the
-// verdict beside false is a drop, so a caller that ignores the bool withholds the frame. Every edge
-// token is an outside token, restricted to the projects it lists, and edgeFrameVerdict runs at the
-// edge alone (sessionRelays.edgeWithholds, relaySocket.forward); a listener that is no edge one
-// reads a Dispatch frame's event project with the same readers for the private rule alone
-// (privateFrameProjects).
+// person's message to the session on its own agent subject or its own Dispatch form
+// (dispatchDirectMessage), and under ambiguous_key or prototype_key when the source, the payload or
+// a field of the event is a key readers disagree on. It answers false for any other frame, for a
+// Dispatch frame of one of projects, and for such a direct message, each of which the rest of the
+// rule then judges; the verdict beside false is a drop, so a caller that ignores the bool withholds
+// the frame. Every edge token is an outside token, restricted to the projects it lists, and
+// edgeFrameVerdict runs at the edge alone (sessionRelays.edgeWithholds, relaySocket.forward); a
+// listener that is no edge one reads a Dispatch frame's event project with the same readers for the
+// private rule alone (privateFrameProjects).
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
 	source, _, err := exactFrameField(data, "source")
 	if err != nil {
@@ -397,7 +443,7 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	switch {
 	case err != nil:
 		return frameKeyWithheld(err), true
-	case direct && ownFrameAgentSubject(sessionID, projects, subject):
+	case direct && (ownFrameAgentSubject(sessionID, projects, subject) || sessionsOwnDispatchForm(sessionID, subject)):
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
@@ -477,7 +523,8 @@ var (
 // message to sessionID: a person's message in the session's own conversation (POST
 // /api/v1/agents/{session_id}/messages, the dashboard's conversation send, a broadcast's copy to
 // the session), which belongs to no issue. Such a message is the session's own, as a send to it
-// is, and the edge passes it on the session's own agent subject. Dispatch's targeted frame of a
+// is, and the edge passes it on the session's own agent subject and on its own Dispatch form, the
+// subject Dispatch stores its copy of a session's message on. Dispatch's targeted frame of a
 // message names its recipient in the message's "target" ("session:<id>"); its delivery line holds
 // the attempt and the mode alone. The outbox publishes no issue-less event (its batch skips an
 // event with no owner), and a message's delivery receipt is never sent to a session, so this
@@ -627,7 +674,9 @@ func exactJSONField(doc []byte, key string) (json.RawMessage, bool, error) {
 
 // ownFrameAgentSubject reports whether subject is sessionID's own agent subject in a form a
 // message is stored on: ownAgentSubject's forms without the wildcard project, which no publisher
-// stores a message under, so it is no one's here.
+// stores a message under, so it is no one's here. It takes no per-session form, which
+// edgeFormVerdict judges, and no agent subject of no project, which no code stores a message on and
+// which edgeFrameVerdict takes as the session's own only as a frame's topic.
 func ownFrameAgentSubject(sessionID string, projects []string, subject string) bool {
 	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
 }

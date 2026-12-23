@@ -1,6 +1,10 @@
 import { rfc3339Millis } from "./rfc3339";
 
 export const RelayHeader = {
+  /**
+   * The subject the stream stored the message on, or the session's agent subject
+   * (`notifications.agent.<sid>`) for a copy on one of the session's own per-session forms.
+   */
   subject: "Envoy-Subject",
   streamSeq: "Envoy-Stream-Seq",
   streamID: "Envoy-Stream-Id",
