@@ -402,8 +402,6 @@ func (s *Postgres) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string
 const (
 	pullRequestsOnBranch = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
 		and state = 'open' order by number`
-	pullRequestsOnBranchInEveryState = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and branch = $2
-		order by state = 'open' desc, merged_at desc nulls last, number`
 	pullRequestByNumber = "select " + pullRequestColumns + " from pull_requests where lower(repo) = lower($1) and number = $2"
 )
 
@@ -590,15 +588,6 @@ func (s *Postgres) PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.T
 func (s *Postgres) OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
 	return s.openPullRequestsOnBranch(ctx, tx, repo, branch, fmt.Sprintf("read the open pull request rows of %s on %s", repo, branch),
 		"OpenPullRequestRowsOnBranch")
-}
-
-func (s *Postgres) PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
-	describe := fmt.Sprintf("read the pull request rows of %s on %s", repo, branch)
-	rows, err := tx.Query(ctx, pullRequestsOnBranchInEveryState, repo, branch)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	return collectPullRequests(rows, describe, "PullRequestRowsOnBranch")
 }
 
 // openPullRequestsOnBranch is the rows of the query of OpenPullRequestsOnBranch, marked readBy.

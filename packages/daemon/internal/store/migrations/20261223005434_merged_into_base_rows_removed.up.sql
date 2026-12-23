@@ -1,4 +1,4 @@
--- 20261222202411_merged_into_base_rows_removed.up.sql — the daemon judges no merge by the branch
+-- 20261223005434_merged_into_base_rows_removed.up.sql — the daemon judges no merge by the branch
 -- it went into: the merge of a task's own pull request is its merge, whatever its base.
 --
 -- What this takes out: every queued outbox row of kind notice whose payload kind is
@@ -8,6 +8,12 @@
 -- neither: pr-merged-into-base left record.validNoticeKinds and stacked_carry_read left the
 -- outbox's kinds, so such a row would fail at every attempt and hold its lane, as
 -- 20261129041016_drop_merge_holds.up.sql says of the rows it deletes. Every other row stays.
+--
+-- An older merge read saved a merged answer that named another issue and one rejected solely
+-- because of its destination in the same form: merged true, names false. Neither can be accepted
+-- without another read. Clear only those answers and make their rows runnable again. Keep the
+-- candidates, their order, other answers and the total attempts already spent. The ordinary
+-- bounded reader checks whether each candidate belongs to the issue.
 --
 -- What stays: pull_requests.merged_into_issue_base, pull_requests.stacked_check_base and
 -- pull_requests.stacked_check_after, with the values each row holds, the check
@@ -22,8 +28,9 @@
 -- database stopped and before the release before starts. The release before decodes every row
 -- this release queues, and this migration changes no schema, so the way back deletes no row and
 -- changes no table: it deletes the row schema_version records for this migration, so the roll
--- forward runs this file again and deletes the rows of both kinds the release before queued in the
--- meantime. A deleted row cannot come back: after the rollback no architect is told of a merge into
+-- forward runs this file again, repeating the cleanup and invalidating answers the old release
+-- saved. An invalidated answer is read again under whichever release runs next.
+-- A deleted row cannot come back: after the rollback no architect is told of a merge into
 -- another issue's branch made before it, and no stacked carry read queued before it runs. The
 -- release before reads a merge this release recorded into another issue's branch as its issue's
 -- merge, since merged_into_issue_base stays false on it. The outbox holds the rows
@@ -31,7 +38,19 @@
 -- forward, together. It runs twice with no error.
 --
 -- begin;
--- delete from schema_version where version = 20261222202411;
+-- delete from schema_version where version = 20261223005434;
 -- commit;
 delete from outbox where kind = 'notice' and payload->>'kind' = 'pr-merged-into-base';
 delete from outbox where kind = 'stacked_carry_read';
+
+update outbox
+set payload = jsonb_set(payload, '{progress}',
+        (payload->'progress' - 'state' - 'failures' - 'cause' - 'retryAt') ||
+        jsonb_build_object('candidates', (
+            select jsonb_agg(case when (item->'answer') @> '{"merged":true,"names":false}'::jsonb
+                then item - 'answer' else item end order by ord)
+            from jsonb_array_elements(payload #> '{progress,candidates}') with ordinality as candidate(item, ord)
+        )), false),
+    next_at = least(next_at, now())
+where kind = 'merge_read'
+    and jsonb_path_exists(payload, '$.progress.candidates[*].answer ? (@.merged == true && @.names == false)');

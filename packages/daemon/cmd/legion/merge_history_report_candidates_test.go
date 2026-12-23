@@ -22,6 +22,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestMergeHistoryCensusRejectsProgressUsingTheOldMergeRule(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "progress.json")
+	header := censusHeader{Project: "legion"}
+	old := `{"header":{"project":"legion"},"progress":{"issues":{"LEGION-2":{"state":"unread","candidates":[
+		{"number":42,"answer":{"merged":true,"names":false}}]}}}}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCensusProgress(path, header); err == nil || !strings.Contains(err.Error(), "start a new file") {
+		t.Fatalf("load old progress: got %v, want a refusal with instructions for a new file", err)
+	}
+	if err := saveCensusProgress(path, header, daemon.CensusProgress{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadCensusProgress(path, header); err != nil {
+		t.Fatalf("load progress written by this release: %v", err)
+	}
+}
+
 // censusStandIns is Dispatch and GitHub as the census's candidate reads read them, each GET
 // counted by its path: the issues' rows and results, and the pull requests a read names, by path.
 // Dispatch serves only the two reads the census makes of an issue, its row (rowPath) and its

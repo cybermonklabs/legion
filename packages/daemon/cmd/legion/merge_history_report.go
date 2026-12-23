@@ -212,9 +212,13 @@ type censusHeader struct {
 	Repos   []string `json:"repos"`
 }
 
+// The unversioned format kept answers rejected by destination as if they belonged to another issue.
+const censusProgressVersion = 1
+
 // censusProgressFile is the private file the candidate reads save and resume from: the header of
 // what it was read against, and the census's progress.
 type censusProgressFile struct {
+	Version  int                   `json:"version"`
 	Header   censusHeader          `json:"header"`
 	Progress daemon.CensusProgress `json:"progress"`
 }
@@ -274,6 +278,9 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 	if err := json.Unmarshal(data, &file); err != nil {
 		return daemon.CensusProgress{}, fmt.Errorf("decode the census's progress file %s: %w", path, err)
 	}
+	if file.Version != censusProgressVersion {
+		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s has format version %d, want %d; start a new file", path, file.Version, censusProgressVersion)
+	}
 	if names := want.diff(file.Header); names != "" {
 		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
 	}
@@ -283,7 +290,7 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 // saveCensusProgress writes header and progress over the progress file whole: to a private file
 // beside it, renamed over it, so a run stopped mid-write leaves the last progress it saved.
 func saveCensusProgress(path string, header censusHeader, progress daemon.CensusProgress) error {
-	data, err := json.Marshal(censusProgressFile{Header: header, Progress: progress})
+	data, err := json.Marshal(censusProgressFile{Version: censusProgressVersion, Header: header, Progress: progress})
 	if err != nil {
 		return err
 	}

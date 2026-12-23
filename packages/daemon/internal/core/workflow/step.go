@@ -499,8 +499,8 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
-// takesMergeAtMove says whether t's move into merging takes a merge already made (the engine's
-// mergeClosesAtMove): t's own pull request merged (onMainByOwnPullRequest), so the merge taken is
+// takesMergeAtMove says whether t's move into merging takes a merge already made. Its own pull
+// request merged (onMainByOwnPullRequest), so the merge taken is
 // t's own, never that of the pull request the loader gives the state for the event's task, and no
 // link of the issue's set holds its close (CloseHeld), where the engine starts the merger and the
 // issue waits in merging.

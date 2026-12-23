@@ -7,7 +7,7 @@ import (
 
 // retiredMergeRowsVersion is the version of the migration this file tests, which deletes the
 // queued outbox rows of the merged-into-base notice and the stacked carry read.
-const retiredMergeRowsVersion = 20261222202411
+const retiredMergeRowsVersion = 20261223005434
 
 // retiredMergeRowsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -30,7 +30,7 @@ var retiredMergeRowsKept = []string{"notice pr-merged", "dispatch_message pr-mer
 // queuedKinds is each outbox row's kind and payload kind, in queue order.
 const queuedKinds = `select kind || ' ' || coalesce(payload->>'kind', '') from outbox order by id`
 
-// 20261222202411 deletes each queued notice of kind pr-merged-into-base and each queued
+// 20261223005434 deletes each queued notice of kind pr-merged-into-base and each queued
 // stacked_carry_read row, which this release decodes no more, so no such row fails at every
 // attempt and holds its lane. It keeps every other row, and the columns and indexes the release
 // before reads and writes of a merge into another issue's branch and of a production check's
@@ -77,7 +77,47 @@ func TestTheRetiredMergeRowsLeaveTheOutbox(t *testing.T) {
 	}
 }
 
-// The way back of 20261222202411, the last paragraph of its header (migrations.WayBack), leaves
+func TestTheCutoverReopensAmbiguousMergeReads(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, retiredMergeRowsVersion-1)
+	execAll(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('merge_read','LEGION-2','{"issue":"LEGION-2","generation":1,"requester":"architect","request":"check merge",
+			"progress":{"stage":"candidates","state":"unread","attempts":8,"refreshes":1,"candidates":[
+				{"repo":"acme/widgets","number":42,"source":"link","answer":{"merged":true,"names":false}},
+				{"repo":"acme/widgets","number":43,"source":"cleared","answer":{"merged":true,"names":false}},
+				{"repo":"acme/widgets","number":44,"source":"link","answer":{"merged":true,"names":true}},
+				{"repo":"acme/widgets","number":45,"source":"link","answer":{"merged":false,"names":false}}]}}',
+			0,now()+interval '1 day',''),
+		('merge_read','LEGION-3','{"issue":"LEGION-3","generation":1,"requester":"architect","request":"check merge",
+			"progress":{"stage":"candidates","state":"unread","candidates":[
+				{"repo":"acme/widgets","number":46,"source":"link","answer":{"merged":false,"names":false}}]}}',
+			0,now()+interval '1 day','')`)
+	const progress = `select issue || ' ' || concat_ws(' ', coalesce(payload#>>'{progress,state}', 'reading'),
+		next_at <= now(), (select string_agg(
+			(c->>'number') || ':' || coalesce((c->'answer'->>'merged') || ',' || (c->'answer'->>'names'), 'unread'),
+			' ' order by ord) from jsonb_array_elements(payload#>'{progress,candidates}') with ordinality as candidates(c, ord)))
+		from outbox order by issue`
+	const unaffected = "LEGION-3 unread f 46:false,false"
+	if got, want := rowsAsText(t, store, progress), []string{
+		"LEGION-2 unread f 42:true,false 43:true,false 44:true,true 45:false,false", unaffected,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("before migration: merge reads = %q, want %q", got, want)
+	}
+	migrateThrough(t, store, retiredMergeRowsVersion)
+	if got, want := rowsAsText(t, store, progress), []string{
+		"LEGION-2 reading t 42:unread 43:unread 44:true,true 45:false,false", unaffected,
+	}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after migration: merge reads = %q, want %q", got, want)
+	}
+	const counters = `select concat_ws(' ', payload->>'request', payload#>>'{progress,stage}',
+		payload#>>'{progress,attempts}', payload#>>'{progress,refreshes}') from outbox where issue = 'LEGION-2'`
+	if got, want := rowsAsText(t, store, counters), []string{"check merge candidates 8 1"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after migration: remaining progress = %q, want %q", got, want)
+	}
+}
+
+// The way back of 20261223005434, the last paragraph of its header (migrations.WayBack), leaves
 // the schema the release before runs, since the migration changes none, and deletes the version
 // row: it runs twice with no error. A deleted row does not come back. The roll forward runs the
 // migration again, which deletes the retired rows the release before queued in the meantime.

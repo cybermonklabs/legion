@@ -729,8 +729,7 @@
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where T's own pull
 // request merged (PullState merged), never the pull request
-// PullRequest holds, and CloseHeld is false (the engine's
-// mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
+// PullRequest holds, and CloseHeld is false. Where CloseHeld, the merger is owed as at any place,
 // phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
 // engine's closeMerged does through tellHolds): its role's row there loses its completion; no
 // entry rises and no task is owed; every task still owed for that
