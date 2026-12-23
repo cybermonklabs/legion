@@ -11,7 +11,12 @@
 // it, and those of starts still running then.
 //
 // A target whose tests start a container holds the helper in its data and names its runfiles path
-// in LEGION_TEST_NATS_IMAGE_HELPER; it runs outside the sandbox, which keeps the Docker socket out.
+// in LEGION_TEST_NATS_IMAGE_HELPER. It is a requires-docker test (bazel/sh/defs.bzl): it loads the
+// image of each release it starts (//bazel/images) and names the loaded tag in
+// LEGION_TEST_NATS_IMAGE_<release, dots as underscores>, which the helper starts instead of the
+// digest, so it runs in the sandbox. Where the helper's environment names a release's own
+// nats-server binary (TESTNATS_SERVER_<release>), the helper runs that binary as a process
+// instead and needs no Docker, as in the build Job of scripts/e2e/daemon-go-job.sh.
 
 package testnats
 
@@ -40,12 +45,9 @@ import (
 // runs on it.
 const Release = "2.15.4"
 
-// SkippingRelease is nats-server 2.10.29, a server that can skip such a message (Release): the one
-// test that shows the daemon refusing it starts it.
-const SkippingRelease = "2.10.29"
-
-// imageHelperEnv names the image helper's path in the test's runfiles, under RUNFILES_DIR, else
-// TEST_SRCDIR, as Bazel sets them.
+// imageHelperEnv names the image helper: its path in the test's runfiles, under RUNFILES_DIR, else
+// TEST_SRCDIR, as Bazel sets them, or an absolute path, as the build Job of
+// scripts/e2e/daemon-go-job.sh gives it.
 const imageHelperEnv = "LEGION_TEST_NATS_IMAGE_HELPER"
 
 // endTimeout bounds the wait for the image helper to remove its containers and exit once its input
@@ -76,7 +78,7 @@ func (s *ContainerServer) Logs() (string, error) {
 // nkey users alone, each held to its permissions, and returns once the server refuses a client with
 // no credential (answering); with none it admits any client and returns once its JetStream API
 // answers. It returns the server, for a test that reads its log, and its client URL. It is for a
-// test of a release itself (the hubs' releases, SkippingRelease); a test that needs only a server
+// test of a release itself (the hubs' releases); a test that needs only a server
 // takes the pool's through URL or an in-process one (StartNkeyAuthorizedInProcess).
 func StartContainer(t testing.TB, release string, users ...NkeyUser) (*ContainerServer, string) {
 	t.Helper()
@@ -234,11 +236,14 @@ func startImageHelper() (*exec.Cmd, *rpc.Client, error) {
 	if path == "" {
 		return nil, nil, fmt.Errorf("%s names no NATS image helper: a target whose tests start a nats-server container holds //packages/envoy/internal/testnats/cmd/natsimage in its data and names its runfiles path there, and one whose tests take only the pool's server names the nats_jetstream service instead (bazel/go/services.bzl)", imageHelperEnv)
 	}
-	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	if root == "" {
-		return nil, nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
+	if !filepath.IsAbs(path) {
+		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+		if root == "" {
+			return nil, nil, fmt.Errorf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", imageHelperEnv, path)
+		}
+		path = filepath.Join(root, filepath.FromSlash(path))
 	}
-	cmd := exec.Command(filepath.Join(root, filepath.FromSlash(path)))
+	cmd := exec.Command(path)
 	// No reaper container: the helper removes its own containers when its input ends, and the
 	// reaper's image comes from Docker Hub by tag, which the test would pull unpinned.
 	cmd.Env = append(os.Environ(), "TESTCONTAINERS_RYUK_DISABLED=true")

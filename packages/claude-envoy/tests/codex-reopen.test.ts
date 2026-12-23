@@ -10,6 +10,7 @@ import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { waitFor } from "./channel-session-harness"
 import {
   CODEX_QUEUED,
@@ -19,6 +20,7 @@ import {
   ROW_TIMEOUT_MS,
   startReopenServer,
 } from "./reopen-server"
+import { rowReleases } from "./row-release"
 
 /** A Codex thread id, in the shape Codex gives one. */
 const SESSION = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
@@ -27,103 +29,97 @@ const DIRECT = legacyAgentSubject(SESSION)
 const QUEUED = CODEX_QUEUED
 const codexSession = codexSessionFor(SESSION)
 
+const releases = rowReleases()
+
 test(
   "a Codex session's NATS connection closed for good is dialed again: the relay reopens on a new connection at a new epoch, and the end of the outage is told once",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startReopenServer({
       sessionId: SESSION,
       args: ["--host", "codex"],
       env: (stateDirectory) => ({ PLUGIN_DATA: stateDirectory }),
       prepare: codexSession,
+      releases,
     })
     const { broker, gate, stderr, state } = run
     const queued = (): Promise<string> =>
       readFile(join(run.stateDirectory, QUEUED), "utf8").catch(() => "")
     const controlSubscriptions = (): number =>
       broker.subscribed.filter((subject) => subject === CONTROL).length
-    try {
-      await waitFor(
-        async () => controlSubscriptions() === 1,
-        "the live view's control subject",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      const firstEpoch = run.deliveries.at(-1)?.epoch
-      await run.closeForGood()
+    await waitFor(
+      async () => controlSubscriptions() === 1,
+      "the live view's control subject",
+      state,
+    )
+    const firstEpoch = run.deliveries.at(-1)?.epoch
+    await run.closeForGood()
 
-      await waitFor(
-        async () =>
-          count(await queued(), "Envoy inbound unavailable") === 1 &&
-          stderr().includes("envoy-channel: this session receives nothing ("),
-        "the outage told in the session and on stderr",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      expect(await queued()).toContain(
-        "because its relay subject could not be opened: Authorization Violation",
-      )
+    await waitFor(
+      async () =>
+        count(await queued(), "Envoy inbound unavailable") === 1 &&
+        stderr().includes("envoy-channel: this session receives nothing ("),
+      "the outage told in the session and on stderr",
+      state,
+    )
+    expect(await queued()).toContain(
+      "because its relay subject could not be opened: Authorization Violation",
+    )
 
-      const refusedUntil = run.deliveries.length
-      gate.open()
-      await waitFor(
-        async () =>
-          run.relaySubscriptions() === 2 &&
-          broker.liveConnections === 1 &&
-          run.deliveries.slice(refusedUntil).some((asked) => asked.epoch !== firstEpoch),
-        "the relay subscription on a new connection and a registration of a new epoch",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      await waitFor(
-        async () => controlSubscriptions() === 2,
-        "the live view's control subject on the new connection",
-        state,
-        PROCESS_WAIT_MS,
-      )
+    const refusedUntil = run.deliveries.length
+    gate.open()
+    await waitFor(
+      async () =>
+        run.relaySubscriptions() === 2 &&
+        broker.liveConnections === 1 &&
+        run.deliveries.slice(refusedUntil).some((asked) => asked.epoch !== firstEpoch),
+      "the relay subscription on a new connection and a registration of a new epoch",
+      state,
+    )
+    await waitFor(
+      async () => controlSubscriptions() === 2,
+      "the live view's control subject on the new connection",
+      state,
+    )
 
-      broker.deliverRelay(SESSION, {
-        subject: DIRECT,
-        seq: 3,
-        payload: JSON.stringify({
-          event_id: "evt-codex-after-reopen",
-          source: "agent",
-          source_session: "ses_peer",
-          topic: DIRECT,
-          dedupe_key: "delivery-codex-after-reopen",
-          issued_at: 1_760_000_000_000,
-          payload_summary: "codex peer message after the reopen",
-        }),
-        reply: "_INBOX.codex-after-reopen",
-      })
-      const answers = (): string[] =>
-        broker.published
-          .filter((frame) => frame.subject === "_INBOX.codex-after-reopen")
-          .map((frame) => frame.payload)
-      await waitFor(
-        async () => answers().includes("done"),
-        "the frame relayed on the new connection to be queued and answered done",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      expect(answers()).toEqual(["received", "done"])
-      expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
+    broker.deliverRelay(SESSION, {
+      subject: DIRECT,
+      seq: 3,
+      payload: JSON.stringify({
+        event_id: "evt-codex-after-reopen",
+        source: "agent",
+        source_session: "ses_peer",
+        topic: DIRECT,
+        dedupe_key: "delivery-codex-after-reopen",
+        issued_at: 1_760_000_000_000,
+        payload_summary: "codex peer message after the reopen",
+      }),
+      reply: "_INBOX.codex-after-reopen",
+    })
+    const answers = (): string[] =>
+      broker.published
+        .filter((frame) => frame.subject === "_INBOX.codex-after-reopen")
+        .map((frame) => frame.payload)
+    await waitFor(
+      async () => answers().includes("done"),
+      "the frame relayed on the new connection to be queued and answered done",
+      state,
+    )
+    expect(answers()).toEqual(["received", "done"])
+    expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
 
-      await waitFor(
-        async () =>
-          count(await queued(), "Envoy inbound restored") === 1 &&
-          stderr().includes("envoy-channel: this session receives again"),
-        "the end of the outage told in the session and on stderr",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      expect(count(stderr(), "envoy-channel: this session receives again")).toBe(1)
-      expect(count(await queued(), "Envoy inbound unavailable")).toBe(1)
-      expect(stderr()).toContain(
-        "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
-      )
-    } finally {
-      await run.stop()
-    }
+    await waitFor(
+      async () =>
+        count(await queued(), "Envoy inbound restored") === 1 &&
+        stderr().includes("envoy-channel: this session receives again"),
+      "the end of the outage told in the session and on stderr",
+      state,
+    )
+    expect(count(stderr(), "envoy-channel: this session receives again")).toBe(1)
+    expect(count(await queued(), "Envoy inbound unavailable")).toBe(1)
+    expect(stderr()).toContain(
+      "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
+    )
   },
   ROW_TIMEOUT_MS,
 )
@@ -136,6 +132,7 @@ test(
 test(
   "a stop while a Codex session's start waits on its flush ends the start at once, and the server exits leaving no connection open",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const interests = `/v1/interests/${SESSION}`
     const run = await startReopenServer({
       sessionId: SESSION,
@@ -146,36 +143,27 @@ test(
       onRequest: (method, path, broker) => {
         if (method === "GET" && path === interests) broker.answerPings = false
       },
+      releases,
     })
     const { broker, server, stderr, state } = run
-    try {
-      await waitFor(
-        async () => run.requests.includes(`GET ${interests}`),
-        "the start to read the listener's interests, the step before its flush",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      expect(run.sessions).toEqual([])
-      server.kill("SIGTERM")
-      // Bounded, so a server the stop does not end fails here by name rather than at the row's
-      // timeout.
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-      ])
-      expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
-      await run.stderrEnded
-      expect(stderr()).not.toContain("Codex Envoy channel server failed")
-      expect(run.sessions).toEqual([])
-      await waitFor(
-        async () => broker.liveConnections === 0,
-        "no connection left open",
-        state,
-        PROCESS_WAIT_MS,
-      )
-    } finally {
-      await run.stop()
-    }
+    await waitFor(
+      async () => run.requests.includes(`GET ${interests}`),
+      "the start to read the listener's interests, the step before its flush",
+      state,
+    )
+    expect(run.sessions).toEqual([])
+    server.kill("SIGTERM")
+    // Bounded, so a server the stop does not end fails here by name rather than at the row's
+    // timeout.
+    const exited = await Promise.race([
+      server.exited,
+      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
+    ])
+    expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
+    await run.stderrEnded
+    expect(stderr()).not.toContain("Codex Envoy channel server failed")
+    expect(run.sessions).toEqual([])
+    await waitFor(async () => broker.liveConnections === 0, "no connection left open", state)
   },
   ROW_TIMEOUT_MS,
 )
@@ -183,6 +171,7 @@ test(
 test(
   "a stop while a Codex session's first dial is dialed again ends the dial, and the server exits as an asked-for stop does",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const run = await startReopenServer({
       sessionId: SESSION,
       args: ["--host", "codex"],
@@ -192,28 +181,24 @@ test(
       gateOpen: false,
       // An address of its own (fakeHost): the count below is the one a stray client inflates.
       brokerHost: "127.86.0.4",
+      releases,
     })
     const { broker, server, stderr, state } = run
-    try {
-      await waitFor(
-        async () => stderr().includes("; dialing again in"),
-        "a refused dial dialed again",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      server.kill("SIGTERM")
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-      ])
-      if (exited !== "still running") await run.stderrEnded
-      expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
-      expect(stderr()).not.toContain("Codex Envoy channel server failed")
-      expect(run.sessions).toEqual([])
-      expect(broker.connections).toBe(0)
-    } finally {
-      await run.stop()
-    }
+    await waitFor(
+      async () => stderr().includes("; dialing again in"),
+      "a refused dial dialed again",
+      state,
+    )
+    server.kill("SIGTERM")
+    const exited = await Promise.race([
+      server.exited,
+      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
+    ])
+    if (exited !== "still running") await run.stderrEnded
+    expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
+    expect(stderr()).not.toContain("Codex Envoy channel server failed")
+    expect(run.sessions).toEqual([])
+    expect(broker.connections).toBe(0)
   },
   ROW_TIMEOUT_MS,
 )
@@ -225,6 +210,7 @@ test(
 test(
   "a stop while a Codex session's start registers stops its live view before the session shuts down",
   async () => {
+    useRowGuard(ROW_TIMEOUT_MS)
     const held = Promise.withResolvers<void>()
     let asked = false
     const run = await startReopenServer({
@@ -238,42 +224,29 @@ test(
         asked = true
         return held.promise
       },
+      releases,
     })
+    releases.push(async () => held.resolve())
     const { broker, server, stderr, state } = run
     // The server's entry among this `codex` process's servers (the test process is the session's
     // `codex`, `codexSession`): its stop removes it, so an empty directory is the stop having run.
     const servers = join(run.stateDirectory, "codex-servers", String(process.pid))
     const entries = async () =>
       (await readdir(servers).catch(() => [] as string[])).filter((name) => name.endsWith(".json"))
-    try {
-      await waitFor(async () => asked, "the first registration, held", state, PROCESS_WAIT_MS)
-      await waitFor(
-        async () => (await entries()).length === 1,
-        "the server's entry",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      server.kill("SIGTERM")
-      await waitFor(
-        async () => (await entries()).length === 0,
-        "the stop to have run",
-        state,
-        PROCESS_WAIT_MS,
-      )
-      held.resolve()
-      const exited = await Promise.race([
-        server.exited,
-        Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
-      ])
-      expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
-      const relay = deliverSubject(SESSION)
-      expect(
-        broker.unsubscribed.filter((subject) => subject === CONTROL || subject === relay)[0],
-      ).toBe(CONTROL)
-    } finally {
-      held.resolve()
-      await run.stop()
-    }
+    await waitFor(async () => asked, "the first registration, held", state)
+    await waitFor(async () => (await entries()).length === 1, "the server's entry", state)
+    server.kill("SIGTERM")
+    await waitFor(async () => (await entries()).length === 0, "the stop to have run", state)
+    held.resolve()
+    const exited = await Promise.race([
+      server.exited,
+      Bun.sleep(PROCESS_WAIT_MS).then(() => "still running" as const),
+    ])
+    expect({ exited, stderr: stderr() }).toMatchObject({ exited: 0 })
+    const relay = deliverSubject(SESSION)
+    expect(
+      broker.unsubscribed.filter((subject) => subject === CONTROL || subject === relay)[0],
+    ).toBe(CONTROL)
   },
   ROW_TIMEOUT_MS,
 )

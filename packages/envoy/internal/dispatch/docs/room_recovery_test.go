@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
@@ -171,10 +172,9 @@ func TestARoomThatFailsWhileItIsLoadingRecovers(t *testing.T) {
 // A publish loads no room of its own (publishLiveWrite); here a browser opens the document
 // between the write's commit and its publish, so the publish finds the room loading and waits for
 // that load (Server.Apply), which meets the failure.
+//
+//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinetest.Traces, in publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's publish would count as its own.
 func TestAPublishRefusedByAFailedRoomLeavesTheReplacementAlone(t *testing.T) {
-	// Not parallel: it reads every goroutine's stack in the process (goroutinetest.Traces, in
-	// publishWaitsForALoadingRoom) for a publish parked on a loading room, where another test's
-	// publish would count as its own.
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "")
 	persist := &failRoomDuringLoadStore{
@@ -343,7 +343,7 @@ func TestARoomFailureIsLoggedWithItsCauseClassAlone(t *testing.T) {
 		{"an error the classifier cannot identify", "unclassified", errors.New("a cause quoting " + marker)},
 		{"a known server fault", "document_unloadable", fmt.Errorf("%w: %s", ErrDocumentUnloadable, marker)},
 		{"a recovered panic", "panic", fmt.Errorf("%w: %s", errLoadPanic, marker)},
-		{"a database answer", "postgres sqlstate=57014", fmt.Errorf("read the document: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout: " + marker})},
+		{"a database answer", "postgres sqlstate=" + pgerrcode.QueryCanceled, fmt.Errorf("read the document: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout: " + marker})},
 		{"a document refusal", `"document is outside the Proof schema"`, fmt.Errorf("%w: %s", ErrDocSchema, marker)},
 	} {
 		t.Run(row.name, func(t *testing.T) {

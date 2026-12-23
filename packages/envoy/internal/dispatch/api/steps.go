@@ -2,6 +2,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -49,10 +50,26 @@ import (
 // daemon and write, as the role-holders publish can (issue_role_holders.go). A credential that
 // acts for a person cannot, a personal agent token
 // among them, whatever scopes it holds, and a broker token that proves the daemon's session writes
-// only while it holds legion-status. Like the design gates'
-// publish the writes append no issue event and notify nobody, since an event would feed the
-// daemon's intake with facts it caused; and they read the issue with no open check, because the
+// only while it holds legion-status. A write that sets a field appends one step.recorded in the
+// write's own transaction, carrying the record the read of the issue's steps answers, but for its
+// plan_document, which is null since the write does not read the plan, and the fields that write
+// set (model.StepRecordedEventPayload); a write that sets no field appends none. The
+// event is a row no issue owns, which the outbox publishes on the record family alone
+// (contracts.DispatchRecordSubject): it never moves the issue's last_seq, so no expected_sequence
+// fence and no unread mark sees it, no issue event list holds it, and no Legion daemon receives
+// it. It is quiet and notifies nobody. The writes read the issue with no open check, because the
 // merge that closes an issue ends a step of it.
+//
+// The step write and the commits write take one more writer, for a run of role acceptance alone:
+// the issue's assignee, on a credential that holds the person scope, a session acting with the
+// assignee's personal token among them (requireStepWriter, actingPerson), records that it accepted
+// a pull request, on any issue, Legion's included. Dispatch's check tells that acceptance from the
+// daemon's run of the architect's by the run's maker (workflowstore.Step.MadeBy): a person here, a
+// legion-daemon session there. Such a writer makes its run under an id of its own and writes only a
+// run it made, so it never sets a field of the daemon's run (workflowstore.PutOwnAcceptance); the
+// claim of the issue confers nothing. Another person, an issue with no assignee, a run another
+// writer made, a run of a role other than acceptance or a kind other than step, and the rating and
+// experiment routes are 403 STEP_WRITER.
 
 // The refusals of a step write, beside the package's own decode error and 404 ISSUE_NOT_FOUND,
 // are each the code contracts gives it, which the Legion daemon reads to end a row on:
@@ -89,25 +106,42 @@ func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 	}
 }
 
-// stepRecordInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
-// writer and the run's identity (stepIdentityInput), and each other field of the run the write
-// states. A field the body leaves out, or sends null or "", states nothing, so the write leaves it
-// to the write that knows it. A first write of a run names its task, step, kind, role and
-// generation. returned_to 0 is place 0 and states it, and answers [] states a run whose agent made
-// no call (workflowstore.StepWrite). The result's enum tag is the words of contracts'
-// STEP_RESULTS, which a tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
+// stepRecordInput is the body the step write, the rating write and the experiment write share
+// (stepWriteInput, stepRatingInput, stepExperimentInput): the writer and the run's identity
+// (stepIdentityInput), and each other field of the run the write states. A field the body leaves
+// out, or sends null or "", states nothing, so the write leaves it to the write that knows it. A
+// first write of a run names its task, step, kind, role and generation. returned_to 0 is place 0
+// and states it, and answers [] states a run whose agent made no call (workflowstore.StepWrite).
+// repo and pull_request are the pull request the run worked on, stated together
+// (workflowstore.StepPullRequest): a Dispatch of the release before ignores both, as decodeJSON
+// ignores a member a body's route does not declare, and a daemon of the release before sends
+// neither, which states none. The result's enum tag is the words of contracts' STEP_RESULTS, which a
+// tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
 	stepIdentityInput
-	Session    *string            `json:"session"`
-	Model      *string            `json:"model"`
-	SetModel   *string            `json:"set_model"`
-	Profile    *string            `json:"profile"`
-	Answers    *[]stepAnswerInput `json:"answers"`
-	StartedAt  *time.Time         `json:"started_at"`
-	EndedAt    *time.Time         `json:"ended_at"`
-	Result     *string            `json:"result" enum:"passed,failed,stopped"`
-	ReturnedTo *int               `json:"returned_to"`
-	Report     *string            `json:"report"`
+	Session     *string            `json:"session"`
+	Model       *string            `json:"model"`
+	SetModel    *string            `json:"set_model"`
+	Profile     *string            `json:"profile"`
+	Answers     *[]stepAnswerInput `json:"answers"`
+	StartedAt   *time.Time         `json:"started_at"`
+	EndedAt     *time.Time         `json:"ended_at"`
+	Result      *string            `json:"result" enum:"passed,failed,stopped"`
+	ReturnedTo  *int               `json:"returned_to"`
+	Report      *string            `json:"report"`
+	Repo        *string            `json:"repo"`
+	PullRequest *int               `json:"pull_request"`
+}
+
+// stepWriteInput is the body PUT /api/v1/issues/{key}/steps/{id} and its /api/v2 route take: the
+// shared body (stepRecordInput) and end_commit, the head a person's acceptance accepts, which it
+// names in the write that makes it, so its acceptance id (workflowstore.AcceptanceStepID) is judged
+// against it there. The daemon's write takes none (putIssueStepFrom): the commits write sets a
+// run's commits, and the rating and experiment writes, which the daemon alone makes, declare no
+// end_commit.
+type stepWriteInput struct {
+	stepRecordInput
+	EndCommit *string `json:"end_commit"`
 }
 
 // stepAnswerInput is one entry of a step write's answers: a model that answered the run's agent
@@ -121,7 +155,9 @@ type stepAnswerInput struct {
 
 // write is the step write input states, each field as the body sent it: the fields the record
 // shares with the rating route's body, which adds the rating and its reason to it, and with the
-// experiment route's body, which adds the experiment and the variant.
+// experiment route's body, which adds the experiment and the variant. A body that states either
+// half of the pull request states the pair, the half it leaves out "" or 0, which the store
+// refuses (workflowstore.StepPullRequest); a repo sent "" states nothing, as any empty text does.
 func (input stepRecordInput) write() workflowstore.StepWrite {
 	write := input.identityWrite()
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
@@ -133,6 +169,13 @@ func (input stepRecordInput) write() workflowstore.StepWrite {
 			answers[index] = workflowstore.StepAnswer(answer)
 		}
 		write.Answers = &answers
+	}
+	if repo := deref(input.Repo); repo != "" || input.PullRequest != nil {
+		pulled := workflowstore.StepPullRequest{Repo: repo}
+		if input.PullRequest != nil {
+			pulled.Number = *input.PullRequest
+		}
+		write.PullRequest = &pulled
 	}
 	return write
 }
@@ -173,7 +216,7 @@ type stepCommitsInput struct {
 // sent again changes nothing; no write is refused for its order. returned_to is set only with the
 // result, by the end that reports both (workflowstore.PutStep).
 func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
-	var input stepRecordInput
+	var input stepWriteInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -182,15 +225,22 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 }
 
 // putIssueStepFrom is the write both versions make of one run of one step, input its body: the
-// writer held to the issue's daemon's session, then the write (writeIssueStep), answering the
-// record. unmade and unchanged are writeIssueStep's: /api/v1 passes 400 STEP_INPUT and nil, and
-// /api/v2 404 STEP_NOT_FOUND and its no-op rule (putIssueStepV2).
-func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepRecordInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
+// writer held to the issue's daemon's session or, for an acceptance, to its assignee
+// (requireStepWriter), then the write (writeIssueStep), answering the record. unmade and unchanged
+// are writeIssueStep's: /api/v1 passes 400 STEP_INPUT and nil, and /api/v2 404 STEP_NOT_FOUND and
+// its no-op rule (putIssueStepV2). The body's end_commit is taken from a person's acceptance
+// alone, which names the head it accepts in the write that makes it; the daemon's write leaves it
+// to the commits route, which sets a run's commits, as it leaves start_commit and fix_check.
+func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
-	s.writeIssueStep(w, r, input.write(), actor, key, unmade, unchanged)
+	write := input.write()
+	if assignee {
+		write.EndCommit = input.EndCommit
+	}
+	s.writeIssueStep(w, r, write, actor, key, assignee, unmade, unchanged)
 }
 
 // putIssueStepRating writes the rating of a retro's run, with every field of the run the body
@@ -229,7 +279,7 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
 		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
 	}
-	s.writeIssueStep(w, r, write, actor, key, unmade, unchanged)
+	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
 }
 
 // putIssueStepExperiment writes the experiment and the variant of a run's issue, with every field
@@ -268,7 +318,7 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 	if input.Variant != nil {
 		write.Experiment.Variant = *input.Variant
 	}
-	s.writeIssueStep(w, r, write, actor, key, unmade, unchanged)
+	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
 }
 
 // putIssueStepCommits answers PUT /issues/{key}/steps/{id}/commit-set, one row that /api/v1 and
@@ -277,16 +327,16 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 // body states, written as putIssueStep writes its fields: each is set once, by the first write
 // that names it, and the record is made where the run's start and end have not landed yet. Any run
 // takes its commits, and only a run of kind step a fix_check (workflowstore.PutStep). The issue is
-// held to exist first (404 ISSUE_NOT_FOUND), the writer to the issue's daemon
-// (requireIssueDaemon), and a write that names no identity to an id no record has is 404
-// STEP_NOT_FOUND; a body every member of which the record holds as sent answers the record and
-// writes nothing (commitsHeld).
+// held to exist first (404 ISSUE_NOT_FOUND), the writer to the issue's daemon or, for an
+// acceptance, to its assignee (requireStepWriter), and a write that names no identity to an id no
+// record has is 404 STEP_NOT_FOUND; a body every member of which the record holds as sent answers
+// the record and writes nothing (commitsHeld).
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	input := v2Body[stepCommitsInput](r)
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
+	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -295,22 +345,30 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
-	s.writeIssueStep(w, r, write, actor, key, apicode.StepNotFound, func(stored workflowstore.StepRead) bool {
+	unchanged := func(stored workflowstore.StepRead) bool {
 		return putChangesNothing(input, commitsHeld(input, stored), noSetterRecorded, "")
-	})
+	}
+	s.writeIssueStep(w, r, write, actor, key, assignee, apicode.StepNotFound, unchanged)
 }
 
 // writeIssueStep is the one write of a step record, by actor to the issue
-// key, each of which the route has checked (requireIssueDaemon): the issue is read, write (its ID,
-// Issue and Project filled here from the path and the issue row) is written, and the record is
-// answered as the read lists it. A write of an id no record has that names no identity to make one
-// is refused unmade: 400 STEP_INPUT on the routes of the /api/v1 table, as any other value outside
-// its form, and 404 STEP_NOT_FOUND on /api/v2 and on both paths of the commits row. unchanged is
-// /api/v2's no-op rule, asked of the record the issue already holds under the id, read on the pool
-// before the write: where it answers true, the record is answered as it stands and nothing is
-// written. The routes of the /api/v1 table pass nil, and write.
-func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	if unchanged != nil {
+// key, each of which the route has checked (requireIssueDaemon, requireStepWriter): the issue is
+// read, write (its ID, Issue and Project filled here from the path and the issue row) is written,
+// its step.recorded is appended in the same transaction where the write set a field, and the
+// record is answered as the read lists it. assignee is a person's write of an acceptance
+// (requireStepWriter): the transaction holds actor to the issue's assignee under the issue's lock
+// and writes only a run of role acceptance that actor made (workflowstore.PutOwnAcceptance). A
+// write of an id no record has that names no identity to make one is refused unmade: 400
+// STEP_INPUT on the routes of the /api/v1 table, as any other value outside its form, and 404
+// STEP_NOT_FOUND on /api/v2 and on both paths of the commits row. unchanged is /api/v2's no-op
+// rule, asked of the record the issue already holds under the id, read on the pool before the
+// write: where it answers true, the record is answered as it stands and nothing is written. The
+// routes of the /api/v1 table pass nil, and write. An assignee's write never takes the no-op rule:
+// it reaches the transaction that holds it to the assignee and to a run it made, so another
+// person's or the daemon's run is refused even where the body changes nothing, and a write that
+// sets nothing appends nothing there.
+func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+	if unchanged != nil && !assignee {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
 			if err != nil {
@@ -336,7 +394,15 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	}
 	write.ID, write.Issue, write.Project = r.PathValue("id"), key, &project
-	written, err := workflowstore.PutStep(r.Context(), tx, write, actor, time.Now())
+	put := workflowstore.PutStep
+	if assignee {
+		if err := refuseAllButTheAssignee(r.Context(), tx, key, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		put = workflowstore.PutOwnAcceptance
+	}
+	written, set, err := put(r.Context(), tx, write, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrStepUnmade):
 		writeError(w, r, unmade, err.Error())
@@ -346,6 +412,9 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherIssue):
 		writeError(w, r, apicode.StepOtherIssue, err.Error())
+		return
+	case errors.Is(err, workflowstore.ErrStepOtherWriter):
+		writeError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+issueDaemonText("a step record", key))
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -365,10 +434,34 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	}
 	record := steps[index].Record()
+	s.commitRecordWrite(w, r, tx, actor, set, model.StepRecordedEventType, func(changed []string) any {
+		return model.StepRecordedEventPayload{StepRecord: record, Changed: changed}
+	}, record)
+}
+
+// commitRecordWrite is the tail of a write of a Legion record (writeIssueStep, putIssuePlanFrom):
+// where the write set a field its record carries, it appends eventType, the payload payloadOf
+// builds from those fields (workflowstore.RecordFields of set), in tx, as an event no issue owns:
+// the payload names its issue (events.eventOwnerKey's record case), so the append draws no
+// sequence of the issue and writes no row of it. Then it commits tx, publishes the event and
+// answers record. The append is in the write's own transaction, so the write and its event cannot
+// part: a transaction that rolls back takes both with it.
+func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any) {
+	changed := workflowstore.RecordFields(set)
+	var appended []model.Event
+	if len(changed) > 0 {
+		event, err := s.appendEvent(r.Context(), tx, model.Event{Type: eventType, Actor: actor, Payload: payloadOf(changed)})
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.publish(r.Context(), appended...)
 	WriteJSON(w, http.StatusOK, record)
 }
 
@@ -385,18 +478,91 @@ func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supp
 	}
 	key := r.PathValue("key")
 	if !s.isIssueDaemon(r, actor, key) {
-		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
-			"only a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
-			record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus))
+		writeError(w, r, apicode.StepWriter, "only "+issueDaemonText(record, key))
 		return model.Actor{}, "", false
 	}
 	return actor, key, true
 }
 
+// issueDaemonText names the writer isIssueDaemon admits of record of the issue key, and the
+// credential it writes with, for a refusal's words.
+func issueDaemonText(record, key string) string {
+	return fmt.Sprintf(
+		"a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
+		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus)
+}
+
+// stepAssigneeText is what the step write's and the commits write's descriptions say of their
+// second writer (requireStepWriter), each sentence ending in a space.
+const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
+	"that holds person, writes only a run of role acceptance and kind step, and only as the issue's assignee, on " +
+	"any issue, Legion's included: the run records that person as its maker, with the session the credential " +
+	"acted through, and the person writes only a run it made. Its id is a random (version 4) uuid, or its " +
+	"acceptance id: the version 5 uuid, in the namespace defc261e-1c99-5eb3-8b55-0df00d117e45, of the name " +
+	"<issue>/<repo>/<pull_request>/<end_commit> of the record's own values, so the write that makes it names its " +
+	"repo, pull_request and end_commit; any other id is 400 STEP_INPUT. It states only its task, step, kind, " +
+	"role, generation, started_at, ended_at, result, repo, pull_request, start_commit and end_commit. The " +
+	"issue's claim confers nothing. The merge bot's gate can count such a run only on a non-Legion pull " +
+	"request. A pull request is Legion if it uses its issue's Legion branch or a record from a proven " +
+	"Legion daemon session for the issue names it. Another person, an issue with no assignee, a run " +
+	"another writer made, a run of another role or kind, any other field and any other route of the " +
+	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
+
+// requireStepWriter is the prelude of the step write and the commits write. A credential that
+// holds the person scope writes as the person it acts for (actingPerson), the session it acted
+// through recorded beside it, the body's actor naming that session where the credential proves
+// none (actSessionFromBody), and only an acceptance of an issue whose assignee that person is,
+// which the write's transaction holds it to (writeIssueStep): assignee answers true. Any other
+// credential writes as requireIssueDaemon admits it, and a writer neither admits is refused 403
+// STEP_WRITER naming both.
+func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, key string, assignee, ok bool) {
+	key = r.PathValue("key")
+	if s.callerHoldsScope(r, model.ScopePerson) {
+		person, ok := s.actingPerson(w, r)
+		if ok {
+			person, ok = actSessionFromBody(w, r, person, supplied)
+		}
+		return person, key, true, ok
+	}
+	actor, ok = s.requireActor(w, r, supplied)
+	if !ok {
+		return model.Actor{}, "", false, false
+	}
+	if !s.isIssueDaemon(r, actor, key) {
+		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
+			"only %s; or, for a run of role %s alone, the issue's assignee, on a credential that holds the %s scope",
+			issueDaemonText("a step record", key), workflowstore.RoleAcceptance, model.ScopePerson))
+		return model.Actor{}, "", false, false
+	}
+	return actor, key, false, true
+}
+
+// refuseAllButTheAssignee refuses a person's acceptance (requireStepWriter) of the issue key unless
+// actor, the person, is the issue's assignee, read under the issue's lock in tx: 403 STEP_WRITER
+// for an issue with no assignee and for any other person.
+func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
+	var assignee *string
+	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+		return fmt.Errorf("read the assignee of %s: %w", key, err)
+	}
+	if assignee == nil || model.CanonicalLogin(*assignee) != actor.ID {
+		held := "no assignee"
+		if assignee != nil {
+			held = "the assignee " + *assignee
+		}
+		return errorf(apicode.StepWriter,
+			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person; otherwise %s",
+			key, held, actor.ID, issueDaemonText("a step record", key))
+	}
+	return nil
+}
+
 // lockRecordedIssue takes the owner lock of the issue key a record is written to, shared, then
 // reads the issue in a statement of its own and answers its project: a record write waits for the
 // issue's writer that holds the owner and holds off the next one, and two record writes do not
-// wait on each other. The store's write (workflowstore's putNode) then locks the record's own row,
+// wait on each other. The shared lock is enough because no part of a record write writes the
+// issue's row: its event is a row no issue owns (commitRecordWrite), so it draws no sequence of
+// the issue. The store's write (workflowstore's putNode) then locks the record's own row,
 // which only it writes, so the two are always taken in this order. The read has no open check, so
 // the merge that closes an issue still records its step. An issue Dispatch does not hold is
 // refused with a code of its own rather than loadIssue's NOT_FOUND: the daemon must tell a
@@ -422,10 +588,10 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 }
 
 // listIssueSteps is GET /api/v1/issues/{key}/steps: the tasks of the issue's newest plan
-// (workflowstore.NewestPlan), in the plan's order, each with the needs its node records (null
+// (workflowstore.IssuesPlans), in the plan's order, each with the needs its node records (null
 // where the node recorded none), the steps the plan gives it and every run of them ([] where none
 // ran); then every other task with a run, in the order of each such task's first run. It reads the
-// plan node and the runs alone, and no document. A closed issue's runs read as an open one's, and a
+// plan nodes and the runs alone, and no document. A closed issue's runs read as an open one's, and a
 // key no issue carries answers as GET /api/v1/issues/{key} does, 404 NOT_FOUND, so a mistyped key
 // never reads as an issue Legion never ran. Only a read that finds no run looks for the issue: the
 // write reads the issue before it records a run (404 ISSUE_NOT_FOUND), and no issue is ever
@@ -452,23 +618,27 @@ func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	plan, err := workflowstore.NewestPlan(r.Context(), s.deps.Store.Pool, key)
+	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plan, steps))
+	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
 }
 
 // issueStepTasks is what GET /api/v1/issues/{key}/steps answers of issue: the tasks of its newest
-// plan first, plan as workflowstore.NewestPlan reads it (nil for an issue with no plan), in the
-// plan's order and each with its planned steps and its needs, then each other task a run of steps
-// names, in the order of its first run, each task with its runs in the order they ran. GET
+// plan first, the last of plans as IssuesPlans orders them, in the plan's order and each with its
+// planned steps and needs, then each other task a run names, in the order of its first run, each
+// task with its runs in the order they ran. GET
 // /api/v2/issues/{key}/step-tasks pages its Tasks, and GET /api/v2/issues/{key}/steps lists the
 // runs in that order (readIssueStepTasksV2).
-func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstore.StepRead) model.IssueSteps {
+func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {
 	read := model.IssueSteps{Issue: issue, Tasks: []model.StepTask{}}
 	tasks := map[string]int{}
+	var plan *workflowstore.Plan
+	if len(plans) > 0 {
+		plan = &plans[len(plans)-1].Plan
+	}
 	if plan != nil {
 		// A planned step stands where the newest run of it stands among the records of the plan's
 		// own run of the issue (its generation): the runs come in the order they happened. A run is
@@ -491,9 +661,10 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 				newest[stepOf{step.Task, step.Place, step.Role}] = step.Result
 			}
 		}
+		document := stepPlanDocument(plan.Document)
 		for _, task := range plan.Tasks {
 			tasks[task.ID] = len(read.Tasks)
-			planned := model.StepTask{Task: task.ID, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
+			planned := model.StepTask{Task: task.ID, Document: document, Planned: make([]model.PlannedStep, 0, len(task.Steps)), Steps: []model.StepRecord{}}
 			for _, word := range task.Steps {
 				for _, name := range workflowstore.JoinedSteps(word) {
 					place := len(planned.Planned) + 1
@@ -519,7 +690,34 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 			tasks[step.Task] = index
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step.Record())
+		record := step.Record()
+		record.PlanDocument = stepPlanDocument(planInForce(plans, step))
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, record)
 	}
 	return read
+}
+
+// planInForce finds the newest version of a run's generation that was made by its start. A run
+// without a start takes the newest version of its generation. A matching plan with no document
+// does not fall back to an older plan.
+func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
+	for index := len(plans) - 1; index >= 0; index-- {
+		plan := &plans[index]
+		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
+			document := plan.Plan.Document
+			// Version 0 is the default plan's version.
+			if document == nil || document.Version == 0 {
+				return nil
+			}
+			return document
+		}
+	}
+	return nil
+}
+
+func stepPlanDocument(document *workflowstore.PlanDocument) *model.StepPlanDocument {
+	if document == nil {
+		return nil
+	}
+	return &model.StepPlanDocument{ArtifactID: document.ArtifactID, Version: document.Version}
 }

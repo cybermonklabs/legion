@@ -51,6 +51,7 @@ export type AuthScheme = "Bearer" | "DPoP";
  */
 export interface RequestCredential {
   readonly scheme: AuthScheme;
+  readonly allowAnonymousFallback?: false;
   /**
    * The headers that authenticate `method` on `url`: `Authorization`, and for a key-bound scheme
    * the proof that goes with it. A broker credential trades for a token here when the one in hand
@@ -136,12 +137,13 @@ export interface RequestCredential {
 
 /**
  * Where a person's review goes from this machine (`RequestCredential.approveRoute`): the
- * placeholder a request carries as `Authorization: DPoP <placeholder>` and as the proxy's
- * password, the proxy's URL, the certificate the proxy signs its hosts' certificates with, and
- * the hosts the approve capability reaches, one of which the Dispatch URL must name.
+ * placeholder a request carries as `Authorization: DPoP <placeholder>`, the password in the proxy
+ * URL's user info, the proxy's signing certificate, and the hosts the approve capability reaches,
+ * one of which the Dispatch URL must name.
  */
 export interface ApproveRoute {
   readonly placeholder: string;
+  readonly proxyPassword: string;
   readonly proxyUrl: string;
   readonly caCertificate: string;
   readonly hosts: readonly string[];
@@ -155,7 +157,8 @@ export interface ApproveRoute {
  * answers with that token (`BrokerTokenClient.token`), so the request still has its reserve to be
  * sent and answered, rather than going out on a deadline the credential has already spent; one
  * whose wait ends with none leaves the request its reserve to go without it, which a listener that
- * asks for no credential answers.
+ * asks for no credential answers. An Envoy attempt whose trade is still unanswered then sends
+ * nothing unless it is its caller's last word (`attemptOnce` in `transport.ts`).
  */
 export function credentialDeadline(deadline: AbortSignal, deadlineMs: number): AbortSignal {
   const reserveMs = Math.min(1_000, deadlineMs / 2);

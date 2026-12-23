@@ -5,7 +5,6 @@
 package pods
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -241,31 +240,26 @@ type IdleRoot struct {
 }
 
 // PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
-// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
-// the role's own where its row names no claim, and Branch the task branch it runs on, "" for the
-// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are
-// two starts of one role on two task branches.
+// view reads it: Role is the role of its step, and Slot the slot its claim runs in
+// (claim.Token.Slot), the role's own where its row names no claim. Two agents of one role
+// (`implementer-2`, `implementer-3`) are two starts.
 type PodWaitingStart struct {
-	Role   claim.Role
-	Slot   claim.Agent
-	Branch string
+	Role claim.Role
+	Slot claim.Agent
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
-// because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
-// cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
-// Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
-// never this text.
+// because the issue's pod was built before its plan named the role (the outbox's
+// roleWaitsForItsPod), and operators read it there. Every daemon reader of the wait tests the
+// row's awaits_pod_since column (StartWaitsForPodSQL), never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role or, for a start on a task's own branch, by a daemon whose shim cannot
-// adopt that branch (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a supervise
-// start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
-// the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
-// end of a try, and every write that resets the row's attempt clears it too, so the column alone
-// says the row waits so, from when.
+// deployment defined its role (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a
+// supervise start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a
+// try of the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every
+// other end of a try, and every write that resets the row's attempt clears it too, so the column
+// alone says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
@@ -363,6 +357,9 @@ type RunningRow struct {
 	At            int    `json:"at"`
 	OfAnotherRole bool   `json:"of_another_role"`
 	Lead          string `json:"lead"`
+	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
+	// task's wait for its agent (the id of its await-agent effect), zero for a legacy wait or none.
+	AgentWaitEffect int64 `json:"agent_wait_effect"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -371,16 +368,20 @@ type RunningRow struct {
 // issue's pod (store.readIdleView, PodKeepOf): the store and record
 // import neither each other, and both import this package. It is NULL where the run has no plan
 // rows (issue_plans holds none at its generation), and otherwise a JSON array of one RunningRow
-// for each step of each task of the run in the state running or held whose step's start was
-// delivered (plan_tasks.step_wait is empty), standing at a step its plan rows hold, at its retro
-// or at its merge, in task id order and then in place order: at a step, the step at the task's
-// place and each step the plan joins to it, those whose report the join has taken left out
-// (plan_tasks.join_reported). A held task stands at its place as the running task of a held issue
-// does, and its row says it is held. A step that waits for its agent is in no row, and neither is
-// a task at no act, waiting, stopped, done or left, or a task whose every step at its place has
-// reported. DecodeRunning reads it.
+// for each step of each task of the run in the state running or held whose step does not wait
+// (plan_tasks.step_wait is empty: no wait for its join, its agent or its attestation, which says
+// nothing of whether its start was delivered; a start the workflow core owes and has not delivered
+// yet is read), standing at a step its plan rows hold, at its retro or at its merge, in task id
+// order and then in place order: at a step, the step at the task's place and each step the plan
+// joins to it, those whose report the join has taken left out (plan_tasks.join_reported). The task
+// id order is byte order (COLLATE "C"), whatever the database's collation, the order of the
+// workflow core's copy, whose running agents the loader reads from this (the copy's
+// RunningSnapshot). A held task stands at its place as the running task of a held issue does, and
+// its row says it is held. A step that waits for its agent is in no row, and neither is a task at
+// no act, waiting, stopped, done or left, or a task whose every step at its place has reported.
+// DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`)
 }
 
 // JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
@@ -450,7 +451,7 @@ func AgentWaitersColumn(key, generation string) string {
 func stepsColumn(key, generation, which, order string) string {
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +
-		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since,
+		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
 			a.role, a.agent_key, a.agent, a.position as at,
 			case when t.running_kind = 'step' then coalesce((select l.role from plan_steps l
 			where l.issue = t.issue and l.generation = t.generation and l.task = t.task and l.position = t.position), '') else '' end as lead
@@ -465,54 +466,18 @@ func stepsColumn(key, generation, which, order string) string {
 			` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
-			'at', coalesce(t.at, 0), 'lead', t.lead, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
+			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
 			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 
-// ClaimRolesOf lists canonical role-claim identities from the deployment, including Legion's
-// standing roles, then the deployment's own in name order, so each reader built from one
-// deployment holds an equal catalogue. This catalogue reserves tokens; it never supplies an
-// agent's origin role.
-func ClaimRolesOf(deployment plan.Deployment) []claim.Role {
-	roles := make([]claim.Role, 0, len(claim.Roles)+len(deployment.Roles))
-	roles = append(roles, claim.Roles...)
-	for name := range deployment.Roles {
-		role := claim.Role(name)
-		if !slices.Contains(roles, role) {
-			roles = append(roles, role)
-		}
-	}
-	slices.Sort(roles[len(claim.Roles):])
-	return roles
-}
-
-type claimRolesKey struct{}
-
-// WithClaimRoles carries the configured canonical identities to plan and running-step reads.
-// Callers retain the immutable slice for their engine, server or runtime. A context that already
-// carries an equal catalogue is returned as it is, so each fact allocates no second value.
-func WithClaimRoles(ctx context.Context, roles []claim.Role) context.Context {
-	if len(roles) == 0 {
-		return ctx
-	}
-	if held, ok := ctx.Value(claimRolesKey{}).([]claim.Role); ok && slices.Equal(held, roles) {
-		return ctx
-	}
-	return context.WithValue(ctx, claimRolesKey{}, roles)
-}
-
-// ClaimNameReserved says whether name is another configured role's canonical claim identity.
-// Exact identity, not a prefix or numbered-name grammar, protects retained role-shaped names.
-func ClaimNameReserved(ctx context.Context, name claim.Agent, role claim.Role) bool {
+// ClaimNameReserved says whether name is another built-in role's canonical claim identity.
+// The exact name matters, not its prefix or the spelling of a numbered agent.
+func ClaimNameReserved(name claim.Agent, role claim.Role) bool {
 	if name == "" || name == claim.Agent(role) {
 		return false
 	}
-	roles, ok := ctx.Value(claimRolesKey{}).([]claim.Role)
-	if !ok {
-		roles = claim.Roles
-	}
-	return slices.Contains(roles, claim.Role(name))
+	return slices.Contains(claim.Roles, claim.Role(name))
 }
 
 // AgentRoleSQL is the own role of a named agent identified by issue, generation and agent.
@@ -565,7 +530,7 @@ func OfAnotherRoleSQL(step string) string {
 
 // DecodeRunning reads what RunningColumn, StoppedColumn and ActsColumn answer: planned is false
 // for NULL, a run with no plan rows, and rows is the array otherwise, in its order.
-func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned bool, err error) {
+func DecodeRunning(raw []byte) (rows []RunningRow, planned bool, err error) {
 	if raw == nil {
 		return nil, false, nil
 	}
@@ -575,7 +540,7 @@ func DecodeRunning(ctx context.Context, raw []byte) (rows []RunningRow, planned 
 	for i := range rows {
 		row := &rows[i]
 		row.OfAnotherRole = row.OfAnotherRole ||
-			ClaimNameReserved(ctx, plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
+			ClaimNameReserved(plan.StoredAgentName(row.Key, claim.Agent(row.Agent)), claim.Role(row.Role))
 	}
 	return rows, true, nil
 }
@@ -627,18 +592,17 @@ type IdleView struct {
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
-	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
-	// whether there is one, so the store reads only that.
+	// before its role (StartWaitsForPodSQL), is no such delivery either: the pod cannot run it, so
+	// it is counted in WaitingStarts instead. The rule reads only whether there is one, so the store
+	// reads only that.
 	Waiting bool
-	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
-	// once, in the order their rows were queued (PodWaitingStart): built before the deployment
-	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
-	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
-	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
-	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
-	// role, its slot or its task branch, as the runtime reads the pod, and names no one cause of a
-	// start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
+	// WaitingStarts are the starts that wait for the issue's pod, each role and slot once, in the
+	// order their rows were queued (PodWaitingStart): built before the issue's plan named the role
+	// or without their claim's slot (an outbox start row StartWaitsForPodSQL holds). Only the pod's
+	// update round or its release lets them start. The release of a pod no claim owns reads them for
+	// its notice of a held wait, which names what the pod lacks of each start, its role or its slot,
+	// as the runtime reads the pod, and names no one cause of a start the runtime reads no lack of
+	// (internal/daemon's unownedPodWaiters).
 	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string
@@ -650,8 +614,8 @@ type IdleView struct {
 	// report. An active look holds the pod of an issue that waits in verifying, and that of an
 	// issue out of the workflow or in a lingering tree (workflow.IdleRelease, LeftPodClose). It
 	// holds nothing of the pod of an issue that works a change again, whether a new run or its
-	// next change while the check stays open. Between looks an open check keeps the pod eligible
-	// for ordinary release, with its workspace and other-role safety checks.
+	// next change while the check stays open. Between looks an open check can keep a pod
+	// eligible for ordinary release after the issue has left the workflow.
 	RoleStopQueued     bool
 	IssueSuspendQueued bool
 	CheckLookOpen      bool
@@ -665,7 +629,7 @@ type IdleView struct {
 	WorkspaceCheckQueued bool
 	// Declined is the idle release the daemon last declined for this issue, and the zero
 	// IdleDecline where none stands: the release's check read the workspace and found work that no
-	// branch or tag on origin holds on a working copy or a local bookmark, or could not read it
+	// branch or tag on origin holds, or could not read the workspace
 	// (store's idle_release_declines). The rules keep the pod under that reason while the decline
 	// stands (IdleDecline.Stands, HoldsUnpushedWork), so a pass neither marks a release nor asks
 	// the pod again while nothing it reads has changed.
@@ -708,6 +672,13 @@ type IdleView struct {
 	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacks), the hold reads
 	// as unused while PauseHeld stays true for the all-heads read.
 	PauseRolesOnly []claim.Role
+	// PauseStops is what the stops of the project's pauses that stopped a role of the issue say of
+	// its pods (PauseStopCovers): the store fills it from the rows of project_pause_stops that
+	// ended `stopped`, of any pause, ended or open (store's readIdleView), and the daemon's release
+	// passes add the stops the issue's claims' machines owe the store (supervise.ClaimView.OwedStops)
+	// before a rule reads the view. A pod a stop covers is removed only after a read of every head
+	// of its disk finds nothing that origin lacks, however many roles of it have run since the stop.
+	PauseStops PauseStopPods
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
@@ -730,6 +701,54 @@ type IdleView struct {
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
 // holds: the children of a root that waits on a person are released like any other issue.
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
+
+// PauseStopCovers is whether a stop of a pause covers the issue's live pod (PauseStops,
+// PauseStopPods.Covers). It is false where the runtime could not say which pod the issue has
+// (PodUID ""), since a stop covers a pod and no pod is named.
+func (v IdleView) PauseStopCovers() bool { return v.PauseStops.Covers(v.PodUID) }
+
+// PauseStopPods is what the stops of a project's pauses that stopped roles of one issue say of the
+// issue's pods: the pods those stops stopped a role in, and whether a stop names no pod yet. A
+// stop covers the pod it names until that pod goes. It is a record type for the reason IdleView
+// is: the store reads it, the daemon adds what the claims' machines owe the store, and the rules
+// that read it are the daemon's.
+type PauseStopPods struct {
+	// Pods are the uids of the pods the stops name, each once, sorted.
+	Pods []string
+	// Unbound is whether a stop names no pod yet: a stop row written before the store kept a
+	// stop's pod, or one whose pod was not known, that the daemon has not yet bound to the issue's
+	// live pod (store.Store.BindPauseStopPods), or a stop a claim's machine owes the store whose
+	// pod the machine could not name (supervise.PauseStop.PodUID ""). Such a stop covers whatever
+	// pod the issue has.
+	Unbound bool
+}
+
+// With adds pod once in sorted order, or marks the stops Unbound when pod is unknown (""). It never
+// writes p's array, which a caller may still hold: the insert is into the pods clipped to their
+// length, which leaves it no spare capacity to write in place.
+func (p PauseStopPods) With(pod string) PauseStopPods {
+	if pod == "" {
+		p.Unbound = true
+	} else if at, found := slices.BinarySearch(p.Pods, pod); !found {
+		p.Pods = slices.Insert(slices.Clip(p.Pods), at, pod)
+	}
+	return p
+}
+
+// Merge adds every pod covered by other and keeps Unbound from either set of stops.
+func (p PauseStopPods) Merge(other PauseStopPods) PauseStopPods {
+	for _, pod := range other.Pods {
+		p = p.With(pod)
+	}
+	p.Unbound = p.Unbound || other.Unbound
+	return p
+}
+
+// Covers is whether a stop covers pod: pod names a pod, and a stop names it, or a stop names none
+// yet (Unbound).
+func (p PauseStopPods) Covers(pod string) bool {
+	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
+}
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
 // Dispatch status, whether it lingers after a close, whether a retro after its close holds its
@@ -894,14 +913,22 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 // same count of commits and the same change) keeps At and tells nobody (store's
 // DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
 // nothing.
+//
+// ControllerTold is whether the row is the project's controller's, which told the controller of
+// the pod the row names: its role is the controller, and the pod the row told of is that pod, or
+// one the runtime could not name (store's recordDecline, which queues the controller's
+// update-stalled notice in the transaction that writes such a row). Every other decline told the
+// controller nothing, the silent keep of a read of every head (internal/daemon's
+// silentKeptDecline), which told nobody, among them.
 type IdleDecline struct {
-	At           time.Time
-	CheckedAt    time.Time
-	Reason       string
-	StartedRow   int64
-	PodUID       string
-	Work         bool
-	Confirmation ReleaseConfirmation
+	At             time.Time
+	CheckedAt      time.Time
+	Reason         string
+	StartedRow     int64
+	PodUID         string
+	Work           bool
+	ControllerTold bool
+	Confirmation   ReleaseConfirmation
 }
 
 // Stands is whether the decline still holds the pod at now, so that the pass marks no release,
@@ -972,19 +999,19 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
-func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
+func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.Checked()) }
 
 // CheckedSince is whether the decline's last check began at at or after it, read against the
 // moment the oldest start or claim that waits on the pod began to wait: a decline checked before
 // every such wait began was read for nothing that waits now, so it holds back no update round for
 // them. A check at the very moment the wait began is read as one made for it.
-func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.Checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands). A decline of a pod no path
 // can read (DeclineWorkspaceNoReader) is never due: the same read gets the same answer.
 func (d IdleDecline) RetryDue(now time.Time) bool {
-	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
+	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.Checked().Add(DeclineUnreadRetry))
 }
 
 // Confirmed is whether the decline is of a pod no path can read (DeclineWorkspaceNoReader), names
@@ -1007,9 +1034,10 @@ func (d IdleDecline) podMoved(v IdleView) bool {
 	return d.PodUID != "" && v.PodUID != "" && d.PodUID != v.PodUID
 }
 
-// checked is the moment of the decline's last check, which is its first moment where no later
-// check has read the same work.
-func (d IdleDecline) checked() time.Time {
+// Checked is the moment of the decline's last check, which is its first moment where no later
+// check has read the same work: a turn that ends the decline starts after it (TurnedSince), and
+// the retry of a read that failed is due DeclineUnreadRetry after it (RetryDue).
+func (d IdleDecline) Checked() time.Time {
 	if d.CheckedAt.Before(d.At) {
 		return d.At
 	}

@@ -735,7 +735,8 @@ parents_may_carry() {
       return 0
     elif [ "$at" -lt "$shell" ]; then
       "$older" "$parent" "$at" "$@"
-      return
+      # A bare return in an EXIT trap can return the trap's incoming status instead.
+      return "$?"
     fi
     [ "${fields[1]}" != 0 ] || [ "$parent" = 1 ] || return 1
     parent=${fields[1]}
@@ -815,16 +816,12 @@ bounds_shown() {
 
 # procs_naming DIR NAME… prints `PID START` (proc_start) for each process whose environment gives
 # one of the NAMEs the value DIR or a path under it (names_dir), this shell itself left out. It reads
-# the environment of every process of `${proc_root:-/proc}`: the host's /proc, unless a test points
-# proc_root at a proc root of its own (links to the /proc entries of the processes it started,
-# scripts/e2e/lib/proc-root.ts), since a walk of the host's whole /proc holds the test's time to the
-# host's process count. Every process is read since a process that left every tree the run
-# recorded, a double-forked daemon the kernel gave to pid 1, is one of them: one grep narrows the
-# environments to those holding a NAME=DIR anywhere, and each is then read whole, variable by
-# variable. The shell's glob lists the entries, the shell's own test keeps those this user may read,
-# and xargs hands them to grep in calls that fit ARG_MAX: as grep's own arguments, past about
-# 80,000 processes, grep could not start. Another user's environment, which a walk of a shared
-# machine meets by the thousand, is no process of a run, and each would add a complaint below. One
+# this user's processes in `${proc_root:-/proc}` (tests can supply links to just their processes).
+# The scan includes the user's processes outside the original group, such as a double-forked daemon
+# adopted by pid 1 or a tmux pane in its own session. It skips another user's PID directory even if
+# its environment is readable; procs_naming_report_other_users=1 lists the excluded PIDs on stderr.
+# xargs batches the readable environments into grep calls that fit ARG_MAX, then names_dir reads
+# each match whole. An environment
 # of this user's that the kernel keeps from this user (/proc/<pid> is this user's and its environ
 # root's), or that grep could not read once the test had passed it (a process that made itself not
 # dumpable between), is judged once grep is done (naming_may_carry: run_descendant from a shell that
@@ -867,8 +864,8 @@ bounds_shown() {
 # process, and every read the walk makes of this shell and its line of parents would read that
 # other process.
 procs_naming() {
-  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread= naming
-  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline= incomplete=
+  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread='' naming
+  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline='' incomplete=''
   # $0 is the batch's name and "$@" the patterns (-e PATTERN pairs) and the batch's entries. grep's
   # matches go out on fd 3, the walk's own output, and its complaints on stderr. Around grep the
   # batch reads the bound where each entry's environment starts (env_start, field 50 of its stat;
@@ -919,6 +916,7 @@ exit 2'
   walk_snap=$snap
   [ -n "$shown" ] || walk_snap='BEGIN { exit }'
   local -a names=("${@:2}") naming_patterns=() naming_files=() empty_files=() listed=() entries=() unread_pids=() ancestors=()
+  local -a other_users=()
   local -A unread_seen=() named_pids=() grepped=()
   # An empty DIR would match `NAME=` followed by any absolute path (names_dir).
   [ -n "$dir" ] || {
@@ -937,15 +935,23 @@ exit 2'
     return 2
   }
   for p in "${listed[@]}"; do
-    if [ -r "$p" ]; then
+    if [ ! -O "${p%/environ}" ]; then
+      if [ "${procs_naming_report_other_users:-}" = 1 ] && [ -d "${p%/environ}" ]; then
+        pid=${p%/environ}
+        other_users+=("${pid##*/}")
+      fi
+    elif [ -r "$p" ]; then
       entries+=("$p")
-    elif [ -O "${p%/environ}" ]; then
+    else
       pid=${p%/environ}
       pid=${pid##*/}
       unread_seen[$pid]=1
       unread_pids+=("$pid")
     fi
   done
+  if [ "${#other_users[@]}" -gt 0 ]; then
+    printf "procs_naming: not this run's (other user): %s\n" "${other_users[*]}" >&2
+  fi
   # This shell's own environment is always one of them on a /proc: none read is no answer.
   [ "${#entries[@]}" -gt 0 ] || {
     echo "procs_naming: $proc lists no environ this user may read, so the processes naming $dir were not read" >&2
@@ -1027,6 +1033,7 @@ exit 2'
     pid=${p%/environ}
     pid=${pid##*/}
     [ "$pid" != "$$" ] && [ "$pid" != "$BASHPID" ] && [ -z "${named_pids[$pid]:-}" ] || continue
+    [ -O "/proc/$pid" ] || continue
     before=$(proc_start "$pid")
     [ -n "$before" ] || continue
     hold=
@@ -1082,6 +1089,7 @@ exit 2'
   if [ "${#unread_pids[@]}" -gt 0 ]; then
     naming_lineage || return 2
     for pid in "${unread_pids[@]}"; do
+      [ -O "/proc/$pid" ] || continue
       naming_may_carry "$pid" || continue
       comm=
       { read -r comm <"/proc/$pid/comm"; } 2>/dev/null || :
@@ -1162,7 +1170,7 @@ run_marks=(LEGION_E2E_RUN)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
 # run whose scratch directory is DIR (run_marks, procs_naming). It fails with 2, saying why, when
-# the walk could not read every process of the machine, once it has printed each process it did
+# the walk could not read every possible process of this run, once it has printed each process it did
 # name, and, printing none, when the caller has not marked its run: DIR is empty, or
 # LEGION_E2E_RUN in its own environment is not DIR.
 marked_processes() {

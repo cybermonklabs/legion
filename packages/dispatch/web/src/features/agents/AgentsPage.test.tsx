@@ -722,7 +722,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
     // Subtracting from open_asks would charge the reader's questions to the agent.
-    // Snoozed agent-turn asks still belong in the second number and under Later in its list.
+    // Snoozed agent-turn asks still belong in the second number and under Snoozed in its list.
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
@@ -934,6 +934,87 @@ test("filterOptions offers what the live sessions occupy, and what the filters n
   // live session carries is still offered once.
   expect(filterOptions(live, [], ["merger"]).roles).toEqual(["merger", "planner"]);
   expect(filterOptions(live, [], ["planner"]).roles).toEqual(["planner"]);
+});
+
+test("matchesFilters names a labelled session's machine by its label, and its search finds it by its pod too", () => {
+  const pod = session({
+    dir: "/workspaces/pod",
+    host: "example-pod-a",
+    machine_label: "example-devpods",
+    session_id: "pod-session",
+    title: "Pod",
+  });
+  const narrow = (machines: string[], search = "") =>
+    matchesFilters(pod, "active", { groups: [], machines, roles: [] }, searchWords(search), []);
+
+  expect(narrow(["example-devpods"])).toBe(true);
+  expect(narrow(["example-pod-a"])).toBe(false);
+  expect(narrow([], "example-pod-a")).toBe(true);
+  expect(narrow([], "devpods")).toBe(true);
+});
+
+test("filterOptions offers a machine label once for all its pods, and none of the pods", () => {
+  const live = [
+    session({ host: "example-pod-a", machine_label: "example-devpods", session_id: "one" }),
+    session({ host: "example-pod-b", machine_label: "example-devpods", session_id: "two" }),
+    session({ host: "example-box", session_id: "three" }),
+  ];
+
+  expect(filterOptions(live, [], []).machines).toEqual(["example-box", "example-devpods"]);
+});
+
+test("a row names and links the machine label of its session, and a session with none by its host", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const page = renderAgents({ listedAgents: [agents[0], pod] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Reviewer" });
+    const placeOf = (name: string) => {
+      const link = card(region, name).querySelector("[data-agent-machine]");
+      return [
+        link?.getAttribute("data-agent-machine"),
+        link?.getAttribute("href"),
+        link?.textContent,
+      ];
+    };
+
+    expect(placeOf("Reviewer")).toEqual([
+      "example-devpods",
+      "/machines/example-devpods",
+      "example-devpods",
+    ]);
+    expect(placeOf("Planner")).toEqual(["build-host", "/machines/build-host", "build-host"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("a row's hover names the pod a labelled session runs in, where its name differs from the label", async () => {
+  const pod: Agent = { ...agents[1], host: "example-pod-a", machine_label: "example-devpods" };
+  const box: Agent = {
+    ...agents[1],
+    host: "example-box",
+    machine_label: "example-box",
+    session_id: "box-session",
+    title: "Box",
+  };
+  const page = renderAgents({ listedAgents: [agents[0], pod, box] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await within(region).findByRole("heading", { name: "Box" });
+    const hoverOf = (name: string) =>
+      card(region, name).querySelector("[data-agent-dir]")?.getAttribute("title");
+
+    expect(hoverOf("Reviewer")).toBe("example-devpods (example-pod-a) · /workspaces/reviewer");
+    expect(hoverOf("Box")).toBe("example-box · /workspaces/reviewer");
+    expect(hoverOf("Planner")).toBe("build-host · /workspaces/planner");
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
 });
 
 test("Agents lists each session in its group, orders the rows inside one, and keeps a re-poll stable", async () => {
@@ -2333,9 +2414,10 @@ test("Agents shows only the newest exchange and folds the rest behind Show N old
 });
 
 // An agent answering a human's direct message is news the human did not go looking for: the
-// count shows in the navigation and on the agent's row until the conversation is opened, and
-// opening it records how far it was read, so the count stays gone on every device.
-test("an agent's unread reply shows on its row and in the navigation until its conversation is opened", async () => {
+// count shows on the agent's row until the conversation is opened, and opening it records how far
+// it was read, so the count stays gone on every device. The navigation draws no count of its own:
+// the Inbox number counts the reply with the rest.
+test("an agent's unread reply shows on its row until its conversation is opened, and in no second count of the navigation", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     agentState: { "planner-session": { unread_replies: 1 } },
@@ -2349,11 +2431,12 @@ test("an agent's unread reply shows on its row and in the navigation until its c
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    // The test viewport is compact, so the shell's header carries the badge the rail would.
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     expect(within(planner).queryByText("At /dash.")).not.toBeInTheDocument();
 
     const opener = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
+    // The test viewport is compact: the shell's header draws the Inbox link and no second count.
+    expect(screen.getByRole("link", { name: /^Inbox/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /^New repl/ })).not.toBeInTheDocument();
     const releaseReads = page.holdAgentStateReads();
     // The reads that follow the write wait, so what the row sees is what the page stored of
     // the write's own answer, not what a later read brought.
@@ -2431,9 +2514,9 @@ test("the New replies pill is held while its row is open, and a press on it then
   }
 });
 
-// The count sums every session that answered the viewer, and a session often answers and then
-// exits. A reply from a session no longer in the live list still has a row, whose name links to
-// its live view where the reply is read, so the badge is always one the viewer can clear.
+// A session often answers and then exits. A reply from a session no longer in the live list still
+// has a row, whose name links to its live view where the reply is read, so the row's count is
+// always one the viewer can clear.
 test("a reply from a session that has ended keeps a row that opens its conversation", async () => {
   const ended = "01a0e52e-0000-7000-8000-00000000abcd";
   const page = renderAgents({
@@ -2442,7 +2525,6 @@ test("a reply from a session that has ended keeps a row that opens its conversat
   });
 
   try {
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     const region = await screen.findByRole("region", { name: "Replied, no longer connected" });
     const open = within(region).getByRole("link", { name: "session:01a0e52e…" });
     expect(open).toHaveAttribute("href", `/agents/${ended}/live`);
@@ -3253,15 +3335,6 @@ test("a broadcast whose selection holds an Aside-only session goes as an Aside u
     page.view.unmount();
     page.restore();
   }
-});
-
-test("a broadcast composer labels a mode-mismatched recipient", () => {
-  const [, reviewer] = agents;
-  const composer = broadcastPlan(new Set([reviewer.session_id]), currentList([reviewer]), "btw");
-
-  // `MODE_LABELS` (`features/conversation/delivery.ts`) names the mode in this composer-facing
-  // label; the server's stored diagnostic keeps the wire name.
-  expect(composer.excluded[0]?.reason).toBe("does not advertise BTW");
 });
 
 test("a mode both recipients advertise takes the excluded one back in", async () => {
@@ -4702,8 +4775,8 @@ test("a refused send's row shows its message formatted on one line, with its who
 });
 
 // A collapsed group keeps its rows mounted, hidden, so a row the reader had open is still
-// expanded in there. Nobody can see it, so a reply that arrives then must stay unread - in the
-// navigation and on the row - until the group opens and puts the conversation back on screen.
+// expanded in there. Nobody can see it, so a reply that arrives then must stay unread on the row
+// until the group opens and puts the conversation back on screen.
 test("an open row a collapsed group hides marks nothing read, and opening the group reads it", async () => {
   // A body is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads in real time.
   await warmMarkdownRenderer();
@@ -4750,7 +4823,9 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
     // task, so the assertion below is not merely early.
     await tick(20);
     expect(page.putAgentState).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "New reply 1" })).toBeTruthy();
+    expect(
+      within(staleCard).getByRole("button", { hidden: true, name: "New reply 1 from Stale" })
+    ).toBeTruthy();
 
     await user.click(fold);
     await waitFor(() =>

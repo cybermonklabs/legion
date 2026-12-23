@@ -4,11 +4,12 @@
  *  that changes breaks the client in the same commit. A recording is not code: its bodies are
  *  JSON in a file nothing compiles, so a changed shape would leave every recording stale and
  *  every stubbed row green until the nightly re-records. This test is what closes that window -
- *  it runs on every pull request that touches packages/dispatch, and the drift fails on the
- *  commit that causes it rather than hours later.
+ *  it runs in every merge group whose change touches packages/dispatch, and the drift fails
+ *  before the commit that causes it merges rather than hours later.
  *
  *  What it refuses, per entry: a path that matches no route of
- *  `packages/contracts/schemas/dispatch-openapi.json`, a method that route does not take, a
+ *  `packages/contracts/schemas/dispatch-openapi.json` (or, under `/api/v2/`, of
+ *  `dispatch-openapi-v2.json`, which holds the one Inbox read), a method that route does not take, a
  *  status that operation does not declare, a JSON body that fails that status's schema, and a
  *  200 that answers a stored text without the display tree the contract declares beside it, or
  *  with a tree that holds nothing to draw. An event carries its trees in a map of its own, keyed
@@ -40,7 +41,12 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { issueClaimEventPayloadFields } from "@legion/contracts";
+import {
+  AskResolutionSchema,
+  CheckStateChangedEventPayloadSchema,
+  type DispatchEvent,
+  issueClaimEventPayloadFields,
+} from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
@@ -72,29 +78,49 @@ const documentPath = fileURLToPath(
   new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
 );
 const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
+const v2DocumentPath = fileURLToPath(
+  new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url)
+);
+const v2Document = JSON.parse(readFileSync(v2DocumentPath, "utf8")) as OpenApiDocument;
+
+/** One generated document a recorded `/api` path is held to, with the ids it is registered under:
+ *  `id` as generated, `trees` with the display-tree demand added (`demandingTrees`). Each is
+ *  registered apart, so every `$ref` resolves into its own components. */
+interface Contract {
+  readonly document: OpenApiDocument;
+  readonly id: string;
+  readonly trees: string;
+}
+
+const v1Contract: Contract = { document, id: "dispatch", trees: "trees" };
+const v2Contract: Contract = { document: v2Document, id: "dispatch-v2", trees: "trees-v2" };
 
 const recordings = recordingsDirectory();
 
 /** Every committed recording, by its path relative to that directory. */
 const files = recordingsUnder(recordings);
 
-/** The document's routes with their segments, split once. `routeOf` runs for every entry of
- *  every recording - thousands over a hundred and fifty routes - and splitting the table inside
- *  it cost 424 ms of this test's run against 67 ms with the split hoisted. */
-const routeTable = Object.keys(document.paths).map((route) => ({
-  route,
-  segments: route.split("/"),
-}));
+/** The two documents' routes with their segments, split once. `routeOf` runs for every entry of
+ *  every recording - thousands over some three hundred and fifty routes - and splitting the table inside
+ *  it cost 424 ms of this test's run against 67 ms with the split hoisted. The two documents'
+ *  routes never meet: v1's start `/api/v1/` and v2's `/api/v2/`. */
+const routeTable = [v1Contract, v2Contract].flatMap((contract) =>
+  Object.keys(contract.document.paths).map((route) => ({
+    contract,
+    route,
+    segments: route.split("/"),
+  }))
+);
 
-/** The templated route of the document that `path` is an instance of, or undefined where none
- *  is. A route's `{name}` segment takes one path segment, which is what the Go route table
- *  writes and what the generator copies. The route with the most literal segments wins, so a
- *  path that two routes match is read as the more specific one's. */
-function routeOf(path: string): string | undefined {
+/** The templated route that `path` is an instance of, with the document declaring it, or
+ *  undefined where none is. A route's `{name}` segment takes one path segment, which is what the
+ *  Go route table writes and what the generator copies. The route with the most literal segments
+ *  wins, so a path that two routes match is read as the more specific one's. */
+function routeOf(path: string): { contract: Contract; route: string } | undefined {
   const wanted = path.split("/");
-  let best: string | undefined;
+  let best: { contract: Contract; route: string } | undefined;
   let bestLiterals = -1;
-  for (const { route, segments } of routeTable) {
+  for (const { contract, route, segments } of routeTable) {
     if (segments.length !== wanted.length) continue;
     let literals = 0;
     let matches = true;
@@ -107,7 +133,7 @@ function routeOf(path: string): string | undefined {
       literals += 1;
     }
     if (matches && literals > bestLiterals) {
-      best = route;
+      best = { contract, route };
       bestLiterals = literals;
     }
   }
@@ -138,6 +164,24 @@ interface TreePair {
   field: string;
 }
 
+/** The pairs whose text the server reads a tree of on some of the records their schema shapes
+ *  and not on the rest, each with what tells those records apart: the demand below is made of
+ *  such a record alone, and the rest answer the text with no tree because there is none to read.
+ *
+ *  A priority's history states every change to the priority in acts of one shape, and the only
+ *  act whose `value` is a stored text is the one stating its description: every other states a
+ *  title, an owner, a rank, a state, a visibility or an issue, none of which any writer stores a
+ *  tree of (`displaymodel.PriorityAct`'s own words, `api/priorities.go`'s `shapePriorityActs`,
+ *  and `descriptionAct` of `api/display_trees_routes_test.go`, which holds the Go rows to the
+ *  same line).
+ *
+ *  Each is a narrowing of one pair's demand and never of another's, and the canary below holds
+ *  every one of them to a pair the walk demands, so a condition on a pair the contract no longer
+ *  declares fails here rather than narrowing nothing in silence. */
+const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
+  "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
+};
+
 /** The document again, with one demand added at every schema that declares such a pair - a
  *  property whose name is another property's with `_tree` on the end: a body that answers the
  *  text must answer its tree beside it, and that tree must hold content. A text the server
@@ -145,7 +189,8 @@ interface TreePair {
  *  non-empty string alone, and a field that is absent or null demands nothing. The content is
  *  demanded because the contract's tree schema takes `{"type":"doc"}`, the empty document a row
  *  draws as nothing: a tree that holds no node answers a text that holds one with nothing, which
- *  is the row reading its own parse under another name.
+ *  is the row reading its own parse under another name. A pair `TREED_WHERE` holds a condition
+ *  for demands its tree of the records that condition names and of no other.
  *
  *  A list of texts declares its trees as a list beside it, `_trees` on the end - an answer's
  *  chosen labels and `selected_trees` - one tree for each text at its own index. A body that
@@ -189,14 +234,16 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     // The kinds are read where the member names one: a member that names no kind, or a schema
     // that stopped declaring one, is demanded the tree as any other pair's member is.
-    demands.push({
-      if: {
-        properties: {
-          [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
-          ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
-        },
-        required: [field],
+    const holdsText = {
+      properties: {
+        [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+        ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
       },
+      required: [field],
+    };
+    const where = TREED_WHERE[pair];
+    demands.push({
+      if: where === undefined ? holdsText : { allOf: [holdsText, where] },
       // `then` here is JSON Schema's own keyword beside `if`, and this object is handed to ajv
       // rather than awaited: the rule guards against an object a `await` would mistake for a
       // promise, which nothing here does.
@@ -221,18 +268,28 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
   return { ...copied, allOf: [...held, ...demands] };
 }
 
-/** Every pair the walk above demanded a tree of, filled as it builds the document below. */
+/** Every pair the walk above demanded a tree of in the v1 document, filled as it builds the
+ *  document below. */
 const demandedPairs: TreePair[] = [];
+
+/** The same of the v2 document, whose schemas declare pairs of their own. */
+const demandedV2Pairs: TreePair[] = [];
 
 // `demandingTrees` walks every node of the document and so answers `unknown`; the document it
 // was given is an object, so its clone is one. The root itself stands under no name and declares
 // no property, so the empty name it is walked with is recorded against nothing.
 const demandedDocument = demandingTrees(document, "", demandedPairs) as Record<string, unknown>;
+const demandedV2Document = demandingTrees(v2Document, "", demandedV2Pairs) as Record<
+  string,
+  unknown
+>;
 const withTrees = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-withTrees.addSchema({ $id: "trees", ...demandedDocument });
+withTrees.addSchema({ $id: v1Contract.trees, ...demandedDocument });
+withTrees.addSchema({ $id: v2Contract.trees, ...demandedV2Document });
 
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
-ajv.addSchema({ $id: "dispatch", ...document });
+ajv.addSchema({ $id: v1Contract.id, ...document });
+ajv.addSchema({ $id: v2Contract.id, ...v2Document });
 
 /** The GitHub proxy's contract, which `contract_test.go` in its package holds to the proxy's own
  *  declarations, as the OpenAPI document is held to the route table. */
@@ -410,9 +467,10 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  at all for any other type (`packages/envoy/internal/dispatch/api/event_trees.go`'s
  *  `eventPayloadTexts`). A recording is read for every field instead, because a payload that
  *  gains a text the server answers no tree for is the drift this is here to refuse. Run over the
- *  132 recordings committed today, that wider reading demands a tree in six places - the body of
- *  a `comment.created`, a `message.created` and a `message.answered`, and an `ask.opened`'s
- *  question and its two option labels - and every one of them is answered, so it is kept as it
+ *  174 recordings committed today, that wider reading demands a tree in thirteen places - the
+ *  body of a `comment.created`, a `message.created` and a `message.answered`, an `ask.opened`'s
+ *  question, its three option labels and two of its option descriptions, and an `ask.answered`'s
+ *  question and its three option labels - and every one of them is answered, so it is kept as it
  *  stands rather than narrowed to the families that file names.
  *
  *  A member holding a list of texts - an answer's `selected` - is no string, and demands nothing
@@ -420,20 +478,41 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
- *  of the deciding input that the server answers no tree for and the event's line draws as
- *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
+ *  An event's `reason` is read as a word and not a text where `reasonWords` names its event type
+ *  and the word: an issue claim event's while it holds one of the words `claimReasons` lists; a
+ *  check state event's while it holds one of the words `checkStateReasons` lists (`no_result`,
+ *  `fail` and the rest, the cause Dispatch computed for the state, for which the server answers no
+ *  tree since a `check.state_changed` holds no body and no ask: `eventPayloadTexts`); and an
+ *  attribution move's whatever it holds, a fixed description of the deciding input that the server
+ *  answers no tree for and the event's line draws as characters (`attribution-move-reason`,
+ *  `rendered: false`, in `DISPATCH_READING_SURFACES`).
+ *  None of them changes how this guard reads a person's Markdown, such as an ask's resolution. */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
-function isClaimReason(event: RecordedEvent, at: string): boolean {
+const checkStateReasons = new Set<string>(
+  CheckStateChangedEventPayloadSchema.unwrap().shape.reason.options
+);
+
+/** The words each event type's `payload.reason` may hold where it is a word and carries no tree,
+ *  or `"any"` where every reason that type holds is one. A type it does not name has no such
+ *  word: its reason is a written text, which carries its tree. */
+const reasonWords: Readonly<Record<string, ReadonlySet<string> | "any">> = {
+  "issue.claimed": claimReasons,
+  "issue.released": claimReasons,
+  "check.state_changed": checkStateReasons,
+  "issue.pull_request_attribution_changed": "any",
+};
+
+function isReasonWord(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
-  if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
+  const words = Object.hasOwn(reasonWords, event.type) ? reasonWords[event.type] : undefined;
+  if (words === undefined) return false;
+  if (words === "any") return true;
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
-  return typeof payload.reason === "string" && claimReasons.has(payload.reason);
+  return typeof payload.reason === "string" && words.has(payload.reason);
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
@@ -515,10 +594,11 @@ function checkTrees(file: string): number {
     // this passes over - a route the contract does not cover, an answer that is no JSON - is one
     // they have already refused, so nothing is left unguarded by the quiet `continue`s here.
     if (entry.response.status !== 200) continue;
-    const route = routeOf(new URL(entry.request.url).pathname);
-    if (route === undefined) continue;
+    const found = routeOf(new URL(entry.request.url).pathname);
+    if (found === undefined) continue;
+    const { contract, route } = found;
     const method = entry.request.method.toLowerCase();
-    const declared = document.paths[route]?.[method]?.responses ?? {};
+    const declared = contract.document.paths[route]?.[method]?.responses ?? {};
     const code = declared["200"] === undefined ? "default" : "200";
     const schema = declared[code]?.content?.["application/json"]?.schema;
     const body = entry.response.content.text;
@@ -530,7 +610,7 @@ function checkTrees(file: string): number {
     ) {
       continue;
     }
-    const validate = withTrees.getSchema(schemaPointer("trees", route, method, code));
+    const validate = withTrees.getSchema(schemaPointer(contract.trees, route, method, code));
     if (validate === undefined) continue;
     const where = `${entry.request.method} ${new URL(entry.request.url).pathname} in ${file}`;
     const answered: unknown = JSON.parse(body);
@@ -545,10 +625,7 @@ function checkTrees(file: string): number {
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
-        if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
-          continue;
-        }
+        if (isReasonWord(event, at)) continue;
         expect(
           holdsContent(event.trees?.[at]),
           `${where}: event ${event.id} (${event.type}) answers ${at} without a display tree ` +
@@ -628,16 +705,69 @@ describe("every committed recording answers what the generated contract declares
     expect(githubValidators.error({ code: "SOMETHING_ELSE", error: "refused" })).toBe(false);
   });
 
-  test("an issue claim event's reason word carries no tree, and a written reason still does", () => {
+  test("an event's reason word carries no tree, and a written reason still does", () => {
     const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
-    expect(isClaimReason(claimed, "payload.reason")).toBe(true);
-    expect(
-      isClaimReason(
+    const changed = { id: 1, payload: { reason: "no_result" }, type: "check.state_changed" };
+    const moved = {
+      id: 1,
+      payload: { reason: "the body's trailer names CORE-2" },
+      type: "issue.pull_request_attribution_changed",
+    };
+    expect(claimReasons.size).toBeGreaterThan(1);
+    expect(checkStateReasons.size).toBeGreaterThan(1);
+    const rows: [string, RecordedEvent, string, boolean][] = [
+      ["a claim's reason word", claimed, "payload.reason", true],
+      ["a release's reason word", { ...claimed, type: "issue.released" }, "payload.reason", true],
+      [
+        "a claim's written reason",
         { ...claimed, payload: { reason: "the lane stalled overnight" } },
-        "payload.reason"
-      )
-    ).toBe(false);
-    expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+        "payload.reason",
+        false,
+      ],
+      [
+        "a claim word on a comment",
+        { ...claimed, type: "comment.created" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a reason on a type named for a prototype key",
+        { ...claimed, type: "constructor" },
+        "payload.reason",
+        false,
+      ],
+      ["a check state's reason word", changed, "payload.reason", true],
+      [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
+        "a check state's written reason",
+        { ...changed, payload: { reason: "the runner lost its disk" } },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a claim",
+        { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
+        "payload.reason",
+        false,
+      ],
+      ["a check state's body", changed, "payload.body", false],
+      ["an attribution move's reason", moved, "payload.reason", true],
+      ["an attribution move's nested reason", moved, "payload.details.reason", false],
+    ];
+    for (const [what, event, at, word] of rows) {
+      expect(isReasonWord(event, at), what).toBe(word);
+    }
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read
@@ -672,15 +802,16 @@ describe("every committed recording answers what the generated contract declares
           checkGithubRead(entry, url, where);
           continue;
         }
-        if (!url.pathname.startsWith("/api/v1/")) {
+        if (!/^\/api\/v[12]\//.test(url.pathname)) {
           expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
           continue;
         }
-        const route = routeOf(url.pathname);
-        expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
-        if (route === undefined) continue;
+        const found = routeOf(url.pathname);
+        expect(found, `${where}: no route of the generated contract takes this path`).toBeDefined();
+        if (found === undefined) continue;
+        const { contract, route } = found;
         const method = entry.request.method.toLowerCase();
-        const operation = document.paths[route]?.[method];
+        const operation = contract.document.paths[route]?.[method];
         expect(operation, `${where}: the route declares no such method`).toBeDefined();
         const status = String(entry.response.status);
         const declared = operation?.responses ?? {};
@@ -699,7 +830,7 @@ describe("every committed recording answers what the generated contract declares
         ) {
           continue;
         }
-        const pointer = schemaPointer("dispatch", route, method, code);
+        const pointer = schemaPointer(contract.id, route, method, code);
         const validate = ajv.getSchema(pointer);
         expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
         if (validate === undefined) continue;
@@ -724,6 +855,16 @@ describe("every committed recording answers the display tree of every stored tex
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       ...TREE_PAIRS,
     ]);
+    // The v2 document's pairs are its own schemas', which no list beside it names; a walk that
+    // found none would leave every v2 answer demanded nothing.
+    expect(demandedV2Pairs.length, "the pairs the v2 document declares").toBeGreaterThan(0);
+  });
+
+  // A condition that named a pair the contract no longer declares would narrow nothing, and the
+  // text it excuses would go on being demanded of every record or of none with nothing said.
+  test("every condition on a demand names a pair the contract declares", () => {
+    const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
+    expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
   });
 
   // The event branch of `checkTrees` is reached through `isEventList`, and that is derived from the
@@ -756,7 +897,7 @@ describe("every committed recording answers the display tree of every stored tex
   });
 });
 
-describe("recorded attribution reasons keep the display-tree boundary", () => {
+describe("recorded event reasons keep the display-tree boundary", () => {
   const directories = temporaryDirectories("attribution-reason-recordings");
   const literalReason = `the body's trailer "Dispatch: CORE-2"`;
   let recording: Har;
@@ -765,7 +906,7 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
   let payload: Record<string, unknown>;
   let drawing: unknown;
 
-  beforeAll(() => {
+  function* issueEventResponses() {
     for (const file of files) {
       const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
       for (const entry of har.log.entries) {
@@ -777,19 +918,23 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
         ) {
           continue;
         }
-        const events = JSON.parse(entry.response.content.text) as RecordedEvent[];
-        const found = events.find(
-          (event) => event.type === "issue.pull_request_attribution_changed"
-        );
-        const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
-        if (found === undefined || tree === undefined) continue;
-        recording = har;
-        response = entry;
-        attribution = { ...found, trees: undefined };
-        payload = { ...(found.payload as Record<string, unknown>), reason: literalReason };
-        drawing = tree;
-        return;
+        const events = JSON.parse(entry.response.content.text) as DispatchEvent[];
+        yield { har, entry, events };
       }
+    }
+  }
+
+  beforeAll(() => {
+    for (const { har, entry, events } of issueEventResponses()) {
+      const found = events.find((event) => event.type === "issue.pull_request_attribution_changed");
+      const tree = events.flatMap((event) => Object.values(event.trees ?? {})).find(holdsContent);
+      if (found === undefined || tree === undefined) continue;
+      recording = har;
+      response = entry;
+      attribution = { ...found, trees: undefined };
+      payload = { ...found.payload, reason: literalReason };
+      drawing = tree;
+      return;
     }
     throw new Error(
       "No recorded issue events response carries an attribution move and a display tree"
@@ -825,6 +970,49 @@ describe("recorded attribution reasons keep the display-tree boundary", () => {
     }
     expect(checkEvents([{ ...event, trees: { [at]: drawing } }])).toBe(1);
   }
+
+  test("recorded check-state reason codes do not hide unknown codes or ask resolution text", () => {
+    for (const { events } of issueEventResponses()) {
+      const state = events.find(
+        (event) => event.type === "check.state_changed" && event.payload.reason !== ""
+      );
+      const ask = events.find(
+        (event) => event.type === "ask.opened" && holdsContent(event.trees?.["payload.question"])
+      );
+      if (state?.type !== "check.state_changed" || ask?.type !== "ask.opened") continue;
+
+      const code = { ...state, trees: undefined };
+      expect(checkEvents([code])).toBe(1);
+      expect(() =>
+        checkEvents([{ ...code, payload: { ...state.payload, reason: "a new reason in prose" } }])
+      ).toThrow("(check.state_changed) answers payload.reason without a display tree");
+      expect(() =>
+        checkEvents([
+          { ...code, payload: { ...state.payload, details: { reason: ask.payload.question } } },
+        ])
+      ).toThrow("(check.state_changed) answers payload.details.reason without a display tree");
+
+      // Use actual recorded prose and its display tree in the resolution field that takes prose.
+      const resolution = AskResolutionSchema.parse({
+        kind: "resolved",
+        reason: ask.payload.question,
+        actor: ask.actor,
+        at: ask.created_at,
+      });
+      const resolved = {
+        ...ask,
+        type: "ask.resolved",
+        payload: { ...ask.payload, state: "resolved", resolution },
+      };
+      expect(() => checkEvents([code, resolved])).toThrow(
+        "(ask.resolved) answers payload.resolution.reason without a display tree"
+      );
+      const trees = { ...ask.trees, "payload.resolution.reason": ask.trees?.["payload.question"] };
+      expect(checkEvents([code, { ...resolved, trees }])).toBe(2);
+      return;
+    }
+    throw new Error("No recorded issue events response carries a check state and an ask tree");
+  });
 
   test("literal attribution reasons need no display tree", () => {
     for (const reason of [

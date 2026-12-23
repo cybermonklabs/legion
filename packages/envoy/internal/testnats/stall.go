@@ -76,7 +76,8 @@ func StartStallRelay(t testing.TB, target string) *StallRelay {
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var set error
 		if err := raw.Control(func(fd uintptr) {
-			// The kernel raises 1 to its minimum, and the sockets the listener accepts take it.
+			// The kernel raises 1 to its minimum, and the sockets the listener accepts take it
+			// (serve sets it on each accepted socket again).
 			set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
 		}); err != nil {
 			return err
@@ -229,6 +230,14 @@ func (r *StallRelay) serve() {
 		if err != nil {
 			return
 		}
+		// gVisor's netstack gives an accepted socket the listener's receive buffer size but not
+		// the lock a set size puts on it, so it grows that buffer with what the client sends
+		// before a stall, past what a row's filler fills. A size set on the accepted socket itself
+		// holds, as Linux holds the listener's.
+		if err := client.(*net.TCPConn).SetReadBuffer(1); err != nil {
+			_ = client.Close()
+			continue
+		}
 		server, err := net.Dial("tcp", r.target)
 		if err != nil {
 			_ = client.Close()
@@ -329,11 +338,14 @@ func wholeOperations(stream *protocolStream, kept []byte, from int) int {
 
 // toClient forwards what the server sends until the server closes its side. After Stall it reads and
 // drops it; while frozen (Freeze) it reads nothing until Move, so the server's bytes wait in its
-// socket and reach the client once the link moves.
+// socket and reach the client once the link moves. The relay's close closes both sockets too, so a
+// close here can find its socket closed already, and its error says nothing.
 func (r *StallRelay) toClient(c *stallConn) {
 	defer close(c.ended)
-	defer c.client.Close()
-	defer c.server.Close()
+	defer func() {
+		_ = c.server.Close()
+		_ = c.client.Close()
+	}()
 	buffer := make([]byte, 32<<10)
 	alive := true
 	for {

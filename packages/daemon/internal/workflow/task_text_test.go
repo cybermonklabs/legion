@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -63,7 +66,7 @@ func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
 	}
-	if result := applyFacts(t, pool, engine)(string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion %s version %d was refused: %+v", role, word, n, result.Refusal)
 	}
 }
@@ -108,7 +111,7 @@ func daemonsLines(t *testing.T, who, task, text string) string {
 // its last deciding review read, none in these tests, and its entry, the reviewer's run's now.
 func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) string {
 	t.Helper()
-	tail := reviewedPartOf("none") + reviewEntryPartOf(reviewerEntry(t, pool).Entry.Entry)
+	tail := reviewedPartOf("none")
 	cut, ok := strings.CutSuffix(task, tail)
 	if !ok {
 		t.Fatalf("the reviewer's task = %q, want it to end with the review round's sentences %q", task, tail)
@@ -219,15 +222,32 @@ func seedSecondTask(t *testing.T, pool *pgxpool.Pool, key string, generation uin
 // working copy at, beside the issue's, in the start of its step, in a resume of its worker and in
 // the retro of the task, which b reaches by its implementer's pass on b's own pull request on its
 // branch (the pull request of the task that merges, record.Store.MergePullRequest), and its review.
-// A send to a process of another repository writes that line again for the task's working copy on
-// that repository, never the issue's (Engine.WorkingCopyAtSend).
+// The line after it offers `legion working-copy --branch legion/LEGION-208.b`, since the daemon
+// makes no working copy at the task's send: the worker makes it in its own turn where it is not
+// there yet (workingCopyOffer), and, for a worker whose `legion` has no such command, the same copy
+// in plain jj, which finds the copy's directory from the worker's LEGION_WORKSPACE
+// (taskCopyFallback), so the task names one directory, in its first line. A send to a process of
+// another repository writes the first line again for the task's working copy on that repository,
+// never the issue's, and leaves the offer as it was composed (Engine.WorkingCopyAtSend).
+//
+// The fault it catches is a task on its own branch that names no way to make its working copy, as
+// main's text did while its delivery adopted that working copy: every hasPrefix below fails there.
+// So does an offer that names the directory its composition read, which a send to another
+// repository leaves naming a second directory: the last check fails there.
 func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSecondTask(t, pool, root.Key, root.Generation)
-	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\nContinue root. Issue: LEGION-208. Phase: "
+	const working = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n" +
+		"`legion working-copy --branch legion/LEGION-208.b` makes this task's working copy where it is not there yet and prints its directory. " +
+		copyFallbackLabel + `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/legion-208.b && ` +
+		`{ test -d "$d" || { cd "${c%/*}" && jj --ignore-working-copy git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-208.b && ` +
+		`jj --ignore-working-copy log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-208.b", exact:"origin"), 1)' -T commit_id >/dev/null && ` +
+		`jj --ignore-working-copy bookmark track 'legion/LEGION-208.b@origin' && ` +
+		`jj workspace add "$d" --name legion-208.b --revision legion/LEGION-208.b --sparse-patterns full; }; })` + "`.\n" +
+		"Continue root. Issue: LEGION-208. Phase: "
 
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	joinsEnd(t, pool, engine, root.Key)
@@ -253,9 +273,151 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		return "/work/" + repo.String() + "/" + key
 	}
 	_, rest, _ := strings.Cut(implementer, "\n")
-	if sent, want := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools")),
-		"Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n"+rest; sent != want {
+	sent := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools"))
+	if want := "Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + rest; sent != want {
 		t.Fatalf("the implementer's task sent to a process of zeta/tools = %q,\nwant %q: the task's working copy on zeta/tools, every other byte as composed", sent, want)
+	}
+	if strings.Contains(rest, "/work") {
+		t.Fatalf("the implementer's task after its first line = %q, which names a directory: the first line names the task's one directory", rest)
+	}
+}
+
+// A report shared with the worker of a task on a branch of its own goes after the offer of that
+// task's working copy (workingCopyOffer), which follows the working copy line directly, so the two
+// lines the daemon writes first stay together, and a send still writes the first line again for the
+// repository of the process it goes to. A task on the issue's own branch carries no offer and gets
+// the report right after its first line.
+//
+// The fault it catches is a report placed between the working copy line and the offer, as the
+// first line break alone placed it: the first check fails there.
+func TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy(t *testing.T) {
+	t.Parallel()
+	const line = "Working copy: branch legion/LEGION-208.b, directory /work/LEGION-208.b.\n"
+	offer := workingCopyOffer(claim.IssueBranch("LEGION-208.b"), "LEGION-208.b")
+	const rest = "Continue root. Issue: LEGION-208. Phase: implementing. Task: b. Step 1 of 2: implementer.\n"
+	owners := ownersText("Fix the widget.") + "Report when you are done."
+	const report = "Task t failed task b at head abc123 and shares the return already under way.\n\nThe report.\n\n"
+
+	shared := WithTaskPreface(line+offer+rest+owners, "LEGION-208", report)
+	if want := line + offer + report + rest + owners; shared != want {
+		t.Fatalf("task of b with a shared report = %q,\nwant %q: the report after the offer of b's working copy", shared, want)
+	}
+	sender := textEngine()
+	sender.cfg.WorkspaceDir = func(key string, repo ghrepo.Repository) string {
+		return "/work/" + repo.String() + "/" + key
+	}
+	sent := sender.WorkingCopyAtSend(shared, "LEGION-208", ghrepo.MustParse("zeta/tools"))
+	if want := "Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n" + offer + report + rest + owners; sent != want {
+		t.Fatalf("task of b with a shared report sent to a process of zeta/tools = %q,\nwant %q", sent, want)
+	}
+
+	const own = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
+	if got, want := WithTaskPreface(own+rest+owners, "LEGION-208", report), own+report+rest+owners; got != want {
+		t.Fatalf("task on the issue's own branch with a shared report = %q,\nwant %q: the report after its first line", got, want)
+	}
+}
+
+// copyFallbackLabel is what the offer of a task's working copy writes before the plain jj it gives
+// a worker whose `legion` has no working-copy command, up to the backtick that opens it.
+const copyFallbackLabel = "With a `legion` that has no working-copy command: `"
+
+// A worker of a task on its own branch whose image's `legion` has no working-copy command, in a pod
+// the release before made, runs the plain jj its task offers (taskCopyFallback), cut from the task
+// the engine composed for b's implementer as a send to the issue's process wrote it again
+// (Engine.WorkingCopyAtSend), in a real jj layout as provisioning leaves the issue's pod
+// (fixturegit.IssueLayout), with the jj on the test's PATH. The engine that composed the task
+// placed b's working copy elsewhere; the send names the directory beside the issue's working copy,
+// where the layout places it. The line makes the task's working copy at the directory the sent
+// task's first line names, a jj workspace of the issue's shared clone, its files checked out, whose
+// parent is origin's legion/LEGION-208.b and whose local bookmark of that branch tracks origin's.
+// The issue's own working copy, holding an edit its role had not committed, is not snapshotted: its
+// jj working-copy commit, read with --ignore-working-copy, is the one before the line, and the edit
+// and its git HEAD are kept. Run again with the copy there, it changes nothing: the file b's role
+// wrote in the copy stays, and so does its parent.
+//
+// The faults it catches, each seen failing a check below with the scratch run of the same
+// commands: a line that starts the copy anywhere but origin's branch (`-r main`) fails the check of
+// its parent; one that tracks nothing leaves no local bookmark of the branch, so jj refuses its
+// `workspace add` (the revision does not exist) and no copy is made; one that adds the copy
+// whether or not it is there fails its second run, since jj refuses a second workspace of that
+// name; one that makes the copy at the directory the composition read makes none where the sent
+// first line names it; and one whose jj commands run in the issue's working copy snapshot its edit
+// into a new working-copy commit, which the check of that commit fails.
+func TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Admitted)
+	l := fixturegit.NewIssueLayout(t, claim.IssueBranch(root.Key), strings.ToLower(root.Key))
+	engine.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string {
+		return filepath.Join(l.Root, "composed", strings.ToLower(key))
+	}
+	sender := stepEngine(nil)
+	sender.cfg.WorkspaceDir = func(key string, _ ghrepo.Repository) string {
+		if key == root.Key {
+			return l.Issue
+		}
+		return l.Beside(strings.ToLower(key))
+	}
+	seedSecondTask(t, pool, root.Key, root.Generation)
+	const branch = "legion/LEGION-208.b"
+	start := l.Push(l.Commit(claim.IssueBranch(root.Key), map[string]string{"b.txt": "b's start\n"}, "b's start"), branch)
+	issueAt := func() string {
+		t.Helper()
+		return l.Do(l.Issue, l.JJ, "log", "--no-graph", "-r", "@", "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", l.Issue)
+	}
+	issueCommit := issueAt()
+	const edit = "the issue's role's edit, not committed\n"
+	if err := os.WriteFile(filepath.Join(l.Issue, "wip.txt"), []byte(edit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	issueHead := l.Do(l.Issue, "git", "rev-parse", "HEAD")
+
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	joinsEnd(t, pool, engine, root.Key)
+	task := sender.WorkingCopyAtSend(lastStart(t, pool, root.Key, claim.RoleImplementer), root.Key, ghrepo.MustParse("acme/widgets"))
+	dir := l.Beside("legion-208.b")
+	if !strings.HasPrefix(task, "Working copy: branch "+branch+", directory "+dir+".\n") {
+		t.Fatalf("b's implementer was sent %q, want its first line to name %s at %s", task, branch, dir)
+	}
+	_, rest, labelled := strings.Cut(task, copyFallbackLabel)
+	fallback, _, closed := strings.Cut(rest, "`.\n")
+	if !labelled || !closed || fallback == "" {
+		t.Fatalf("b's implementer was sent %q, which gives no plain jj after %q", task, copyFallbackLabel)
+	}
+	parent := func() string {
+		t.Helper()
+		return l.Do(dir, l.JJ, "log", "--no-graph", "-r", "@-", "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", dir)
+	}
+
+	if out, err := l.Shell(fallback); err != nil {
+		t.Fatalf("the offer's plain jj = %v (%s), want b's working copy made", err, out)
+	}
+	if got := parent(); got != start {
+		t.Fatalf("b's working copy at %s stands on %s, want origin's %s, %s", dir, got, branch, start)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "b.txt")); err != nil || string(got) != "b's start\n" {
+		t.Fatalf("b's working copy holds b.txt %q (%v), want b's start checked out", got, err)
+	}
+	if tracked := l.Do(dir, l.JJ, "log", "--no-graph", "-r", branch, "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", dir); tracked != start {
+		t.Fatalf("the local bookmark %s stands on %q, want %s, origin's, tracked", branch, tracked, start)
+	}
+	if got, err := os.ReadFile(filepath.Join(l.Issue, "wip.txt")); err != nil || string(got) != edit || l.Do(l.Issue, "git", "rev-parse", "HEAD") != issueHead {
+		t.Fatalf("the issue's working copy after the line holds wip.txt %q (%v), want its role's edit kept on its commit %s", got, err, issueHead)
+	}
+	if got := issueAt(); got != issueCommit {
+		t.Fatalf("the issue's working copy after the line is jj's commit %s, want %s: the line snapshotted the edit its role had not committed", got, issueCommit)
+	}
+
+	const written = "b's role's work in its copy\n"
+	if err := os.WriteFile(filepath.Join(dir, "work.txt"), []byte(written), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := l.Shell(fallback); err != nil {
+		t.Fatalf("the offer's plain jj run again with b's working copy there = %v (%s), want nothing done", err, out)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "work.txt")); err != nil || string(got) != written || parent() != start {
+		t.Fatalf("b's working copy after the line ran again holds work.txt %q (%v) on %s, want b's role's work kept on %s", got, err, parent(), start)
 	}
 }
 
@@ -406,7 +568,7 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		completes(t, pool, engine, claim.RolePlanner, "plan", 1)
 		completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-		if result := applyFacts(t, pool, engine)("fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's fail naming step 1 was refused: %+v", result.Refusal)
 		}
 		planner := lastStart(t, pool, root.Key, claim.RolePlanner)
@@ -707,7 +869,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	// The reviewer's run stands on entry 3 and holds its task (roundEntry), and its row holds the
 	// commit the daemon recorded.
 	reviewer := record.Run{Role: claim.RoleReviewer, Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
-	round := reviewedPartOf(daemons) + reviewEntryPartOf(3)
+	round := reviewedPartOf(daemons)
 	for name, composed := range map[string]string{
 		"a start":  task(issue, at, handoff, "the reviewer asked again"),
 		"a resume": resumeText(issue, at),
@@ -941,7 +1103,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				return work
 			},
 		},
-		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none") + reviewEntryPartOf(1)},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none")},
 		{
 			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
 			wantAfter: " " + baseMergeRun, named: []string{cwChild, "sjawhar/legion#43"},

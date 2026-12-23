@@ -44,7 +44,7 @@ import {
   rowControls,
 } from "./filters";
 import { focusHolder } from "./focus";
-import { nextFrames, settledScrollTop } from "./frames";
+import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
@@ -69,6 +69,15 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import {
+  BESIDE_THE_PAGE,
+  COLUMN_WIDTHS,
+  type ColumnAsk,
+  columnProblems,
+  NAVIGATION_DRAWER,
+  PHONE_SIZE,
+} from "./page-column";
+import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -217,8 +226,8 @@ const BOARD_LABELS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "
 // SLOW(>=2s): four seeded issues, read at three widths with and without nine narrowings.
 // R8: the chips stand in the bar's one line, which never grows. From 640 px of the bar's width
 // the line draws the chips that fit and one `+N more` for the rest; below it no chip stands in
-// the line, **Filters**' badge says their number, and its panel lists every one.
-test("however many narrowings are on, the Board's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filters panel", async ({
+// the line, **Filter**'s badge says their number, and its panel lists every one.
+test("however many narrowings are on, the Board's bar stays one line at every width, its chips behind +N more or, below 640 px, in its Filter panel", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -259,11 +268,11 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
     // open. The panel is drawn over the page, so the layout stays the same.
     await closeControlPanel(main);
     await expect(
-      page.getByRole("dialog", { name: "Filters" }),
+      page.getByRole("dialog", { name: "Filter" }),
       `${at}: the Board's Filter panel stayed open over the row`
     ).toHaveCount(0);
-    await expect(trigger, `${at}: Filters does not count nine`).toHaveAccessibleName("Filters · 9");
-    // Filters' count was waited for above, so the bar is drawn, and its width follows the
+    await expect(trigger, `${at}: Filter does not count nine`).toHaveAccessibleName("Filter · 9");
+    // Filter's count was waited for above, so the bar is drawn, and its width follows the
     // viewport this turn set at its top.
     const width = await row.evaluate((node) => node.getBoundingClientRect().width);
     let split: string;
@@ -275,7 +284,7 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
     } else {
       // Below 640 px of the bar's width no chip stands in the line: the badge says their number,
       // and the panel lists every one with its remove control.
-      await expect(trigger, `${at}: Filters' badge`).toHaveText("9");
+      await expect(trigger, `${at}: Filter's badge`).toHaveText("9");
       await expect(
         control(row, CONTROL.chip),
         `${at}: chips stand in the narrow bar's line`
@@ -283,10 +292,10 @@ test("however many narrowings are on, the Board's bar stays one line at every wi
       const panel = await openFilterPanel(page, main);
       await expect(
         panel.getByRole("button", { name: REMOVE_CHIP }),
-        `${at}: the Filters panel does not list the nine narrowings`
+        `${at}: the Filter panel does not list the nine narrowings`
       ).toHaveCount(9);
       await closeControlPanel(main);
-      split = "no chip in the line, nine in the Filters panel";
+      split = "no chip in the line, nine in the Filter panel";
     }
     // Nothing in the row scrolls sideways. The chips were read above from a settled line, so
     // the boxes read here are the narrowed row's.
@@ -329,7 +338,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   await showPhoneOptions(page);
   await expect(
     control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger)
-  ).toHaveAccessibleName(/^Filters? · \d+$/);
+  ).toHaveAccessibleName(/^Filter · \d+$/);
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
@@ -687,9 +696,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
         await expect(
           trigger,
           `${where}: the trigger does not count the narrowings`
-        ).toHaveAccessibleName(
-          `${surface.name === "Inbox" ? "Filter" : "Filters"} · ${surface.chips}`
-        );
+        ).toHaveAccessibleName(`Filter · ${surface.chips}`);
         await expect(chips, `${where}: chips stand in the narrow bar's line`).toHaveCount(0);
         await expect(
           row.getByRole("button", { exact: true, name: "Clear filters" }),
@@ -697,11 +704,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
         ).toHaveCount(0);
         await trigger.focus();
         await page.keyboard.press("Enter");
-        const filters = page.getByRole("dialog", { name: /^Filters?$/ });
+        const filters = page.getByRole("dialog", { name: /^Filter$/ });
         const listed = filters.getByRole("button", { name: REMOVE_CHIP });
         await expect(
           listed,
-          `${where}: the Filters panel does not list every narrowing`
+          `${where}: the Filter panel does not list every narrowing`
         ).toHaveCount(surface.chips);
         // The panel's count of listed chips was waited for above, so the names read here are
         // those of the panel the press opened.
@@ -715,7 +722,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
           await page.keyboard.press(key);
           await expect(
             chip,
-            `${where}: ${key} on "${taken}" in the Filters panel took it not off`
+            `${where}: ${key} on "${taken}" in the Filter panel took it not off`
           ).toHaveCount(0);
           order = order.filter((name) => name !== taken);
           const next = order[index] ?? order[index - 1];
@@ -728,7 +735,7 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
               };
             });
           const right = (focus: { label: string; panel: string }) =>
-            /^Filters?$/.test(focus.panel) &&
+            focus.panel === "Filter" &&
             (next === undefined ? !REMOVE_CHIP.test(focus.label) : focus.label === next);
           const settled = await expect
             .poll(async () => right(await landed()), { timeout: 2_000 })
@@ -740,11 +747,11 @@ test("a chip taken off from the keyboard hands the focus to the next chip, then 
             // it did, for the line the failure records.
             const focus = await landed();
             wrong.push(
-              `${where}: after ${key} took "${taken}" off in the Filters panel the focus is on "${focus.label}"${/^Filters?$/.test(focus.panel) ? "" : ", outside the panel"}, not on ${next === undefined ? "the panel's first field" : `"${next}"`}`
+              `${where}: after ${key} took "${taken}" off in the Filter panel the focus is on "${focus.label}"${focus.panel === "Filter" ? "" : ", outside the panel"}, not on ${next === undefined ? "the panel's first field" : `"${next}"`}`
             );
           }
         }
-        await expect(filters, `${where}: the Filters panel shut as its chips went`).toHaveCount(1);
+        await expect(filters, `${where}: the Filter panel shut as its chips went`).toHaveCount(1);
         await page.keyboard.press("Escape");
         await expect(filters).toHaveCount(0);
         continue;
@@ -978,7 +985,7 @@ test("the selection bar gone from the keyboard hands the focus to the row marked
       "Escape from the bar's Clear selection",
       (await inboxBox(3).getAttribute("aria-label")) ?? ""
     );
-    // A snooze picked in the bar folds every marked row into Later, the row marked last with
+    // A snooze picked in the bar folds every marked row into Snoozed, the row marked last with
     // them. Record the next item's ID before the write removes the marked rows. That row
     // must take focus when the bar closes.
     await mark(inboxBox(2));
@@ -1240,7 +1247,10 @@ test("every narrowing that is no column opens from its page's one filter trigger
       ],
       name: "Inbox",
     },
-    { controls: ["Labels", "Needs you", "Unread", "Unclaimed"], name: "project Board" },
+    {
+      controls: ["Labels", "Needs you", "Unread", "Unclaimed", "Roots only"],
+      name: "project Board",
+    },
     { controls: ["Filter by group", "Filter by machine", "Filter by role"], name: "Agents page" },
     { controls: ["Repository", "Session", "Priority", "Component"], name: "Delivery page" },
   ];
@@ -1287,6 +1297,96 @@ test("selecting a row moves no row, and the bar that appears is fixed over the l
       `${name}: the selection bar is not fixed over the list`
     ).toBe("fixed");
   }
+});
+
+// The selection bar stands centred on the column of the list it marks, never past it: on the
+// project List and the Inbox that is the page's column, beside the Navigation's column or its
+// collapsed rail from `xl`; below `xl` the Navigation is a drawer over the page, drawn over the
+// bar; in the Inbox drawer it is the drawer, at the window's side over the page.
+// SLOW(>=2s): six issues with asks seeded, and three surfaces read at five widths and a phone's,
+// with the sidebar shown and collapsed, and the navigation drawer opened at two widths.
+test("the selection bar stands centred on the column of the list it marks, clear of the Navigation, its rail and its drawer, on the project List, the Inbox and the Inbox drawer", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const scene = await seedSurfaces();
+  const bar = `[data-control="${CONTROL.selectionBar}"]`;
+  const desktop = (width: number) => ({ height: 900, width });
+  const problems: string[] = [];
+  const onPage: ColumnAsk = {
+    beside: BESIDE_THE_PAGE,
+    centred: true,
+    column: "#main-content",
+    float: bar,
+  };
+  for (const name of ["project List", "Inbox"] as const) {
+    await resizeTo(page, desktop(1440));
+    const surface = await openSurface(page, name, scene);
+    await surface.select?.();
+    for (const sidebar of ["shown", "collapsed"] as const) {
+      if (sidebar === "collapsed") {
+        await resizeTo(page, desktop(1440));
+        await page.getByRole("button", { name: "Hide sidebar" }).click();
+        await expect(page.getByTestId("sidebar-rail")).toBeVisible();
+      }
+      for (const width of COLUMN_WIDTHS) {
+        await resizeTo(page, desktop(width));
+        const beside = sidebar === "shown" ? "Navigation" : "the Navigation's rail";
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${name} ${width}x900, sidebar ${sidebar}`,
+            onPage,
+            width >= 1280 ? [beside] : []
+          ))
+        );
+      }
+    }
+    await resizeTo(page, PHONE_SIZE);
+    problems.push(...(await columnProblems(page, `${name} 390x844`, onPage)));
+    // The sidebar's preference is the reader's, so the next surface opens with it shown again.
+    await resizeTo(page, desktop(1440));
+    await page.getByRole("button", { name: "Show sidebar" }).click();
+    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+  }
+  // The List's bar is fixed over the page at every width, the phone's included, where the drawer
+  // opens over it.
+  const list = await openSurface(page, "project List", scene);
+  await list.select?.();
+  for (const size of [desktop(1024), PHONE_SIZE]) {
+    await resizeTo(page, size);
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await expect(page.locator(NAVIGATION_DRAWER)).toBeVisible();
+    problems.push(
+      ...(await columnProblems(
+        page,
+        `project List ${size.width}x${size.height}, navigation drawer open`,
+        {
+          column: "#main-content",
+          float: bar,
+          under: { "the navigation drawer": NAVIGATION_DRAWER },
+        },
+        ["the navigation drawer"]
+      ))
+    );
+    await page.keyboard.press("Escape");
+    await expect(page.locator(NAVIGATION_DRAWER)).toHaveCount(0);
+  }
+  await resizeTo(page, desktop(1440));
+  const inDrawer = await openSurface(page, "Inbox drawer", scene);
+  await inDrawer.select?.();
+  const drawerBar: ColumnAsk = {
+    centred: true,
+    column: '[data-testid="inbox-drawer"]',
+    float: `[data-testid="inbox-drawer"] ${bar}`,
+  };
+  for (const size of [...COLUMN_WIDTHS.map(desktop), PHONE_SIZE]) {
+    await resizeTo(page, size);
+    problems.push(
+      ...(await columnProblems(page, `Inbox drawer ${size.width}x${size.height}`, drawerBar))
+    );
+  }
+  expect(problems).toEqual([]);
 });
 
 test("the Inbox selection bar sits 16 px above the viewport bottom on the page and in the drawer", async ({
@@ -1695,7 +1795,7 @@ test("no page-own press on the project List, the Delivery page, the Artifacts ta
     const at = `${size.width}x${size.height}`;
 
     // The Inbox's reading column: a Snooze pick in its head. The row stays in its band while the
-    // snooze saves, and folds into Later, which starts folded, once the snooze lands; the column
+    // snooze saves, and folds into Snoozed, which starts folded, once the snooze lands; the column
     // then shows the question seeded before it and hands the focus to its own stop. Below the
     // column's width a row's own Snooze takes its row away with no hand-off of the Inbox's own,
     // so the row presses it only where the column is drawn.
@@ -2657,34 +2757,34 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     page.getByRole("toolbar", { name: "Selected rows" }),
     "Snooze selected asks"
   );
-  /** Where a reader reads what a Snooze did: how many rows the Inbox's Later band holds, in the
-   *  band's own words, `Later (0)` while there is no band. Which of the two the Inbox shows is
+  /** Where a reader reads what a Snooze did: how many rows the Inbox's Snoozed band holds, in the
+   *  band's own words, `Snoozed (0)` while there is no band. Which of the two the Inbox shows is
    *  read once its list has settled on one of them (`settledState`): the band, or the list drawn
    *  with no band in it. Below the reading column's width a row's Snooze is picked in the reading
    *  view, which stands in the list's place and keeps the list mounted and hidden until the
    *  reader goes back to it: while the view shows, the band is read in that hidden list, the
    *  count the reader finds there on going back. Its words are read until two reads a poll apart
-   *  agree (`settledValue`), with no band reading `Later (0)`. */
+   *  agree (`settledValue`), with no band reading `Snoozed (0)`. */
   const later = async () => {
-    const band = page.getByRole("button", { name: /^Later \(\d+\)/ });
-    const shown = await settledState("the Inbox's Later band", [
+    const band = page.getByRole("button", { name: /^Snoozed \(\d+\)/ });
+    const shown = await settledState("the Inbox's Snoozed band", [
       ["band", band],
       ["no band", inboxList(page).filter({ hasNot: band })],
       ["reading view", readingView(page)],
     ]);
-    if (shown === "no band") return "Later (0)";
+    if (shown === "no band") return "Snoozed (0)";
     if (shown === "band") {
-      return /Later \(\d+\)/.exec((await band.innerText()).replace(/\s+/g, " "))?.[0] ?? "";
+      return /Snoozed \(\d+\)/.exec((await band.innerText()).replace(/\s+/g, " "))?.[0] ?? "";
     }
-    return settledValue("the Inbox's Later band in the hidden list", async () => {
+    return settledValue("the Inbox's Snoozed band in the hidden list", async () => {
       const words = await inboxList(page)
-        .getByRole("button", { includeHidden: true, name: /^Later \(\d+\)/ })
+        .getByRole("button", { includeHidden: true, name: /^Snoozed \(\d+\)/ })
         .allTextContents();
-      return /Later \(\d+\)/.exec(words.join(" ").replace(/\s+/g, " "))?.[0] ?? "Later (0)";
+      return /Snoozed \(\d+\)/.exec(words.join(" ").replace(/\s+/g, " "))?.[0] ?? "Snoozed (0)";
     });
   };
-  // Each Snooze pick defers one more question, two at each width, so Later counts one more.
-  const laterAfter = (picks: number) => new RegExp(`^Later \\(${2 * step + picks}\\)$`);
+  // Each Snooze pick defers one more question, two at each width, so Snoozed counts one more.
+  const laterAfter = (picks: number) => new RegExp(`^Snoozed \\(${2 * step + picks}\\)$`);
   const mode = listTrigger(page.getByRole("region", { name: "Broadcast" }), "Delivery mode");
   const [modeWord, modeOption] = step === 0 ? ["asi", "Aside"] : ["sen", "Send"];
   const rowsPerPage = listTrigger(control(main, CONTROL.pager), "Rows per page");
@@ -3088,7 +3188,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
 // Keyboard shortcuts, since a character typed on a closed trigger is the list's search
 // (`MultiSelect`), and Enter picks the option the word left - the trigger shows it with the focus
 // back on it, or where the pick takes the trigger away the panel hands the focus on. A Snooze's
-// pick shows in the Inbox's Later band, which holds one more row once the write lands; at 390 a
+// pick shows in the Inbox's Snoozed band, which holds one more row once the write lands; at 390 a
 // row's Snooze is picked in the reading view (INFRA-5200), which hides the list, and the band is
 // read in the list it keeps mounted. The selection bar's Snooze, whose marks are put on the
 // list's rows, hands the reader on to the row of the item after the one it deferred (R8), the
@@ -4223,7 +4323,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(
       control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
-    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filters · 9");
+    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filter · 9");
     if (name === "Inbox") await hidePhoneOptions(page);
     await expect(
       control(row, CONTROL.chip),
@@ -5045,7 +5145,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
       const name = `${focused.tagName.toLowerCase()} "${words}"`;
       const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
       if (row === undefined) return { body: false, name, place: name };
-      const what = focused.matches('input[type="checkbox"]')
+      const what = focused.matches('input[type="checkbox"], [role="checkbox"]')
         ? "the checkbox"
         : `a ${focused.tagName.toLowerCase()}`;
       return { body: false, name, place: `${what} of ${slots[row] ?? "a row no pick seeded"}` };
@@ -5711,7 +5811,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
     await clearAndRead(
       `Inbox with the checkbox cut by the window's ${edge} edge`,
       rowBar,
-      `[data-inbox-row="${upper}"] input[type="checkbox"]`,
+      `[data-inbox-row="${upper}"] :is(input[type="checkbox"], [role="checkbox"])`,
       edge
     );
   }
@@ -5729,6 +5829,27 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
     const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
     return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
   }, id);
+}
+
+/** Read the actionable row mark, not a checkbox implementation's hidden form input. */
+function inboxCheckboxRect(page: Page, id: string) {
+  return inboxRow(page, id)
+    .getByRole("checkbox")
+    .evaluate((element) => {
+      const { bottom, height } = element.getBoundingClientRect();
+      return { bottom, height };
+    });
+}
+
+async function expectInboxCheckboxCut(page: Page, id: string, edge: number, fraction: number) {
+  const mark = await inboxCheckboxRect(page, id);
+  const cut = mark.bottom - edge;
+  expect(cut, "the mark is partly outside the scrollport before the action").toBeGreaterThan(0);
+  expect(cut, "the mark is still partly visible before the action").toBeLessThan(mark.height);
+  expect(
+    Math.abs(cut - mark.height * fraction),
+    "the setup reached the requested cut"
+  ).toBeLessThanOrEqual(1);
 }
 
 // INFRA-3135, round 28 (the tester's), by the architect's ruling of 2026-11-25 05:3xZ (every
@@ -5784,18 +5905,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
         top: Math.max(0, frame?.top ?? 0),
       };
     });
-  /** The rect of the checkbox of the Inbox row `id`. */
-  const checkboxRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
-        ?.getBoundingClientRect();
-      return {
-        bottom: own?.bottom ?? Number.NaN,
-        height: own?.height ?? Number.NaN,
-        top: own?.top ?? Number.NaN,
-      };
-    }, id);
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
     { height: 900, width: 1440 },
@@ -5810,15 +5919,18 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     const ids = await page
       .locator("[data-inbox-row]")
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-    const upper = ids[12] ?? "";
-    const lower = ids[13] ?? "";
-    const after = ids[14] ?? "";
+    // With 56 px compact rows the old desktop subject starts wholly above the edge even at
+    // scrollTop=0. Choose two rows later so the requested cut is physically reachable.
+    const index = size.width === 1440 ? 14 : 12;
+    const upper = ids[index] ?? "";
+    const lower = ids[index + 1] ?? "";
+    const after = ids[index + 2] ?? "";
     // The lower row first, so the row marked last is the upper one.
     for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
     await expect(bar).toBeVisible();
     // The upper row's checkbox is cut by 30% of its height at the bottom of the reader's sight.
     const view = await readerSight();
-    const own = await checkboxRect(upper);
+    const own = await inboxCheckboxRect(page, upper);
     const by = own.bottom - (view.bottom + own.height * 0.3);
     await page.evaluate((by) => {
       const box = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
@@ -5834,6 +5946,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
+    await expectInboxCheckboxCut(page, upper, before.bottom, 0.3);
     const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
@@ -5913,18 +6026,6 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
         top: Math.max(0, frame.top),
       };
     });
-  /** The rect of the checkbox of the Inbox row `id`. */
-  const checkboxRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
-        ?.getBoundingClientRect();
-      return {
-        bottom: own?.bottom ?? Number.NaN,
-        height: own?.height ?? Number.NaN,
-        top: own?.top ?? Number.NaN,
-      };
-    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -5932,15 +6033,15 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[12] ?? "";
-  const lower = ids[13] ?? "";
-  const after = ids[14] ?? "";
+  const upper = ids[14] ?? "";
+  const lower = ids[15] ?? "";
+  const after = ids[16] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
-  const own = await checkboxRect(upper);
+  const own = await inboxCheckboxRect(page, upper);
   await list.evaluate(
     (box, by) => box.scrollBy(0, by),
     own.bottom - (view.bottom + own.height * 0.7)
@@ -5948,6 +6049,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
+  await expectInboxCheckboxCut(page, upper, before.bottom, 0.7);
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   const trigger = listTrigger(bar, "Snooze selected asks");
@@ -6043,7 +6145,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const held = Promise.withResolvers<void>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
+  await page.route(inboxRead, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await held.promise;
@@ -6065,7 +6167,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   // The route lets every held read go, and is taken off, so no later read is held.
   held.resolve();
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
+  await page.unroute(inboxRead);
   // Each held read's answer reaches the page, and the page draws two frames after the last of
   // them, in which the list adopts it: the focus stays where the landing put it.
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);
@@ -6116,18 +6218,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
         top: Math.max(0, frame.top),
       };
     });
-  /** The rect of the checkbox of the Inbox row `id`. */
-  const checkboxRect = (id: string) =>
-    page.evaluate((id) => {
-      const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
-        ?.getBoundingClientRect();
-      return {
-        bottom: own?.bottom ?? Number.NaN,
-        height: own?.height ?? Number.NaN,
-        top: own?.top ?? Number.NaN,
-      };
-    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -6135,15 +6225,15 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[12] ?? "";
-  const lower = ids[13] ?? "";
-  const after = ids[14] ?? "";
+  const upper = ids[14] ?? "";
+  const lower = ids[15] ?? "";
+  const after = ids[16] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
-  const own = await checkboxRect(upper);
+  const own = await inboxCheckboxRect(page, upper);
   await list.evaluate(
     (box, by) => box.scrollBy(0, by),
     own.bottom - (view.bottom + own.height * 0.7)
@@ -6151,6 +6241,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
+  await expectInboxCheckboxCut(page, upper, before.bottom, 0.7);
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   await bar.getByRole("button", { name: /selected threads$/u }).focus();
@@ -6318,7 +6409,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   // The row marked is the hidden one, and the open row's own checkbox, in the hidden list, is not
   // marked. The view's scroller, which opening the row focused, has given the focus up to the
   // bar's Clear selection before the press.
-  const openMark = inboxRow(page, open).locator('input[type="checkbox"]').first();
+  const openMark = inboxRow(page, open).getByRole("checkbox").first();
   const scroller = paneScroller(page);
   await expect(openMark).not.toBeChecked();
   await expect(bar).toContainText("1 selected");
@@ -6745,7 +6836,9 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   await expect(bar).toBeVisible();
   // The row marked last's checkbox a fifth of the way down the list's box, the reader's row below it.
   await list.evaluate((box, id) => {
-    const mark = box.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+    const mark = box.querySelector(
+      `[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`
+    );
     if (mark === null) return;
     const frame = box.getBoundingClientRect();
     box.scrollTop += mark.getBoundingClientRect().top - (frame.top + frame.height * 0.2);
@@ -6972,7 +7065,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
   const listBar = page.getByRole("toolbar", { name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
-  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"]`).getByRole("checkbox");
   /** Opens the drawer over the List, marks two of its rows, the mark of the row marked last 30 px
    *  above the drawer's bottom edge, and presses the drawer bar's Clear selection: gives how far
    *  that landing scrolled the drawer's list and whether the focus is on that mark. */
@@ -6982,7 +7075,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
     await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(10);
     const ids = await aside.evaluate((node) =>
       [...node.querySelectorAll<HTMLElement>("[data-inbox-row]")]
-        .filter((row) => row.querySelector('input[type="checkbox"]') !== null)
+        .filter((row) => row.querySelector('input[type="checkbox"], [role="checkbox"]') !== null)
         .map((row) => row.getAttribute("data-inbox-row") ?? "")
     );
     const last = ids[7] ?? "";
@@ -7180,7 +7273,7 @@ test("a column filter is visible and removable from the row even while its colum
   await page.goto("/projects/CORE/issues?label=frontend");
   await expect(rows).toHaveCount(1);
   await expect(chip).toBeVisible();
-  await expect(trigger).toHaveText("Filters · 1");
+  await expect(trigger).toHaveText("Filter · 1");
 
   // The reader hides the Labels column: its header, and the filter control on it, leave the
   // page, and the narrowing stays on.
@@ -7192,12 +7285,12 @@ test("a column filter is visible and removable from the row even while its colum
 
   // The chip is the one place that narrowing is now, and its press takes it off.
   await expect(chip, "no chip is left for a filter whose column is hidden").toBeVisible();
-  await expect(trigger).toHaveText("Filters · 1");
+  await expect(trigger).toHaveText("Filter · 1");
   await chip.click();
   await expect(rows).toHaveCount(2);
   await expect(page).not.toHaveURL(/[?&]label=/);
   // In the bar's look the trigger says its count only while a narrowing is on (R8).
-  await expect(trigger).toHaveText("Filters");
+  await expect(trigger).toHaveText("Filter");
   await expect(chip).toHaveCount(0);
 });
 

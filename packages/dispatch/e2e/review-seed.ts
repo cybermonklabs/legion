@@ -4,7 +4,7 @@
  *
  *  It builds on the fixtures that already exist rather than writing a second corpus:
  *  `seedWorkspace` fills the Inbox, the Agents page, a broadcast, the answers, the projects and
- *  the issue tree, and the delivery fixtures fill `/delivery` and `/pipeline`. What it adds is
+ *  the issue tree, and the delivery fixtures fill `/delivery`. What it adds is
  *  the four documents the issue tabs need, the priorities the two priority pages are read
  *  against - `seedWorkspace` writes none, and both of those pages draw a sentence instead of a
  *  row for a deployment that has written no priority - the work under them and beside them,
@@ -27,12 +27,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import {
-  PIPELINE_AT,
-  seedDeliveryFixture,
-  seedPipelineRows,
-  TIMELINE_FIXTURE_QUERY,
-} from "./delivery-seed";
+import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { blockId } from "./editor";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
@@ -623,8 +618,8 @@ const priorities = (keys: Readonly<Record<WorkName, string>>) =>
  *  `useMarkShownRepliesRead`), and the Spec tab's read of the issue's spec at its newest version,
  *  in the desktop row and again in the phone row (`useSpecMarks`). These are those writes, the same
  *  requests the pages send; after them each page's own write changes nothing. It answers the marks
- *  it wrote, which the visual rows' guard lets a page write again only exactly as they stand
- *  (`isSeededReadMark`, e2e/visual-guard.ts): a page of the shot set that comes to write another
+ *  it wrote, which the guard on a shared corpus lets a page write again only exactly as they stand
+ *  (`isSeededReadMark`, e2e/corpus-guard.ts): a page of the shot set that comes to write another
  *  mark as it draws needs that mark written here, and until it is, the guard stops the write and
  *  fails the row that made it, by name. */
 async function markWhatTheShotPagesRead(
@@ -715,13 +710,14 @@ export async function seedReviewRoutes({
   const issue = workspace.issues.workflow;
 
   // `seedPipelineFixture()` is `seedDeliveryFixture()`'s settings row written a second time and
-  // then the Pipeline's own rows, and `delivery_settings` holds one row, so the two fixtures are
-  // seeded as their halves: the settings and the timeline's rows, then `seedPipelineRows()`,
-  // which only updates that one row's job names before writing the Pipeline's runs.
+  // then the pipeline route's own rows, and `delivery_settings` holds one row, so the two fixtures
+  // are seeded as their halves: the settings and the timeline's rows, then `seedPipelineRows()`,
+  // which only updates that one row's job names, which the Settings page's delivery form shows,
+  // before writing the pipeline runs.
   await seedDeliveryFixture();
   await seedPipelineRows();
 
-  // The freshness rows of the Delivery and the Pipeline pages, pinned to the verdict a
+  // The freshness row of the Delivery page, pinned to the verdict a
   // reconcile pass reaches here. Nothing seeds a GitHub App for `acme/widgets`, so every pass
   // this server runs against the corpus fails with exactly the error written below, and a
   // failed pass leaves `last_reconcile_at` null and overwrites `last_error` with it
@@ -880,7 +876,6 @@ Each page is read once it is drawn.
     // than named again here, so a rename in e2e/workspace.ts moves this page's URL with it.
     machine: firstMachine(),
     person: PERSON,
-    pipelineAt: PIPELINE_AT,
     readMarks,
     // The id the create answered, which is this title written as a slug: read back rather than
     // spelled again here, so the rule that derives it stays the server's.

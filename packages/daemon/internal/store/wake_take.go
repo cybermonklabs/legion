@@ -450,8 +450,8 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // (PauseOfWake's LockOpenPauseByTokenTx) and before it writes a resume. The stop transaction of a
 // project's pause (internal/daemon's projectPause.stopTx), whose owed launch is a take, locks the
 // mark first (LockReleaseMark), before the issue's pause lock (LockIssueForPause), the pause's row
-// and its writes. The workflow's take and the cancel both take the global fact serializer first
-// (treelifecycle.Serialize), then the mark. The cancel takes the issue's pause lock and the pause's
+// and its writes. The workflow's take and the cancel both take the project barrier first
+// (TransactScoped), then the mark. The cancel takes the issue's pause lock and the pause's
 // row after the mark, and before it writes or deletes a start or a resume (CancelIssueRelease).
 // The outbox's delivery take holds no lock when it locks the mark. The record holds no lock when
 // it locks the mark. It locks the pause's row after the mark, and before it writes a resume or a
@@ -460,6 +460,17 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // take, a cancel or a record that waits for that row has written no resume and no start yet. The
 // teardown's delete of the mark (ClearIssueRelease) waits for a take's share lock, as every delete
 // of a locked row does.
+// With the worker events on (PublishWorkerEvents), a write of a released claim
+// (supervise.Claim.Released) locks the claim's row (lockedClaim) and then keeps its session, for
+// the release's record, in a row of its own that names the mark (queueClaimWorker). That insert
+// locks the mark for key share alone, which no share lock refuses, so it waits only for a record,
+// a give-up on one (SettleUnrecordedRelease), a cancel or a delete of the mark, and none of those
+// locks a claim's row. The one transaction above that holds the mark when it writes a claim's row
+// is the pause's stop, the claim write of that claim's own machine (supervise.Deps.PauseStopped),
+// so no other write of the same claim runs beside it. Two stops of one pod's roles can each hold
+// the mark for share while one waits for the issue's pause lock that the other holds
+// (LockIssueForPause): were the session kept on the mark's own row, the stop that holds that lock
+// would wait for the other's share lock, and PostgreSQL would end one of them as a deadlock.
 //
 // Every wake but the stop's owed launch takes a third lock after the mark and the pause's row,
 // before it reads which pause stopped the role (PauseOfWake): the pause hold that stands on the
@@ -472,7 +483,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // words of a pod the pause kept, in a pod that is gone. Every writer of a hold takes the issue's
 // pause lock (LockIssueForPause) before it writes the hold's row, and no wake that locks the row
 // holds that lock. Of the other locks a writer holds by then, a wake asks only for the fact
-// serializer a tree's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before
+// barrier a tree's cleanup holds (the project barrier), and a workflow wake takes it before
 // the row, so a wait for the row closes no cycle.
 //
 // Every wake runs through here — the four the workflow applies inside a fact's transaction, the

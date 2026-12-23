@@ -33,6 +33,10 @@ source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The most commits the workflow reads of a run head's history, as its step's env names it: the
+# decision and the cases read the one number.
+train_limit=$(yq -r '.jobs[].steps[] | select(.env.HEAD_SHA != null) | .env.TRAIN_HISTORY_LIMIT' \
+  "$script_dir/../workflows/main-bypass-check.yaml")
 
 # A head the queue landed, a head that reached main past it, and a commit that is neither.
 queued=1dc54c7e8a9b0f2d3c4e5a6b7c8d9e0f1a2b3c4d
@@ -148,15 +152,23 @@ dispatch_ci_ok() {
 passed_ci_ok=$(list "$(dispatch_ci_ok success)")
 
 # tree_run <id> <event> <branch> <head sha> <tree> <conclusion> <its ci-ok check runs>
-# [<its inputs> [<its head's history>]]: one run of TREE_RUNS, as the workflow builds it. The
-# inputs default to null and the history to [], as for a run whose artifact and head the
-# workflow could not read.
+# [<its inputs> [<its head's history> [<its attempts> [<its latest attempt's jobs>]]]]: one
+# run of TREE_RUNS, as the workflow builds it. The inputs default to null and the history to [],
+# as for a run whose artifact and head the workflow could not read. A dispatch of a force-march/
+# branch has one attempt, which sjawhar started, as each group run of these fixtures had, unless
+# the case gives others; any other run's attempts are [], as the workflow reads none. The latest
+# jobs default to null, as the workflow reads them only for a run of more than one attempt.
 tree_run() {
+  local attempts='[]'
+  if [ "$2" = workflow_dispatch ] && [[ $3 == force-march/* ]]; then
+    attempts='[{"actor": "sjawhar"}]'
+  fi
   jq -n --argjson id "$1" --arg event "$2" --arg branch "$3" --arg head "$4" --arg tree "$5" \
     --arg conclusion "$6" --argjson ci_ok "$7" --argjson inputs "${8-null}" --argjson history "${9-[]}" \
+    --argjson attempts "${10-$attempts}" --argjson jobs "${11-null}" \
     '{id: $id, event: $event, headBranch: $branch, headSha: $head, treeId: $tree,
       conclusion: (if $conclusion == "" then null else $conclusion end), ciOk: $ci_ok,
-      inputs: $inputs, history: $history}'
+      inputs: $inputs, attempts: $attempts, latestJobs: $jobs, history: $history}'
 }
 
 # gm77_run <conclusion> <its ci-ok check runs> [<its inputs>]: the group 77 run, with its real
@@ -181,14 +193,17 @@ merge_bot_run() {
     '{id: $id, name: "merge-bot", conclusion: (if $conclusion == "" then null else $conclusion end), appId: $app}'
 }
 
-# head_pull <number> <merged at> <merge commit sha> <head sha> <its merge-bot check runs>: one
-# pull request of HEAD_PULLS, as the workflow builds it from GitHub's pull requests of the push's
-# head and the check runs at each one's head. An empty merged at or merge commit is null, as
-# GitHub gives them for a pull request that is not merged.
+# head_pull <number> <merged at> <merge commit sha> <head sha> <its merge-bot check runs> [<its
+# head's parents>]: one pull request of HEAD_PULLS, as the workflow builds it from GitHub's pull
+# requests of the push's head, the check runs at each one's head and that head's parents, [] for
+# a head GitHub no longer serves. An empty merged at or merge commit is null, as GitHub gives them
+# for a pull request that is not merged.
 head_pull() {
   jq -n --argjson number "$1" --arg merged "$2" --arg merge "$3" --arg head "$4" --argjson bot "$5" \
+    --argjson parents "${6-[]}" \
     '{number: $number, mergedAt: (if $merged == "" then null else $merged end),
-      mergeCommitSha: (if $merge == "" then null else $merge end), headSha: $head, mergeBot: $bot}'
+      mergeCommitSha: (if $merge == "" then null else $merge end), headSha: $head, mergeBot: $bot,
+      headParents: $parents}'
 }
 # #43 as GitHub served it after its merge, with both merge-bot check runs of its head: the gate
 # workflow's, then the App's.
@@ -211,7 +226,7 @@ run_bypass() {
   set +e
   out=$(HEAD_SHA=$1 HEAD_MESSAGE=$2 RUNS=$3 CI_OK=$4 HEAD_TREE=$tree \
     TREE_RUNS_FILE="$work/tree-runs.json" BASE_SHA=${7-$untested_base} HEAD_HISTORY_FILE="$work/head-history.json" \
-    HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" \
+    HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" TRAIN_HISTORY_LIMIT="$train_limit" \
     timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
   status=$?
   set -e
@@ -540,7 +555,7 @@ printf '%s\n' null > "$work/train-run.json"
 set +e
 out=$(HEAD_SHA=$landed HEAD_MESSAGE=$landed_subject RUNS='[]' CI_OK='[]' HEAD_TREE=$landed_tree \
   BASE_SHA=$landed_before HEAD_HISTORY_FILE="$work/head-history.json" TREE_RUNS_FILE="$work/tree-runs.json" \
-  HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" \
+  HEAD_PULLS_FILE="$work/head-pulls.json" TRAIN_RUN_FILE="$work/train-run.json" TRAIN_HISTORY_LIMIT="$train_limit" \
   timeout 60 "$script_dir/main-bypass-check.sh" 2>"$work/err")
 status=$?
 set -e
@@ -645,6 +660,60 @@ not_counted "$(gm77_run success "$passed_ci_ok" \
   "run 49311924628 on force-march/gM77 was dispatched with two-builds-previous 6c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d, which runs the release comparison alone"
 not_counted "$(gm77_run success "$passed_ci_ok" "$(jq -c '. + {"formal-models-deep": "true"}' <<<"$gm77_inputs")")" \
   "run 49311924628 on force-march/gM77 was dispatched with formal-models-deep true, which runs formal-models alone"
+
+echo "case: a group run one attempt of which another account started does not count"
+# sjawhar's dispatch, whose test-arm64 leg failed; a re-run of the failed jobs that
+# legion-implementer[bot] started, on which the `if:` of each test job and of ci-ok reads that
+# account and skips; and sjawhar's re-run of one test-x86_64 leg, which runs ci-ok again over the
+# skipped test-arm64. The run concludes success with a passing ci-ok (dispatch) and its first
+# attempt's inputs.
+# gm77_attempts <attempts> [<test jobs>]: the group 77 run, passed, with those attempts.
+gm77_attempts() {
+  tree_run 49311924628 workflow_dispatch force-march/gM77 "$group_head" "$landed_tree" success "$passed_ci_ok" \
+    "$gm77_inputs" "$group_history_77" "$1" "${2-null}"
+}
+# attempts <account>...: those attempts, the first first.
+attempts() { printf '%s\n' "$@" | jq -nRc '[inputs | {actor: .}]'; }
+# test_jobs <name>:<conclusion>...: those jobs of the latest attempt.
+test_jobs() { printf '%s\n' "$@" | jq -nRc '[inputs | capture("^(?<name>.*):(?<conclusion>[a-z]+)$")]'; }
+passed_legs=$(test_jobs 'test-arm64 (1):success' 'test-x86_64 (1):success' 'test-browser (1):success')
+not_counted "$(gm77_attempts "$(attempts sjawhar 'legion-implementer[bot]' sjawhar)" "$passed_legs")" \
+  "run 49311924628 on force-march/gM77 has attempt 2 of 3 started by legion-implementer.bot., for whom ci-route.sh does not route it as the train"
+not_counted "$(gm77_attempts '[]')" \
+  "run 49311924628 on force-march/gM77 has no attempts read, and so no account that started them"
+# The control: a re-run the other train account started, whose test jobs all passed.
+landing "$(list "$(gm77_attempts "$(attempts sjawhar 'sjawhar-agent[bot]')" "$passed_legs")")"
+check "  a re-run by the other train account decides" "$(is "$status" 0)"
+check "  starts nothing" "$(is "$out" "")"
+check "  and counts the run" \
+  "$(contains "$err" "run 49311924628 on force-march/gM77 passed with its ci-ok, and this push continues its landing of the merges over $gm77_base: tested\$")"
+
+echo "case: a re-run group run whose latest attempt holds a test job that did not pass does not count"
+# sjawhar's dispatch, cancelled after targets passed, while a test-arm64 leg had not started: that
+# leg is skipped once the cancel makes its `!cancelled()` false. sjawhar's re-run of one
+# test-x86_64 leg runs ci-ok again over the skipped leg, and the run concludes success. Any
+# attempt before the last, whatever its conclusion, can leave a job the re-run keeps.
+reran=$(attempts sjawhar sjawhar)
+not_counted "$(gm77_attempts "$reran" "$(test_jobs 'test-arm64 (1):skipped' 'test-x86_64 (1):success' 'test-browser (1):success')")" \
+  "run 49311924628 on force-march/gM77 has 2 attempts, and of its latest attempt's test jobs test-arm64 (1) concluded skipped"
+not_counted "$(gm77_attempts "$reran" "$(test_jobs 'test-arm64 (1):success' 'test-x86_64 (1):success' 'test-browser (1):cancelled')")" \
+  "run 49311924628 on force-march/gM77 has 2 attempts, and of its latest attempt's test jobs test-browser (1) concluded cancelled"
+not_counted "$(gm77_attempts "$reran")" \
+  "run 49311924628 on force-march/gM77 has 2 attempts, and no test job of its latest attempt was read"
+# Jobs whose class ci-route.sh does not let a dispatch name are no test jobs: a latest attempt of
+# those alone holds no test job.
+not_counted "$(gm77_attempts "$reran" "$(test_jobs 'targets:success' 'daily-report:skipped' 'ci-ok (dispatch):success')")" \
+  "run 49311924628 on force-march/gM77 has 2 attempts, and no test job of its latest attempt was read"
+# The control: a re-run whose every test job passed, beside jobs that are no test jobs and did not
+# pass, one of them named by its unexpanded expression as GitHub lists a skipped job's.
+landing "$(list "$(gm77_attempts "$reran" "$(jq -c '. + [
+  {name: "daily-report", conclusion: "skipped"},
+  {name: "(github.event_name == '"'merge_group'"') && '"'private-names'"' || '"'private-names (not run)'"'", conclusion: "skipped"},
+  {name: "ci-ok (dispatch)", conclusion: "failure"}]' <<<"$passed_legs")")")"
+check "  every test job passed: decides" "$(is "$status" 0)"
+check "  starts nothing" "$(is "$out" "")"
+check "  and counts the run" \
+  "$(contains "$err" "run 49311924628 on force-march/gM77 passed with its ci-ok, and this push continues its landing of the merges over $gm77_base: tested\$")"
 
 echo "case: a group run dispatched with no migration-base does not count"
 # The inputs of the control run 49133633678 on force-march/i8778-control-h3-0762f1d3, one of the
@@ -814,23 +883,33 @@ member_message() {
 }
 
 # train_run <id> <workflow path> <event> <branch> <triggering actor> <conclusion> [<head
-# history> [<its ci-ok check runs>]]: one TRAIN_RUN, as the workflow builds it from the run's
-# read, its ci-ok read and its head's history: at group 77's head, with that head's history and
-# a passing ci-ok of the name its event gives ci-ok, unless the case gives others. An empty
-# conclusion is null, as GitHub gives it for a run that has not finished.
+# history> [<its ci-ok check runs> [<its inputs> [<its attempts> [<its latest attempt's
+# jobs>]]]]]: one TRAIN_RUN, as the workflow builds it from the run's read, its ci-ok read, its
+# head's history and, for a dispatch of a force-march/ branch, its event-fields artifact and its
+# attempts: at group 77's head, with that head's history, a passing ci-ok of the name its event
+# gives ci-ok and, for such a dispatch, group 77's inputs and one attempt, the triggering actor's,
+# unless the case gives others. Any other run's inputs are null and its attempts [], as the
+# workflow reads neither; the latest jobs default to null, as the workflow reads them only for a run
+# of more than one attempt. An empty conclusion is null, as GitHub gives it for a run that has not
+# finished.
 train_run() {
-  local ci_ok
+  local ci_ok inputs=null attempts='[]'
   if [ "$3" = push ]; then
     ci_ok='[{"name": "ci-ok", "conclusion": "success"}]'
   else
     ci_ok=$passed_ci_ok
   fi
+  if [ "$3" = workflow_dispatch ] && [[ $4 == force-march/* ]]; then
+    inputs=$gm77_inputs
+    attempts=$(jq -nc --arg actor "$5" '[{actor: $actor}]')
+  fi
   jq -nc --argjson id "$1" --arg path "$2" --arg event "$3" --arg branch "$4" --arg actor "$5" \
     --arg conclusion "$6" --arg head "$group_head" --argjson history "${7-$train_parents_77}" \
-    --argjson ci_ok "${8-$ci_ok}" \
+    --argjson ci_ok "${8-$ci_ok}" --argjson inputs "${9-$inputs}" --argjson attempts "${10-$attempts}" \
+    --argjson jobs "${11-null}" \
     '{id: $id, path: $path, event: $event, headBranch: $branch, headSha: $head,
       conclusion: (if $conclusion == "" then null else $conclusion end), triggeringActor: $actor,
-      ciOk: $ci_ok, history: $history}'
+      ciOk: $ci_ok, inputs: $inputs, attempts: $attempts, latestJobs: $jobs, history: $history}'
 }
 gm77_train=$(train_run 49311924628 .github/workflows/ci.yaml workflow_dispatch force-march/gM77 sjawhar success)
 # A staging push run, assembled: the id, branch, event and actor GitHub served on 2026-12-19 for
@@ -884,6 +963,7 @@ check "names the staging's run" \
 # (testdata/main-bypass-check/b10-group-parents.txt). #10390's head 6e03326c is its third parent.
 # #10390's squash d9b7ebec landed 35 commits above 08b377c8, from bca3e56c
 # (testdata/main-bypass-check/b10-main-history.txt, main's first-parent history from d9b7ebec).
+# The run's inputs are its event-fields artifact's, which names no job.
 b10_landed=d9b7ebecb6c5b8305b12227c11b12356637766fa
 b10_tree=7bbd2250323db78043a582662aad48e086a33468
 b10_before=bca3e56cac36fd0fd5030a9fd18e43f53a11ffce
@@ -893,7 +973,8 @@ b10_main=$(as_history < "$script_dir/testdata/main-bypass-check/b10-main-history
 b10_train=$(train_run 50439219168 .github/workflows/ci.yaml workflow_dispatch force-march/b10 'sjawhar-agent[bot]' success \
   "$(jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]' \
     < "$script_dir/testdata/main-bypass-check/b10-group-parents.txt")" |
-  jq -c '.headSha = "72ec7882e1882eed45c34783292f0680db7927bc"')
+  jq -c '.headSha = "72ec7882e1882eed45c34783292f0680db7927bc"
+    | .inputs = {"fresh": "false", "daily-comparison": "false", "merge-bot-staging": "false"}')
 # #10390 as GitHub associates it with d9b7ebec: merged at it from 6e03326c.
 b10_pull=$(head_pull 10390 2026-12-19T06:55:02Z "$b10_landed" "$b10_member" '[]')
 # b10_message <member head> [<pull request>]: #10390's squash commit's message on main, with the
@@ -925,22 +1006,49 @@ check "  and the reasoning says why" \
 echo "case: a squash whose Train-Member is not the pull request GitHub merged at it starts a run"
 # The real squash of #9490 and its real run, under another pull request's number.
 member_refused "$(member_message "$(trailers 49311924628 "$member_head" 10751)")" "$gm77_train" \
-  "names member #10751 $member_head, which is no pull request GitHub merged at it from that head (merged at it: #9490 from $member_head)"
+  "names member #10751 $member_head, which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: #9490 from $member_head)"
 # A head that moved after the run: the run merged 0b4d29c8 and the trailer names it, but GitHub
-# merged #9490 from a later head no run tested.
+# merged #9490 from a later head no run tested, whose only parent is the member head.
 moved_head=7d1c2b3a4f5e6d7c8b9a0f1e2d3c4b5a6f7e8d9c
 member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
-  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head (merged at it: #9490 from $moved_head)" \
-  "$(list "$(head_pull 9490 2026-12-14T15:39:10Z "$member_landed" "$moved_head" '[]')")"
+  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: #9490 from $moved_head)" \
+  "$(list "$(head_pull 9490 2026-12-14T15:39:10Z "$member_landed" "$moved_head" '[]' "[\"$member_head\"]")")"
 # A head GitHub associates with no pull request.
 member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
-  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head (merged at it: none)" '[]'
+  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: none)" '[]'
 # The reviewer's probe on #10390's real squash: another member of the same octopus, 49fc2bd8, the
 # head of #10232, under #1.
 b10_push "$(b10_message 49fc2bd8b56f827cfe16b876262425b123f410d7 1)"
 check "  another member of the run under another number starts a run" "$(is "$out" "dispatch $b10_landed")"
 check "  and says GitHub merged another pull request at it" \
-  "$(contains "$err" "; its message names member #1 49fc2bd8b56f827cfe16b876262425b123f410d7, which is no pull request GitHub merged at it from that head (merged at it: #10390 from $b10_member): not tested\$")"
+  "$(contains "$err" "; its message names member #1 49fc2bd8b56f827cfe16b876262425b123f410d7, which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: #10390 from $b10_member): not tested\$")"
+
+echo "case: the squash of a member GitHub merged from a pin over the member head starts nothing"
+# The merge bot's lander makes a pin at landing time, a commit whose parents are the member head
+# and then main's tip, and GitHub merges the pull request from that pin, so the pull request's
+# head is the pin and its first parent the member head the run merged.
+pin=6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b
+pinned() { list "$(head_pull 9490 2026-12-14T15:39:10Z "$member_landed" "$pin" '[]' "$1")"; }
+member_push "$(member_message "$(trailers 49311924628)")" "$gm77_train" "$member_before" "$main_history_member" \
+  "$(pinned "[\"$member_head\", \"$member_before\"]")"
+check "decides" "$(is "$status" 0)"
+check "starts nothing" "$(is "$out" "")"
+check "and says GitHub merged it from the pin over the member head" \
+  "$(contains "$err" "; its message names pull request #9490, which GitHub merged at it from pin $pin over head $member_head, and run 49311924628 on force-march/gM77, which concluded success and merged that head above $gm77_base, its first commit on main, and this push moved main to it from $member_before: tested\$")"
+
+echo "case: a pin whose first parent is not the member head starts a run"
+# The same pin with its parents the other way round: main's tip first, the member head second.
+member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
+  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: #9490 from $pin)" \
+  "$(pinned "[\"$member_before\", \"$member_head\"]")"
+# A pin over the member head and a commit main's history does not hold, here the later head.
+member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
+  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: #9490 from $pin)" \
+  "$(pinned "[\"$member_head\", \"$moved_head\"]")"
+# A pin GitHub no longer serves, whose parents the workflow could not read.
+member_refused "$(member_message "$(trailers 49311924628)")" "$gm77_train" \
+  "names member #9490 $member_head, which is no pull request GitHub merged at it from that head or from a pin over it (merged at it: #9490 from $pin)" \
+  "$(pinned '[]')"
 
 echo "case: a squash whose message holds a --- line above its trailers starts nothing"
 # git reads such a line as the start of a patch unless told otherwise, and the trailers under it
@@ -961,9 +1069,8 @@ member_refused "$(member_message "$(trailers 49673787694)")" \
   "$(train_run 49673787694 .github/workflows/ci.yaml push "$staging_branch" 'sjawhar-agent[bot]' failure)" \
   "names run 49673787694 on $staging_branch, which concluded failure"
 
-# What the reasoning says of a run off the group route; `.` stands for the brackets of
-# sjawhar-agent[bot], which grep would read as a bracket expression.
-off_route="which is neither a dispatch of a force-march/ branch by sjawhar or sjawhar-agent.bot. nor a push of an automation/merge-bot/ branch"
+# What the reasoning says of a run off the group route.
+off_route="which is neither a dispatch of a force-march/ branch that ci-route.sh routes as the train for that account nor a push of an automation/merge-bot/ branch"
 
 echo "case: a squash whose run is on a branch under neither prefix starts a run"
 # Run 49617065979, a passing push run of ci.yaml on a scratch/ branch, as GitHub served it.
@@ -983,6 +1090,75 @@ member_refused "$(member_message "$(trailers 49673787694)")" \
 member_refused "$(member_message "$(trailers 49311924628)")" \
   "$(train_run 49311924628 .github/workflows/ci.yaml push force-march/gM77 sjawhar success)" \
   "names run 49311924628, a push run on force-march/gM77 started by sjawhar, $off_route"
+
+echo "case: a squash whose run another account started or re-ran starts a run"
+# gm77_rerun <attempts> [<inputs> [<test jobs>]]: group 77's run with those attempts, its
+# triggering actor the last one's, and its inputs group 77's with those.
+gm77_rerun() {
+  local more='{}'
+  [ "$#" -lt 2 ] || more=$2
+  train_run 49311924628 .github/workflows/ci.yaml workflow_dispatch force-march/gM77 \
+    "$(jq -r 'last.actor // "sjawhar"' <<<"$1")" success \
+    "$train_parents_77" "$passed_ci_ok" "$(jq -c --argjson more "$more" '. + $more' <<<"$gm77_inputs")" "$1" "${3-null}"
+}
+# member_counted: the push of #9490's squash commit decided, started nothing and counted the run.
+member_counted() {
+  check "  decides" "$(is "$status" 0)"
+  check "  starts nothing" "$(is "$out" "")"
+  check "  and counts the run" \
+    "$(contains "$err" "^this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed")"
+}
+# octocat's dispatch naming one job takes ci-route.sh's named route, and ci-ok does not run on
+# it. sjawhar's re-run of that job runs ci-ok, which passes on that one class, and GitHub then
+# reports sjawhar as the run's triggering actor.
+member_refused "$(member_message "$(trailers 49311924628)")" \
+  "$(gm77_rerun "$(attempts octocat sjawhar)" '{"job": "test-x86_64"}' "$passed_legs")" \
+  "names run 49311924628 on force-march/gM77, which has attempt 1 of 2 started by octocat, for whom ci-route.sh does not route it as the train"
+# sjawhar's dispatch of the whole group, whose test-arm64 leg failed; a re-run of the failed
+# jobs that legion-implementer[bot] started, on which the `if:` of each test job and of ci-ok
+# reads that account and skips; and sjawhar's re-run of one test-x86_64 leg, which runs ci-ok
+# again over the skipped test-arm64.
+member_refused "$(member_message "$(trailers 49311924628)")" \
+  "$(gm77_rerun "$(attempts sjawhar 'legion-implementer[bot]' sjawhar)" '{}' "$passed_legs")" \
+  "names run 49311924628 on force-march/gM77, which has attempt 2 of 3 started by legion-implementer.bot., for whom ci-route.sh does not route it as the train"
+member_refused "$(member_message "$(trailers 49311924628)")" "$(gm77_rerun '[]')" \
+  "names run 49311924628 on force-march/gM77, which has no attempts read, and so no account that started them"
+# The control: a re-run the other train account started, whose test jobs all passed.
+member_push "$(member_message "$(trailers 49311924628)")" \
+  "$(gm77_rerun "$(attempts sjawhar 'sjawhar-agent[bot]')" '{}' "$passed_legs")"
+member_counted
+
+echo "case: a squash whose re-run's latest attempt holds a test job that did not pass starts a run"
+# sjawhar's dispatch, cancelled after targets passed while a test-arm64 leg had not started, and
+# sjawhar's re-run of one test-x86_64 leg, which runs ci-ok again over the skipped leg.
+member_refused "$(member_message "$(trailers 49311924628)")" \
+  "$(gm77_rerun "$reran" '{}' "$(test_jobs 'test-arm64 (1):skipped' 'test-x86_64 (1):success' 'test-browser (1):success')")" \
+  "names run 49311924628 on force-march/gM77, which has 2 attempts, and of its latest attempt's test jobs test-arm64 (1) concluded skipped"
+member_refused "$(member_message "$(trailers 49311924628)")" \
+  "$(gm77_rerun "$reran" '{}' "$(test_jobs 'test-arm64 (1):success' 'test-x86_64 (1):success' 'test-browser (1):skipped')")" \
+  "names run 49311924628 on force-march/gM77, which has 2 attempts, and of its latest attempt's test jobs test-browser (1) concluded skipped"
+member_refused "$(member_message "$(trailers 49311924628)")" "$(gm77_rerun "$reran")" \
+  "names run 49311924628 on force-march/gM77, which has 2 attempts, and no test job of its latest attempt was read"
+# The control: a re-run whose every test job passed.
+member_push "$(member_message "$(trailers 49311924628)")" "$(gm77_rerun "$reran" '{}' "$passed_legs")"
+member_counted
+
+echo "case: a squash whose run was dispatched with inputs that select less than the group starts a run"
+one_attempt=$(attempts sjawhar)
+member_refused "$(member_message "$(trailers 49311924628)")" "$(gm77_rerun "$one_attempt" '{"job": "test-x86_64"}')" \
+  "names run 49311924628 on force-march/gM77, which was dispatched with job test-x86_64, which runs one job alone"
+member_refused "$(member_message "$(trailers 49311924628)")" "$(gm77_rerun "$one_attempt" '{"two-builds-previous": "v2026.12.21"}')" \
+  "names run 49311924628 on force-march/gM77, which was dispatched with two-builds-previous v2026.12.21, which runs the release comparison alone"
+member_refused "$(member_message "$(trailers 49311924628)")" "$(gm77_rerun "$one_attempt" '{"formal-models-deep": "true"}')" \
+  "names run 49311924628 on force-march/gM77, which was dispatched with formal-models-deep true, which runs formal-models alone"
+# An event-fields artifact the workflow could not read leaves the run with no inputs.
+member_refused "$(member_message "$(trailers 49311924628)")" \
+  "$(train_run 49311924628 .github/workflows/ci.yaml workflow_dispatch force-march/gM77 sjawhar success \
+    "$train_parents_77" "$passed_ci_ok" null)" \
+  "names run 49311924628 on force-march/gM77, which has no inputs to read, since its event-fields artifact could not be read"
+# The control: a job and a two-builds-previous given empty select the whole group.
+member_push "$(member_message "$(trailers 49311924628)")" "$(gm77_rerun "$one_attempt" '{"job": "", "two-builds-previous": ""}')"
+member_counted
 
 echo "case: a squash whose run is of another workflow starts a run"
 member_refused "$(member_message "$(trailers 49311924628)")" \
@@ -1085,11 +1261,16 @@ check "  and says the push did not move main forward to the squash" \
 # of pull requests that names no REST API version as the newest version does, without
 # merge_commit_sha, and fails every call it has no answer for, a read at another commit among them.
 # For the push of a member's squash it also answers the read of the run its Train-Run trailer
-# names, and the stand-in git that run's head's history; the stand-in git hands a parse of a
-# message's trailers to the real git.
+# names; the read of each of that run's attempts, each line of the case's train-attempts naming
+# an attempt's account and, after a space, its conclusion when it did not succeed; the read of its
+# latest jobs from the case's train-jobs.json; and the download of its event-fields artifact,
+# which it writes from the case's train-event-fields.json and refuses as expired when the case has
+# none. The stand-in git answers that run's head's history, and hands a parse of a message's
+# trailers to the real git. A case that lists a dispatch of the push's head's tree has it answered
+# as that run, at that head.
 step_dir="$work/step"
 mkdir -p "$step_dir/checkout/.github/scripts" "$step_dir/bin" "$step_dir/runner"
-cp "$script_dir/main-bypass-check.sh" "$script_dir/gh-read.sh" "$step_dir/checkout/.github/scripts/"
+cp "$script_dir/main-bypass-check.sh" "$script_dir/gh-read.sh" "$script_dir/ci-route.sh" "$step_dir/checkout/.github/scripts/"
 yq -r '.jobs[].steps[] | select(.env.HEAD_SHA != null) | .run' "$bypass_workflow" > "$step_dir/run.sh"
 cat > "$step_dir/bin/gh" <<'GH'
 #!/usr/bin/env bash
@@ -1132,12 +1313,31 @@ case "${words[*]}" in
       exit 1
     fi
     answer "$dir/train-run.json" ;;
+  "api $repo/actions/runs/$(cat "$dir/train-run-id")/attempts/"*)
+    [ ! -e "$dir/refuse-attempts" ] || refuse
+    n=${words[1]##*/}
+    line=$(sed -n "${n}p" "$dir/train-attempts")
+    conclusion=success
+    [[ $line != *" "* ]] || conclusion=${line#* }
+    jq -n --argjson n "$n" --arg actor "${line%% *}" --arg conclusion "$conclusion" \
+      '{run_attempt: $n, conclusion: $conclusion, triggering_actor: {login: $actor}}' > "$dir/attempt.json"
+    answer "$dir/attempt.json" ;;
+  "api $repo/actions/runs/$(cat "$dir/train-run-id")/jobs?filter=latest&per_page=100")
+    [ ! -e "$dir/refuse-jobs" ] || refuse
+    answer "$dir/train-jobs.json" ;;
   "api $repo/commits/$(cat "$dir/train-head")/check-runs?check_name="*"&filter=all&per_page=100")
     if [ -e "$dir/train-head-gone" ]; then
       echo "gh: No commit found for SHA: $(cat "$dir/train-head") (HTTP 422)" >&2
       exit 1
     fi
     answer "$dir/train-ci-ok.json" ;;
+  "run download $(cat "$dir/train-run-id") --repo cybermonklabs/legion -n event-fields -D "*)
+    if [ ! -e "$dir/train-event-fields.json" ]; then
+      echo "no valid artifacts found to download" >&2
+      exit 1
+    fi
+    mkdir -p "${words[-1]}"
+    cp "$dir/train-event-fields.json" "${words[-1]}/event-fields.json" ;;
   *) echo "stand-in gh: no answer for: $*" >&2; exit 1 ;;
 esac
 GH
@@ -1145,14 +1345,33 @@ cat > "$step_dir/bin/git" <<'GIT'
 #!/usr/bin/env bash
 set -euo pipefail
 dir=$STAND_IN_DIR
+# A fetch records how deep each commit it names was fetched, and a first-parent log gives no more
+# of the case's history than that depth holds, as a shallow checkout does.
+deep() {
+  local n=${args#*-n } have
+  n=${n%% *}
+  have=$(cat "$dir/depth-$1" 2> /dev/null || echo 0)
+  head -n "$((n < have ? n : have))" "$dir/$2"
+}
+args=$*
 case "$*" in
   "rev-parse --verify $HEAD_SHA^{tree}") cat "$dir/tree" ;;
-  "fetch --quiet --no-tags --filter=tree:0 --depth=100 origin $HEAD_SHA") ;;
-  "log --first-parent -n 100 --format=%H %T $HEAD_SHA") cat "$dir/history" ;;
+  "fetch --quiet --no-tags --filter=tree:0 --depth="*" origin "*)
+    rest=${args#*--depth=}
+    depth=${rest%% *}
+    for sha in ${rest#* origin }; do
+      if [ "$sha" = "$(cat "$dir/train-head")" ] && [ -e "$dir/train-head-gone" ]; then
+        echo "fatal: remote error: upload-pack: not our ref $sha" >&2
+        exit 128
+      fi
+      [ "$(cat "$dir/depth-$sha" 2> /dev/null || echo 0)" -ge "$depth" ] || echo "$depth" > "$dir/depth-$sha"
+    done ;;
+  "log --first-parent -n "*" --format=%H %T $HEAD_SHA") deep "$HEAD_SHA" history ;;
   "-C / interpret-trailers --parse --no-divider") exec "$REAL_GIT" -C / interpret-trailers --parse --no-divider ;;
-  "fetch --quiet --no-tags --filter=tree:0 --depth=100 origin $(cat "$dir/train-head")")
-    [ ! -e "$dir/train-head-gone" ] || { echo "fatal: remote error: upload-pack: not our ref $(cat "$dir/train-head")" >&2; exit 128; } ;;
-  "log --first-parent -n 100 --format=%H %P $(cat "$dir/train-head")") cat "$dir/train-parents" ;;
+  "log --first-parent -n "*" --format=%H %P $(cat "$dir/train-head")") deep "$(cat "$dir/train-head")" train-parents ;;
+  "log --first-parent -n "*" --format=%H %T $(cat "$dir/train-head")") deep "$(cat "$dir/train-head")" train-history ;;
+  # A pull request's head's parents, as the case's pull-parents file names them.
+  "log -1 --format=%P $(cat "$dir/pull-head")") cat "$dir/pull-parents" ;;
   *) echo "stand-in git: no answer for: $*" >&2; exit 1 ;;
 esac
 GIT
@@ -1174,21 +1393,25 @@ jq -n --arg head "$bot_head" --argjson gate "$gate_check" --argjson app "$app_ch
       app: {id: 5341240, slug: "legion-implementer"}}]}' > "$step_dir/merge-bot.json"
 : > "$step_dir/train-run-id"
 : > "$step_dir/train-head"
+: > "$step_dir/train-attempts"
+: > "$step_dir/pull-parents"
 real_git=$(type -P git)
 
 # step_run [<pull requests file>]: the step on the push of step_sha, with step_message, from
 # step_before: #43's squash commit from 9e912699 until the cases set them otherwise, with #43 as
-# GitHub serves it unless the case gives another answer.
+# GitHub serves it unless the case gives another answer. Each run gets an empty RUNNER_TEMP, as
+# each job does.
 step_sha=$bot_landed step_message=$bot_subject step_before=$bot_before
 step_run() {
   cp "${1-$step_dir/bot-pulls.json}" "$step_dir/pulls.json"
-  rm -f "$step_dir/calls" "$step_dir/dispatched"
+  rm -rf "$step_dir/calls" "$step_dir/dispatched" "$step_dir"/depth-* "$step_dir/runner"
+  mkdir "$step_dir/runner"
   : > "$step_dir/summary"
   set +e
   (cd "$step_dir/checkout" && PATH="$step_dir/bin:$PATH" STAND_IN_DIR="$step_dir" GH_TOKEN=stand-in \
     GITHUB_REPOSITORY=cybermonklabs/legion GITHUB_REF_NAME=main RUNNER_TEMP="$step_dir/runner" \
     GITHUB_STEP_SUMMARY="$step_dir/summary" JOB_TIMEOUT_MINUTES=10 HEAD_SHA=$step_sha \
-    HEAD_MESSAGE=$step_message BASE_SHA=$step_before REAL_GIT=$real_git \
+    HEAD_MESSAGE=$step_message BASE_SHA=$step_before REAL_GIT=$real_git TRAIN_HISTORY_LIMIT="$train_limit" \
     timeout 120 bash --noprofile --norc -eo pipefail "$step_dir/run.sh") \
     > "$step_dir/out" 2> "$step_dir/err"
   status=$?
@@ -1231,7 +1454,8 @@ check "and gh's words are in its log" "$(contains "$err" '^gh: Bad Gateway (HTTP
 # The push of #9490's squash commit, its message carrying the trailers that name group 77's run:
 # #9490 as GET /commits/{sha}/pulls serves it, with no merge-bot check run at its head, run
 # 49311924628 as GET /actions/runs/{id} serves it, the ci-ok (dispatch) of its check suite at its
-# head, and its head's history.
+# head, its head's history, its event-fields artifact as ci.yaml's targets job writes it, and its
+# one attempt, which sjawhar started.
 step_sha=$member_landed step_message=$(member_message "$(trailers 49311924628)") step_before=$member_before
 printf '%s\n' "$member_tree" > "$step_dir/tree"
 jq -r '.[] | "\(.sha) \(.tree)"' <<<"$main_history_member" > "$step_dir/history"
@@ -1253,6 +1477,19 @@ jq -n --arg head "$group_head" \
 jq -n --arg head "$group_head" \
   '{total_count: 1, check_runs: [{name: "ci-ok (dispatch)", head_sha: $head, status: "completed",
      conclusion: "success", check_suite: {id: 133302908537}}]}' > "$step_dir/train-ci-ok.json"
+jq -n --arg sha "$group_head" --argjson inputs "$gm77_inputs" \
+  '{event_name: "workflow_dispatch", sha: $sha, ref: "refs/heads/force-march/gM77", pull_request: null,
+    inputs: $inputs}' > "$step_dir/train-event-fields.json"
+printf '%s\n' sjawhar > "$step_dir/train-attempts"
+# latest_jobs [<test-arm64's conclusion> [<test-browser's conclusion>]]: the run's latest jobs, as
+# GET /actions/runs/{id}/jobs serves them, every one passed unless the case says otherwise.
+latest_jobs() {
+  jq -n --arg arm "${1-success}" --arg browser "${2-success}" '{total_count: 5, jobs: [
+    {name: "targets", conclusion: "success"}, {name: "test-arm64 (1)", conclusion: $arm},
+    {name: "test-x86_64 (1)", conclusion: "success"}, {name: "test-browser (1)", conclusion: $browser},
+    {name: "ci-ok (dispatch)", conclusion: "success"}]}' > "$step_dir/train-jobs.json"
+}
+latest_jobs
 
 echo "case: the workflow's step reads the run a member's squash names, and starts no run"
 step_run "$step_dir/member-pulls.json"
@@ -1262,6 +1499,12 @@ check "reads the run its Train-Run trailer names" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/actions/runs/49311924628 ")"
 check "and the ci-ok check runs at its head" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/commits/$group_head/check-runs?check_name=ci-ok%20(dispatch)&filter=all&per_page=100 ")"
+check "and its event-fields artifact" \
+  "$(contains "$(cat "$step_dir/calls")" "^run download 49311924628 --repo cybermonklabs/legion -n event-fields -D ")"
+check "and its one attempt" \
+  "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/actions/runs/49311924628/attempts/1 ")"
+check "and no jobs, since the run has one attempt" \
+  "$(is "$(contains "$(cat "$step_dir/calls")" "/jobs?filter=latest")" false)"
 check "and its summary names the rule, the pull request, its head and the run" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
 
@@ -1294,6 +1537,169 @@ check "starts ci.yaml on main" \
 check "and its summary says the run's head has no history" \
   "$(contains "$(cat "$step_dir/summary")" "; its message names run 49311924628 on force-march/gM77, whose head $group_head has no history GitHub still serves: not tested\$")"
 
+echo "case: the workflow's step reads a run one attempt of which another account started as untested, and starts ci.yaml"
+# sjawhar's dispatch, a re-run of its failed jobs by legion-implementer[bot], and a re-run of one
+# leg by sjawhar.
+cp "$step_dir/train-run.json" "$step_dir/train-run.kept"
+jq '.run_attempt = 3' "$step_dir/train-run.kept" > "$step_dir/train-run.json"
+printf '%s\n' 'sjawhar failure' 'legion-implementer[bot]' sjawhar > "$step_dir/train-attempts"
+step_run "$step_dir/member-pulls.json"
+mv "$step_dir/train-run.kept" "$step_dir/train-run.json"
+printf '%s\n' sjawhar > "$step_dir/train-attempts"
+check "the step passes" "$(is "$status" 0)"
+check "reads its third attempt" \
+  "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/actions/runs/49311924628/attempts/3 ")"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+check "and its summary names the attempt and its account" \
+  "$(contains "$(cat "$step_dir/summary")" "; its message names run 49311924628 on force-march/gM77, which has attempt 2 of 3 started by legion-implementer.bot., for whom ci-route.sh does not route it as the train: not tested\$")"
+
+echo "case: the workflow's step reads a re-run whose cancelled attempt left a test job skipped as untested, and starts ci.yaml"
+# sjawhar's dispatch, cancelled after targets passed while a test-arm64 leg had not started, and
+# sjawhar's re-run of one test-x86_64 leg, which runs ci-ok again over the skipped leg: the run
+# concludes success.
+cp "$step_dir/train-run.json" "$step_dir/train-run.kept"
+jq '.run_attempt = 2' "$step_dir/train-run.kept" > "$step_dir/train-run.json"
+printf '%s\n' 'sjawhar cancelled' sjawhar > "$step_dir/train-attempts"
+latest_jobs skipped
+step_run "$step_dir/member-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "reads every page of the latest attempt's jobs" \
+  "$(contains "$(cat "$step_dir/calls")" "^api --paginate repos/cybermonklabs/legion/actions/runs/49311924628/jobs?filter=latest&per_page=100 ")"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+check "and its summary names the skipped leg" \
+  "$(contains "$(cat "$step_dir/summary")" "; its message names run 49311924628 on force-march/gM77, which has 2 attempts, and of its latest attempt's test jobs test-arm64 (1) concluded skipped: not tested\$")"
+echo "case: the workflow's step reads a re-run after a failed attempt that left a browser leg skipped as untested, and starts ci.yaml"
+# An attempt before the last that concluded failure, not cancelled, is held the same way.
+printf '%s\n' 'sjawhar failure' sjawhar > "$step_dir/train-attempts"
+latest_jobs success skipped
+step_run "$step_dir/member-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+check "and its summary names the skipped leg" \
+  "$(contains "$(cat "$step_dir/summary")" "which has 2 attempts, and of its latest attempt's test jobs test-browser (1) concluded skipped: not tested\$")"
+echo "case: the workflow's step reads a re-run whose test jobs all passed, and starts no run"
+latest_jobs
+step_run "$step_dir/member-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts no run" "$(is "$dispatched" "")"
+check "and its summary names the run" \
+  "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49311924628 on force-march/gM77 merged and passed")"
+
+echo "case: the workflow's step takes the test jobs from ci-route.sh, so a class added there alone is held to passing"
+# The same re-run, whose latest attempt also holds a test-gpu leg that was skipped. With a
+# ci-route.sh whose WORK_JOBS names test-gpu, that leg is a test job.
+jq '.jobs += [{name: "test-gpu (1)", conclusion: "skipped"}]' "$step_dir/train-jobs.json" > "$step_dir/train-jobs.next"
+mv "$step_dir/train-jobs.next" "$step_dir/train-jobs.json"
+awk '{ if ($0 == "WORK_JOBS=(test-arm64 test-x86_64 test-browser)") print "WORK_JOBS=(test-arm64 test-x86_64 test-browser test-gpu)"; else print }' \
+  "$script_dir/ci-route.sh" > "$step_dir/checkout/.github/scripts/ci-route.sh"
+check "the checkout's ci-route.sh names test-gpu among WORK_JOBS" \
+  "$(contains "$(cat "$step_dir/checkout/.github/scripts/ci-route.sh")" '^WORK_JOBS=(test-arm64 test-x86_64 test-browser test-gpu)$')"
+step_run "$step_dir/member-pulls.json"
+cp "$script_dir/ci-route.sh" "$step_dir/checkout/.github/scripts/ci-route.sh"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+check "and its summary names the skipped test-gpu leg" \
+  "$(contains "$(cat "$step_dir/summary")" "which has 2 attempts, and of its latest attempt's test jobs test-gpu (1) concluded skipped: not tested\$")"
+# The control: with the repository's ci-route.sh, which names no test-gpu, that leg is no test job.
+step_run "$step_dir/member-pulls.json"
+check "  with the repository's ci-route.sh: the step passes" "$(is "$status" 0)"
+check "  starts no run" "$(is "$dispatched" "")"
+latest_jobs
+
+echo "case: a failed read of the latest jobs of a re-run a member's squash names ends the step and starts no run"
+touch "$step_dir/refuse-jobs"
+step_run "$step_dir/member-pulls.json"
+rm "$step_dir/refuse-jobs"
+mv "$step_dir/train-run.kept" "$step_dir/train-run.json"
+printf '%s\n' sjawhar > "$step_dir/train-attempts"
+check "the step fails" "$(if [ "$status" -ne 0 ]; then echo true; else echo false; fi)"
+check "starts no run" "$(is "$dispatched" "")"
+check "and gh's words are in its log" "$(contains "$err" '^gh: Bad Gateway (HTTP 502)$')"
+
+echo "case: a failed read of an attempt of the run a member's squash names ends the step and starts no run"
+touch "$step_dir/refuse-attempts"
+step_run "$step_dir/member-pulls.json"
+rm "$step_dir/refuse-attempts"
+check "the step fails" "$(if [ "$status" -ne 0 ]; then echo true; else echo false; fi)"
+check "starts no run" "$(is "$dispatched" "")"
+check "and gh's words are in its log" "$(contains "$err" '^gh: Bad Gateway (HTTP 502)$')"
+
+echo "case: the workflow's step reads a dispatch that names a job as untested, and starts ci.yaml"
+cp "$step_dir/train-event-fields.json" "$step_dir/train-event-fields.kept"
+jq '.inputs.job = "test-x86_64"' "$step_dir/train-event-fields.kept" > "$step_dir/train-event-fields.json"
+step_run "$step_dir/member-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+check "and its summary names the job the run was dispatched with" \
+  "$(contains "$(cat "$step_dir/summary")" "; its message names run 49311924628 on force-march/gM77, which was dispatched with job test-x86_64, which runs one job alone: not tested\$")"
+
+echo "case: the workflow's step reads a dispatch whose event-fields artifact it cannot download as untested, and starts ci.yaml"
+rm "$step_dir/train-event-fields.json"
+step_run "$step_dir/member-pulls.json"
+mv "$step_dir/train-event-fields.kept" "$step_dir/train-event-fields.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+check "and its summary says the run has no inputs to read" \
+  "$(contains "$(cat "$step_dir/summary")" "; its message names run 49311924628 on force-march/gM77, which has no inputs to read, since its event-fields artifact could not be read: not tested\$")"
+
+echo "case: the workflow's step reads an event-fields artifact that holds no inputs object as untested, and starts ci.yaml"
+cp "$step_dir/train-event-fields.json" "$step_dir/train-event-fields.kept"
+for contents in 'not json {' '{"inputs": "x"}' '' '{"inputs": []} {"inputs": "x"}'; do
+  printf '%s' "$contents" > "$step_dir/train-event-fields.json"
+  step_run "$step_dir/member-pulls.json"
+  check "  '$contents': the step passes" "$(is "$status" 0)"
+  check "  '$contents': starts ci.yaml on main" \
+    "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+  check "  '$contents': and its summary says the run has no inputs to read" \
+    "$(contains "$(cat "$step_dir/summary")" "which has no inputs to read, since its event-fields artifact could not be read: not tested\$")"
+done
+mv "$step_dir/train-event-fields.kept" "$step_dir/train-event-fields.json"
+
+echo "case: the workflow's step reads the group run of the push's head's tree, and the landing it ends starts no run"
+# The push of group 77's landing's last commit, whose message names no run: the dispatch list
+# holds group 77's run, which the stand-ins answer as above, with its head's history by tree.
+step_sha=$landed step_message=$landed_subject step_before=$landed_before
+printf '%s\n' "$landed_tree" > "$step_dir/tree"
+jq -r '.[] | "\(.sha) \(.tree)"' <<<"$main_history_77" > "$step_dir/history"
+jq -r '.[] | "\(.sha) \(.tree)"' <<<"$group_history_77" > "$step_dir/train-history"
+# group_listed <attempts>: the dispatch list, group 77's run with that many attempts.
+group_listed() {
+  jq -n --arg head "$group_head" --arg tree "$landed_tree" --argjson attempts "$1" \
+    '{total_count: 1, workflow_runs: [{id: 49311924628, event: "workflow_dispatch",
+       head_branch: "force-march/gM77", head_sha: $head, head_commit: {id: $head, tree_id: $tree},
+       conclusion: "success", run_attempt: $attempts, check_suite_id: 133302908537}]}' > "$step_dir/workflow-runs.json"
+}
+group_listed 1
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts no run" "$(is "$dispatched" "")"
+check "reads the run's event-fields artifact" \
+  "$(contains "$(cat "$step_dir/calls")" "^run download 49311924628 --repo cybermonklabs/legion -n event-fields -D ")"
+check "and its one attempt" \
+  "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/actions/runs/49311924628/attempts/1 ")"
+check "and its summary names the group's landing" \
+  "$(contains "$(cat "$step_dir/summary")" "^- this push's head ends the landing of a merge-train group whose run passed: no run is started\$")"
+echo "case: the workflow's step reads a group run one attempt of which another account started as untested, and starts ci.yaml"
+group_listed 2
+printf '%s\n' 'sjawhar failure' 'legion-implementer[bot]' > "$step_dir/train-attempts"
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$landed_before")"
+check "and its summary names the attempt and its account" \
+  "$(contains "$(cat "$step_dir/summary")" "run 49311924628 on force-march/gM77 has attempt 2 of 2 started by legion-implementer.bot., for whom ci-route.sh does not route it as the train: not tested\$")"
+printf '%s\n' '{"total_count": 0, "workflow_runs": []}' > "$step_dir/workflow-runs.json"
+printf '%s\n' sjawhar > "$step_dir/train-attempts"
+step_sha=$member_landed step_before=$member_before
+printf '%s\n' "$member_tree" > "$step_dir/tree"
+jq -r '.[] | "\(.sha) \(.tree)"' <<<"$main_history_member" > "$step_dir/history"
+
 echo "case: the workflow's step reads a staging push run's ci-ok by the name a push gives it"
 # The push run's fields as GitHub serves them, assembled as in the decision's staging case.
 printf '%s\n' 49673787694 > "$step_dir/train-run-id"
@@ -1311,7 +1717,139 @@ check "the step passes" "$(is "$status" 0)"
 check "starts no run" "$(is "$dispatched" "")"
 check "reads ci-ok, not ci-ok (dispatch), at the run's head" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/commits/$group_head/check-runs?check_name=ci-ok&filter=all&per_page=100 ")"
+check "downloads no event-fields artifact and reads no attempt for a push" \
+  "$(is "$(contains "$(cat "$step_dir/calls")" "^run download \|/attempts/")" false)"
 check "and its summary names the staging's run" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49673787694 on $staging_branch merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+
+echo "case: the workflow's step reads the parents of a member's pin, and its squash starts no run"
+# #9490's squash, landed by the staging's run 49673787694 through a pin over 0b4d29c8: GitHub
+# merged #9490 from the pin, whose parents are the member head and main's tip.
+step_sha=$member_landed step_message=$(member_message "$(trailers 49673787694)") step_before=$member_before
+printf '%s\n' "$member_tree" > "$step_dir/tree"
+jq -r '.[] | "\(.sha) \(.tree)"' <<<"$main_history_member" > "$step_dir/history"
+printf '%s\n' 49673787694 > "$step_dir/train-run-id"
+printf '%s\n' "$group_head" > "$step_dir/train-head"
+cp "$script_dir/testdata/main-bypass-check/gm77-group-parents.txt" "$step_dir/train-parents"
+printf '%s\n' "$pin" > "$step_dir/pull-head"
+printf '%s\n' '{"total_count": 0, "check_runs": []}' > "$step_dir/merge-bot.json"
+jq -n --arg merge "$member_landed" --arg head "$pin" --arg base "$gm77_base" \
+  '[{number: 9490, state: "closed",
+     title: "fix(cipher/helper): the refresh loop no longer loses a login'"'"'s reschedule or reads a stale one",
+     merged_at: "2026-12-14T15:39:10Z", merge_commit_sha: $merge,
+     head: {ref: "fix/cipher-refresh-hang", sha: $head}, base: {ref: "main", sha: $base}}]' > "$step_dir/pin-pulls.json"
+printf '%s %s\n' "$member_head" "$member_before" > "$step_dir/pull-parents"
+step_run "$step_dir/pin-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts no run" "$(is "$dispatched" "")"
+check "and its summary names the pin over the member head" \
+  "$(contains "$(cat "$step_dir/summary")" "its message names pull request #9490, which GitHub merged at it from pin $pin over head $member_head, and run 49673787694")"
+echo "case: the workflow's step reads a pin whose first parent is main's tip as no member's, and starts a run"
+printf '%s %s\n' "$member_before" "$member_head" > "$step_dir/pull-parents"
+step_run "$step_dir/pin-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+echo "case: the workflow's step reads a pin over another head, a later head of the pull request, as no member's, and starts a run"
+printf '%s %s\n' "$moved_head" "$member_before" > "$step_dir/pull-parents"
+step_run "$step_dir/pin-pulls.json"
+: > "$step_dir/pull-parents"
+check "the step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+echo "case: the workflow's step reads a later head of the pull request, whose only parent is the member head, as no member's, and starts a run"
+printf '%s\n' "$member_head" > "$step_dir/pull-parents"
+step_run "$step_dir/pin-pulls.json"
+: > "$step_dir/pull-parents"
+check "the step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$member_before")"
+
+echo "case: the workflow's step reads a window's run as deep as its members, and the squash of its 150th starts no run"
+# A window of 219 entries, as the merge bot's staging builds one: merges m1 to m219 on the base,
+# each with the member's head as its second parent, and the squashes s1 to s150 on main above the
+# same base, with 300 older commits under it on both. The push lands s150 from s149, its trailers
+# naming the staging's run and member 150. Read 100 commits deep, as main reads it, the run's
+# history holds m219 to m120 alone, and no commit of main's.
+w() { printf '%s%036x' "$1" "$2"; }
+window_base=$(w ba5e 0)
+{
+  for i in $(seq 219 -1 1); do
+    if [ "$i" -eq 1 ]; then under=$window_base; else under=$(w a1a1 $((i - 1))); fi
+    echo "$(w a1a1 "$i") $under $(w b0b0 "$i")"
+  done
+  echo "$window_base $(w 0d0d 1)"
+  for j in $(seq 1 300); do echo "$(w 0d0d "$j") $(w 0d0d $((j + 1)))"; done
+} > "$step_dir/train-parents"
+{
+  for i in $(seq 150 -1 1); do echo "$(w 5e5e "$i") $(w 7ee5 "$i")"; done
+  echo "$window_base $(w 7eeb 0)"
+  for j in $(seq 1 300); do echo "$(w 0d0d "$j") $(w 7ee0 "$j")"; done
+} > "$step_dir/history"
+window_staging=automation/merge-bot/01a2b3c4-0000-7000-8000-000000000219/1
+step_sha=$(w 5e5e 150) step_before=$(w 5e5e 149)
+step_message=$(printf 'fix(window): member 150 (#11150)\n\nTrain-Run: 50600000001\nTrain-Member: #11150 %s\n' "$(w b0b0 150)")
+printf '%s\n' "$(w 7ee5 150)" > "$step_dir/tree"
+printf '%s\n' 50600000001 > "$step_dir/train-run-id"
+printf '%s\n' "$(w a1a1 219)" > "$step_dir/train-head"
+printf '%s\n' "$(w b0b0 150)" > "$step_dir/pull-head"
+jq -n --arg head "$(w a1a1 219)" --arg branch "$window_staging" \
+  '{id: 50600000001, name: "CI", path: ".github/workflows/ci.yaml", event: "push",
+    status: "completed", conclusion: "success", head_branch: $branch, head_sha: $head,
+    run_attempt: 1, check_suite_id: 135070000001, actor: {login: "legion-implementer[bot]"},
+    triggering_actor: {login: "legion-implementer[bot]"}}' > "$step_dir/train-run.json"
+jq -n --arg head "$(w a1a1 219)" \
+  '{total_count: 1, check_runs: [{name: "ci-ok", head_sha: $head, status: "completed",
+     conclusion: "success", check_suite: {id: 135070000001}}]}' > "$step_dir/train-ci-ok.json"
+jq -n --arg merge "$(w 5e5e 150)" --arg head "$(w b0b0 150)" --arg base "$window_base" \
+  '[{number: 11150, state: "closed", title: "fix(window): member 150", merged_at: "2026-12-20T03:00:00Z",
+     merge_commit_sha: $merge, head: {ref: "fix/window-150", sha: $head}, base: {ref: "main", sha: $base}}]' \
+  > "$step_dir/window-pulls.json"
+step_run "$step_dir/window-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts no run" "$(is "$dispatched" "")"
+check "reads the run's head 400 commits deep, the first depth that reaches the base" \
+  "$(is "$(cat "$step_dir/depth-$(w a1a1 219)")" 400)"
+check "and its summary names member 150 and the run" \
+  "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #11150 from its head $(w b0b0 150), which run 50600000001 on $window_staging merged and passed")"
+echo "case: a run whose history shares no commit with main's stops reading at 3,200 commits and starts a run"
+# The same run with its base and the commits under it renamed, so no commit of it is main's.
+sed -i "s/$window_base/$(w dead 0)/; s/0d0d/0e0e/g" "$step_dir/train-parents"
+step_run "$step_dir/window-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "reads no deeper than 3,200 commits" "$(is "$(cat "$step_dir/depth-$(w a1a1 219)")" 3200)"
+check "and starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$(w 5e5e 149)")"
+
+# window <members>: the staging's run for a window of that many members, its base the commit under
+# the last merge and 300 older commits under that: its head's history as the stand-in git serves
+# it, and the run and its ci-ok at its head.
+window() {
+  awk -v n="$1" 'function h(p, i) { return sprintf("%s%036x", p, i) }
+    BEGIN {
+      for (i = n; i >= 1; i--) print h("a1a1", i), (i == 1 ? h("ba5e", 0) : h("a1a1", i - 1)), h("b0b0", i)
+      print h("ba5e", 0), h("0d0d", 1)
+      for (j = 1; j <= 300; j++) print h("0d0d", j), h("0d0d", j + 1)
+    }' > "$step_dir/train-parents"
+  printf '%s\n' "$(w a1a1 "$1")" > "$step_dir/train-head"
+  jq --arg head "$(w a1a1 "$1")" '.head_sha = $head' "$step_dir/train-run.json" > "$step_dir/train-run.next"
+  mv "$step_dir/train-run.next" "$step_dir/train-run.json"
+  jq --arg head "$(w a1a1 "$1")" '.check_runs[0].head_sha = $head' "$step_dir/train-ci-ok.json" > "$step_dir/train-ci-ok.next"
+  mv "$step_dir/train-ci-ok.next" "$step_dir/train-ci-ok.json"
+}
+echo "case: a window of 3,199 members, its base the 3,200th commit of the run's history, starts no run"
+window 3199
+step_run "$step_dir/window-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts no run" "$(is "$dispatched" "")"
+check "reads the run's head to the limit, $train_limit commits" "$(is "$(cat "$step_dir/depth-$(w a1a1 3199)")" "$train_limit")"
+echo "case: a window of 3,200 members, its base past the limit, starts a run, and the reasoning names the limit"
+window 3200
+step_run "$step_dir/window-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$(w 5e5e 149)")"
+check "and its summary says the read stopped at its limit" \
+  "$(contains "$(cat "$step_dir/summary")" "whose head's first-parent history, read to its limit of $train_limit commits, holds none of the 451 read from this push's head: not tested\$")"
 
 summary "the main bypass check's decision"

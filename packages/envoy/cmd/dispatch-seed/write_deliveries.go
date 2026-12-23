@@ -170,7 +170,7 @@ func (r *seedRun) planDeliveries() []delivery {
 	var askPool []int
 	for index, ask := range plan.asks {
 		if ask.State == "open" && ask.BlockDoc < 0 && ask.CreatedAt.Before(before.from) &&
-			!slices.Contains(plan.hotAskThreads, index) {
+			!slices.Contains(plan.hotAskThreads, index) && !plan.reader.holdsAsk(index) {
 			askPool = append(askPool, index)
 		}
 	}
@@ -218,7 +218,7 @@ func (r *seedRun) planDeliveries() []delivery {
 func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[]int) deliveryPools {
 	var comments, roots, replies []int
 	for index, comment := range r.plan.comments {
-		if span.holds(comment.CreatedAt) && r.plan.deliverableComment(index) {
+		if span.holds(comment.CreatedAt) && r.plan.deliverableComment(index) && !r.plan.reader.holdsComment(index) {
 			comments = append(comments, index)
 		}
 	}
@@ -612,11 +612,7 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 	}
 	switch planned.eventType {
 	case "ask.answered":
-		selected := []string{}
-		if len(ask.Options) > 0 {
-			selected = []string{ask.Options[0].Label}
-		}
-		if err := settle(asks.Answered(model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &planned.words, At: planned.at})); err != nil {
+		if err := settle(asks.Answered(seedAskAnswer(ask.Options, planned.words, planned.at))); err != nil {
 			return nil, fmt.Errorf("answer ask %s: %w", id, err)
 		}
 		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {

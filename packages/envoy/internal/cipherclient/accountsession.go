@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
 // AccountSessionConfig is one AccountSession.
@@ -45,16 +46,16 @@ type AccountSessionConfig struct {
 	IAMCredentialsURL string
 	// HTTP is the client the broker and IAM calls go out on; nil is http.DefaultClient.
 	HTTP *http.Client
-	// Log says each session registered and each failed renewal; nil is slog.Default().
+	// Log reports registration, failed renewal, and stale-policy retries. Nil is slog.Default().
 	Log *slog.Logger
+	// PodToken and PodService enroll the pod instead of trading a Google account token.
+	PodToken   ProjectedToken
+	PodService string
 }
 
-// AccountSession is a session at the broker of a key of this process's own, registered with the
-// identity token of a Google service account this process may mint (at IAM Credentials, with the
-// access token this machine's metadata server answers), and the requests and releases of grants
-// on it. It registers on first use, renews once half a lease has passed, and registers again
-// where the broker says the session is not live. Its methods are safe for concurrent use; they
-// run one at a time, and a call waits for another only while its own context lives.
+// AccountSession is an in-process broker enrollment and the grants it requests. It registers
+// on first use, renews once half the lease has passed, and registers again if the broker no
+// longer holds it. A caller waits for a concurrent call only while its own context lives.
 type AccountSession struct {
 	cfg    AccountSessionConfig
 	http   *http.Client
@@ -91,6 +92,8 @@ type AirlockRelease struct {
 	Registered    bool
 }
 
+var ErrInvalidPodService = errors.New("the broker service name is not valid")
+
 // NewAccountSession is the session cfg describes, registered on first use.
 func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	cfg.Broker = cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.Broker.Raw())))
@@ -99,16 +102,28 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 		return nil, errors.New("cipherclient: an account session names no broker")
 	case !TrustedBrokerURL(cfg.Broker.Raw()):
 		return nil, errors.New("cipherclient: an account session's broker must be an https URL, or http on a loopback host")
-	case cfg.Account == "":
+	case cfg.PodToken.Path != "" && (cfg.PodService == "" || cfg.Account != "" || cfg.Session != ""):
+		return nil, errors.New("cipherclient: a projected pod token requires a broker service and no Google account or session name")
+	case cfg.PodToken.Path == "" && cfg.PodService != "":
+		return nil, errors.New("cipherclient: a pod session needs a projected token file")
+	case cfg.PodService != "" && !record.ValidService(cfg.PodService):
+		return nil, ErrInvalidPodService
+	case cfg.PodService == "" && cfg.Account == "":
 		return nil, errors.New("cipherclient: an account session names no account")
-	case cfg.Session == "":
+	case cfg.PodService == "" && cfg.Session == "":
 		return nil, errors.New("cipherclient: an account session names no session")
 	case cfg.Reason == "":
 		return nil, errors.New("cipherclient: an account session names no reason")
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
+	var host string
+	var access oauth2.TokenSource
+	if cfg.PodService == "" {
+		var err error
+		host, err = os.Hostname()
+		if err != nil {
+			return nil, fmt.Errorf("cipherclient: read this host's name, which names the session's runtime: %w", err)
+		}
+		access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource())
 	}
 	httpClient := cfg.HTTP
 	if httpClient == nil {
@@ -120,7 +135,7 @@ func NewAccountSession(cfg AccountSessionConfig) (*AccountSession, error) {
 	}
 	return &AccountSession{
 		cfg: cfg, http: redirects.Refused(httpClient), log: log, host: host, now: time.Now,
-		access: oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource()),
+		access: access,
 	}, nil
 }
 
@@ -161,43 +176,58 @@ func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (Airlock
 	return release, err
 }
 
-// airlockGrant is one request of name and the release of its grant, on a live session. A session
-// the broker says is not live is registered again, once.
 func (s *AccountSession) airlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
+	answer, err := s.requestAndRelease(ctx, name, nil)
+	if err != nil {
+		return AirlockRelease{}, err
+	}
+	if _, handed := answer.Values[name]; handed {
+		return AirlockRelease{}, errors.New("the broker handed the value over itself, where the caller reaches it through the airlock proxy alone")
+	}
+	if answer.Airlock == nil || answer.Airlock.ProxyPassword == "" || answer.Airlock.Names[name].Value == "" {
+		return AirlockRelease{}, errors.New("the broker released no placeholder behind the airlock proxy")
+	}
+	release := AirlockRelease{Placeholder: answer.Airlock.Names[name].Value, ProxyPassword: answer.Airlock.ProxyPassword}
+	if answer.ExpiresAt != nil {
+		release.ExpiresAt = *answer.ExpiresAt
+	}
+	return release, nil
+}
+
+func (s *AccountSession) requestAndRelease(ctx context.Context, name string, locations []string) (releaseAnswer, error) {
 	session, err := s.liveSession(ctx)
 	if err != nil {
-		return AirlockRelease{}, err
+		return releaseAnswer{}, err
 	}
-	answer, err := s.request(ctx, session, name)
+	answer, err := s.request(ctx, session, name, locations)
 	if notLive(err) {
 		if session, err = s.register(ctx); err != nil {
-			return AirlockRelease{}, err
+			return releaseAnswer{}, err
 		}
-		answer, err = s.request(ctx, session, name)
+		answer, err = s.request(ctx, session, name, locations)
 	}
 	if err != nil {
-		return AirlockRelease{}, err
+		return releaseAnswer{}, err
 	}
 	switch {
 	case answer.State == "granted" && answer.GrantID != nil:
 	case answer.State == "pending":
 		if cancelErr := s.cancel(ctx, session, answer.RequestID); cancelErr != nil {
-			return AirlockRelease{}, fmt.Errorf("the broker holds the request for an approver, and cancelling it failed: %w", cancelErr)
+			return releaseAnswer{}, fmt.Errorf("the broker holds the request for an approver, and cancelling it failed: %w", cancelErr)
 		}
-		return AirlockRelease{}, errors.New("the broker held the request for an approver, so it was cancelled")
+		return releaseAnswer{}, errors.New("the broker held the request for an approver, so it was cancelled")
 	default:
 		detail := ""
 		if answer.Detail != nil {
 			detail = ": " + s.cfg.Broker.Words(*answer.Detail)
 		}
-		return AirlockRelease{}, fmt.Errorf("the request is %s%s", s.cfg.Broker.Words(answer.State), detail)
+		return releaseAnswer{}, fmt.Errorf("the request is %s%s", s.cfg.Broker.Words(answer.State), detail)
 	}
-	return s.release(ctx, session, name, *answer.GrantID)
+	return s.release(ctx, session, *answer.GrantID)
 }
 
-// liveSession is the session held, renewed once half its lease has passed, or a new one. A
-// session whose renewal the broker refuses as not live is registered again; any other failed
-// renewal keeps it, and the request on it says whether it is still live.
+// Renew a held session halfway through its lease. A pod must prove its current identity on
+// renewal, so do not ask for a new grant under the old lease if that proof was refused.
 func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, error) {
 	if s.current == nil {
 		return s.register(ctx)
@@ -210,6 +240,9 @@ func (s *AccountSession) liveSession(ctx context.Context) (*accountSession, erro
 		return s.register(ctx)
 	}
 	if err != nil {
+		if s.cfg.PodService != "" {
+			return nil, fmt.Errorf("renew the pod's session: %w", err)
+		}
 		s.log.WarnContext(ctx, "cipherclient: account session renewal failed", "broker", s.cfg.Broker, "session", s.cfg.Session, "enrollment", s.current.enrollment, "error", err)
 	}
 	return s.current, nil
@@ -240,13 +273,12 @@ func (a accountIdentity) Describe() string {
 	return "the Google identity token of " + a.account
 }
 
-// register makes a session of a new key: the account's identity token, minted for the Google
-// exchange audience the broker names, traded for a launcher credential, under which the key is
-// enrolled for a runtime of its own. The session held before goes, whether or not the new one is
-// made.
 func (s *AccountSession) register(ctx context.Context) (*accountSession, error) {
 	s.current = nil
 	s.registrations++
+	if s.cfg.PodService != "" {
+		return s.registerPod(ctx)
+	}
 	audience, err := s.audience(ctx)
 	if err != nil {
 		return nil, err
@@ -269,23 +301,26 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 	if token.CredentialID == "" {
 		return nil, errors.New("the broker took the identity token and named no launcher credential")
 	}
-	credential := token.CredentialID
-	thumbprint, err := proof.Thumbprint(&key.PublicKey)
-	if err != nil {
-		return nil, err
-	}
 	// Each registration trades with a new key, and the broker keys a machine's credential by its
 	// account and key, so the new session never meets the enrollment of the old. The broker refuses
 	// a second key for a runtime whose enrollment is live under one credential, so each key enrolls
 	// for a runtime of its own, this host and a random suffix, which keeps that true were a key
 	// ever used twice.
-	runtime := s.host + ":" + rand.Text()
-	body, err := json.Marshal(map[string]string{"kind": "session", "runtime_id": runtime, "thumbprint": thumbprint})
+	return s.enroll(ctx, key, key, token.CredentialID, map[string]string{"kind": "session", "runtime_id": s.host + ":" + rand.Text()})
+}
+
+func (s *AccountSession) enroll(ctx context.Context, key, launcher *ecdsa.PrivateKey, credential string, fields map[string]string) (*accountSession, error) {
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		return nil, err
+	}
+	fields["thumbprint"] = thumbprint
+	body, err := json.Marshal(fields)
 	if err != nil {
 		return nil, err
 	}
 	raw, err := s.call(ctx, http.MethodPost, "/v1/enrollments", body, func(method, target string) (string, error) {
-		return proof.SignLauncher(key, credential, method, target, s.now())
+		return proof.SignLauncher(launcher, credential, method, target, s.now())
 	})
 	if err != nil {
 		return nil, fmt.Errorf("enroll the session: %w", err)
@@ -298,7 +333,7 @@ func (s *AccountSession) register(ctx context.Context) (*accountSession, error) 
 		return nil, errors.New("the broker enrolled the session and named no usable enrollment")
 	}
 	s.current = &accountSession{key: key, enrollment: enrolled.EnrollmentID, renewAt: s.renewalAt(enrolled.LeaseExpiresAt)}
-	s.log.InfoContext(ctx, "cipherclient: account session registered", "broker", s.cfg.Broker, "account", s.cfg.Account, "session", s.cfg.Session, "enrollment", enrolled.EnrollmentID)
+	s.log.InfoContext(ctx, "cipherclient: account session registered", "broker", s.cfg.Broker, "account", s.cfg.Account, "session", s.cfg.Session, "service", s.cfg.PodService, "enrollment", enrolled.EnrollmentID)
 	return s.current, nil
 }
 
@@ -332,7 +367,18 @@ func (s *AccountSession) audience(ctx context.Context) (string, error) {
 
 // renew extends session's lease.
 func (s *AccountSession) renew(ctx context.Context, session *accountSession) error {
-	raw, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/enrollments/"+session.enrollment+"/renew", nil)
+	var body []byte
+	if s.cfg.PodService != "" {
+		token, _, err := s.cfg.PodToken.Token(ctx)
+		if err != nil {
+			return err
+		}
+		body, err = json.Marshal(map[string]string{"pod_token": token})
+		if err != nil {
+			return err
+		}
+	}
+	raw, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/enrollments/"+session.enrollment+"/renew", body)
 	if err != nil {
 		return err
 	}
@@ -354,17 +400,19 @@ type requestAnswer struct {
 	Detail    *string `json:"detail"`
 }
 
-// request asks for name alone on session, for as long as the session lives.
-func (s *AccountSession) request(ctx context.Context, session *accountSession, name string) (requestAnswer, error) {
-	object, err := record.Sign(session.key, s.cfg.Broker.Raw(), record.SecretDetails([]string{name}, nil), s.cfg.Reason, "", nil, s.now())
-	if err != nil {
-		return requestAnswer{}, fmt.Errorf("sign the request: %w", err)
-	}
-	body, err := json.Marshal(map[string]string{"request": object})
-	if err != nil {
-		return requestAnswer{}, err
-	}
-	raw, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/requests", body)
+func (s *AccountSession) request(ctx context.Context, session *accountSession, name string, locations []string) (requestAnswer, error) {
+	details := record.SecretDetails([]string{name}, locations)
+	raw, err := RetryPolicyStale(ctx, s.log, "request a grant", func(ctx context.Context) ([]byte, error) {
+		object, err := record.Sign(session.key, s.cfg.Broker.Raw(), details, s.cfg.Reason, "", nil, s.now())
+		if err != nil {
+			return nil, fmt.Errorf("sign the request: %w", err)
+		}
+		body, err := json.Marshal(map[string]string{"request": object})
+		if err != nil {
+			return nil, err
+		}
+		return s.sessionCall(ctx, session, http.MethodPost, "/v1/requests", body)
+	})
 	if err != nil {
 		return requestAnswer{}, err
 	}
@@ -386,9 +434,12 @@ func (s *AccountSession) cancel(ctx context.Context, session *accountSession, id
 
 // releaseAnswer is POST /v1/grants/{id}/values's answer, as far as the session reads it.
 type releaseAnswer struct {
-	Values    map[string]string `json:"values"`
-	ExpiresAt *time.Time        `json:"expires_at"`
-	Airlock   *struct {
+	grantID       string
+	Values        map[string]string              `json:"values"`
+	ExpiresAt     *time.Time                     `json:"expires_at"`
+	Locations     []string                       `json:"locations"`
+	GitHubLeftOut map[string]map[string][]string `json:"github_left_out"`
+	Airlock       *struct {
 		ProxyPassword string `json:"proxy_password"`
 		Names         map[string]struct {
 			Value string `json:"value"`
@@ -396,32 +447,23 @@ type releaseAnswer struct {
 	} `json:"airlock"`
 }
 
-// release releases grant id of name. Only the airlock's form is taken: the caller dials the proxy
-// and trusts the certificate of its own configuration, and takes the proxy's password and the
-// placeholder alone from the answer.
-func (s *AccountSession) release(ctx context.Context, session *accountSession, name, id string) (AirlockRelease, error) {
-	if url.PathEscape(id) != id {
-		return AirlockRelease{}, errors.New("the broker named no usable grant id")
+func (s *AccountSession) release(ctx context.Context, session *accountSession, id string) (releaseAnswer, error) {
+	if id == "" || url.PathEscape(id) != id {
+		return releaseAnswer{}, errors.New("the broker named no usable grant id")
 	}
-	raw, err := s.sessionCall(ctx, session, http.MethodPost, "/v1/grants/"+id+"/values", nil)
+	path := "/v1/grants/" + id + "/values"
+	raw, err := RetryPolicyStale(ctx, s.log, "release a grant", func(ctx context.Context) ([]byte, error) {
+		return s.sessionCall(ctx, session, http.MethodPost, path, nil)
+	})
 	if err != nil {
-		return AirlockRelease{}, fmt.Errorf("release the grant: %w", err)
+		return releaseAnswer{}, fmt.Errorf("release the grant: %w", err)
 	}
 	var answer releaseAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return AirlockRelease{}, errors.New("the broker's release is not JSON")
+		return releaseAnswer{}, errors.New("the broker's release is not JSON")
 	}
-	if _, handed := answer.Values[name]; handed {
-		return AirlockRelease{}, errors.New("the broker handed the value over itself, where the caller reaches it through the airlock proxy alone")
-	}
-	if answer.Airlock == nil || answer.Airlock.ProxyPassword == "" || answer.Airlock.Names[name].Value == "" {
-		return AirlockRelease{}, errors.New("the broker released no placeholder behind the airlock proxy")
-	}
-	release := AirlockRelease{Placeholder: answer.Airlock.Names[name].Value, ProxyPassword: answer.Airlock.ProxyPassword}
-	if answer.ExpiresAt != nil {
-		release.ExpiresAt = *answer.ExpiresAt
-	}
-	return release, nil
+	answer.grantID = id
+	return answer, nil
 }
 
 // sessionCall is call with session's proof.
@@ -436,10 +478,11 @@ func (s *AccountSession) sessionCall(ctx context.Context, session *accountSessio
 // the broker's address lets them print, since whoever answers at an address that carries a
 // credential can repeat it.
 type SessionRefusal struct {
-	Status int
-	Code   string
-	said   string
-	shown  string
+	Status     int
+	Code       string
+	said       string
+	shown      string
+	retryAfter time.Duration
 }
 
 func (r *SessionRefusal) Error() string {
@@ -447,6 +490,11 @@ func (r *SessionRefusal) Error() string {
 		return fmt.Sprintf("the broker answered HTTP %d", r.Status)
 	}
 	return fmt.Sprintf("the broker answered HTTP %d %s", r.Status, r.shown)
+}
+
+// PolicyStaleRetryAfter reads the wait from a stale-policy refusal alone.
+func (r *SessionRefusal) PolicyStaleRetryAfter() (time.Duration, bool) {
+	return r.retryAfter, IsPolicyStale(r.Status, r.Code)
 }
 
 // notLive reports whether err is the broker's refusal of a session it no longer holds: the renew
@@ -499,8 +547,13 @@ func (s *AccountSession) call(ctx context.Context, method, path string, body []b
 		Error string `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &envelope)
+	var retryAfter time.Duration
+	if IsPolicyStale(resp.StatusCode, envelope.Code) {
+		retryAfter, _ = serverwait.Read(resp.Header, time.Now())
+	}
 	return nil, fmt.Errorf("%s %s: %w", method, broker.Call(target), &SessionRefusal{
 		Status: resp.StatusCode, Code: envelope.Code, said: envelope.Error,
-		shown: broker.Words(envelope.Code + ": " + envelope.Error),
+		shown:      broker.Words(envelope.Code + ": " + envelope.Error),
+		retryAfter: retryAfter,
 	})
 }

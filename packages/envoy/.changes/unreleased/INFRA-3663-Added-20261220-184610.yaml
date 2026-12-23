@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A GitHub GraphQL allow row can restrict POST requests to one query with `"operation": "query"`.
+  The proxy shares a bounded parse between the operation check and installation binding, ignores
+  variables the document does not name, and refuses a mutation or multiple operations under
+  a query-only row. The legacy node ID parser recognizes repository IDs, not arbitrary text.
+time: 2026-12-20T18:46:10Z
+custom:
+  Issue: INFRA-3663

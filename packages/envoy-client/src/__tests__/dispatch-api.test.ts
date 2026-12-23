@@ -641,9 +641,9 @@ const ANSWER_KINDS: readonly AnswerKind[] = [
 // One table of the answers the command can be given, each run with a host, with none and under
 // Claude Code (whose long-output handling must not cut or move an answer written as bytes).
 // Dispatch's JSON is printed indented; every other 2xx body goes to standard output as the bytes
-// that came, alone, with nothing added (review 6059716082, finding 1), stored content (an
-// attachment) never parsed whatever its type (test handoff v9); each exits 0. A refusal exits 1
-// and is the one thing printed, and a 2xx that echoes the credential the command presented is one.
+// that came, alone, with nothing added, and stored content (an attachment) is never parsed
+// whatever its type; each exits 0. A refusal exits 1 and is the one thing printed, and a 2xx that
+// echoes the credential the command presented is one.
 describe("each kind of answer", () => {
   test.each(
     ANSWER_KINDS.flatMap((answer) =>
@@ -715,7 +715,7 @@ describe("each kind of answer", () => {
     expect(picture.code, picture.stdout).toBe(0);
     expect(picture.bytes).toEqual(PNG);
     expect(picture.stderr).toStartWith(
-      `dispatch: ${join(cwd, ".opencode", "envoy.json")} is not read`
+      `dispatch: warning: ${join(cwd, ".opencode", "envoy.json")} is not read`
     );
 
     const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
@@ -1044,6 +1044,27 @@ describe("each write method", () => {
       ).toEqual(WRITES.map(([method, path]) => ({ method, path, body: COMMENT })));
     }
   );
+
+  test.each([
+    ["PUT", "/api/v1/projects/ACME/proven-sessions"],
+    ["DELETE", "/api/v1/projects/ACME/proven-sessions"],
+    ["PUT", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+    ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
+  ])("sends the settings write %s %s as written", async (method, path) => {
+    const broker = stubBroker(300);
+    const server = stubDispatch();
+    const stateDir = tempDir();
+    const ran = await dispatch(
+      ["api", "--method", method, "--path", path],
+      sessionEnvironment(broker.url, server.url, stateDir)
+    );
+    expect(ran.code, ran.stdout).toBe(0);
+    expect(server.sent.map((sent) => ({ method: sent.method, path: sent.url.pathname }))).toEqual([
+      { method, path },
+    ]);
+  });
 });
 
 test("dispatch --help lists dispatch api, and dispatch api --help gives its flags", async () => {

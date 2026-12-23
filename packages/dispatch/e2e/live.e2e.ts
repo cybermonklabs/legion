@@ -57,8 +57,7 @@ async function renameUntilShown(
   throw new Error(`no rename of ${key} reached the page in 10 writes 2 s apart`);
 }
 
-// @pr: A two-context race over the live stream: bob's ask has to move alice's Inbox and project badges with no reload.
-test("live: bob's ask updates alice's Inbox and project badges without reload @pr", async ({
+test("live: bob's ask updates alice's Inbox and project badges without reload", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -171,7 +170,9 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/me/asks/waiting-count") countReads += 1;
+    if (url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts") {
+      countReads += 1;
+    }
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
@@ -194,7 +195,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     // and this window in Node is for it to reach Playwright's counter before the counters are
     // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
+    expect(countReads, "Inbox count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;
 
@@ -365,8 +366,7 @@ test("live: new events on the open issue appear in Conversation and mark it read
   await alice.close();
 });
 
-// @pr: The live socket: the stream has to recover after the connection drops.
-test("live: the stream recovers after the connection drops @pr", async ({ browser }, testInfo) => {
+test("live: the stream recovers after the connection drops", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Reconnect target" });
 
@@ -417,8 +417,7 @@ test("live: the stream recovers after the connection drops @pr", async ({ browse
 
 // SLOW(>=2s): two live sockets, each with its own subscribe and replay, and the two messages
 // written across the forced disconnect between them.
-// @pr: The live socket: after a forced server disconnect the page resumes from the last event id, so nothing written across it is lost.
-test("live: a forced server disconnect resumes from the last event id @pr", async ({ browser }) => {
+test("live: a forced server disconnect resumes from the last event id", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Disconnect target" });
   await createMessage(issue.key, { body: "Before disconnect" }, bob);

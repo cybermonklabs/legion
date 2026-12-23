@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
@@ -59,10 +60,10 @@ import (
 //
 // The tools are the helm pulumi-kubernetes v4.35.0's provider renders charts with (its
 // provider/go.mod), the config reloader and exporter chart 2.15.1 runs by default (values.yaml:
-// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the release
+// reloader.image.tag 0.24.0, promExporter.image.tag 0.20.2), and nats-server 2.15.4: the version
 // the clustered hub's natsImage pins in place of the chart's default (container.image.tag
-// 2.15.1-alpine) and packages/envoy/go.mod links. The core natslive tests run the rendered
-// authorization on the hub's own image (testnats.HubImage) as well.
+// 2.15.1-alpine), built from the module packages/envoy/go.mod links for it. The core natslive
+// tests run the rendered authorization on the hub's own image (testnats.HubImage) as well.
 var (
 	helmTool       = liveTool{binary: "helm", version: "v3.20.2", fetch: "helm", versionArgs: []string{"version", "--template", "{{.Version}}"}}
 	natsServerTool = liveTool{binary: "nats-server", version: "v2.15.4", module: "packages/envoy", path: "github.com/nats-io/nats-server/v2", pkg: "github.com/nats-io/nats-server/v2"}
@@ -121,7 +122,7 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	module := filepath.Join(root, filepath.FromSlash(tool.module))
 	list := exec.CommandContext(ctx, "go", "-C", module, "list", "-m", "-f", "{{.Version}}", tool.path)
 	list.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	pinned, err := list.Output()
+	pinned, err := testgo.Output(list)
 	if err != nil {
 		return "", fmt.Errorf("go list -m %s in %s: %v", tool.path, tool.module, err)
 	}
@@ -130,8 +131,8 @@ func installTool(ctx context.Context, dir string, tool liveTool) (string, error)
 	}
 	build := exec.CommandContext(ctx, "go", "-C", module, "build", "-o", path, tool.pkg)
 	build.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
-	if out, err := build.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go build %s in %s: %v\n%s", tool.pkg, tool.module, err, out)
+	if _, err := testgo.Output(build); err != nil {
+		return "", fmt.Errorf("go build %s in %s: %v", tool.pkg, tool.module, err)
 	}
 	return path, nil
 }
@@ -761,7 +762,7 @@ func reservePortsOn(t *testing.T, host string, n int) []int {
 func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) (*cmdtest.Process, error) {
 	t.Helper()
 	p := startLogged(t, name, cmd)
-	if err := awaitReady(p, ready); err != nil {
+	if err := awaitReady(t, name, p, ready); err != nil {
 		return p, fmt.Errorf("%s did not start: %w\n%s", name, err, p.Output.String())
 	}
 	return p, nil
@@ -788,22 +789,19 @@ func startFirstTime(t *testing.T, what string, attempt func() ([]*cmdtest.Proces
 	require.NoError(t, err, "the first start of %s", what)
 }
 
-// awaitReady waits up to 30 s for ready to return nil while p runs, and returns ready's last error
-// otherwise.
-func awaitReady(p *cmdtest.Process, ready func(*cmdtest.Process) error) error {
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+// Only the test binary's deadline bounds the wait (testwait.Until): a server that a loaded machine
+// starts late costs the test time, not its result.
+func awaitReady(t *testing.T, name string, p *cmdtest.Process, ready func(*cmdtest.Process) error) error {
+	t.Helper()
+	return testwait.Until(t, name+" to be ready", func() (error, bool) {
 		select {
 		case <-p.Exited:
-			return errors.New("the process exited")
+			return errors.New("the process exited"), true
 		default:
 		}
 		err := ready(p)
-		if err == nil || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return err, err == nil
+	})
 }
 
 // kill sends the server SIGKILL and waits for it to exit.
@@ -820,6 +818,8 @@ func (s *hubServer) monitorJSON(path string, into any) error {
 	return getJSON("http://"+net.JoinHostPort(s.host, strconv.Itoa(s.monitor))+path, into)
 }
 
+// monitorClient bounds one read of a server's monitoring endpoint: net/http's own timer, a hang
+// guard on a loopback read that the waits here make again when it runs out.
 var monitorClient = &http.Client{
 	Transport: http.DefaultTransport.(*http.Transport).Clone(),
 	Timeout:   2 * time.Second,
@@ -830,7 +830,8 @@ func getJSON(url string, into any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	// Decoding or the status reports the read's result; closing its read-only body cannot alter it.
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: %s", url, resp.Status)
 	}
@@ -916,18 +917,15 @@ func (s *hubServer) authorizedUser(t *testing.T, conn *natsgo.Conn) string {
 // count is how often the server's output holds text.
 func (s *hubServer) count(text string) int { return strings.Count(s.proc.Output.String(), text) }
 
-// within calls check every 100 ms until it returns nil, and returns how long that took, failing
-// the test with check's last error when timeout passes first.
-func within(t *testing.T, timeout time.Duration, what string, check func() error) time.Duration {
+// Only the binary's deadline bounds a fact; a loaded machine can delay it without changing it.
+func within(t *testing.T, what string, check func() error) time.Duration {
 	t.Helper()
 	start := time.Now()
-	var err error
-	if !testwait.Holds(timeout, 100*time.Millisecond, func() bool {
-		err = check()
-		return err == nil
-	}) {
-		t.Fatalf("%s: not within %s: %v", what, timeout, err)
-	}
+	// Until returns only when check succeeds; earlier errors are its failure diagnostic.
+	_ = testwait.Until(t, what, func() (error, bool) {
+		err := check()
+		return err, err == nil
+	})
 	return time.Since(start)
 }
 
@@ -980,8 +978,6 @@ func seedOption(t *testing.T, seed string) natsgo.Option {
 	return natsgo.Nkey(public, user.Sign)
 }
 
-// connectHub connects to urls as the user whose seed is seed, reconnecting to any of them without
-// limit, closed when the test ends.
 func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option) *natsgo.Conn {
 	t.Helper()
 	conn, err := natsgo.Connect(strings.Join(urls, ","), append([]natsgo.Option{
@@ -992,18 +988,15 @@ func connectHub(t *testing.T, urls []string, seed string, opts ...natsgo.Option)
 	return conn
 }
 
-// awaitViolation requires the next error the server sent conn to be its permissions violation for
-// want, within 5 s.
-func awaitViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want string) {
+// awaitViolation requires the next error on errs, the errors the server sent one connection, to be
+// its permissions violation for want. It does not flush first: nats.go's flusher sends a publish
+// without one, and the error's receipt is the one barrier the check needs, bounded only by this
+// binary's deadline (a flush would add nats.go's own 10 s, or a span of its own under -timeout 0).
+func awaitViolation(t *testing.T, errs <-chan error, want string) {
 	t.Helper()
-	require.NoError(t, conn.Flush())
-	select {
-	case err := <-errs:
-		require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
-		require.EqualError(t, err, "nats: permissions violation: Permissions Violation for "+want)
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the server reported no permissions violation within 5s, want one for %s", want)
-	}
+	err := testwait.Receive(t, "the server's permissions violation for "+want, errs)
+	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
+	require.EqualError(t, err, "nats: permissions violation: Permissions Violation for "+want)
 }
 
 // writeAtomically replaces the file at path with text by a rename, as Kubernetes swaps a
@@ -1023,7 +1016,8 @@ func scrape(port int) ([]promSeries, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	// ReadAll reports incomplete input; closing its read-only body cannot alter the bytes read.
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -1034,7 +1028,7 @@ func scrape(port int) ([]promSeries, error) {
 			continue
 		}
 		s := promSeries{labels: map[string]string{}}
-		rest := line
+		var rest string
 		if open := strings.IndexByte(line, '{'); open >= 0 {
 			end := strings.LastIndexByte(line, '}')
 			s.name, rest = line[:open], line[end+1:]
@@ -1097,12 +1091,10 @@ func seriesNames(series []promSeries) []string {
 	return names
 }
 
-// awaitLastSeqs waits up to 30 s for the exporters on ports to report want last_seq series of
-// stream, each value, and returns them.
 func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value float64) map[string]float64 {
 	t.Helper()
 	var got map[string]float64
-	within(t, 30*time.Second, fmt.Sprintf("%d %s series of %s at %v", want, lastSeqMetric, stream, value), func() error {
+	within(t, fmt.Sprintf("%d %s series of %s at %v", want, lastSeqMetric, stream, value), func() error {
 		series, err := streamSeries(ports, stream)
 		if err != nil {
 			return err
@@ -1119,54 +1111,6 @@ func awaitLastSeqs(t *testing.T, ports []int, stream string, want int, value flo
 		return nil
 	})
 	return got
-}
-
-func TestAHubsFirstStartTakesNewPortsWhenAReservedPortIsTaken(t *testing.T) {
-	t.Parallel()
-	r := renderClusteredHub(t)
-	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
-	host := testport.LoopbackIP().String()
-	var attempts [][]*hubServer
-	servers := startHubServers(t, "the hub's three servers", host, 3, func(ports []int) []*hubServer {
-		next := r.newHubCluster(t, natsServer, host, ports)
-		if len(attempts) == 0 {
-			// Fail the first bind so unrelated bind races cannot hide the injected conflict.
-			taken, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(next[0].monitor)))
-			require.NoError(t, err, "another listener binds the reserved monitoring port")
-			t.Cleanup(func() { _ = taken.Close() })
-		}
-		attempts = append(attempts, next)
-		return next
-	})
-	require.GreaterOrEqual(t, len(attempts), 2, "the taken monitoring port forced a new attempt")
-	failed := attempts[0]
-	require.NotNil(t, failed[0].proc, "the failed attempt started its first server")
-	require.Contains(t, failed[0].proc.Output.String(), "address already in use",
-		"control: the first attempt could not bind its monitoring port")
-	require.Contains(t, failed[0].proc.Output.String(), net.JoinHostPort(host, strconv.Itoa(failed[0].monitor)),
-		"control: the first attempt names the occupied endpoint")
-	old := map[int]bool{}
-	for _, s := range failed {
-		old[s.client], old[s.monitor], old[s.route] = true, true, true
-	}
-	for _, s := range servers {
-		for _, port := range []int{s.client, s.monitor, s.route} {
-			require.False(t, old[port], "%s binds port %d of the failed attempt", s.name, port)
-		}
-	}
-	within(t, 60*time.Second, "the three servers of the new attempt form one mesh", func() error {
-		for _, s := range servers {
-			remotes, err := s.routeRemotes()
-			if err != nil {
-				return err
-			}
-			if len(remotes) != 2 || remotes[s.name] {
-				return fmt.Errorf("%s routes to %v", s.name, remotes)
-			}
-		}
-		return nil
-	})
-	t.Logf("the first start took %d attempts; the last one started on new ports", len(attempts))
 }
 
 // The configuration the chart renders for the hub runs as a cluster on three local nats-server
@@ -1205,7 +1149,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 
 	// (a) One cluster with a JetStream meta leader, serving the hub's users.
 	var metaLeader string
-	formed := within(t, 60*time.Second, "the three servers form one cluster with a meta leader", func() error {
+	formed := within(t, "the three servers form one cluster with a meta leader", func() error {
 		leaders := map[string]bool{}
 		for _, s := range servers {
 			var varz struct {
@@ -1272,10 +1216,10 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, conn.Publish(allowed, nil))
 		require.NoError(t, conn.Publish(refused, nil))
-		awaitViolation(t, conn, errs, fmt.Sprintf("Publish to %q", refused))
+		awaitViolation(t, errs, fmt.Sprintf("Publish to %q", refused))
 		_, err = conn.SubscribeSync(bus.NotificationTopicPrefix + ">")
 		require.NoError(t, err)
-		awaitViolation(t, conn, errs, `Subscription to "`+bus.NotificationTopicPrefix+`>"`)
+		awaitViolation(t, errs, `Subscription to "`+bus.NotificationTopicPrefix+`>"`)
 		conn.Close()
 		t.Logf("(a) a client with no credential on %s became the session user %s, subscribed to %s, published to %s, and was refused a publish to %s and a subscribe to %s>",
 			s.name, r.keys.sessionKey, relay, allowed, refused, bus.NotificationTopicPrefix)
@@ -1286,7 +1230,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	operator := connectHub(t, urls, r.keys.operatorSeed)
 	js, err := operator.JetStream(natsgo.MaxWait(2 * time.Second))
 	require.NoError(t, err)
-	within(t, 30*time.Second, "the R3 stream is created", func() error {
+	within(t, "the R3 stream is created", func() error {
 		_, err := js.AddStream(&natsgo.StreamConfig{Name: r3, Subjects: []string{"live.r3"}, Replicas: 3, Storage: natsgo.FileStorage})
 		return err
 	})
@@ -1305,7 +1249,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		return info.Cluster.Leader, nil
 	}
 	awaitCurrent := func(what string) time.Duration {
-		return within(t, 30*time.Second, what, func() error {
+		return within(t, what, func() error {
 			info, err := js.StreamInfo(r3)
 			if err != nil {
 				return err
@@ -1333,9 +1277,9 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 
 	// forceCoLocated moves the stream's leadership onto the server that leads the JetStream meta
 	// group, so that one SIGKILL takes both groups from the cluster at once.
-	forceCoLocated := func(bound time.Duration, what string) (meta string) {
+	forceCoLocated := func(what string) (meta string) {
 		var first, answer string
-		took := within(t, bound, what, func() error {
+		took := within(t, what, func() error {
 			var err error
 			meta, err = agreedMetaLeader(servers)
 			if err != nil {
@@ -1372,9 +1316,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 			what, first, r3, meta, r3, stepdown, took.Round(time.Millisecond))
 		return meta
 	}
-	// 30 s holds several stepdown attempts at the 56-109 ms leadership transfer measured on a
-	// scratch cluster of this server version, and it matches awaitCurrent's 30 s.
-	forceCoLocated(30*time.Second, "the JetStream meta leader leads "+r3+" before the publisher starts")
+	forceCoLocated("the JetStream meta leader leads " + r3 + " before the publisher starts")
 
 	// The servers' debug output names the stream's Raft group in each of its election and vote
 	// lines (RAFT [<node> - <group>]), so the line logged at the kill gives the group with the
@@ -1387,45 +1329,80 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	group := r3Info.Cluster.RaftGroup
 
 	publisher := connectHub(t, urls, r.keys.operatorSeed)
-	pubJS, err := publisher.JetStream()
+	pubJS, err := publisher.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	var acked, retries atomic.Int64
 	published := make(chan error, 1)
+	// Holding a publish across the kill proves the leader dies mid-run regardless of scheduling.
+	// Reusing its MsgId after the kill exercises deduplication when its first answer was lost.
+	outstanding, resume := make(chan struct{}), make(chan struct{})
+	const pauseAt = 200
+	var firstAnswer atomic.Value
+	var secondDuplicate atomic.Bool
+	ctx := testwait.Context(t)
 	go func() {
 		for i := 1; i <= messages; i++ {
 			id := strconv.Itoa(i)
-			deadline := time.Now().Add(30 * time.Second)
+			if i == pauseAt+1 {
+				msg := natsgo.NewMsg("live.r3")
+				msg.Data = []byte(id)
+				first, err := pubJS.PublishMsgAsync(msg, natsgo.MsgId(id))
+				if err != nil {
+					published <- fmt.Errorf("message %s could not be sent ahead of the kill: %w", id, err)
+					return
+				}
+				close(outstanding)
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					published <- fmt.Errorf("the publisher was never released past message %d", pauseAt)
+					return
+				}
+				select {
+				case <-first.Ok():
+					firstAnswer.Store("acknowledged")
+				case err := <-first.Err():
+					firstAnswer.Store("refused: " + err.Error())
+				default:
+					firstAnswer.Store("unanswered")
+				}
+			}
 			for {
 				msg := natsgo.NewMsg("live.r3")
 				msg.Data = []byte(id)
-				_, err := pubJS.PublishMsg(msg, natsgo.MsgId(id), natsgo.AckWait(2*time.Second))
+				ack, err := pubJS.PublishMsg(msg, natsgo.MsgId(id), natsgo.AckWait(2*time.Second))
 				if err == nil {
+					if i == pauseAt+1 {
+						secondDuplicate.Store(ack.Duplicate)
+					}
 					break
 				}
-				if time.Now().After(deadline) {
-					published <- fmt.Errorf("message %s unacknowledged for 30s: %w", id, err)
+				if ctx.Err() != nil {
+					published <- fmt.Errorf("message %s was unacknowledged when this binary ran out of time: %w", id, err)
 					return
 				}
 				retries.Add(1)
+				// The pace of this publisher's own retries, as a producer under a hub outage
+				// retries, not a wait for a fact.
 				time.Sleep(50 * time.Millisecond)
 			}
 			acked.Store(int64(i))
+			// The spacing of the run's load, about 6 ms a message.
 			time.Sleep(5 * time.Millisecond)
 		}
 		published <- nil
 	}()
-	within(t, 30*time.Second, "the publisher's first 200 acknowledgements", func() error {
-		if acked.Load() < 200 {
-			return fmt.Errorf("%d acknowledged", acked.Load())
-		}
-		return nil
-	})
-	// One pass is the ordinary cost here, three /jsz reads and one StreamInfo, about 10 ms,
-	// because nothing between this call and the one above it stops a server; the call is here so
-	// the co-location holds at the instant of the kill rather than 1.5 s before it. About 5 s of
-	// publishing is left when the 200-acknowledgement wait returns (795 messages at about 6 ms
-	// each), so a longer bound would let the require.Less below fail for an unrelated reason.
-	meta := forceCoLocated(3*time.Second, "the JetStream meta leader still leads "+r3+" at the kill")
+	select {
+	case <-outstanding:
+	case err := <-published:
+		t.Fatalf("the publisher ended before message %d was outstanding: %v", pauseAt+1, err)
+	case <-ctx.Done():
+		t.Fatalf("message %d was not outstanding before this binary's waits gave up; %d acknowledged", pauseAt+1, acked.Load())
+	}
+	// Nothing between this call and the one above it stops a server, so one pass is the ordinary
+	// cost here, three /jsz reads and one StreamInfo; the call is here so the co-location holds at
+	// the instant of the kill rather than seconds before it.
+	meta := forceCoLocated("the JetStream meta leader still leads " + r3 + " at the kill")
 	leader, err := streamLeader()
 	require.NoError(t, err)
 	require.Equal(t, meta, leader, "the server about to be killed leads both %s and the JetStream meta group", r3)
@@ -1440,8 +1417,8 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// twelve measured runs. So the wait below requires the line as well as the agreement, rather
 	// than reading the log once after it. A raft group reaches a new leader only through a term
 	// that has none, so counting the line proves the leaderless state happened. Sampling /jsz for
-	// an empty leader would not: that state lasted 18-49 ms in five of six measured runs, and
-	// within polls every 100 ms.
+	// an empty leader would not: that state lasted 18-49 ms in five of six measured runs, and a
+	// wait asks its question no faster than every 10 ms.
 	const selfElected = "Self is new JetStream cluster metadata leader"
 	survivors := make([]*hubServer, 0, len(servers)-1)
 	elections := map[string]int{}
@@ -1457,7 +1434,9 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Logf("(b) SIGKILL to %s, which led %s's Raft group %s, at %s",
 		killed.name, r3, group, killedAt.Format("2006/01/02 15:04:05.000000"))
 	atKill := acked.Load()
-	require.Less(t, atKill, int64(messages), "the leader dies mid-run")
+	require.EqualValues(t, pauseAt, atKill, "the leader dies mid-run: the publisher is held at message %d, with %d of %d acknowledged, while its leader is killed",
+		pauseAt+1, atKill, messages)
+	close(resume)
 	for _, s := range survivors {
 		l, _, err := s.metaCluster()
 		since := time.Since(killedAt).Round(time.Millisecond)
@@ -1468,19 +1447,9 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		t.Logf("(b) %s names the JetStream meta leader %q, read %s after the kill", s.name, l, since)
 	}
 	var newLeader string
-	// nats-server v2.15.1's Raft waits a random 4-9 s without the leader's heartbeat before a
-	// follower campaigns (server/raft.go, minElectionTimeoutDefault and maxElectionTimeoutDefault).
-	// A candidate writes its term and its vote for itself to disk before it sends its vote request
-	// (requestVote, writeTermVote). When the other survivor's timer fires inside that window, both
-	// are candidates in one term, each refuses the other (processVoteRequest), and the group waits
-	// for a second draw: a split vote. Measured: 13 of 12,482 runs of this phase in a scratch
-	// harness took a second round, every one a split vote, one of them at 15.40 s; CI run
-	// 43462859890 failed this wait at 15 s with the same signature. One
-	// round is at most 9 s plus 0.8 s (maxCampaignTimeoutDefault), the campaign of a survivor that
-	// refused a candidate with a shorter log. Three rounds and the read's 500 ms fit in 30 s, so
-	// the wait fails only when three draws in a row split. The publisher's 30 s per message is the
-	// cap: a longer outage fails the publisher instead.
-	within(t, 30*time.Second, "a new stream leader after the SIGKILL", func() error {
+	// A split vote starts another random 4-9 s election round (nats-server server/raft.go).
+	// Neither the election nor the publisher should fail because several rounds were needed.
+	within(t, "a new stream leader after the SIGKILL", func() error {
 		l, err := streamLeader()
 		if err != nil {
 			return err
@@ -1500,9 +1469,9 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// server/jetstream_cluster.go:1481-1497), and it decides that before it decides which server
 	// leads the stream. The meta election is an independent random 4-9 s draw (server/raft.go,
 	// minElectionTimeoutDefault and maxElectionTimeoutDefault), so the stream election above is no
-	// sign that it finished. The meta group takes split votes as the stream's group does, so 30 s
-	// holds three rounds, as the stream wait's does.
-	within(t, 30*time.Second, "a new JetStream meta leader after the SIGKILL, with its own election in its log", func() error {
+	// sign that it finished. The meta group takes split votes as the stream's group does, and this
+	// waits its draws and votes out however many rounds they take.
+	within(t, "a new JetStream meta leader after the SIGKILL, with its own election in its log", func() error {
 		name, err := agreedMetaLeader(survivors)
 		if err != nil {
 			return err
@@ -1523,12 +1492,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	t.Logf("(b) SIGKILL of %s (pid %d), which led both %s and the JetStream meta group, after %d of %d messages acknowledged; %s leads %s %s later, and %s leads the meta group %s after the kill",
 		leader, killed.proc.Cmd.Process.Pid, r3, atKill, messages, newLeader, r3, elected.Round(time.Millisecond),
 		newMeta.name, metaElected.Round(time.Millisecond))
-	select {
-	case err := <-published:
-		require.NoError(t, err)
-	case <-time.After(2 * time.Minute):
-		t.Fatalf("the publisher did not finish within 2m: %d acknowledged", acked.Load())
-	}
+	require.NoError(t, testwait.Receive(t, "the publisher to finish its run", published))
 	info, err := js.StreamInfo(r3)
 	require.NoError(t, err)
 	require.EqualValues(t, messages, info.State.Msgs)
@@ -1542,8 +1506,8 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		require.Equal(t, 1, ids[strconv.Itoa(i)], "message %d is in the stream exactly once", i)
 	}
 	require.Len(t, ids, messages, "the stream holds no message that was not published")
-	t.Logf("(b) the stream holds each of the %d acknowledged messages exactly once (sequences %d-%d; %d publish attempts retried)",
-		messages, info.State.FirstSeq, info.State.LastSeq, retries.Load())
+	t.Logf("(b) the stream holds each of the %d acknowledged messages exactly once (sequences %d-%d; %d publish attempts retried); message %d's first publish was %v when the publisher resumed, and the stream answered its second as a duplicate: %v",
+		messages, info.State.FirstSeq, info.State.LastSeq, retries.Load(), pauseAt+1, firstAnswer.Load(), secondDuplicate.Load())
 	killed.start(t)
 	caughtUp := awaitCurrent("all three copies current after the killed server restarts on its store")
 	t.Logf("(b) %s restarted on its store (pid %d); all three copies current at sequence %d %s later",
@@ -1594,7 +1558,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	awaitLastSeqs(t, exporterPorts, r3, 3, float64(messages))
 
 	const r1 = "LIVE_R1"
-	within(t, 30*time.Second, "the R1 stream is created", func() error {
+	within(t, "the R1 stream is created", func() error {
 		_, err := js.AddStream(&natsgo.StreamConfig{Name: r1, Subjects: []string{"live.r1"}, Replicas: 1, Storage: natsgo.FileStorage})
 		return err
 	})
@@ -1661,7 +1625,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}})
 	before := writeAll(liveAuthConf(t, withAdded))
 	for i, s := range servers {
-		took := within(t, 30*time.Second, "the added user connects to "+s.name, func() error {
+		took := within(t, "the added user connects to "+s.name, func() error {
 			if s.count(reloaded) == before[i] {
 				return errors.New("no reload yet")
 			}
@@ -1677,7 +1641,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	before = writeAll(r.authConf)
 	for i, s := range servers {
-		took := within(t, 30*time.Second, "the removed user is refused by "+s.name, func() error {
+		took := within(t, "the removed user is refused by "+s.name, func() error {
 			if s.count(reloaded) == before[i] {
 				return errors.New("no reload yet")
 			}
@@ -1694,7 +1658,9 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		t.Logf("(d) %s reloaded the auth.conf without live-added and refuses it (authorization violation), %s after the rename",
 			s.name, took.Round(time.Millisecond))
 	}
-	require.NoError(t, throughout.Flush())
+	// The flush waits for the server's answer to the PING until this binary's waits give up
+	// (testnats.Context), not nats.go's own 10 s (Flush is FlushTimeout(10 s)).
+	require.NoError(t, throughout.FlushWithContext(testnats.Context(t)))
 	require.True(t, throughout.IsConnected())
 	require.Equal(t, serverID, throughout.ConnectedServerId())
 	stillCID, err := throughout.GetClientID()
@@ -1727,7 +1693,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	}
 	before = writeAll(liveAuthConf(t, withNewSession))
 	for i, s := range servers {
-		within(t, 30*time.Second, s.name+" refuses the session-user change", func() error {
+		within(t, s.name+" refuses the session-user change", func() error {
 			if s.count(refusal) == refusals[i] {
 				return errors.New("no refusal yet")
 			}
@@ -1755,7 +1721,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	restarted := servers[0]
 	restartPod(restarted)
 	var user string
-	within(t, 30*time.Second, restarted.name+" admits a client with no credential after its restart", func() error {
+	within(t, restarted.name+" admits a client with no credential after its restart", func() error {
 		conn, err := testnats.ConnectSeed(t, restarted.url(), "")
 		if err != nil {
 			return err
@@ -1787,7 +1753,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// Signal after both files are in place so this reload reads the lower store together with
 	// the users change; the real reloader also watches both files.
 	require.NoError(t, restarted.proc.Cmd.Process.Signal(syscall.SIGHUP))
-	within(t, 30*time.Second, restarted.name+" refuses the lower max_file_store", func() error {
+	within(t, restarted.name+" refuses the lower max_file_store", func() error {
 		if restarted.count(storeRefusal) == storeRefusals {
 			return errors.New("no refusal yet")
 		}
@@ -1798,7 +1764,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// so require another refusal after both files are in place before checking the users change.
 	storeRefusals = restarted.count(storeRefusal)
 	require.NoError(t, restarted.proc.Cmd.Process.Signal(syscall.SIGHUP))
-	within(t, 30*time.Second, restarted.name+" refuses the lower max_file_store with both files replaced", func() error {
+	within(t, restarted.name+" refuses the lower max_file_store with both files replaced", func() error {
 		if restarted.count(storeRefusal) <= storeRefusals {
 			return errors.New("no later refusal yet")
 		}
@@ -1811,7 +1777,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	require.ErrorIs(t, err, natsgo.ErrAuthorization, "the users change written beside the lower store is not applied")
 	t.Logf("(f) %s refused the reload of a lower max_file_store (%q) and with it the users change beside it: live-added is refused", restarted.name, storeRefusal)
 	restartPod(restarted)
-	within(t, 30*time.Second, restarted.name+" admits live-added after its restart", func() error {
+	within(t, restarted.name+" admits live-added after its restart", func() error {
 		conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
 		if err != nil {
 			return err

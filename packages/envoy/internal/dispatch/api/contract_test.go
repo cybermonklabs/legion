@@ -50,6 +50,7 @@ import (
 	brokerstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -61,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // contractOther is a second allowed Dispatch login, neither any record's approver nor any
@@ -123,7 +125,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		// Any signed-in person approves a request for it.
 		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	)
-	cur := policytest.Current(t, local)
+	cur := policytest.Bound(t, policytest.Loader(local), brokerStore, stamps)
 
 	brokerMux := http.NewServeMux()
 	brokerServer := httptest.NewServer(brokerMux)
@@ -137,11 +139,14 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// 70-minute deadline outlasts an hour, so the lease is pastTheRun: no slow run sees it close.
 	// Issuers is BROKER_K8S_OIDC_ISSUER naming the rig's one issuer, whose URL a token login's
 	// credential and a pod's enrollment record, as cmd/cipherd wires it.
-	enr := &enroll.Service{
+	enr, err := enroll.New(&enroll.Service{
 		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
 		Issuers:       []oidc.NamedIssuer{{URL: issuer.URL()}},
 		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon"}},
 		Subjects:      subjects, Policy: subjects.Policy(),
+	}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
 	}
 	enr.Chain = enroll.NewChainVerifier(brokerStore, brokerServer.URL, time.Minute)
 	reqMachine := &requests.Machine{
@@ -170,10 +175,13 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// A person's machine login waits pending from the rig's clock, which stands still where the rig
 	// was made, for the whole of a test's run, and the race targets' 70-minute deadline outlasts
 	// any shorter window, so PendingTTL is pastTheRun: no slow run reads a live login expired.
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: brokerStore, Enroll: enr, Policy: cur,
 		Audience: brokerServer.URL, Skew: time.Minute, PendingTTL: pastTheRun, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay, Clock: stamps,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 	// Dispatch calls the broker as its own listed caller: a projected ServiceAccount token of the
 	// same issuer the broker verifies a pod's with, minted to live well inside the hour a caller's
@@ -185,6 +193,13 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	dispatchClaims := issuer.Claims(contractDispatchAccount, contractTokenAudience)
 	dispatchClaims["iat"] = time.Now().Add(-5 * time.Second).Unix()
 	dispatchToken := issuer.Mint(t, issuerKey, dispatchClaims)
+	// Every call Dispatch relays waits on the broker's check of that token, a read of the rig's
+	// local issuer's keys, which a loaded machine can slow and no contract test measures. So that
+	// read waits until t's give-up at each bound on its way: the provider's own reads
+	// (ciphertest.ClusterCallers); each route's bound, with every other WithTimeout of the server's
+	// clock (clocktest.TimeoutsAtGiveUp, whose other operations stay the wall clock's), and
+	// Dispatch's call of the broker, armed below. stamps stays the clock of every request's and
+	// login's stamps.
 	brokerapi.Register(brokerMux, brokerapi.Deps{
 		PublicURL:   brokerServer.URL,
 		APIAccounts: map[identity.Account]brokerapi.Account{ciphertest.ClusterAccount(t, contractDispatchAccount): ciphertest.Caller(t, "dispatch")},
@@ -196,6 +211,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		// People sign in to the broker's approval page at the same local issuer, which stands in for
 		// every provider.
 		Approval: ciphertest.NewApprovalPage(t, ciphertest.SignIn(issuer, issuerKey), brokerServer.URL, brokerStore, reqMachine),
+		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	})
 
 	dispatchDB := storetest.Open(t)
@@ -221,6 +237,12 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	if err != nil {
 		t.Fatalf("new dispatch API dependencies: %v", err)
 	}
+	// The broker client's calls wait until t's give-up (testwait.BoundArm) in place of its own
+	// timeout, on its own transport. The arm on the transport also bounds
+	// cipher.Client.Capabilities' metadata read, which drops its caller's cancellation and deadline.
+	brokerClient := deps.AgentSecrets.HTTP
+	brokerClient.Transport = oidc.NewArmedTransport(brokerClient.Transport, testwait.BoundArm(t), brokerClient.Timeout)
+	brokerClient.Timeout = 0
 	dispatchMux := http.NewServeMux()
 	served := register(dispatchMux, t.Context(), deps)
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })

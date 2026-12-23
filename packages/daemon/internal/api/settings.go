@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -21,14 +22,14 @@ import (
 )
 
 // Settings is the daemon's resolved legion.yaml as `GET /legion/v1/state` carries it (contract
-// 35): the values the daemon runs on, defaults included (a file that omits `review_round_cap`
-// answers 3), keyed as the file is. The route answers only a credential of the daemon (contract
-// entry 20261130025255), but every registered role's own secret is one, beside the operator's
-// bearer and the read-only bearer Dispatch presents and keeps what it reads with, so the audience
-// is every pod of the project and Dispatch; the block therefore leaves out every credential, every
-// source of one (a secretsd or Secret key, a key command) and every path of a file holding one,
-// and carries only what every pod may already know. Of the strings it carries, the four address
-// keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
+// 35): the values the daemon runs on, defaults included (a file that omits
+// `worker_boot_timeout_seconds` answers 120), keyed as the file is. The route answers only a
+// credential of the daemon (contract entry 20261130025255), but every registered role's own secret
+// is one, beside the operator's bearer and the read-only bearer Dispatch presents and keeps what it
+// reads with, so the audience is every pod of the project and Dispatch; the block therefore leaves
+// out every credential, every source of one (a secretsd or Secret key, a key command) and every
+// path of a file holding one, and carries only what every pod may already know. Of the strings it
+// carries, the four address keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
 // endpointOf, which shows one with userinfo by its scheme and `[a URL with credentials]`; a
 // URL form rides it too (PluginSourceOf), losing its userinfo, query and fragment; and
 // `runtime.kubernetes.agent_secrets.url` rides as written, since the loader refuses userinfo, a
@@ -97,6 +98,8 @@ type Settings struct {
 	// its roles reach Dispatch, never with what: the credential is a broker trade, and no path of
 	// a file holding one rides here (`dispatch_token_transition_file` stays out).
 	DispatchTokenBroker bool `json:"dispatch_token_broker,omitempty"`
+	// BlockerMergeEndsWait lets an issue start before its blocker is done when the required merges are confirmed.
+	BlockerMergeEndsWait bool `json:"blocker_merge_ends_wait,omitempty"`
 	// Projects is `{}` while the file declares none.
 	Projects map[string]ProjectSettings `json:"projects"`
 	Gates    GatesSettings              `json:"gates"`
@@ -125,9 +128,9 @@ type Settings struct {
 	// three hour keys above are in hours, because the bound is tens of minutes and the file takes
 	// it that way (config's readMinutes).
 	WorkerSilenceMinutes float64 `json:"worker_silence_minutes"`
-	// WorkerBackgroundHours is `worker_background_hours`: the age of a running activity report or
-	// a turn/send hold on working-copy adoption before the daemon notifies the architect.
-	// The notice does not release the hold.
+	// WorkerBackgroundHours is `worker_background_hours`: how long a session may report background
+	// work running in every report since it began before the daemon notifies the architect. The
+	// notice does not prompt a worker.
 	WorkerBackgroundHours float64 `json:"worker_background_hours"`
 	// PodUpdateMaxOpenRounds and PodUpdateRoundsPerMinute are `pod_update_max_open_rounds` and
 	// `pod_update_rounds_per_minute`: how many issues may hold an open update round at once, and
@@ -136,7 +139,6 @@ type Settings struct {
 	// the deployment caps nothing.
 	PodUpdateMaxOpenRounds   *int                    `json:"pod_update_max_open_rounds"`
 	PodUpdateRoundsPerMinute *int                    `json:"pod_update_rounds_per_minute"`
-	ReviewRoundCap           int                     `json:"review_round_cap"`
 	Controller               config.ControllerLaunch `json:"controller"`
 	// ControllerTurnBoundMinutes is `controller_turn_bound_minutes` and
 	// ControllerSessionMaxAgeHours `controller_session_max_age_hours`, decimals as the file takes
@@ -144,9 +146,13 @@ type Settings struct {
 	// its keeper ends the launch, and how old its session may grow before a relaunch the daemon
 	// makes of it starts a fresh one (dispatch://INFRA-2045 R2 and R3). No reader types either
 	// (answers.go's typedSettings), so neither takes a contract number.
-	ControllerTurnBoundMinutes   float64              `json:"controller_turn_bound_minutes"`
-	ControllerSessionMaxAgeHours float64              `json:"controller_session_max_age_hours"`
-	Capabilities                 CapabilitiesSettings `json:"capabilities"`
+	ControllerTurnBoundMinutes   float64 `json:"controller_turn_bound_minutes"`
+	ControllerSessionMaxAgeHours float64 `json:"controller_session_max_age_hours"`
+	// ConsumerNames is `consumer_names`, how the daemon names its durable consumers: `fixed`, the
+	// default, or `fresh` (config.Config.ConsumerNames). `legion state` prints it above the
+	// consumers' lag, since the names those lines carry are logical ones on `fresh`.
+	ConsumerNames consumernames.Mode   `json:"consumer_names"`
+	Capabilities  CapabilitiesSettings `json:"capabilities"`
 	// WorkerBackends is `worker_backends`, the roles that run on a backend other than Oh My Pi by
 	// role, `{}` while the file names none.
 	WorkerBackends map[string]string `json:"worker_backends"`
@@ -157,10 +163,9 @@ type Settings struct {
 	// It is absent while the file names none.
 	RolePromptFiles map[string]string `json:"role_prompt_files,omitempty"`
 	// Models are the models a role an owner's plan defines may name (config.Config.ListedModels):
-	// `models`, then each model a role of `roles` names that `models` lacks, in the file's order,
-	// the list the owner is told and register_plan judges a plan by, each shown as
-	// config.Config.ModelsShown shows it. It is absent while there is no such model, as
-	// `github_apps` is absent while the file configures no App.
+	// the file's `models`, in the file's order, the list the owner is told and register_plan judges
+	// a plan by, each shown as config.Config.ModelsShown shows it. It is absent while the file lists
+	// none, as `github_apps` is absent while the file configures no App.
 	Models []string `json:"models,omitempty"`
 	// WorkerStallBackstopHours is `worker_stall_backstop_hours`, how long after a role's last
 	// recorded step the daemon ends that turn itself, by role, in hours as the file names them,
@@ -177,10 +182,9 @@ type Settings struct {
 	// one default hook for a file that names no key. It carries no hook's words: see
 	// HookSettings.
 	Hooks []HookSettings `json:"hooks"`
-	// Roles is `roles`, the roles the deployment defines of its own, in the file's order, each
-	// with its name; absent while the file defines none, as RoleTypes is.
-	Roles     []RoleSettings `json:"roles,omitempty"`
-	RoleTypes []string       `json:"role_types,omitempty"`
+	// RoleTypes is `role_types`, the types of a step the deployment adds to Legion's five, in the
+	// file's order; absent while the file names none.
+	RoleTypes []string `json:"role_types,omitempty"`
 	// maxFixAttemptsShown is set on the copy the state route serves a caller below the contract
 	// that removed `max_fix_attempts` from this block (api's withMaxFixAttempts, below
 	// shaping.go's fixAttemptsContract). Such a reader types `max_fix_attempts` as a positive
@@ -188,22 +192,33 @@ type Settings struct {
 	// stand-in is what it reads there. It is a flag of the block's own and the stand-in is a
 	// constant, as PullRequestView.fixAttemptsShown is.
 	maxFixAttemptsShown bool
+	// reviewRoundCapShown is set on the copy the state route serves a caller below the contract
+	// that removed `review_round_cap` from this block (api's withReviewRoundCap, below
+	// noRoundCountContract). Such a reader types `review_round_cap` as a positive integer
+	// (answers.go's typedSettings), and the stand-in is what it reads there, a constant as
+	// maxFixAttemptsShown's is.
+	reviewRoundCapShown bool
 }
 
-// MarshalJSON writes the stand-in on the one body that carries it and leaves the key off every
-// other, as PullRequestView.MarshalJSON writes `fixAttempts`: the key is written by a pointer of
-// the outer value rather than by a field of the block, so no body this contract writes can carry
-// it.
+// MarshalJSON writes the stand-ins on the one body that carries them and leaves the keys off
+// every other, as PullRequestView.MarshalJSON writes `fixAttempts`: each key is written by a
+// pointer of the outer value rather than by a field of the block, so no body this contract writes
+// can carry it.
 func (s Settings) MarshalJSON() ([]byte, error) {
 	type wire Settings
 	type standIn struct {
 		wire
 		MaxFixAttempts *int `json:"max_fix_attempts,omitempty"`
+		ReviewRoundCap *int `json:"review_round_cap,omitempty"`
 	}
 	out := standIn{wire: wire(s)}
 	if s.maxFixAttemptsShown {
 		maxFixAttempts := maxFixAttemptsStandIn
 		out.MaxFixAttempts = &maxFixAttempts
+	}
+	if s.reviewRoundCapShown {
+		reviewRoundCap := reviewRoundCapStandIn
+		out.ReviewRoundCap = &reviewRoundCap
 	}
 	return json.Marshal(out)
 }
@@ -239,8 +254,9 @@ type KubernetesSettings struct {
 	// SessionStore is the settled store's kind and nothing else of it: always one that keeps
 	// sessions in a database (ompsessions.Store.InDatabase), since `runtime: kubernetes` refuses
 	// "pvc" (readSessionStore).
-	SessionStore string                `json:"session_store"`
-	AgentSecrets *AgentSecretsSettings `json:"agent_secrets,omitempty"`
+	SessionStore           string                `json:"session_store"`
+	CaptureSessionEvidence bool                  `json:"capture_session_evidence,omitempty"`
+	AgentSecrets           *AgentSecretsSettings `json:"agent_secrets,omitempty"`
 	// Plugins is the settled pair, whatever its source, absent while the daemon knows none.
 	Plugins *PluginsSettings `json:"plugins,omitempty"`
 	// Setup is the argv every role runs before each start of its Oh My Pi, `[]` while the
@@ -361,7 +377,7 @@ type TolerationSettings struct {
 }
 
 // PodResourcesSettings is the settled reservations of the two pods the daemon builds: every issue
-// pod's, whose one container runs Legion's six workflow roles and each role of the deployment,
+// pod's, whose one container runs Legion's six workflow roles and each agent of the issue's plan beyond them,
 // and the controller's pod's.
 type PodResourcesSettings struct {
 	Issue      ReservationSettings `json:"issue"`
@@ -582,20 +598,6 @@ type HookSettings struct {
 	PromptFile string `json:"prompt_file,omitempty"`
 }
 
-// RoleSettings is one role of `roles` as the state shows it: its name, its type, its model
-// (absent where the file names none, and the key `roles.<name>.model` where it holds a token's run,
-// config.Role.ModelShown, since the reader takes a token there and refuses only what config's
-// modelArgument refuses), the GitHub App it names and
-// the path of its prompt file. The words of the prompt are never shown, as a hook's are not
-// (HookSettings).
-type RoleSettings struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	Model      string `json:"model,omitempty"`
-	GitHubApp  string `json:"github_app"`
-	PromptFile string `json:"prompt_file"`
-}
-
 // SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of the
 // state route may read (Settings), and no credential, credential source or credential file path.
 // Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
@@ -638,6 +640,7 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
+		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
@@ -648,10 +651,10 @@ func SettingsOf(cfg config.Config) Settings {
 		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
-		ReviewRoundCap:                          cfg.ReviewRoundCap,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerTurnBoundMinutes:              cfg.ControllerTurnBound.Minutes(),
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
+		ConsumerNames:                           cfg.ConsumerNames,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
@@ -706,11 +709,6 @@ func SettingsOf(cfg config.Config) Settings {
 			settings.WorkerStallBackstopHours = make(map[string]float64, len(cfg.WorkerStallBackstops))
 		}
 		settings.WorkerStallBackstopHours[string(role)] = bound.Hours()
-	}
-	for _, role := range cfg.Roles {
-		settings.Roles = append(settings.Roles, RoleSettings{
-			Name: string(role.Name), Type: string(role.Type), Model: role.ModelShown(), GitHubApp: role.GitHubApp, PromptFile: role.PromptFile,
-		})
 	}
 	for _, roleType := range cfg.RoleTypes {
 		settings.RoleTypes = append(settings.RoleTypes, string(roleType))
@@ -785,10 +783,11 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 			Issue:      reservationSettingsOf(block.Resources.Issue),
 			Controller: reservationSettingsOf(block.Resources.Controller),
 		},
-		SessionStore:     string(block.SessionStore.Kind),
-		Setup:            stringsOf(block.Setup),
-		TestPostgres:     block.TestPostgres,
-		TestPostgresDisk: block.TestPostgresDisk,
+		SessionStore:           string(block.SessionStore.Kind),
+		CaptureSessionEvidence: block.CaptureSessionEvidence,
+		Setup:                  stringsOf(block.Setup),
+		TestPostgres:           block.TestPostgres,
+		TestPostgresDisk:       block.TestPostgresDisk,
 		RepositoryCache: RepositoryCacheSettings{
 			Volume:         block.RepositoryCache.Volume,
 			RefreshMinutes: block.RepositoryCache.RefreshMinutes,

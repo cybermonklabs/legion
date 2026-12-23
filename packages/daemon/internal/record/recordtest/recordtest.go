@@ -72,7 +72,7 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     plan, as the first step of a run whose owner gave none writes it (workflow's defaultRows):
 //     version 0 of the source default, the one task default (plan.DefaultTask) waiting at no act,
 //     and today's steps (record.TodaysSteps), each step's agent named as the workflow names it
-//     (record.NameAgents). Today's line holds no step of a role the deployment defines, so a seed
+//     (record.NameAgents). Today's line holds no step of a role the issue's plan defines, so a seed
 //     at step, or held from it, of a generation with no plan rows is refused: the test writes the
 //     plan whose step stands there first.
 //   - A plan the test wrote first is left as it is, and SeedAt places the issue in it. A plan of
@@ -368,7 +368,7 @@ func placeTasks(ctx context.Context, tx pgx.Tx, records record.Store, issue reco
 	}
 	if stored == nil && s.planned {
 		if s.from == phase.Step {
-			return issue, errors.New("today's line holds no step of a role the deployment defines: write the plan whose step stands at step first, then seed the issue over it")
+			return issue, errors.New("today's line holds no step of a role the plan defines: write the plan whose step stands at step first, then seed the issue over it")
 		}
 		if stored, err = putDefaultPlan(ctx, tx, records, issue); err != nil {
 			return issue, err
@@ -650,8 +650,7 @@ var stepRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-re
 
 // stepID is the id of the record of one run of one step as the workflow writes it (workflow.StepID),
 // so the record a seeded run keeps is the one the workflow's end of that run writes. This package
-// cannot import the workflow, which imports intake, whose tests seed here; the workflow's
-// TestASeededRunKeepsTheRecordIDTheWorkflowWrites holds the two to one id.
+// cannot import the workflow, which imports intake, whose tests seed here.
 func stepID(issue string, generation uint64, place record.StepPlace, starts int64) string {
 	name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)
 	return uuid.NewSHA1(stepRecordNamespace, []byte(name)).String()

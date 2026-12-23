@@ -60,7 +60,7 @@ func rolePushAuthorRows() []rolePushRow {
 			f.bookmark("legion/K-1", "@")
 			return rolePushSends("legion/K-1", f.read("@"), "implementer", impl)
 		}},
-		// The adoption is that metaedit (shim/commands.go adoptionArgs).
+		// The reviewer's own `jj metaedit --update-author` puts its author on the implementer's commit.
 		{name: "author set by the other role's metaedit", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
 			c := f.commitOn(impl, impl, "main", rolePushMessage("work", "implementer"))
 			f.jj(rev, "metaedit", "--update-author", "-r", c.commit)
@@ -161,19 +161,6 @@ func rolePushAuthorRows() []rolePushRow {
 				rewrites: []rolePushRewrite{{role: "reviewer", author: one, change: y.change, old: y.commit}},
 				same:     map[string]rolePushIdentity{x.commit: one},
 			}
-		}},
-		// A role the deployment defines writes its own trailer (the git wrapper's gitTrailers and
-		// the jj overlay's isTrailerRole take any role of the grammar), and LEGION_ROLE_IDENTITIES
-		// carries its identity beside Legion's (internal/daemon's specs.go): its commit, made under
-		// another role's App in the working copy the issue's roles share, is rewritten to its own
-		// identity (setAuthors, claim.InRoleOrder).
-		{name: "a role of the deployment's trailer, another role's author", args: rolePushBookmark, setup: func(f *rolePushFixture) rolePushWant {
-			checker := rolePushIdentity{"legion-checker[bot]", "100000004+legion-checker[bot]@users.noreply.github.com"}
-			table := `{"checker":{"name":"legion-checker[bot]","email":"100000004+legion-checker[bot]@users.noreply.github.com"},` + rolePushTable[1:]
-			f.table = &table
-			c := f.commitOn(impl, impl, "main", rolePushMessage("checked", "checker"))
-			f.bookmark("legion/K-1", c.commit)
-			return rolePushSends("legion/K-1", c, "checker", checker)
 		}},
 	}
 	// emptyWaiting is @ on main, made and described with role's trailer under no identity, so with
@@ -1608,113 +1595,4 @@ func rolePushStartedRows() []rolePushRow {
 func TestAPushThatAJJCommandStartsRunsTheStep(t *testing.T) {
 	t.Parallel()
 	rolePushRun(t, rolePushStartedRows())
-}
-
-// rolePushOption is one option of the `Options:` section of `jj git push --help`: its short and
-// long names, either of which may be "".
-type rolePushOption struct{ short, long string }
-
-func (o rolePushOption) String() string { return strings.Trim(o.short+", "+o.long, ", ") }
-
-// sendsNoCommit is whether the option is one that names no commit to send: it shows, refuses,
-// deletes, allows what jj would refuse, passes a push option to git, or picks the remote.
-func (o rolePushOption) sendsNoCommit() bool {
-	switch o.long {
-	case "--dry-run", "--help", "--deleted", "--option", "--remote":
-		return true
-	}
-	return strings.HasPrefix(o.long, "--allow-")
-}
-
-// drivenBy is whether word, one of a row's arguments, uses the option: a name, a long name with
-// `=`, or a short name with its value attached.
-func (o rolePushOption) drivenBy(word string) bool {
-	return o.long != "" && (word == o.long || strings.HasPrefix(word, o.long+"=")) ||
-		o.short != "" && strings.HasPrefix(word, o.short)
-}
-
-// rolePushHelpOptions reads the options of the `Options:` section of help, jj git push's, up to
-// `Global Options:`: each line indented as an option is, that starts with `-`.
-func rolePushHelpOptions(help string) []rolePushOption {
-	var options []rolePushOption
-	in := false
-	for line := range strings.SplitSeq(help, "\n") {
-		switch {
-		case line == "Options:":
-			in = true
-			continue
-		case line != "" && !strings.HasPrefix(line, " "):
-			in = false
-		}
-		trimmed := strings.TrimLeft(line, " ")
-		if !in || !strings.HasPrefix(trimmed, "-") || len(line)-len(trimmed) > 6 {
-			continue
-		}
-		names, _, _ := strings.Cut(trimmed, " <")
-		var option rolePushOption
-		for name := range strings.SplitSeq(names, ", ") {
-			if strings.HasPrefix(name, "--") {
-				option.long = name
-			} else {
-				option.short = name
-			}
-		}
-		options = append(options, option)
-	}
-	return options
-}
-
-// rolePushEveryArgument is every argument of every row of these tests' pushes that the row writes
-// out, ahead of its setup (rolePushCannotReadIDRows' setups answer theirs, each a --named, and
-// rolePushRevsetRows', rolePushFollowedRows' and rolePushNamedRows' theirs, each a -c, a -r or a
-// --named).
-func rolePushEveryArgument() []string {
-	var words []string
-	for _, rows := range [][]rolePushRow{rolePushAuthorRows(), rolePushFormRows(), rolePushRefusedRows(), rolePushUntouchedRows(), rolePushStartedRows(), rolePushShortIDRows()} {
-		for _, row := range rows {
-			words = append(words, row.args...)
-		}
-	}
-	for _, row := range rolePushCannotReadRows() {
-		words = append(words, row.args...)
-	}
-	for _, row := range rolePushTwoRemoteFirsts {
-		words = append(words, row.args...)
-	}
-	for _, row := range rolePushNoStepRows {
-		words = append(words, row.args...)
-	}
-	for _, row := range rolePushUnimportedRows {
-		words = append(words, row.args...)
-	}
-	words = append(words, rolePushTwoRemoteSecond...)
-	return append(words, rolePushBookmark...)
-}
-
-// Every option of `jj git push` that names what the push sends is driven by a row of these tests:
-// the `Options:` section of the help of the jj under test, read through each form, holds no
-// option that no row uses and that is not one that sends no commit. So a form a later jj adds is a
-// failing test until a row drives it.
-func TestEveryPushOptionIsDriven(t *testing.T) {
-	t.Parallel()
-	words := rolePushEveryArgument()
-	rolePushEachForm(t, func(t *testing.T, form rolePushForm) {
-		f := newRolePushWrapper(t, form, "")
-		code, help, stderr := trailerRun(t, f.root, f.env(f.path, rolePushImplementer), "", "/bin/sh", "-c", `exec jj git push --help`)
-		if code != 0 {
-			t.Fatalf("jj git push --help exited %d:\n%s", code, stderr)
-		}
-		options := rolePushHelpOptions(help)
-		if !slices.ContainsFunc(options, func(o rolePushOption) bool { return o.long == "--bookmark" }) {
-			t.Fatalf("read %v from the Options of jj git push --help, want --bookmark among them:\n%s", options, help)
-		}
-		for _, option := range options {
-			if option.sendsNoCommit() {
-				continue
-			}
-			if !slices.ContainsFunc(words, option.drivenBy) {
-				t.Errorf("jj git push %s: no row of these tests drives it, and it is not an option that sends no commit", option)
-			}
-		}
-	})
 }

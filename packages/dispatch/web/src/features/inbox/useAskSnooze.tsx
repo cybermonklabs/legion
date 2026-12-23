@@ -7,7 +7,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -198,7 +198,7 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  * The Inbox holds these writes by ask (`useAskWrites`), and the control that pressed holds none
  * of them. A control can go while its write is out: the reading column's head goes when the
  * reader moves the selection. So the row stays in the band the reader saw it in until its write
- * lands (`out`), and moves into `Later` (or back out) then - save under the Blocked on you
+ * lands (`out`), and moves into `Snoozed` (or back out) then - save under the Blocked on you
  * narrowing, which lists no snoozed ask and keeps the row only while the reader's hand is on it.
  * A refusal stays with the ask until its next press, and every control drawn for the ask shows
  * it, with its Retry. A refused or stopped write holds no row: the rollback has put the row's
@@ -221,12 +221,11 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  */
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
-  const inboxKey = inboxQuery().queryKey;
   // A read of the Inbox asked while a snooze is out waits until Dispatch has taken it (its answer
   // or the viewer's snooze event): Dispatch can answer it before, with the row's moment from
   // before the press.
   const writes = useAskWrites(snoozeAsk, {
-    holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
+    holds: () => ({ endsOn: snoozeWritten, keys: inboxAsksKeys(queryClient) }),
     // The row says why its snooze was refused, not the shell's pending-writes notice.
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
@@ -247,6 +246,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
     },
     // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
     request: (press): WriteRequest =>
@@ -313,7 +313,7 @@ export interface AskSnoozeManyWrite {
  * cache, and the list and the reader's ask counts refetch once the whole set has settled.
  * Outside the Blocked on you narrowing, which lists no snoozed ask and keeps a row only while the
  * reader's hand is on it, the Inbox keeps the rows where the reader saw them until `submit`'s
- * promise settles (`useInboxSelection`'s `snoozing`), so they move into `Later` once the whole
+ * promise settles (`useInboxSelection`'s `snoozing`), so they move into `Snoozed` once the whole
  * set has landed.
  * Each ask is a write of its own, under a key of its own and tried until Dispatch decides it, so
  * a transport failure is tried again rather than counted a refusal, and each settles on its own:
@@ -327,7 +327,6 @@ export interface AskSnoozeManyWrite {
 export function useAskSnoozeMany(): AskSnoozeManyWrite {
   const queryClient = useQueryClient();
   const writes = useWrites();
-  const inboxKey = inboxQuery().queryKey;
   const [pending, setPending] = useState(0);
   return {
     pending: pending > 0,
@@ -341,7 +340,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
         events: ids.length,
-        keys: [inboxKey],
+        keys: inboxAsksKeys(queryClient),
       });
       let failed: AskSnoozeFailure[];
       // How many of the asks Dispatch refused with no earlier attempt of their snooze that may
@@ -394,6 +393,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       }
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
+      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       setPending((count) => count - 1);
       return { failed };
     },

@@ -9,7 +9,12 @@ import {
 
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
-import { boardMoveMutationKey } from "../../api/queries";
+import {
+  anyPendingMutation,
+  findMutations,
+  subscribeToMutationCache,
+} from "../../api/pending-writes";
+import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Issue, IssuePriority } from "../../api/types";
 import type { BoardMoveVariables } from "../project/board-moves";
@@ -29,7 +34,6 @@ import {
   cacheOf,
   everyField,
   fieldLook,
-  inboxKey,
   issueAnswer,
   issueLook,
   type Look,
@@ -249,7 +253,7 @@ function movePicks(move: BoardMove): IssueFieldPick[] {
 /** Every board move of the client not yet answered, in the order they were made: waiting its
  *  turn in its board's scope - its write not yet in the store (`state.isPaused`) - or out. */
 function pendingMoves(client: QueryClient): BoardMove[] {
-  return client.getMutationCache().findAll({ mutationKey: boardMoves, status: "pending" });
+  return findMutations(client, { mutationKey: boardMoves, status: "pending" });
 }
 
 /** The project of the query under `queryKey` where it is one of a project's lists
@@ -264,7 +268,7 @@ function listedProject(queryKey: QueryKey): string | undefined {
  *  that starts now waits for every such move before its request goes out (`boardMovesSettled` in
  *  `projectIssuesQuery`). */
 function moving(client: QueryClient, project: string): boolean {
-  return client.isMutating({ mutationKey: boardMoveMutationKey(project) }) > 0;
+  return anyPendingMutation(client, { mutationKey: boardMoveMutationKey(project) });
 }
 
 /** The place in the person's order of a board move still waiting its turn on its board: after
@@ -798,7 +802,7 @@ function begin(client: QueryClient, writes: Writes): Watch {
     });
   });
   writes.onOutcome((outcome) => ended(client, watch, outcome));
-  client.getMutationCache().subscribe((event) => {
+  subscribeToMutationCache(client, (event) => {
     // An observer's change of options names no mutation while the observer has made none,
     // whatever the event's type says.
     const move: BoardMove | undefined = event.mutation;

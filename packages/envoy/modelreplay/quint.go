@@ -20,7 +20,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const pinsPath = ".github/ci-tools.yaml"
+// pinFiles are the files the Quint pins are read from, each relative to the repository's root, in
+// the order RepoRoot looks for them: under Bazel a test's runfiles hold this package's :quint_rows,
+// the Quint rows of .github/ci-tools.yaml alone, so a change to any other row re-keys none of the
+// tests that replay a model; a plain go test reads the checkout's whole manifest.
+var pinFiles = []string{
+	filepath.Join("packages", "envoy", "modelreplay", "quint_rows.yaml"),
+	filepath.Join(".github", "ci-tools.yaml"),
+}
+
 const installHint = "Install with `bash .github/actions/install-model-tools/install.sh <tools dir>`. " +
 	"Add the directory of the printed QUINT to PATH. Export the printed QUINT_HOME."
 
@@ -48,11 +56,11 @@ func findQuint(ctx context.Context) (QuintRunner, error) {
 	if err != nil {
 		return QuintRunner{}, fmt.Errorf("pinned quint not on PATH: %w", err)
 	}
-	root, err := repoRoot()
+	root, pins, err := RepoRoot()
 	if err != nil {
 		return QuintRunner{}, err
 	}
-	version, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
+	version, evaluator, err := readQuintPins(pins)
 	if err != nil {
 		return QuintRunner{}, err
 	}
@@ -111,7 +119,7 @@ type executableIdentity struct {
 }
 
 // A digest is taken the first time a cached call needs it, and again only once the file's size or
-// modification time changes; a tool rewritten with both kept is not seen (packages/envoy/README.md).
+// modification time changes; a tool rewritten with both kept is not seen.
 func executableDigest(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -138,23 +146,53 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
-func repoRoot() (string, error) {
+// RepoRoot is the repository's root, the first directory walking up from the test's working
+// directory that holds one of pinFiles, and the path of the first of them it holds. Under Bazel,
+// whose go_test starts in its runfiles (TEST_SRCDIR), the walk stops at their root: above it, a
+// test run outside the sandbox reaches the execroot's links into the live checkout, whose manifest
+// no target declares, so a target whose data lost :quint_rows fails by name rather than read it. A
+// test whose working directory is outside the runfiles walks up to the file system's root: a plain
+// go test, and one a program starts in a tree of its own while TEST_SRCDIR is still set, as the
+// models command starts a model's Go test in its scratch tree, which holds the manifest.
+func RepoRoot() (root, pins string, err error) {
 	dir, err := os.Getwd()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	dir = filepath.Clean(dir)
+	top := runfilesRoot(dir)
 	for {
-		if _, err := os.Stat(filepath.Join(dir, pinsPath)); err == nil {
-			return dir, nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return "", err
+		for _, candidate := range pinFiles {
+			path := filepath.Join(dir, candidate)
+			if _, err := os.Stat(path); err == nil {
+				return dir, path, nil
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", "", err
+			}
 		}
 		parent := filepath.Dir(dir)
+		if dir == top {
+			return "", "", fmt.Errorf("cannot find any of %s above the test package up to the root of its runfiles, TEST_SRCDIR %s: a Bazel test that links this package holds //packages/envoy/modelreplay:quint_rows through the package's data", strings.Join(pinFiles, ", "), top)
+		}
 		if parent == dir {
-			return "", fmt.Errorf("cannot find %s above the test package", pinsPath)
+			return "", "", fmt.Errorf("cannot find any of %s above the test package", strings.Join(pinFiles, ", "))
 		}
 		dir = parent
 	}
+}
+
+// runfilesRoot is TEST_SRCDIR, the root of a Bazel test's runfiles, where dir is inside it, and
+// empty where it is not, or where TEST_SRCDIR is unset or not absolute.
+func runfilesRoot(dir string) string {
+	root := os.Getenv("TEST_SRCDIR")
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	root = filepath.Clean(root)
+	if rel, err := filepath.Rel(root, dir); err != nil || !filepath.IsLocal(rel) {
+		return ""
+	}
+	return root
 }
 
 func readQuintPins(path string) (version, evaluator string, err error) {

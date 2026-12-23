@@ -61,7 +61,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 
 	routes := api.KeySetRoutes()
 	if len(routes) == 0 {
-		t.Fatal("api.KeySetRoutes names no route: routes() has no row of accountAuth, serviceAuth, edgeListenerAuth or operatorAuth")
+		t.Fatal("api.KeySetRoutes names no route: routes() has no row of accountAuth, introspectorAuth, serviceAuth, edgeListenerAuth or operatorAuth")
 	}
 	for _, route := range routes {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 		}
 	}
 	if len(bounded) == 0 {
-		t.Fatal("api.KeySetRoutes names no route with a bound: routes() has no bounded row of accountAuth, serviceAuth, edgeListenerAuth or operatorAuth")
+		t.Fatal("api.KeySetRoutes names no route with a bound: routes() has no bounded row of accountAuth, introspectorAuth, serviceAuth, edgeListenerAuth or operatorAuth")
 	}
 	for _, route := range bounded {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -149,7 +149,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 			default:
 				t.Fatalf("api.KeySetRoutes names a bounded route of the class %q, which this test has no rig for: give it one", route.Class)
 			}
-			ts := newTestServer(t)
+			ts := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 			ts.podIssuer.HoldKeys(t)
 			path := concretePath(route.Pattern)
 			answeredIssuerUnavailable(t, fmt.Sprintf("%s %s, bounded to %s, with its key-set read held past that bound", route.Method, path, route.Bound),
@@ -174,7 +174,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 // bound, not before it.
 func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *testing.T) {
 	t.Parallel()
-	ts := newTestServer(t)
+	ts := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	ts.podIssuer.HoldKeys(t)
 	subject := ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour)
 	// A set the server read at its start would hold the pod's key and answer the check from its

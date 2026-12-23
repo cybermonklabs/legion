@@ -464,7 +464,11 @@ func issueLogHolds(t *testing.T, handler http.Handler, key string, id int64) boo
 // the logs. R's own issue.updated is not quiet.
 func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	// The outbox beside the server is the one outbox of this database - a second would stand by
+	// while it holds the publisher hold - so the row reads what it published
+	// (testServerOptions.outboxPublisher, dispatch://INFRA-7343).
+	published := &recordingOutboxPublisher{}
+	rig := newLiveSocketRig(t, testServerOptions{outboxPublisher: published, relay: true}, nil)
 	seed := seedResolvedEvents(t, rig.handler, "ACME", "OTHER")
 	const routed, claimant = "ses-route-of-c", "ses-claimant-of-c"
 	requireTaken(t, "route C to a session", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{
@@ -494,8 +498,6 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 		t.Fatalf("a person's write of R's priority to 0 appended no event on %s", seed.name(seed.r))
 	}
 
-	published := &recordingOutboxPublisher{}
-	runOutboxBeside(t, rig.served.deps, published)
 	testwait.UntilPolling(t, 10*time.Millisecond, "the outbox to publish every event of the write (the count still unpublished)", func() (int64, bool) {
 		unpublished := countRows(t, rig.database, `select count(*) from events where id > $1 and published_at is null`, head)
 		return unpublished, unpublished == 0
@@ -683,7 +685,7 @@ func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 // person's write of the root's priority to 0 answers 200, and each of the 2,600 issues has
 // exactly one new issue.updated, stored with notify false, naming changed [resolved_priority] and
 // carrying resolved_priority 0 from the root, each with the created_at of the root's own event.
-// No time bound is asserted (docs/testing.md); the write's time is logged for the pull request.
+// No time bound is asserted (docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md); the write's time is logged for the pull request.
 func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T) {
 	t.Parallel()
 	const descendants = 2600

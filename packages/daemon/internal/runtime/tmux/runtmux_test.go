@@ -173,10 +173,10 @@ func startRunTmux(t *testing.T, r *Runtime, argv []string) <-chan ranTmux {
 // startCall runs call on a goroutine of its own and answers the channel its one answer arrives
 // on. The call is the row's to end on every exit: the row's cleanup cancels the call's context and
 // waits for it to return, so a row that fails before it moves a fake clock leaves no call waiting
-// on a clock nobody moves, and no client running. That wait is testwait's, bounded by the test
-// binary's deadline: a call that blocks outside its context (a read that never returns) fails the
-// row by name in its cleanup, rather than holding the binary to its alarm with no FAIL line. After
-// an earlier wait of the row gave up, the deadline is spent and the join gives up at once, the
+// on a clock nobody moves, and no client running. That wait is testwait.Receive's: a call that
+// blocks outside its context (a read that never returns) fails the row by name in its cleanup,
+// rather than holding the binary to its alarm with no FAIL line. After an earlier wait of the row
+// gave up at the deadline less the margin, that end is spent and the join gives up at once, the
 // second give-up line in time order, as testwait's are.
 func startCall[T any](t *testing.T, call func(context.Context) T) <-chan T {
 	t.Helper()
@@ -276,7 +276,7 @@ func TestAStopsWaitOutlivesAListingASignalEnded(t *testing.T) {
 // -timeout reaches, -timeout 0 included, so only a move of the runtime's clock can end the wait:
 // the row moves the fake once the wait has read the pane several times, at the machine's pace with
 // the fake standing still, and a bound read from the wall clock would leave the wait reading until
-// the row gives up by name, or, under -timeout 0, for ever.
+// the row gives up by name.
 func TestAPaneStillTheServersForkIsGivenUpOnWhenTheCommandTimeoutRunsOut(t *testing.T) {
 	t.Parallel()
 	const bound = 100 * 365 * 24 * time.Hour

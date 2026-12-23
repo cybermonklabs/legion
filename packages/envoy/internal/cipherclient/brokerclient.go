@@ -19,9 +19,12 @@
 // (MachineKey), the key the broker holds a pod session's trade to.
 //
 // When it trades again: at the renewal moment worked out once as a token lands (renewalAt states
-// the rule) and stored on the token. Token answers the token until then, Run sleeps until then,
-// and RenewalAt answers that moment for it. The TypeScript client holds a token to the same rule,
-// and testdata/renewal.json holds both clients to it (TestRenewalCorpus).
+// the rule: half of what the token has left) and stored on the token. Token answers the token
+// until then, Run sleeps until then, and RenewalAt answers that moment for it. The TypeScript
+// client of packages/cipher-client renews at the same moment, and testdata/renewal.json holds both
+// clients to it (TestRenewalCorpus). The half that follows is the time Run has to land a trade
+// through a broker it cannot reach, and while the token in hand is live its retries come no more
+// than half of what is left of it apart (retryStep).
 //
 // When it waits: the broker answers 503 with Retry-After when it could not check the identity's
 // token because the discovery document or the key set of that token's issuer could not be read
@@ -72,19 +75,15 @@ const (
 	// cannot import.
 	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
 
-	// DefaultRenewBefore is how long before an access token's expiry the client trades again, so
-	// a renewal lands with the held token still good and nothing of the caller's restarts. The
-	// broker mints a machine's token for an hour or less.
-	DefaultRenewBefore = 5 * time.Minute
 	// CredentialRenewBefore is how long before the expiry of the launcher credential a token
-	// names the client trades again, beside RenewBefore for the access token: whichever comes
-	// first decides (renewalAt). The credential lives as long as the identity token it was traded
-	// from, about an hour, and the access token as long as BROKER_ACCESS_TOKEN_SECONDS, which may
-	// be an hour too, so a client that traded by the access token alone would, with a long one,
-	// trade with minutes of the credential left, and the broker renews no session of a machine or
-	// of a sign-in past its credential (enroll.Service.Renew). It is three SignInAskEvery and seven
-	// of Run's tries, so a trade that fails is tried again more than once before the credential
-	// lapses.
+	// names the client trades again, beside the access token's half life: whichever comes first
+	// decides (renewalAt). The credential expires with the identity token it was traded from, an
+	// hour after that token was minted, and the access token lives BROKER_ACCESS_TOKEN_SECONDS, up
+	// to an hour, from the trade, so a client that traded an identity token already part spent and
+	// renewed by the access token alone could trade with minutes of the credential left; the broker
+	// renews no session of a machine or of a sign-in past its credential (enroll.Service.Renew). It
+	// is three SignInAskEvery and seven of Run's tries, so a trade that fails is tried again more
+	// than once before the credential lapses.
 	CredentialRenewBefore = 15 * time.Minute
 	// SignInAskEvery is how often a holder that keeps a sign-in's credential live by asking for
 	// it asks (agent-secrets-helper's helper.Broker.keepSignIns): a third of CredentialRenewBefore,
@@ -93,20 +92,24 @@ const (
 	SignInAskEvery = CredentialRenewBefore / 3
 	// liveMargin is how long the held token must still be good for live to answer it, so a
 	// request that presents it reaches its server and is read there before it lapses. It is a
-	// small part of RenewBefore, so a renewal loop (Run) that waits out a broker that does not
-	// answer leaves requests presenting the token in hand for nearly all of that window.
+	// small part of the half of a token's life that follows its renewal moment, for a token of a
+	// few minutes or more, so a renewal loop (Run) that waits out a broker that does not answer
+	// leaves requests presenting the token in hand for nearly all of that half.
 	liveMargin = 10 * time.Second
 	// defaultRetryWait is the wait after a trade the broker did not answer or answered 5xx,
-	// doubling to maxRetryWait, or what is left of the wait a 503 asked for where that is longer
-	// (Run). The grant has no rotation window to miss, so an outage longer than one token's life
-	// is the same event as a short one: the loop keeps trading until the broker answers again.
+	// doubling to maxRetryWait, but while the token in hand is live no longer than half of what is
+	// left of it, and never shorter than what is left of the wait a 503 asked for (retryStep). The
+	// grant has no rotation window to miss, so an outage longer than one token's life is the same
+	// event as a short one: the loop keeps trading until the broker answers again.
 	defaultRetryWait = 15 * time.Second
 	maxRetryWait     = 5 * time.Minute
+	// liveRetryLeast is the shortest wait between two of Run's trades while the token in hand is
+	// still live, where half of what is left of it is less (retryStep): a broker that refuses at
+	// once in a token's last seconds is asked again at most once a second, not in a loop.
+	liveRetryLeast = time.Second
 	// unregisteredLogEvery is how often the renewal loop says again that the broker has no
 	// registration for this pod's session yet, after saying so at the first such refusal.
 	unregisteredLogEvery = 30 * time.Minute
-	// tradeTimeout bounds one trade, the token endpoint being one request.
-	tradeTimeout = 30 * time.Second
 	// maxRetryAfter caps the wait a 503's Retry-After asks for (UnavailableError.RetryAfter), as
 	// agent-secrets-helper caps a 429's (internal/cipher/helper, maxRetryAfter), so no answer's
 	// large value, the broker's or a proxy's before it, holds a trade back for longer than a
@@ -144,9 +147,10 @@ type Token struct {
 	// ApproveRequest is the box sign-in's approve request, nil if the answer carries none.
 	ApproveRequest *ApproveRequest
 	// renewsAt is when the client trades again for this token: renewalAt as of the moment it
-	// landed, set by read from the same now as Expiry. Token answers the token until then, Run
-	// sleeps until then, and RenewalAt answers it. It is the client's own reckoning, no member of
-	// the broker's answer, so testdata/wire.json names it nowhere.
+	// landed, half of what it had left then or sooner for its launcher credential, set by read
+	// from the same now as Expiry. Token answers the token until then, Run sleeps until then, and
+	// RenewalAt answers it. It is the client's own reckoning, no member of the broker's answer, so
+	// testdata/wire.json names it nowhere.
 	renewsAt time.Time
 }
 
@@ -392,23 +396,24 @@ type Config struct {
 	// signed by a transport this client wraps around it, so a caller passing its own client
 	// keeps its timeout and its dialler.
 	HTTP *http.Client
+	// UserAgent identifies the caller's build in broker logs. Empty uses Go's default.
+	UserAgent string
 	// Log records each trade and each failed renewal: the identity, the session and the
 	// broker's refusal code, never a token. Nil logs nothing.
 	Log *slog.Logger
-	// RenewBefore overrides DefaultRenewBefore. Only a test shortens it.
-	RenewBefore time.Duration
 	// Now and After are time.Now and time.After unless a test replaces them.
 	Now   func() time.Time
 	After func(time.Duration) <-chan time.Time
 }
 
-// Client trades Config's identity for the broker's access tokens and keeps one live.
+// Client presents broker access tokens, either exchanged here or issued by the session runtime.
 type Client struct {
 	brokerURL cipheraddr.Address
 	key       *ecdsa.PrivateKey
 	subject   Source
 	actor     Source
 	session   string
+	file      *tokenFile
 	// projects is Config.Projects in its form spelling (oauthwire.JoinProjects), empty for none.
 	projects string
 	// noLauncherCredential is Config.NoLauncherCredential: this trade declines the credential.
@@ -418,8 +423,8 @@ type Client struct {
 	asOf           string
 	approveRequest bool
 	http           *http.Client
+	userAgent      string
 	log            *slog.Logger
-	renewBefore    time.Duration
 	now            func() time.Time
 	after          func(time.Duration) <-chan time.Time
 	// wake carries a Wake to the renewal loop's sleep, one slot deep: the instruction is "trade
@@ -477,16 +482,13 @@ func New(cfg Config) (*Client, error) {
 		asOf:                 cfg.AsOf,
 		approveRequest:       cfg.ApproveRequest,
 		http:                 cfg.HTTP,
+		userAgent:            cfg.UserAgent,
 		log:                  cfg.Log,
-		renewBefore:          cfg.RenewBefore,
 		now:                  cfg.Now,
 		after:                cfg.After,
 	}
 	if client.http == nil {
 		client.http = http.DefaultClient
-	}
-	if client.renewBefore <= 0 {
-		client.renewBefore = DefaultRenewBefore
 	}
 	if client.now == nil {
 		client.now = time.Now
@@ -526,6 +528,12 @@ func (c *Client) Now() time.Time { return c.now() }
 // answered after one trade; a caller that waits for a registration to land runs Run, which
 // trades again.
 func (c *Client) Token(ctx context.Context) (*Token, error) {
+	if c.file != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return c.file.token(c.session, c.now)
+	}
 	return waitOut(ctx, c, func() (*Token, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -628,8 +636,8 @@ func (c *Client) waitOutage(ctx context.Context) bool {
 }
 
 // live is the held token while it is good for at least liveMargin more, and nil otherwise. It
-// takes no lock, so it never waits on a trade in flight: a caller holding a token inside its
-// renewal window presents it while a renewal loop (Run) trades for the next one, or waits out a
+// takes no lock, so it never waits on a trade in flight: a caller holding a token past its
+// renewal moment presents it while a renewal loop (Run) trades for the next one, or waits out a
 // broker that does not answer or hangs, rather than queue behind that trade (NewTokenTransport).
 func (c *Client) live() *Token {
 	if held := c.held.Load(); held != nil && c.now().Add(liveMargin).Before(held.Expiry) {
@@ -677,11 +685,23 @@ func (c *Client) Drop(token *Token) {
 // registration is logged once, naming the session, and again every unregisteredLogEvery while it
 // lasts, rather than at every trade. A cancelled ctx is no error.
 //
+// While the token in hand is still live, no wait between two trades is longer than half of what is
+// left of it, nor shorter than liveRetryLeast (retryStep): the doubling steps alone would leave the
+// last minutes of the token's life with no trade in them, so a stall that ended there would still
+// lapse it. What that buys, read from the moment a failed trade ends: the next trade lands before
+// the token lapses where the wait after it (half of what is left then, at least liveRetryLeast,
+// and what is left of the wait a 503 asked for where that is longer) and a trade that is answered
+// both fit in what the token has left. Each failure halves what is left, so the trades this adds
+// grow only with the logarithm of the token's life.
+//
 // A 503 that asks for a wait (an UnavailableError with a RetryAfter) is retried so too, after the
 // larger of the loop's own step and what is left of that wait, and the loop sends no trade before
 // a wait the broker asked for has passed, whichever call's answer asked for it (waitOutage). Such a
 // wait holds no lock, and the loop keeps the token in hand through it, as through any outage.
 func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
+	if c.file != nil {
+		return errTokenFileTrade
+	}
 	wait := defaultRetryWait
 	// since is when the broker first refused this pod's session as unregistered, and logged when
 	// the loop last said so; both are zero until such a refusal, and again once a trade lands.
@@ -707,8 +727,7 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 				return err
 			}
 			// The renewal comes at the moment stored on the token as it landed: one worked out
-			// again after onToken would come later, by half of onToken's time for a half-life
-			// renewal.
+			// again after onToken would come later, by half of onToken's time.
 			if !c.sleep(ctx, token.renewsAt.Sub(c.now())) {
 				return nil
 			}
@@ -718,14 +737,13 @@ func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) 
 		}
 		var refused *RefusedError
 		isRefusal := errors.As(err, &refused)
-		// The loop's own step, or what is left of the wait a 503 asked for where that is longer.
-		left, _ := c.outageLeft(c.now())
-		step := max(wait, left)
+		now := c.now()
+		left, _ := c.outageLeft(now)
+		step := retryStep(wait, left, held, now)
 		switch {
 		case IsFinalRefusal(err):
 			return err
 		case isRefusal && refused.PodSessionUnregistered():
-			now := c.now()
 			if since.IsZero() {
 				since = now
 			}
@@ -799,25 +817,25 @@ func credentialDueAt(token *Token) (due time.Time, named bool) {
 	return token.CredentialExpiresAt.Add(-CredentialRenewBefore), true
 }
 
-// renewalAt is when to trade again for token as of now: by its access token, the later of
-// RenewBefore ahead of its expiry and half of what it has left, and now for a token already past
-// its expiry (renewalBy). A token of at least twice RenewBefore renews RenewBefore ahead of its
-// expiry, and a shorter one at its half life — a deployment that mints short tokens, or a dev
-// stack proving a renewal in seconds. That half is never later than the token's own expiry, and
-// it is what keeps such a client from trading again soon after each token lands, which would
-// spend the broker's per-address token bucket in a loop and end in a 429. The TypeScript client's
-// BrokerTokenClient holds the same rule (renewalAt in packages/cipher-client/src/token-client.ts),
-// and testdata/renewal.json holds the two to it (TestRenewalCorpus).
+// renewalAt is when to trade again for token as of now: by its access token, once half of what it
+// has left has passed (halfLeft), and now for a token already past its expiry. The other half is
+// the time a renewal loop has to land a trade through a broker it cannot reach for minutes, such
+// as from a machine whose name lookups stall (Run, retryStep), and a short token — a deployment
+// that mints short tokens, or a dev stack proving a renewal in seconds — is still held until its
+// half life rather than traded again soon after it lands, which would spend the broker's
+// per-address token bucket in a loop and end in a 429. The TypeScript client's BrokerTokenClient
+// renews at the same moment (renewalAt in packages/cipher-client/src/token-client.ts), and
+// testdata/renewal.json holds the two to it (TestRenewalCorpus).
 //
 // A token that names its launcher credential's expiry is traded again by that too, where it comes
-// first: when the credential falls due (credentialDueAt), or at half of its life, by the same
-// rule. That part is this client's alone: a TypeScript client holds no session under the
-// credential (none of them reads its id), so its credential's life decides nothing for it. A
+// first: when the credential falls due (credentialDueAt), or at half of its life where that is
+// later (renewalBy). That part is this client's alone: a TypeScript client holds no session under
+// the credential (none of them reads its id), so its credential's life decides nothing for it. A
 // credential already past its expiry as its token lands (a clock far off the broker's) is no
 // moment to trade at: the access token decides, so such an answer cannot make the client trade
 // without pause.
 func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
-	at := renewalBy(token.Expiry.Add(-c.renewBefore), token.Expiry, now)
+	at := halfLeft(token.Expiry, now)
 	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {
 		if credential := renewalBy(due, token.CredentialExpiresAt, now); credential.Before(at) {
 			at = credential
@@ -826,17 +844,36 @@ func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
 	return at
 }
 
+// halfLeft is the moment half of what is left, as of now, of something that lapses at end has
+// passed, and now once end has passed.
+func halfLeft(end, now time.Time) time.Time {
+	if left := end.Sub(now); left > 0 {
+		return now.Add(left / 2)
+	}
+	return now
+}
+
 // renewalBy is when to trade again, as of now, for what falls due at due and lapses at end: the
-// later of due and half of what is left, and now once end has passed.
+// later of due and half of what is left (halfLeft), and now once end has passed.
 func renewalBy(due, end, now time.Time) time.Time {
-	left := end.Sub(now)
-	if left <= 0 {
+	if !end.After(now) {
 		return now
 	}
-	if half := now.Add(left / 2); half.After(due) {
+	if half := halfLeft(end, now); half.After(due) {
 		return half
 	}
 	return due
+}
+
+// retryStep is how long Run waits, as of now, after a trade that failed: its own step, wait, but
+// while held, the token in hand, is still live no longer than half of what is left of it nor
+// shorter than liveRetryLeast, and never shorter than outage, what is left of the wait a 503 asked
+// for, since no trade goes before that wait has passed.
+func retryStep(wait, outage time.Duration, held *Token, now time.Time) time.Duration {
+	if held != nil && now.Before(held.Expiry) {
+		wait = min(wait, max(liveRetryLeast, held.Expiry.Sub(now)/2))
+	}
+	return max(wait, outage)
 }
 
 // sleep waits d, reporting false when ctx ended first. A Wake cuts the wait short, so the
@@ -1018,6 +1055,9 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		return nil, shown, c.brokerURL.Error(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
 	base := c.http.Transport
 	if base == nil {
 		base = http.DefaultTransport
@@ -1106,17 +1146,35 @@ type placeholderAnswer struct {
 	Proxy           *oauthwire.AirlockRelease `json:"proxy"`
 }
 
+// resultsPrefix opens every placeholder of a result grant the broker mints
+// (cipheraddr.MintedPlaceholderPrefix of oauthwire.AirlockResultsWord).
+var resultsPrefix = cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
+
+// ErrPlaceholderForm is AirlockPlaceholder's refusal of an answer whose placeholder is not of the
+// form the broker mints a result grant's in: resultsPrefix, then cipheraddr.PlaceholderLength
+// characters of cipheraddr.PlaceholderAlphabet (cipheraddr.WholePlaceholder). A command puts the
+// placeholder into its child's environment and its proxy's URL, and `agent-secrets result-grant`
+// prints it in a GitHub job's `::add-mask::` workflow command, so a line break in it would let the
+// broker's answer write workflow commands of its own into the job's log. Its text names the form
+// by its public prefix and length and quotes no part of the answer.
+var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
+
 // AirlockPlaceholder trades a GitHub workflow run's token at the broker's token endpoint for the
 // proxy placeholder of a result grant (requested_token_type
 // oauthwire.TokenTypeProxyPlaceholder), with a DPoP proof of this client's key, and never for
 // an access token: the broker keeps the grant and its proxy holds the run's results token. It
 // declines the launcher credential when Config.NoLauncherCredential says to. A refusal the
 // broker answered with an OAuth error is a RefusedError; an answer that is no placeholder of a
-// live grant - an access token among them - is refused, so a command is never run on one. A 503
-// that asks for a wait is waited out inside ctx as Token waits it out (waitOut): no trade before
-// the wait has passed, then the trade again, for as long as ctx's deadline, or callBound where it
-// has none, leaves room, and then the outage, an UnavailableError naming how long it tried.
+// live grant - an access token among them - is refused, and so is a placeholder that is not of
+// the form the broker mints a result grant's in (ErrPlaceholderForm), so a command is never run
+// on one. A 503 that asks for a wait is waited out inside ctx as Token waits it out (waitOut): no
+// trade before the wait has passed, then the trade again, for as long as ctx's deadline, or
+// callBound where it has none, leaves room, and then the outage, an UnavailableError naming how
+// long it tried.
 func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) {
+	if c.file != nil {
+		return nil, errTokenFileTrade
+	}
 	return waitOut(ctx, c, func() (*AirlockGrant, error) { return c.placeholder(ctx) })
 }
 
@@ -1149,14 +1207,25 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
 	}
 	seconds, secondsErr := answer.ExpiresIn.Int64()
+	// Basic authentication encodes user:password. Clients that wrap Base64 at 76
+	// characters can send at most 57 bytes before encoding.
+	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
 		return nil, fmt.Errorf("the broker at %s answered issued_token_type %s, not the proxy placeholder", shown, c.brokerURL.Words(strconv.Quote(answer.IssuedTokenType)))
-	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil || answer.Proxy.ProxyPassword != answer.AccessToken ||
+	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
+	// A legacy reply uses the application placeholder as its password, whose minted form
+	// the last case checks before the command uses or masks it.
+	case answer.Proxy.ProxyPassword != answer.AccessToken &&
+		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
+			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
+		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
 	case secondsErr != nil || seconds <= 0:
 		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
+	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
+		return nil, ErrPlaceholderForm
 	}
 	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil

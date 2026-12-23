@@ -11,27 +11,32 @@
 # round itself, whose read keeps the pod while new work is unpushed and ends with no replacement;
 # once the role pushed in a later turn, a second round replaces the pod and the implementer resumes
 # in its session with both works. The driver is
-# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/README.md
+# packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/docs/automatic-upgrade-kind.md
 # lists its steps and its controls.
 #
 # The run's git server is the driver's own: git's http-backend over TLS under a CA of the run's, on
 # the kind network, which the daemon's git_base_url and git_ca_file name, so every clone, fetch and
 # push of the run reaches it. The model is the driver's stand-in, which scripts the implementer's
-# commits and pushes with its own bash tool. The image the run starts from is the one
+# commits and pushes with its own bash tool. The daemon is on dispatch_token_broker: it trades its
+# own Dispatch token at the driver's broker, and its runtime.kubernetes.agent_secrets is
+# lib/kind-broker.sh's fake broker, served over https in the cluster under a CA of the run's, where
+# it registers each role's session for its pod and each role trades its pod's exchange identity.
+# The image the run starts from is the one
 # ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit (sha-<first 12 hex>), or
 # LEGION_E2E_IMAGE (<image>@sha256:<64 hex>); the image it upgrades to is built from it here with
 # one label more, loaded into the kind node and tagged there by the digest the node holds for it.
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host, as
 #   bash scripts/e2e/automatic-upgrade-kind.sh [--positive | --control <name>]
-# with docker, go, git, jq, kubectl, curl, zstd, a tar that supports --zstd, awk, sha256sum and
-# sha512sum installed. With no argument it runs the proof, then each negative control, one after
+# with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, a tar that supports --zstd, awk,
+# sha256sum and sha512sum installed. With no argument it runs the proof, then each negative control, one after
 # another on the one cluster; --positive runs the proof alone and --control <name> one control
 # alone. A control's run passes only where the driver fails at the step its name says
 # (control_step below, upgradeControls in the driver). Each run prints `== <step>`, what it read,
 # and `ok <step>` or `FAIL <step>: <why>`. AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR (default a fresh
 # /tmp directory, kept and printed) keeps the transcript and, for each run, the driver's output,
-# report.json, each boot's daemon log, every model request and, on a failure, what the cluster held.
+# report.json, each boot's daemon log, every model request, the broker's log and, on a failure, what
+# the cluster held.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -42,6 +47,8 @@ mkdir -p "$evidence"
 transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/kind-sandbox.sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/kind-broker.sh
+. "$root/scripts/e2e/lib/kind-broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
@@ -102,6 +109,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 cleanup() {
   local status=$?
   docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
+  kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$(run_status "$status")" "$evidence"
   docker rmi "$new_tag" >/dev/null 2>&1 || true
   rm -rf "$work"
@@ -113,7 +121,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the gVisor release it installs and the binaries it builds are amd64; this host is $(uname -m)"
-for tool in docker go git jq kubectl curl zstd tar awk sha256sum sha512sum; do
+for tool in docker go git bun openssl jq kubectl curl zstd tar awk sha256sum sha512sum; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 if [ -n "${LEGION_E2E_KIND:-}" ]; then
@@ -163,6 +171,10 @@ kind_sandbox_load_image "$image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
+begin broker
+kind_broker_start "$root" "$work" "$image"
+pass
+
 begin upgrade-image
 # The image the run upgrades to: the first image with one label more, so it holds the same release
 # under another digest, as a deployment's next worker image does. kind's load runs `ctr images
@@ -193,7 +205,7 @@ note "the image the run upgrades to is $new_image: the node's containerd holds i
 pass
 
 begin store
-docker run -d --name "$pg" --cpus 2 --memory 2g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
+docker run -d --name "$pg" --cpus 2 --memory 2g --shm-size 1g --network kind --tmpfs /var/lib/postgresql -e POSTGRES_PASSWORD=p "$pg_image" >/dev/null
 for _ in $(seq 1 60); do
   docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1 && break
   sleep 1
@@ -224,12 +236,14 @@ run_driver() {
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
+  # SSL_CERT_DIR adds the run's CA to the roots the daemon's broker client trusts.
   set +e
   docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_IMAGE_NEW="$new_image" \
     --env-file "$work/driver.env" \
+    -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
     -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
     -e LEGION_E2E_PREBUILT_ENVOY="$work/bin" \
     "$driver" "$work/automatic-upgrade.test" -test.count=1 -test.timeout=150m -test.v -test.run "^$test_name\$" 2>&1 |
@@ -257,4 +271,11 @@ for name in "${runs[@]}"; do
   run_driver "$name"
   pass
 done
+
+# The proof went through the broker: the daemon registered at least one role's session there.
+begin broker-registrations
+registrations=$(kind_broker_registrations)
+[ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
+note "the broker wrote $registrations registrations of pods' sessions"
+pass
 run_end

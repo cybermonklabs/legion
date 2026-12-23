@@ -21,19 +21,10 @@ import (
 // (GitHub.Edit), and no review event brought it. #1, approved at its head, gets a verdict, is
 // ready and holds the lower-ranked #2, whose change to s.txt conflicts with its own. #102, which
 // the list answers on its second page behind 98 pull requests that no one approved and Dispatch
-// holds no row of, is approved only at an earlier commit that its head does not carry, since the
-// change after it is no merge of the base: it gets a verdict and is not ready, so it holds nothing
-// of #2, whose change to u.txt conflicts with its own. #3, open and no draft, with its reviews read,
-// no approval at any commit and no queue place, gets no verdict. The pass's log line names the two
-// pages of the list it read.
-// Negative control: each break below fails the subtest that names what it breaks. A reconcile
-// that finds its subjects in the search and the review rows alone gives #1 no verdict
-// and no hold on #2 (and #102 no verdict, and it reads no page of the list); an approval at an
-// earlier commit counted as one at the head makes #102 ready and a holder of #2; a reconcile that
-// reads only the list's first page (and logs that one page) and one that records from the list
-// only the pull requests approved at their head give #102 no verdict; and a window that takes
-// every open pull request as a subject, in ReadWindow's rule and in mergewindow's together,
-// gives #3 one.
+// holds no row of, gets a verdict on an earlier standing approval. Its change to u.txt would
+// conflict with #2's, but #102 cannot hold #2 until it has a review at its head. #3, open and no
+// draft, with its reviews read, no approval at any commit and no queue place, gets no verdict.
+// The pass's log line names the two pages of the list it read.
 func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -118,17 +109,25 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 			t.Errorf("#2's run = %s %q\n%s\nwant a failure held by #1, whose change to s.txt #2's conflicts with", run2.Conclusion, run2.Title, run2.Summary)
 		}
 	})
-	t.Run("a second-page pull request approved only at an earlier commit gets a verdict and is not ready", func(t *testing.T) {
+	t.Run("a second-page pull request approved at an earlier commit gets a verdict without holding by rank", func(t *testing.T) {
 		run102 := verdict(t, "#102", head102)
-		if line := lineOf(run102, 102); !strings.Contains(line, "; not ready)") {
-			t.Errorf("#102's line = %q; want #102 not ready: its head %s does not carry its approval at %s", line, head102[:7], earlier[:7])
+		if line := lineOf(run102, 102); !strings.Contains(line, "; approved at "+earlier[:7]+")") {
+			t.Errorf("#102's line = %q; want #102 ready at its head %s on its approval at %s", line, head102[:7], earlier[:7])
 		}
 		run2, ok := h.GitHub.LatestCheckRun(head2)
 		if !ok {
 			t.Fatalf("the window posted no run at #2's head %s", head2)
 		}
-		if slices.Contains(heldBy(run2), "#102") || strings.Contains(run2.Summary, "conflict to #102 (") {
-			t.Errorf("#2's run = %s %q\n%s\nwant #102, which is not ready, to hold nothing of #2, though their changes to u.txt conflict", run2.Conclusion, run2.Title, run2.Summary)
+		if got := heldBy(run2); !slices.Equal(got, []string{"#1"}) {
+			t.Fatalf("#2's run = %s %q\n%s\nwant #2 held only by #1", run2.Conclusion, run2.Title, run2.Summary)
+		}
+	})
+	t.Run("a fresh approval lets the second-page pull request hold by rank", func(t *testing.T) {
+		h.Approve(102, head102)
+		h.Pass()
+		run2 := verdict(t, "#2", head2)
+		if !slices.Contains(heldBy(run2), "#102") || !strings.Contains(run2.Summary, "conflict to #102 (") {
+			t.Errorf("#2's run = %s %q\n%s\nwant #2 held by #102, whose change to u.txt #2's conflicts with", run2.Conclusion, run2.Title, run2.Summary)
 		}
 	})
 	t.Run("an open pull request with no approval and no queue place gets no verdict", func(t *testing.T) {

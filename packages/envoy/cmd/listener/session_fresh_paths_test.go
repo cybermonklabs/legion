@@ -62,7 +62,7 @@ func TestARelayRestartThenARemovedCurrentResumesAtTheFirstUnackedMessage(t *test
 	const sessionID = "ses_fresh_relay_floor"
 	subject := contracts.LegacyAgentSubject(sessionID)
 	first := registerFresh(t, admin, register, sessionID)
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,8 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		return fmt.Sprintf("ack floor %d", info.AckFloor.Stream), info.AckFloor.Stream == first
 	})
 	second := rig.store(t, subject)
-	frames, err := admin.SubscribeSync(bus.DeliverSubject(sessionID))
+	frameSubject := bus.DeliverSubject(sessionID)
+	frames, err := admin.SubscribeSync(frameSubject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +215,8 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		stopRelay()
 		testwait.Receive(t, "the relay to return once its context ended", returned)
 	}()
+	// This wait reads the hold and the frame subscription apart too, but it is safe: while the hold
+	// keeps back the write's reply, a correct relay sends no frame, so a frame seen here is only a defect.
 	reached := testwait.Until(t, "the relay's first write to the selection bucket to be withheld, or its first frame", func() (string, bool) {
 		select {
 		case <-held.Withheld():
@@ -221,7 +224,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		default:
 		}
 		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
-			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
+			return "frame of seq " + frame.Header.Get(bus.RelayHeaderStreamSeq), true
 		}
 		return "", false
 	})
@@ -243,27 +246,37 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	if line != waits {
 		t.Fatalf("the relay's last floor write that lost its connection ended with %q, want it to wait for the connection:\n%s", line, rig.harness.logs.String())
 	}
-	reads := make(chan *natsgo.Msg, 16)
-	if _, err := admin.ChanSubscribe("$JS.API.STREAM.MSG.GET.KV_"+consumernames.SessionBucket, reads); err != nil {
-		t.Fatal(err)
+	// Both subjects deliver into one channel on one connection, which nats.go fills from its read
+	// loop in the order the server sent them (processMsg), so the first value is the first of the
+	// two the relay sent. The relay sends them in that order, in one goroutine on one connection: the
+	// read of the selection bucket its write begins with (recordLastFloor, session_relay.go:2207),
+	// then the frame its pull after that write publishes (publishFrame, session_relay.go:2386). Two
+	// subscriptions sampled one after the other cannot see that order: a non-blocking check of the
+	// read, then a wait on the frame, reports the frame first whenever both arrive during that
+	// wait, which a loaded machine stretches.
+	readSubject := "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+	// A small buffer for the few messages the two subjects carry; only the first value is read, and
+	// both subscriptions are dropped once it is, so the record polls below cannot fill it.
+	ordered := make(chan *natsgo.Msg, 16)
+	var orderedSubs []*natsgo.Subscription
+	for _, s := range []string{readSubject, frameSubject} {
+		sub, err := admin.ChanSubscribe(s, ordered)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orderedSubs = append(orderedSubs, sub)
 	}
 	if err := admin.FlushWithContext(ctx); err != nil {
 		t.Fatal(err)
 	}
 	hold.Restore()
-	again := testwait.Until(t, "the relay's read of the selection bucket that its write made again begins with, or its frame of the second message", func() (string, bool) {
-		select {
-		case <-reads:
-			return "read", true
-		default:
-		}
-		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
-			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
-		}
-		return "", false
-	})
-	if again != "read" {
-		t.Fatalf("once the connection was back the relay sent a %s with no read of the selection bucket before it, want the last floor's write made again first:\n%s", again, rig.harness.logs.String())
+	earliest := testwait.Receive(t, "the relay's read of the selection bucket that its write made again begins with, or its frame of the second message", ordered)
+	for _, sub := range orderedSubs {
+		_ = sub.Unsubscribe()
+	}
+	if earliest.Subject != readSubject {
+		t.Fatalf("once the connection was back the relay sent a frame of seq %s with no read of the selection bucket before it, want the last floor's write made again first:\n%s",
+			earliest.Header.Get(bus.RelayHeaderStreamSeq), rig.harness.logs.String())
 	}
 	var record consumernames.Record
 	testwait.Until(t, "the session's record to hold the relay's last floor once the connection was back", func() (string, bool) {
@@ -299,7 +312,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	ctx := context.Background()
 	const sessionID = "ses_fresh_sweep_live"
 	current := registerFresh(t, admin, register, sessionID)
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +328,7 @@ func TestTheFreshSweepDeletesALiveSessionsRetiredNameAndKeepsItsCurrent(t *testi
 	}
 	record, revision := freshSessionRecord(t, admin, sessionID)
 	record.Retired = append(record.Retired, config.Name)
-	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(testwait.Context(t), sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
 	relays := &sessionRelays{}
@@ -347,7 +360,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
 			ctx := context.Background()
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1, ReplayFrom: 4}); err != nil {
 				t.Fatal(err)
 			}
 			delivery, _ := freshDelivery(t, uri)
@@ -366,7 +379,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			} else {
 				sweep.pass(ctx)
 			}
-			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).State(ctx)
+			state, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).State(testwait.Context(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -381,7 +394,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 		ctx := context.Background()
 		const sessionID = "ses_fresh_sweep_orphan_gone"
 		current := registerFresh(t, admin, register, sessionID)
-		js, err := jetstream.New(admin)
+		js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,17 +419,17 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 			t.Fatal(err)
 		}
 		store := consumernames.NewKVStore(bus.ConnRequester{Conn: admin})
-		state, err := store.State(ctx)
+		state, err := store.State(testwait.Context(t))
 		if err != nil {
 			t.Fatal(err)
 		}
 		state.ReplayFrom, state.Orphans = 4, []string{config.Name}
-		if _, err := store.WriteSentinel(ctx, state, sentinel.Revision()); err != nil {
+		if _, err := store.WriteSentinel(testwait.Context(t), state, sentinel.Revision()); err != nil {
 			t.Fatal(err)
 		}
 		replayFrom := func() uint64 {
 			t.Helper()
-			state, err := store.State(ctx)
+			state, err := store.State(testwait.Context(t))
 			if err != nil {
 				t.Fatal(err)
 			}

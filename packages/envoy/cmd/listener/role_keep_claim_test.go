@@ -70,7 +70,7 @@ func TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain(t *testi
 		// (drainKeptRole), and what this test is about is the lane one walk left behind. The
 		// claim names no process, so the release is the forced one DELETE
 		// /v1/interests/<session_id> makes (store.RoleReleaseAuthority.Force).
-		if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}); err != nil {
+		if _, err := harness.registry.Remove(ctx, holder, []string{contracts.RoleTopicPrefix + role}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 			t.Errorf("release %s's claim of %s: %v", holder, role, err)
 		}
 		select {
@@ -145,8 +145,8 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	var handed []string
 	record := func(cfg listenerDeliveryHandlerConfig, after func()) roleForwardStart {
 		forward := cfg.forwardRole
-		return func(subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
-			wait, err := forward(subject, forwarded, msgID, timeout, keep)
+		return func(ctx context.Context, subject string, forwarded contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+			wait, err := forward(ctx, subject, forwarded, msgID, timeout, keep)
 			if err != nil {
 				return nil, err
 			}
@@ -178,9 +178,9 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
 	next := harness.config
 	next.roleKeepDrains = newRoleKeepGuards()
-	next.dedupeCache = dedupe.New(10 * time.Minute)
+	next.dedupeCache = dedupe.New[bus.MsgKey](10 * time.Minute)
 	t.Cleanup(next.dedupeCache.Stop)
-	next.attemptCache = dedupe.New(5 * time.Minute)
+	next.attemptCache = dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(next.attemptCache.Stop)
 	next.forwardRole = record(harness.config, func() {})
 	if err := drainKeptRole(ctx, next, role, past); err != nil {

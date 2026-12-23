@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
+# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestTheListenerReplacesAHalfOpenConnection"]
 
@@ -23,7 +23,6 @@ go_test(
     srcs = [
         "hub_test.go",
         "listener_test.go",
-        "parallel_rule_test.go",
     ],
     args = [
         "-test.skip",
@@ -39,7 +38,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -54,6 +52,9 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, exclusive alone; it starts the Postgres server pglisten_test's services name.
-    tags = ["exclusive"],
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server pglisten_test's services name.
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )

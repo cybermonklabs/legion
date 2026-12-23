@@ -205,8 +205,9 @@ func rawMembers(t *testing.T, raw json.RawMessage, where string) map[string]json
 // stored secret's release) sits behind that policy rule, and the requests package tests it with
 // the set the loader builds before the profiles' apply, the one set where a dpop block binds a
 // name the policy serves.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newProxiedTestServer(t, nil, func(*api.Deps) {})
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
@@ -218,7 +219,7 @@ func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
 	}
 
 	// The pod a profiles change rolls in, whose file holds a dpop block of WORKER_TOKEN's name.
-	ts.machine.Policy = policytest.ProfiledCurrent(t, ts.Secrets, policytest.KindsFile(
+	ts.machine.Policy = policytest.Roll(t, ts.machine.Policy, ts.Secrets, ts.Store, policytest.KindsFile(
 		`{"name": "WORKER_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`))
 	if binding := ts.machine.AirlockRules().Lookup("WORKER_TOKEN"); binding == nil || binding.Inline == nil || binding.Way != proxyrules.WayDPoP {
 		t.Fatalf("WORKER_TOKEN's binding = %+v; want the dpop block's inline rule", binding)

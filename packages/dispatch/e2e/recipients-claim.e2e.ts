@@ -15,6 +15,7 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { inboxRow } from "./inbox-pane";
+import { inboxAnswerAsks, inboxRead, withInboxAnswerAsks } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -29,8 +30,7 @@ const routed = "e2e-reach-routed";
 // only on its next probe, and the default ladder probes once a second after the first second.
 const ROSTER = { intervals: [50, 50, 100, 200, 500], timeout: 15_000 };
 
-// @pr: A claim the server settles: the ask card names the claimant and the route, and a release drops the claimant with no reload.
-test("the ask card lists the issue's claimant and route, and drops the claimant on release without a reload @pr", async ({
+test("the ask card lists the issue's claimant and route, and drops the claimant on release without a reload", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -262,11 +262,10 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     const body = (await response.json()) as Record<string, unknown>;
     await route.fulfill({ json: { ...body, ...unknownReach }, response });
   });
-  await page.route("**/api/v1/inbox*", async (route) => {
+  await page.route(inboxRead, async (route) => {
     const response = await route.fetch();
-    const rows = (await response.json()) as { id: string; thread: Record<string, unknown> }[];
     await route.fulfill({
-      json: rows.map((row) =>
+      json: withInboxAnswerAsks(await response.json(), (row) =>
         row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
       ),
       response,
@@ -409,12 +408,12 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
   const releaseFirst = Promise.withResolvers<void>();
   let staleClaimant: unknown;
   let inboxRequests = 0;
-  await page.route("**/api/v1/inbox*", async (route) => {
+  await page.route(inboxRead, async (route) => {
     inboxRequests += 1;
     if (inboxRequests === 1) {
       const response = await route.fetch();
-      const rows = (await response.json()) as { id: string; thread: { claimant: unknown } }[];
-      staleClaimant = rows.find((row) => row.id === ask.id)?.thread.claimant;
+      staleClaimant = inboxAnswerAsks(await response.json()).find((row) => row.id === ask.id)
+        ?.thread.claimant;
       firstFetched.resolve();
       await releaseFirst.promise;
       await route.fulfill({ response });

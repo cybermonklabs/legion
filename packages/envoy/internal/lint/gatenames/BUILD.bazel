@@ -14,7 +14,13 @@ go_library(
 
 go_analysis_test(
     name = "gatenames_test",
-    srcs = ["gatenames_test.go"],
+    srcs = [
+        "gatenames_test.go",
+        "packages_test.go",
+    ],
+    # The census test, which stats each file or package directory of the module the analyzer's
+    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
+    census = ["TestEveryPackageItReadsIsAPackageOfTheModule"],  # keep
     data = glob(["testdata/**"]),
     embed = [":gatenames"],
     deps = [

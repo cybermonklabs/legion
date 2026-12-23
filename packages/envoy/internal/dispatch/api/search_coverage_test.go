@@ -252,10 +252,15 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 // test's own: it reads search_coverage_counts behind the same lock, on no bound at all, and the
 // read must count it as blocked before the test cancels it. The control has no clock of its own,
 // so no wait for it races the product's bound.
+//
+//nolint:paralleltest // it shortens embedqueue's coverage statement timeout for the whole process (embedqueue.ShortenCoverageBoundForTest).
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
-	// Not parallel: it shortens embedqueue's coverage statement timeout for the whole process
-	// (embedqueue.ShortenCoverageBoundForTest).
 	statements := &backendStatements{}
+	// No outbox beside the server: the last check compares the pool's acquired connections with
+	// the count read before the request, and an outbox on the same pool takes and gives back
+	// connections of its own (its hold's renewal every second, its scans), so the count read
+	// before could hold one of the outbox's, and the check would wait for the outbox to hold the
+	// same number again.
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)

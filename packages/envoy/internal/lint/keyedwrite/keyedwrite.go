@@ -150,7 +150,7 @@ var Allowed = []Exception{
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is undone
 	// for it.
-	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.StoreModeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
+	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	// The count of this process's queued conditional edits of one document, written again as the
 	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
 	// the request's own work, written without the queue lock on a detached context after the
@@ -194,12 +194,13 @@ var WritingSQLFunctions = []string{
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
 	"item_blocks_owe", "legion_observations_current", "merge_bot_index_staging_prefixes",
 	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
-	"merge_window_event_rows", "merge_window_group_rows", "merge_window_journal_dispatch_changes",
+	"merge_window_event_rows", "merge_window_group_rows",
+	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
 	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
 	"priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",
-	"pull_request_heads_older_read", "pull_request_heads_unread_write",
+	"pull_request_heads_older_read", "pull_request_heads_unread_write", "pull_request_moves_owe",
 	"pull_request_window_checks_cause", "question_document_bump",
 	"question_owner_bump", "question_project_bump", "question_version_bump",
 	"recompute_issue_session", "refs_decisions_forms_owe_inserted_ask_block_refs",
@@ -211,28 +212,29 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
 	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects",
+	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
 
 // Reached are functions behind the comment and send routes a keyed handler must reach: the
-// writes those routes make, and the mention sender's lane worker, which a keyed comment or
-// delivery route starts through the sender's own duty.Work.
+// writes those routes make - the post, its attempt row and the delivery intent each commits
+// (dispatch://INFRA-7343), the Retries' intent among them. No keyed route reaches the mention
+// sender or the delivery sweep any more: the outbox's relay is what sends, so neither is here.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
-	{"internal/dispatch/api/comment_delivery.go", "server.deliverResolvedCommentMention"},
-	{"internal/dispatch/api/comment_delivery.go", "server.recordCommentDeliveryResolution"},
+	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "server.commitRetryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "insertDeliveryIntentTx"},
 	{"internal/dispatch/api/messages.go", "server.createStoredMessage"},
 	{"internal/dispatch/api/message_delivery.go", "server.recordPendingMessageDelivery"},
 	{"internal/dispatch/architecture/importer.go", "Importer.touch"},
-	{"internal/dispatch/api/comment_mention_sender.go", "mentionSender.serve"},
 }
 
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
 // rule must see.
 var ReadsThroughAPool = []Function{
-	{"internal/dispatch/api/message_delivery.go", "server.messageDeliveryRoute"},
+	{"internal/dispatch/api/comment_delivery.go", "server.retryCommentMention"},
 }
 
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that

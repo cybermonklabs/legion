@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -17,19 +16,15 @@ import (
 // whitespace around a day, non-canonical dates, year 0000 (which Go parses and Postgres refuses),
 // timestamps, numbers, booleans, objects and arrays — is refused with 400 DUE_DATE_INPUT.
 func parseIssueDueDate(raw json.RawMessage) (day *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return nil, true, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" or null`)
-	}
-	parsed, err := time.Parse(time.DateOnly, value)
-	if err != nil || parsed.Year() < 1 || parsed.Format(time.DateOnly) != value {
-		return nil, true, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" from 0001-01-01 to 9999-12-31 (got %q)`, value)
-	}
-	return &value, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return nil, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" or null`)
+		}
+		parsed, err := time.Parse(time.DateOnly, value)
+		if err != nil || parsed.Year() < 1 || parsed.Format(time.DateOnly) != value {
+			return nil, errorf(apicode.DueDateInput, `due_date must be a calendar day "YYYY-MM-DD" from 0001-01-01 to 9999-12-31 (got %q)`, value)
+		}
+		return &value, nil
+	})
 }

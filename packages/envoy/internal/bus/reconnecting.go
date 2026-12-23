@@ -62,11 +62,12 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 //     (sessionAck);
 //   - a publish, JetStream or core, and a core request (Client.refused, window.unsent,
 //     SessionConsumers.Publish);
-//   - a call through a KV bucket's handles (kvAnswer, KeyValue.Status, KeyValue.ReadStreamState,
-//     wrapKeyValue).
+//   - a call through a KV bucket's handles (watchedOn): each call of a KeyValue, the open of its
+//     jetstream handle (wrapKeyValue) and a watcher's stop (KeyWatcher.Stop); and a watcher's
+//     create, which goes through no watchedOn (kvAnswer).
 //
 // A caller that sends through a nats.go handle none of these cover names its error with it too,
-// such as kvwatch's delete of a watcher's consumer and cmd/listener's relay socket's publishes.
+// such as cmd/listener's relay socket's publishes.
 func Reconnecting(err error) error {
 	if err == nil {
 		return nil
@@ -371,8 +372,9 @@ func (j namedRequests) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) 
 	})
 }
 
-// namedRead bounds the call with the context in its options.
-// It names the error as namedWith does, even when ctx ended before the call answered.
+// namedRead bounds the call with the context in its options, which runs it on a goroutine of its
+// own where that context can end (Bounded): each read leaderGet sends pays that goroutine. It
+// names the error as namedWith does, even when ctx ended before the call answered.
 func namedRead[T any](j namedRequests, opts []nats.JSOpt, read func(...nats.JSOpt) (T, error)) (T, error) {
 	ctx := requestContext(opts)
 	if ctx.Done() != nil && ctx.Err() == nil {
@@ -599,10 +601,12 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 // confirmPublished), a window request's read before its send, which its own deadline bounds
 // (window.observeToSend), a request's read of the connection it watches for a loss and its
 // registration of that connection's status listener (watchConnectionWithin: requestConfirmed,
-// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), and the read
-// of the connection's advertised max payload (advertisedMaxPayload) by a publish before its send
-// (checkEnvelopePayload) and by the early check of an envelope past the cached limit
-// (TooLargeToPublish).
+// RequestCore, RequestOnConnection), the read that names a request's error (namedOn), and the
+// marker gate's reads by a consumer call before its send (markerUnreadWithin) and by a registration
+// that opens the gate (OpenMarker). The read of the installed connection's max payload
+// (readPayloadLimit) takes the same rule, but no caller's ctx bounds it: payloadLimit makes it under
+// context.Background(), which readPayloadLimit bounds by ConnLockWait, so every size check
+// (checkSend, TooLargeToPublish) answers within that wait whatever is left of its caller's ctx.
 //
 // The wait lasts at least ConnLockWait from the start (readFloor), whatever ctx does. A read with
 // the lock free answers in that time, so a ctx that has ended already, or that ends a moment after

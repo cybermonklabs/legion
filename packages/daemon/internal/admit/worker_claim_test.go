@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // agentToken is the claim token of the agent named name on issue, in the test project.
@@ -184,7 +187,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	// issue's row is the record the pass runs for (Admission.Apply's pass rule).
 	applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 		Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+		Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 
 	var after int
 	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'role' = 'tester'`, key).Scan(&after); err != nil {
@@ -401,7 +404,7 @@ func TestFinishFencedStartsReadsEachTasksStepsAgent(t *testing.T) {
 			admission := newAdmission(t, 1, nil)
 			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 
 			var held bool
 			if err := pool.QueryRow(context.Background(), `select exists (select 1 from outbox where id = $1)`, heldID).Scan(&held); err != nil {
@@ -495,7 +498,7 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 				}
 			}
 			a := newAdmission(t, 1, nil)
-			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				ctx = a.OpenFact(ctx)
 				issues, _, facts, err := a.reread(ctx, tx)
 				if err != nil {
@@ -521,8 +524,10 @@ func TestFinishFencedStartsWeighsAHeldStartOfAPlanOfOneTaskAgainstItsStoredClaim
 }
 
 // putTwoImplementerTasks writes key's plan at generation 1 of two tasks, a and b, each running at
-// its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, as plan rows
-// written through the store. It answers the two agents' claim tokens.
+// its step 1, an implementer's step of an agent of its own, impl-a's and impl-b's, and z, needing a
+// and b and never started, the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks), as plan rows written through the store. It answers the two agents' claim
+// tokens.
 func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim.Token, claim.Token) {
 	t.Helper()
 	implA, implB := agentToken(t, key, "impl-a"), agentToken(t, key, "impl-b")
@@ -538,6 +543,9 @@ func putTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, key string) (claim
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("impl-" + task)},
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: "tester", Type: "testing", Agent: claim.Agent("test-" + task)})
 		}
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b"}})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review", Agent: "review-z"})
 		if err := record.NewStore().DeletePlan(t.Context(), tx, key, 1); err != nil {
 			t.Fatal(err)
 		}
@@ -635,7 +643,7 @@ func TestTheSlotRepairSendsEachTasksAgentItsOwnEntryOnItsOwnTask(t *testing.T) {
 			admission := newAdmission(t, 1, nil)
 			applyMirrored(t, pool, admission, "observe", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "backlog",
 				Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}, workflow.New(record.NewStore(), workflow.Config{Project: testProject,
-				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil))
+				Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core))
 
 			want := []agentStart{{claim: implA, planTask: "a", entry: 4}}
 			if tc.wantB {
@@ -663,7 +671,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
@@ -679,7 +687,7 @@ func TestAPromotionStartsTheAgentOfEachTasksStepOfOneRole(t *testing.T) {
 		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
 	}
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -720,7 +728,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 	pool := migratedPool(t)
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log)
+		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
 	admission := New(record.NewStore(), engine, 1, testProject, log)
 	admission.now = func() time.Time { return fixedNow }
 	runningTree(t, pool, false)
@@ -748,9 +756,19 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 			tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Do " + task + ".",
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 		}
+		// z, needing a and b and never started, is the plan's one task that no task needs, as
+		// intake requires (record.HoldPlanSinks).
+		tasks = append(tasks, record.PlanTask{Issue: member, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b"}})
 		steps = append(steps,
 			record.PlanStep{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "impl-a"},
-			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"})
+			record.PlanStep{Issue: member, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
+			record.PlanStep{Issue: member, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: "review", Agent: "review-z"})
+		// The seed's own plan goes first, as putTwoImplementerTasks does, so z stays the one task
+		// that no task needs.
+		if err := records.DeletePlan(t.Context(), tx, member, 1); err != nil {
+			t.Fatal(err)
+		}
 		if err := records.PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", member, err)
 		}
@@ -763,7 +781,7 @@ func TestAPromotionStartsAStepItsPlanNamesNoAgentForOnTheRolesOwnClaim(t *testin
 		seedStoredClaim(t, pool, rmRoot, member, token, claim.RoleImplementer, "suspended", string(supervise.SuspendedByDaemon))
 	}
 	root := issue(t, pool, rmRoot)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -815,7 +833,7 @@ func TestAdmissionFencesHeldStartsAgainstTheirOwnTaskPhase(t *testing.T) {
 		t.Fatalf("seeded held starts = %+v, want two", got)
 	}
 	a := newAdmission(t, 1, nil)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {
@@ -877,7 +895,7 @@ func TestAdmissionKeepsATasksStartWhileItsSiblingWaitsForChildren(t *testing.T) 
 		t.Fatalf("tester starts before the repair = %+v, want only b's %+v", got, want)
 	}
 	a := newAdmission(t, 1, nil)
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = a.OpenFact(ctx)
 		issues, _, facts, err := a.reread(ctx, tx)
 		if err != nil {

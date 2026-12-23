@@ -371,6 +371,10 @@ func sameReadUnread(t *testing.T) {
 			case "failed", "nil_answer":
 				// workflow/close_wait.go's failedRead: the first failed read in a row after a counted
 				// read keeps that read's terms in place of Unread, and a later failed read shows Unread.
+				// The read that started the change is of the generation before it, which no longer
+				// counts (CL-20), so the change's own read of its generation comes first.
+				rig.now = rig.now.Add(time.Minute)
+				rig.runQueuedRead(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
 				before := rig.issue(waitRoot)
 				counted := rig.stored(waitRoot)
 				if counted.Unread != nil || len(counted.Checks) == 0 {
@@ -494,6 +498,8 @@ func sameReadCheckClasses(t *testing.T) {
 				answer.Results.Checks[1] = b
 			case "before_merge_at_merge_head":
 				answer.Results.Checks[1] = beforeMergeNoResult("c-other", headTwo)
+				check := &answer.Results.Checks[1]
+				check.ComparedWith = append(check.ComparedWith, dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: headOne, Merged: true})
 				b.When = dispatch.CheckBeforeMerge
 				b.ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: headOne}}
 				b.PassStands.Commit = headOne
@@ -742,7 +748,6 @@ func sameReadLifecycle(t *testing.T) {
 			if row.at == phase.Step || row.from == phase.Step {
 				seedStepsPlanDefining(t, rig.pool, waitRoot, changeGeneration, map[string]plan.Type{"checker": plan.TypeTesting},
 					"implementer", "checker")
-				withDeployment(rig.engine)
 			}
 			issue := rig.issue(waitRoot)
 			issue.Phase, issue.Status = row.at, row.status

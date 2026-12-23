@@ -7,7 +7,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { spyOnTimingMarks } from "../../__tests__/first-screen-timing";
 
+import { draftFrame, END_FRAME, holdStreams } from "../../__tests__/held-streams";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer, TextRewrite } from "../../api/types";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
@@ -37,7 +39,7 @@ function trustedClick(target: Element): void {
 test("a trusted press of Answer in the issue page's Conversation sends the answer timed", async () => {
   const ask = openAsk({ id: "00000000-0000-4000-8000-0000000000a2" });
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -214,6 +216,110 @@ test("a press of Rewrite sends one model-aid action, shown, timed from the press
   } finally {
     card.view.unmount();
     card.restore();
+  }
+});
+
+test("a press of Rewrite whose draft shows sends its first word at the draft's render and its whole answer at the rewrite's", async () => {
+  const ask = openAsk();
+  const streams = holdStreams();
+  const card = drawRewrite(ask, () => Promise.resolve(startedRun(ask)));
+  try {
+    await card.press();
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    card.clock.now = 1_400;
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Clear" })));
+    await within(card.view.container).findByText("Clear");
+    expect(card.marks()).toEqual([]);
+    card.clock.now = 2_100;
+    card.rerender(
+      <Body
+        ask={rewrittenRead(ask, "rewritten", "Clearer?")}
+        rewrite={() => Promise.resolve(startedRun(ask))}
+      />
+    );
+    await within(card.view.container).findByText("Clearer?");
+    expect(card.marks()).toEqual([
+      { aid: "rewrite", first_word_ms: 400, outcome: "shown", whole_ms: 1_100 },
+    ]);
+  } finally {
+    card.view.unmount();
+    card.restore();
+    streams.readStream.mockRestore();
+  }
+});
+
+test("a press of Rewrite whose draft shows and then fails sends one model-aid action, failed, with no time", async () => {
+  const ask = openAsk();
+  const streams = holdStreams();
+  const card = drawRewrite(ask, () => Promise.resolve(startedRun(ask)));
+  try {
+    await card.press();
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Clear" })));
+    await within(card.view.container).findByText("Clear");
+    card.rerender(
+      <Body ask={rewrittenRead(ask, "failed")} rewrite={() => Promise.resolve(startedRun(ask))} />
+    );
+    await within(card.view.container).findByRole("button", { name: "Rewrite failed" });
+    expect(card.marks()).toEqual([{ aid: "rewrite", outcome: "failed" }]);
+  } finally {
+    card.view.unmount();
+    card.restore();
+    streams.readStream.mockRestore();
+  }
+});
+
+test("the press after a refused rewrite times its first word from its own run's draft, not the refused one", async () => {
+  const ask = openAsk();
+  const streams = holdStreams();
+  const at = (minute: number) => new Date(Date.UTC(2026, 9, 8, 1, minute)).toISOString();
+  const read = (minute: number, state: TextRewrite["state"], question = ask.question) =>
+    openAsk({
+      ...ask,
+      question,
+      rewrite: { at: at(minute), by: "person", original: { body: ask.question }, state },
+    });
+  let answer = 1;
+  const rewrite = (): Promise<AskRewriteAnswer> =>
+    Promise.resolve({
+      ask_id: ask.id,
+      rewrite: {
+        at: at(answer),
+        by: "person",
+        original: { body: ask.question },
+        state: "rewriting",
+      },
+      started: true,
+    });
+  const card = drawRewrite(ask, rewrite);
+  try {
+    await card.press();
+    await waitFor(() => expect(streams.reads).toHaveLength(1));
+    act(() => streams.reads[0]?.give(draftFrame({ body: "Clear" })));
+    await within(card.view.container).findByText("Clear");
+    act(() => streams.reads[0]?.give(END_FRAME));
+    card.rerender(<Body ask={read(2, "failed")} rewrite={rewrite} />);
+    await within(card.view.container).findByRole("button", { name: "Rewrite failed" });
+
+    answer = 3;
+    card.clock.now = 5_000;
+    await card.press();
+    await waitFor(() => expect(streams.reads).toHaveLength(2));
+    expect(within(card.view.container).queryByText("Clear")).toBeNull();
+    card.clock.now = 5_700;
+    act(() => streams.reads[1]?.give(draftFrame({ body: "Plain" })));
+    await within(card.view.container).findByText("Plain");
+    card.clock.now = 6_200;
+    card.rerender(<Body ask={read(4, "rewritten", "Plainer?")} rewrite={rewrite} />);
+    await within(card.view.container).findByText("Plainer?");
+    expect(card.marks()).toEqual([
+      { aid: "rewrite", outcome: "failed" },
+      { aid: "rewrite", first_word_ms: 700, outcome: "shown", whole_ms: 1_200 },
+    ]);
+  } finally {
+    card.view.unmount();
+    card.restore();
+    streams.readStream.mockRestore();
   }
 });
 

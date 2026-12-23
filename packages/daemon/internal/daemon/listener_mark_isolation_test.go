@@ -11,8 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The fact transaction of a listener's report runs at read committed, whatever level the database
@@ -41,12 +43,12 @@ func TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDataba
 	if err := raw.QueryRow(ctx, `show transaction_isolation`).Scan(&level); err != nil || level != "repeatable read" {
 		t.Fatalf("the pool's transactions run at %q, %v; want repeatable read, or this test proves nothing", level, err)
 	}
-	repeatable := store.NewPool(raw)
+	repeatable := testpg.ForProject(raw).(*store.Pool)
 	podRecords, err := r.st.PodRecordsOf("LEGION")
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: podRecords, Clock: r.clock.Now}, quietLogger())
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Pods: podRecords, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 
 	holding, release, ended := make(chan int32, 1), make(chan struct{}), make(chan error, 1)
 	go func() {

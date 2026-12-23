@@ -591,7 +591,7 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	// or none - of the copy under cursor's claim, by a clock at after the keep.
 	judged := func(holder string, cursor bus.KeptRoleCursor, at time.Duration) keptCopyVerdict {
 		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
-			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(string, string) bool { return false })
+			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(bus.MsgKey, string) bool { return false })
 	}
 	for _, tc := range []struct {
 		name      string
@@ -693,7 +693,7 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 				if err != nil || !head.left {
 					t.Fatalf("read role %s's kept lane head: %+v, %v; want the copy left on it", tc.role, head, err)
 				}
-				_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) })
+				_, err = walkKeptRole(ctx, cfg, lane, forHolder, liveRoleActEntry, head, func() time.Time { return time.Now().Add(at) }, reportsInline)
 				return err
 			}
 

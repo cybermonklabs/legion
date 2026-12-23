@@ -33,7 +33,7 @@ import { stubbed } from "./stub/stub-test";
 
 const test = stubbed(seedInbox);
 
-test("the reading pane shows an anchored question and a question in no document as cards @pr", async ({
+test("the reading pane shows an anchored question and a question in no document as cards", async ({
   page,
   scene,
 }) => {
@@ -54,10 +54,7 @@ test("the reading pane shows an anchored question and a question in no document 
   await expect(plainCard.locator("[data-ask-answer]")).toBeVisible();
 });
 
-test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async ({
-  page,
-  scene,
-}) => {
+test("the arrow keys, j, k, Enter and ?item= drive the reading pane", async ({ page, scene }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const pane = inboxPane(page);
 
@@ -95,7 +92,7 @@ test("the arrow keys, j, k, Enter and ?item= drive the reading pane @pr", async 
   await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.decisionAskId);
 });
 
-test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone @pr", async ({
+test("below 1280 px the Inbox reads the row it opens in place of the list, and the drawer keeps the card @phone", async ({
   page,
   scene,
 }) => {
@@ -182,18 +179,19 @@ test("below 1280 px the Inbox reads the row it opens in place of the list, and t
  */
 async function markSquare(page: Page, askId: string) {
   return page
-    .locator(`[data-inbox-row="${askId}"] input[type="checkbox"]`)
-    .evaluate((box: HTMLInputElement) => {
+    .locator(`[data-inbox-row="${askId}"]`)
+    .getByRole("checkbox")
+    .evaluate((box) => {
       // `elementFromPoint` answers only inside the window, and on a phone the row can start
       // below it.
       box.scrollIntoView({ block: "center" });
-      const label = box.closest("label");
+      const target = box.closest("label") ?? box;
       const rect = box.getBoundingClientRect();
       const x = Math.round(rect.left + rect.width / 2);
       const y = Math.round(rect.top + rect.height / 2);
       const takes = (atX: number, atY: number) => {
         const hit = document.elementFromPoint(atX, atY);
-        return hit !== null && label?.contains(hit) === true;
+        return hit !== null && target.contains(hit);
       };
       if (!takes(x, y)) return { covered: false, height: 0, width: 0 };
       const reach = (dx: number, dy: number) => {
@@ -217,7 +215,7 @@ async function markSquare(page: Page, askId: string) {
     });
 }
 
-test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr", async ({
+test("a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone", async ({
   page,
   scene,
 }) => {

@@ -700,7 +700,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	if _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
+	if _, _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
 		t.Fatalf("claim a role for the restart to restore: %v", err)
 	}
 	registry.StopWatch()
@@ -875,7 +875,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
 	admin := testnats.Connect(t, granted.AdminURL)
 	t.Cleanup(admin.Close)
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the admin: %v", err)
 	}

@@ -13,6 +13,20 @@ const RoleForwardDedupePrefix = "envoy.role.forward."
 
 var mintedDedupeKey = regexp.MustCompile(MintedDedupeKeyPattern)
 
+// legionOutboxKeyPrefix begins the dedupe key the Legion daemon publishes an outbox row under,
+// legion-outbox:<row id>:<created_at> (OutboxPublishKey in packages/daemon/internal/record).
+const legionOutboxKeyPrefix = "legion-outbox:"
+
+// IsLegionOutboxKey reports whether key is in the Legion daemon outbox key space: it begins with
+// legion-outbox:, alone or behind RoleForwardDedupePrefix as a role forward of a row carries it,
+// whatever follows. Such a key does not name its event (DedupeKeyNamesTheUpstreamEvent), so no
+// host drops a message by it, but the listener names a stored copy under it by its content too
+// (bus.MsgIDKey). The whole space is hashed, including the legacy ID-only form, so a key
+// a caller chooses, such as one spelled as a row's own content key, can never equal that key.
+func IsLegionOutboxKey(key string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(key, RoleForwardDedupePrefix), legionOutboxKeyPrefix)
+}
+
 // AgentSendDedupeKey is the dedupe key of a direct send to sessionID's own topic
 // (notifications.agent.<session>) under idempotencyKey: the listener keys every send by it, and
 // Dispatch's outbox gives it to the copy of a comment it publishes to a session whose mention of
@@ -58,9 +72,9 @@ func RoleForwardDedupeKey(item Envelope, holder string) string {
 // DedupeKeyNamesTheUpstreamEvent reports whether an envelope's dedupe key names its event, so that a
 // second envelope carrying it is the same event arriving again and the stream may drop it. It is
 // dedupeKeyNamesItsEvent in packages/contracts, which every core-NATS host asks too: for Dispatch the
-// idempotency key Dispatch supplies (LEGION-271); for a webhook source the key the normalizers mint,
-// the source plus the upstream's own delivery id, which the envelope also carries as SourceEventID;
-// and a key minted once for its message by the listener or the shared transport
+// idempotency key Dispatch supplies; for a webhook source the key the normalizers mint, the source
+// plus the upstream's own delivery id, and github-ci.<delivery> for a raw GitHub CI copy; and a key
+// minted once for its message by the listener or the shared transport
 // (MintedDedupeKeyPattern), which only a re-send of that message repeats. The source name alone is
 // not enough, because other producers publish under these names with keys of their own shape that
 // two distinct events can share (TestMCPBridge_TwoEventsSharingADedupeKeyBothLand). A deliberate
@@ -72,8 +86,11 @@ func DedupeKeyNamesTheUpstreamEvent(item Envelope) bool {
 		return true
 	}
 	switch item.Source {
-	case "github", "slack":
-		return item.SourceEventID != "" && item.DedupeKey == item.Source+"."+item.SourceEventID
+	case "github":
+		return item.SourceEventID != "" && (item.DedupeKey == "github."+item.SourceEventID ||
+			item.DedupeKey == GithubCICopyDedupeKey(item.SourceEventID))
+	case "slack":
+		return item.SourceEventID != "" && item.DedupeKey == "slack."+item.SourceEventID
 	default:
 		return false
 	}

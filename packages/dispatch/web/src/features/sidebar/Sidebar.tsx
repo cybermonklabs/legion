@@ -18,13 +18,11 @@ import {
   railHoverBg,
   railHoverText,
   railMutedText,
-  railNeedsYouBadgeBg,
-  railNeedsYouBadgeText,
   railSecondaryText,
 } from "../../theme/shell-classes";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
-import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
+import { unreadRepliesLabel } from "../agents/unread";
 import { InboxCountBadge } from "../inbox/InboxCountBadge";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
 import { useIssuePageChoice } from "../issue-page/choice";
@@ -218,8 +216,9 @@ export function Sidebar({
     prioritySummary === undefined || (prioritySummary.empty ?? "") !== ""
       ? undefined
       : prioritySummary.work_under_no_priority.count + prioritySummary.priority_work_parked.count;
+  // Each pinned agent's own unread replies, beside its row; the Agents entry carries no count,
+  // since the Inbox number counts them already.
   const agentState = useQuery(userAgentStateQuery()).data;
-  const unreadReplies = totalUnreadReplies(agentState);
   const pinnedAgents = usePinnedAgents();
   const writePin = useAgentPinWrite();
   const [agentsOpen, setAgentsOpen] = useState(true);
@@ -303,13 +302,6 @@ export function Sidebar({
               to="/agents"
             >
               <span>Agents</span>
-              {unreadReplies === 0 ? null : (
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-                >
-                  {unreadRepliesLabel(unreadReplies)}
-                </span>
-              )}
             </Link>
             {/* The heading stays the link to the Agents page, so the fold is a control of its
                 own beside it rather than the heading itself. */}
@@ -380,22 +372,11 @@ export function Sidebar({
               selected={location.pathname === "/delivery"}
               to="/delivery"
             />
-            <RailRow
-              badge={undefined}
-              detail="CI and deploy step timings"
-              detailUnder
-              label="Pipeline"
-              onNavigate={onNavigate}
-              selected={location.pathname === "/pipeline"}
-              to="/pipeline"
-            />
           </ul>
         </section>
         {pinned.data.length === 0 ? null : (
           <section>
-            <h2 className={`px-2 text-xs font-semibold tracking-wide uppercase ${railMutedText}`}>
-              Pinned
-            </h2>
+            <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Pinned</h2>
             <ul className="mt-1 space-y-0.5">
               {pinned.data.map((issue) => (
                 <RailRow
@@ -412,9 +393,7 @@ export function Sidebar({
           </section>
         )}
         <section>
-          <h2 className={`px-2 text-xs font-semibold tracking-wide uppercase ${railMutedText}`}>
-            Projects
-          </h2>
+          <h2 className={`px-2 text-xs font-semibold ${railMutedText}`}>Projects</h2>
           <ul className="mt-1 space-y-0.5">
             {projects.data.map((project) => (
               <RailRow

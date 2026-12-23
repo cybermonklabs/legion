@@ -23,14 +23,18 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 		"topic":           topic,
 		"dedupe_key":      "legion-outbox:42",
 		"issued_at":       1790000000000,
-		"payload_summary": "pr-blocked on LEGION-2",
-		"payload":         `{"kind":"pr-blocked"}`,
+		"payload_summary": "pull-request-missing on LEGION-2",
+		"payload":         `{"kind":"pull-request-missing"}`,
 		"trace_id":        "trace-role-field",
 		"holder":          "ses_holder",
 		"holder_state":    "live",
 	}
 	withRole := maps.Clone(envelope)
 	withRole["role"] = "legion-legion-legion-1-architect"
+	// The holder epoch a role frame carries (holder_epoch), which an answer that echoes a frame
+	// the listener forwarded can carry too.
+	withEpoch := maps.Clone(envelope)
+	withEpoch["holder_epoch"] = int64(1794992400000000)
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -54,11 +58,12 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 				}))
 				defer server.Close()
 				publisher := New(server.URL, "")
-				payload := map[string]string{"kind": "pr-blocked"}
+				payload := map[string]string{"kind": "pull-request-missing"}
 				if tc.keep {
-					return publisher.PublishKept(context.Background(), topic, "pr-blocked on LEGION-2", payload, "legion-outbox:42")
+					kept, _, err := publisher.PublishKept(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
+					return kept, err
 				}
-				_, err = publisher.Publish(context.Background(), topic, "pr-blocked on LEGION-2", payload, "legion-outbox:42")
+				_, err = publisher.Publish(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
 				return false, err
 			}
 
@@ -69,6 +74,10 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 			keptWithRole, errWithRole := read(withRole)
 			if errWithRole != nil || keptWithRole != kept {
 				t.Fatalf("an answer with the field = kept %t, %v; want kept %t and no error, as without it", keptWithRole, errWithRole, kept)
+			}
+			keptWithEpoch, errWithEpoch := read(withEpoch)
+			if errWithEpoch != nil || keptWithEpoch != kept {
+				t.Fatalf("an answer with holder_epoch = kept %t, %v; want kept %t and no error, as without it", keptWithEpoch, errWithEpoch, kept)
 			}
 		})
 	}

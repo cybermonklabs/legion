@@ -11,6 +11,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -47,8 +48,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
-			"make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is "+
-			"409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that "+
+			"make it wait on itself, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+
+			"a close while an issue below is open, and a move of an open issue under a closed issue "+
+			"that is, or has above it, a closed issue of such a project, are 409 PARENT_STATUS_CONFLICT; a reopen "+
+			"moves each closed issue above it of such a project to in_progress in the same write. "+
+			childReopenRuleText+
+			acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
+			"Without status-change options, answers the issue with advice; a patch that "+
 			"changes nothing appends no event. needs or blocked_by replaces the issue's dependency list; [] clears it. "+
 			"A non-null needs takes precedence unless both names carry identical JSON bytes, which are read "+
 			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
@@ -56,16 +62,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"a null needs leaves blocked_by to decide, and with both null or absent the list stays as it is. "+
 			"With include_children, unlink_children, include_parent or dry_run true, "+
 			"send status and optionally expected_sequence and actor; an option sent as "+
-			"false asks for nothing and is taken as absent. The server checks "+
+			"false asks for nothing and is taken as absent. Legacy include_parent true keeps the "+
+			"resuming status-change form across server builds but does not add an ancestor move. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
-			"answered before the options are read carries no changed. A close with include_children is taken "+
-			"from every credential that may write the project, and the parent-status rule judges it. "+
+			"answered before the options are read carries no changed. Dispatch checks permission for each "+
+			"planned status change before writing anything and checks again under each step's locks. "+
 			"When the request's credential names one project, "+
 			"the status-change form leaves out each issue of a private project that the credential does not name, "+
-			"and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above "+
-			"it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and "+
+			"and each issue that it reaches only through such an issue (a descendant below it): it does not "+
+			"move or unlink those issues, and neither its answer nor its dry run names them, and "+
 			"the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of "+
 			"0 needs the p0 scope or the project's registered controller on its own broker credential when the write "+
 			"makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
@@ -77,7 +84,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+
 			"the written project's registered controller uses its own broker credential. Non-P0 means a resolved "+
 			"priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes "+
-			"P0. The controller's credential must prove the registered session. Without either authority, Dispatch "+
+			"P0. The controller's credential must prove the registered session, and Dispatch binds a controller for P0 "+
+			"only when its project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it. Without either authority, Dispatch "+
 			"refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED "+
 			"with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole "+
 			"chain above the issue as the write leaves it, its issues of projects the credential cannot see included. "+
@@ -129,6 +137,8 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			issueStatusInvalidRefusal,
 			parentStatusConflictRefusal,
+			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
+			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},

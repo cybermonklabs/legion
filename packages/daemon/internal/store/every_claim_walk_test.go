@@ -320,8 +320,11 @@ func endTakenPodHoldReachesSecondClaim(t *testing.T) {
 	pause, _ := pauseLegion(t, st, pausedAt)
 	stopAndHold(t, st, pause, pausedAt.Add(time.Minute))
 	endPause(t, st, pause.ID, pausedAt.Add(2*time.Minute))
+	// The pause's stop covers pod-a (stopAndHold names no pod), so the record is written over the
+	// clean read of every head of its disk, which no stop refuses (RecordPodReplacement's
+	// allHeadsClean).
 	r := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)}
-	if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+	if err := st.RecordPodReplacement(ctx, "legion", r, true); err != nil {
 		t.Fatalf("record the replacement: %v", err)
 	}
 	const ownTask, secondTask = "the own claim's wake task", "the second claim's wake task"
@@ -652,7 +655,7 @@ func releaseRecordRetellsSecondClaimsWake(t *testing.T) {
 			return err
 		}},
 		{name: "the give-up's settle of a release whose record failed", end: func(ctx context.Context, st *Store) error {
-			recorded, err := st.SettleUnrecordedRelease(ctx, "legion", rootIssue, 0, time.Now().UTC(), retold)
+			recorded, _, err := st.SettleUnrecordedRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, At: time.Now().UTC(), WakeTask: retold})
 			if err == nil && recorded {
 				return errors.New("the settle read a record of the release, so it settled nothing")
 			}

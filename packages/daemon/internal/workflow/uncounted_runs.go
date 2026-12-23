@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -27,10 +26,16 @@ import (
 // ends it (settleRuns), and the record names its claim (record.RunsAStepOn), so a fact that
 // agent's request applies waits for the agent's stream first. A place whose latest run is open or
 // ended is a run a start counted, or one a boot before this one opened, and stays as it stands, so
-// a boot that runs again opens nothing. It answers how many runs it opened. The daemon runs it at
-// each boot, before any fact applies (internal/daemon's openUncountedRuns).
+// a boot that runs again opens nothing. A step whose model the deployment does not list has
+// no run: the engine refused its start. This pass must also leave a previously refused start
+// alone when its model comes back: the boot fact reuses the original obligation
+// (handBackRefusedStarts). No step of an issue held for its plan's tasks that no task needs
+// gets a run either (record.SinksHold): the version that ends the hold starts each task it
+// leaves standing at a step with no open run (endSinksHold), the starts the hold deferred among
+// them, and a step the release before started, which then starts again at its next entry. It
+// answers how many runs it opened. The daemon runs it at each boot, before any fact applies
+// (internal/daemon's openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {
-	ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
 	if err != nil {
 		return 0, err
@@ -58,12 +63,29 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		if err != nil {
 			return 0, err
 		}
+		// An issue held for its plan's unrecorded needs gets no run: a step of it with no
+		// run may be a start a fact made during the hold, which the core refused and the version
+		// that ends the hold makes (giveStarts, endSinksHold), and an open run there would read as
+		// that start made, so the version would start nothing and the start would be lost.
+		if _, held := record.SinksHold(issue, stored); held {
+			continue
+		}
 		// The issue's experiment variant is read once, at the first run of it opened here.
 		var drawn *record.StepExperiment
 		drawnRead := false
 		for _, s := range scopesOn(issue, stored) {
 			step, ok := standingStep(s)
 			if !ok || counted[runAt{issue: issue.Key, place: step.place}] {
+				continue
+			}
+			if _, _, lost := s.walk.lostWork(step.place.TaskPlace(), e.cfg.Deployment); lost {
+				continue
+			}
+			refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, s.walk.Task, step.place.TaskPlace())
+			if err != nil {
+				return 0, err
+			}
+			if refused {
 				continue
 			}
 			_, open, err := e.uncountedRunOpen(ctx, tx, booting, s, read)

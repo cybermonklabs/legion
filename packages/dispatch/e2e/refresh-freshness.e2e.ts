@@ -167,7 +167,7 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
 
     // The Inbox read the new ask owes is composed with the ask and held; the close lands while it
     // is in flight.
-    const held = await holdNextRead(page, /\/api\/v1\/inbox(\?|$)/);
+    const held = await holdNextRead(page, /\/api\/v2\/me\/inbox(?![^#]*shape=counts)(\?|$)/);
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
     await held.arrived;
     const projectsRead = page.waitForRequest(
@@ -217,7 +217,7 @@ test("architecture: an attached issue's new title shows in its component's open 
   }
 });
 
-test("inbox: a snooze from alice's other tab moves the row to Later in this tab within 2 s", async ({
+test("inbox: a snooze from alice's other tab moves the row to Snoozed in this tab within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -229,11 +229,11 @@ test("inbox: a snooze from alice's other tab moves the row to Later in this tab 
     const page = await alice.newPage();
     await openLive(page, "/?assignee=everyone");
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Later \(/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Snoozed \(/ })).toHaveCount(0);
 
     // The other tab: alice's own write through the API, which this page did not make.
     await snoozeAsk(ask.id, new Date(Date.now() + 3_600_000).toISOString(), { login: "alice" });
-    await expect(page.getByRole("button", { name: "Later (1)" })).toBeVisible(live);
+    await expect(page.getByRole("button", { name: "Snoozed (1)" })).toBeVisible(live);
     await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toBeHidden(live);
   } finally {
     await alice.close();
@@ -365,7 +365,8 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
-    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
+    // The Inbox number's read: the one Inbox read's counts, the only form an issue page sends.
+    expect(gets, "the page's opening reads").toContain("/api/v2/me/inbox");
     gets.length = 0;
 
     // One document in another project whose one paragraph cites 25 documents.
@@ -382,7 +383,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v1/me/asks/waiting-count" ||
+        path === "/api/v2/me/inbox" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);

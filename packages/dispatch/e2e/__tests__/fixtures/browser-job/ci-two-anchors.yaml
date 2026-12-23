@@ -1,0 +1,12 @@
+name: CI
+# ci.yaml that defines &browser-image on two lines: which one CI runs is not the reader's guess.
+jobs:
+  test-browser:
+    runs-on: ubuntu-24.04
+    container:
+      image: &browser-image ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
+      options: &browser-options --user 1001 --ipc=host --init
+  other:
+    runs-on: ubuntu-24.04
+    container:
+      image: &browser-image ghcr.io:443/cybermonklabs/legion/ci@sha256:2222222222222222222222222222222222222222222222222222222222222222

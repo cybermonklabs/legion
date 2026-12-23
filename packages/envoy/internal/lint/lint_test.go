@@ -28,7 +28,6 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/api/api_codes_test.go", "TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters", "errorbody"},
 	{"internal/dispatch/api/approval_reader_inventory_test.go", "TestEveryEnvoyReviewHolderIsInTheApprovalInventory", "approvalreaders"},
 	{"internal/dispatch/api/approval_reader_inventory_test.go", "TestEveryEnvoyReviewSelectIsInTheApprovalInventory", "approvalreaders"},
-	{"internal/dispatch/api/comment_mention_lock_sites_test.go", "TestTheLockSiteListNamesTheSendersLocks", "senderlocks"},
 	{"internal/dispatch/api/copy_lock_order_test.go", "TestCopyLockComesBeforeEveryPendingRowAndEvent", "copylockorder"},
 	{"internal/dispatch/api/copy_lock_order_test.go", "TestCopyLockOrderGuardFollowsTheLockTakers", "copylockorder"},
 	{"internal/dispatch/api/decision_block_route_guard_test.go", "TestEveryRouteThatTakesABodyRefusesADecisionBlock", "decisionblock"},
@@ -48,14 +47,12 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/api/one_expression_guard_test.go", "TestOneExpressionDecidesWhoWaitsInOneSpelling", "askedofexpr"},
 	{"internal/dispatch/api/own_dismiss_test.go", "TestTheWritersOwnAnswerOrDeclineDismissesTheThreadAndTheirReplyKeepsIt", "threadwrites"},
 	{"internal/dispatch/api/projection_store_test.go", "TestNoProjectionRowIsWrittenWithoutTheStore", "projectionwrites"},
-	{"internal/dispatch/api/results_line_test.go", "TestThePlainPunctuationIsWhatItsDocCommentLists", "punctdoc"},
 	{"internal/dispatch/api/review_order_guard_test.go", "TestEveryReviewReadOrdersByReviewOrder", "revieworder"},
 	{"internal/dispatch/api/review_order_guard_test.go", "TestTheReviewOrderGuardReadsBothOrders", "revieworder"},
 	{"internal/dispatch/api/review_order_guard_test.go", "TestTheCrossOwnerReviewOrderExceptionIsNamedAndOrdered", "revieworder"},
 	{"internal/dispatch/api/review_write_guard_test.go", "TestOnlyQueueReviewWritesReviews", "reviewwrite"},
 	{"internal/dispatch/api/review_write_guard_test.go", "TestTheReviewWriterPatternsReadEveryNameOfTheTable", "reviewwrite"},
 	{"internal/dispatch/api/review_write_guard_test.go", "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable", "reviewwrite"},
-	{"internal/dispatch/api/route_facts_layout_test.go", "TestNoTableOutsideARouteFileIsKeyedByAV2Route", "routefacts"},
 	{"internal/dispatch/api/routes_query_key_forms_test.go", "TestTheQueryKeyWalkSeesEveryFormThisPackageReadsAKeyIn", "querykeys"},
 	{"internal/dispatch/api/routes_query_keys_test.go", "TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters", "querykeys"},
 	{"internal/dispatch/api/routes_table_test.go", "TestEachRouteIsDeclaredInTheFileItsNameNames", "routefiles"},
@@ -75,7 +72,6 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/refs/heads_test.go", "TestEveryHeadCutOfDispatchTextIsListed", "headcuts"},
 	{"internal/dispatch/refs/visibility_census_test.go", "TestEveryNodeKindAnswersAVisibilityPredicate", "storereads"},
 	{"internal/dispatch/specform/boundary_test.go", "TestEveryPatternOfTheRulesIsBuiltThroughTheGuard", "regexguard"},
-	{"internal/dispatch/specgraph/members_test.go", "TestEachHistoryOfThePackageIsAnInputType", "historytypes"},
 
 	// The files that imported go/ast to read the change kinds, the change log's lock takers and
 	// the callers of runSearch.

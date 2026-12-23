@@ -7,7 +7,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Each subject DISPATCH_PROJECT_REPOSITORY_READERS lists is bound to the issuer its entry names
@@ -30,7 +32,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/access/projects/GONE/repositories", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
-		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 		return response.Code, errorCode(response)
 	}
 	for _, c := range []struct {
@@ -82,6 +84,35 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		})
 	}
 
+	// DISPATCH_ACCESS_ACCOUNTS's entries are bound the same way (serviceSubjects): the secrets
+	// broker's account of the named cluster reads a person's access answer, and the same subject's
+	// token from the other cluster is 401 UNAUTHORIZED there, a bearer Dispatch does not know.
+	t.Run("two issuers, the access account naming the cipher cluster's", func(t *testing.T) {
+		const broker = "system:serviceaccount:agent-secrets:broker"
+		settings := map[string]string{
+			"DISPATCH_OIDC_ISSUER":     "cipher=" + cipher.URL() + ",dispatch=" + dispatch.URL(),
+			"DISPATCH_OIDC_AUDIENCE":   audience,
+			"DISPATCH_ACCESS_ACCOUNTS": broker + "=cipher",
+		}
+		person := func(token string) (int, string) {
+			boot := resolveWith(t, settings)
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+			request.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+			return response.Code, errorCode(response)
+		}
+		brokerOf := func(issuer *oidctest.Issuer, kid string) string {
+			return issuer.Mint(t, issuer.PublishKey(t, kid), issuer.Claims(broker, audience))
+		}
+		if status, code := person(brokerOf(cipher, "cipher-broker-key")); status != http.StatusOK {
+			t.Errorf("the cipher cluster's access account answered %d %s, want 200", status, code)
+		}
+		if status, code := person(brokerOf(dispatch, "dispatch-broker-key")); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+			t.Errorf("the dispatch cluster's token of the access account's subject answered %d %s, want 401 UNAUTHORIZED", status, code)
+		}
+	})
+
 	// Beside named issuers a token is admitted only as an entry of a subject list, so with none
 	// listed neither cluster's token is a caller anywhere: an unscoped caller of two clusters would
 	// let a service account of one name in either act as the other's, since an actor a write
@@ -93,7 +124,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
 		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
-		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+		routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 		return response.Code, errorCode(response)
 	}
 	t.Run("two issuers and no list", func(t *testing.T) {

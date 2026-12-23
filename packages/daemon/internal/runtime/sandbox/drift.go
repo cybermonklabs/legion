@@ -43,7 +43,7 @@ var (
 //
 // A launch never replaces a live pod a round covers for one of these reasons (relaunch,
 // roundCovers): it keeps the pod and starts its role in it, where the pod was built with that role
-// (a role the deployment defined since waits, runtime.ErrAwaitsPodUpdate), whatever kind the
+// (an agent the issue's plan named since waits, runtime.ErrAwaitsPodUpdate), whatever kind the
 // drift is and however old the pod, since a round, or for drift that drains a release, not the
 // launch, is what ends the roles already running there. The one exception is the round's own:
 // where the round over the pod is over and no role process runs in it (Options.RoundPodEnds), the
@@ -445,7 +445,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // the stored template records, against the shape the runtime holds for an issue pod in that
 // issue's sandbox (r.podShapes, storedShapeKey), all strings of the object this call already
 // holds. The Sandbox itself is decoded only where the two shapes differ.
-func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if err := k.Validate(); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift: %w", err)
 	}
@@ -468,25 +468,31 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if base, ok := claim.NumberedAgentRole(string(slot), r.issueRoles); ok {
 		roles = append(roles, base)
 	}
-	return r.drift(k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
+	return r.drift(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
 }
 
 // IssuePodDrift satisfies runtime.IssuePodDriftReader: PodDrift's reading of the pod podUID of
 // issue's Sandbox, asked by the issue alone, with the facets driftedFacets reads for each of
 // roles. It answers runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox
 // name can be built from.
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
-	return r.drift(name, podUID, roles, issue)
+	return r.drift(ctx, name, podUID, roles, issue)
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets
 // driftedFacets reads for each of roles, each reason once. of names what the caller reads it for, a
 // claim or an issue, in an error.
-func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
+//
+// A pod made under the narrowed-github-credentials window (Contracts.NarrowedGitHub) is also read
+// for each role's own App's owners (narrowedGhOwners), which reads the slot's Secret, the stored
+// claims of the pod's issue once, and a plan where the role is one; a slot that lacks one of them
+// gives that kind, which breaks, in place of the owner kind its facets read. Every other pod costs
+// no read beyond the stored objects, as before.
+func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
@@ -520,10 +526,10 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 		}
 		drifted = r.shapeDrift(s, shape)
 	}
-	// drift reads an issue pod alone (roundCovers), and a pod built before a role of the
-	// deployment lacks only that role: the pod is read against the roles it is read for, a
-	// claim's or the group's, and drifts on its roles only where one of them is a role the live
-	// pod was built without (rolesDrift over builtRoles). Every other role keeps working in it.
+	// drift reads an issue pod alone (roundCovers), and a pod built before an agent of the
+	// issue's plan lacks only that agent's slot: the pod is read against the roles it is read
+	// for, a claim's or the group's, and drifts on its roles only where one of them is a role the
+	// live pod was built without (rolesDrift over builtRoles). Every other role keeps working in it.
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
 	drifted = append(drifted, rolesDrift(built, lacking)...)
@@ -538,18 +544,44 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	// kind gate in PodDrift (!roundCovers) is what keeps the controller's pod out of this reason,
 	// as it does of every other. Its kind breaks (runtime.DriftAccount): no role can keep working
 	// in a pod on an account the operator replaced, so the round over it replaces the pod after the
-	// read of its workspace whatever the read finds (R7 of #5285, spec v23).
+	// read of its workspace whatever the read finds.
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
+	}
+	contract := templateContract(annotations)
+	narrowed := r.contracts.NarrowedGitHub(contract)
+	var holders map[slotKey]slotHolder
+	readHolders := func() (map[slotKey]slotHolder, error) {
+		if holders != nil {
+			return holders, nil
+		}
+		var issues []string
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = []string{issue}
+		}
+		read, err := r.slotHolders(ctx, issues)
+		holders = read
+		return read, err
 	}
 	// The facets of the pod for each role, lacked where the live pod was built without it
 	// (driftedFacets).
 	for _, role := range roles {
-		for _, facet := range r.driftedFacets(pod, role, slices.Contains(lacking, role)) {
+		lacked := slices.Contains(lacking, role)
+		facets := r.driftedFacets(pod, role, lacked)
+		if narrowed && !lacked {
+			dirs, lacks, err := r.narrowedGhOwners(ctx, pod, u.GetUID(), role, readHolders)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+			}
+			if lacks {
+				facets = slices.DeleteFunc(facets, func(f driftedFacet) bool { return f.kind == runtime.DriftGhOwner })
+				facets = append(facets, driftedFacet{runtime.DriftGhNarrowedOwner, dirs})
+			}
+		}
+		for _, facet := range facets {
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	contract := templateContract(annotations)
 	if floor, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, floor)
 	}
@@ -693,7 +725,8 @@ func (r *Runtime) ReadAct(ctx context.Context, issue string, act runtime.Recorde
 	return decide(ctx, state)
 }
 
-// actState is what the API server holds now of act on the Sandbox named name (ReadAct).
+// actState is what the API server holds now of act on the Sandbox named name, read under the pod's
+// launch turn its caller holds: ReadAct's, and endIssuePod's for the hooks it runs (runtime.ActRead).
 func (r *Runtime) actState(ctx context.Context, name string, act runtime.RecordedAct) (runtime.ActState, error) {
 	s, err := r.readSandbox(ctx, name)
 	if err != nil {
@@ -778,6 +811,13 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if podTaken(s, v.pod, podUID) {
 		return nil
 	}
+	// A pod the project release holds is not ended for its round: the release reads it and
+	// deletes it itself, and the resumes a replacement leads to would make the pod the release
+	// holds against. The refusal comes last, beside due, so a mark set while this waited for the
+	// pod's launch turn still holds.
+	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
+		return err
+	}
 	if err := due(ctx); err != nil {
 		return err
 	}
@@ -801,14 +841,14 @@ func podKindFor(role claim.Role) podKind {
 	return issuePod{}
 }
 
-// rolesDrift is the one reason a pod built before a role of the deployment drifts by: where the
-// roles the pod is read for hold some that a pod built with the roles built (builtRoles of the live
-// pod's spec) lacks (lacking, drift's lackedRoles), `roles <built>, without <each lacked role>`, of
-// the kind a start waits on (runtime.DriftRoles, which drains). A pod read for roles it was built
-// with lacks none and gets no reason, whatever roles the deployment defined since: those roles keep
-// working in it, and a role it lacks waits for it only once a start or a claim of that role does
-// (the outbox's roleWaitsForItsPod, and a launch's refusal in relaunch). A pod that names no role
-// lacks none, so it gets no reason either.
+// rolesDrift is the one reason a pod built before an agent of the issue's plan drifts by, read for
+// that agent's slot: where the roles the pod is read for hold some that a pod built with the roles
+// built (builtRoles of the live pod's spec) lacks (lacking, drift's lackedRoles), `roles <built>,
+// without <each lacked role>`, of the kind a start waits on (runtime.DriftRoles, which drains). A
+// pod read for roles it was built with lacks none and gets no reason, whatever agents the plan
+// named since: those roles keep working in it, and a slot it lacks waits for it only once a start
+// or a claim of that agent does (the outbox's roleWaitsForItsPod, and a launch's refusal in
+// relaunch). A pod that names no role lacks none, so it gets no reason either.
 func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 	if len(lacking) == 0 {
 		return nil
@@ -867,8 +907,8 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // plan in force of issue names agents (Store.PlanAgents) one of whose names no role of the runtime
 // has (agentSlots), and the live pod was built without a slot of that name (builtRoles over
 // lackedRoles, the one source every reader of what the pod holds reads, PodLacks among them),
-// `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of a pod built
-// before a role of the deployment (runtime.DriftRoles), which drains and opens a round at once
+// `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of rolesDrift
+// (runtime.DriftRoles), which drains and opens a round at once
 // (runtime.DriftKind.StartWaits): the pod's roles are its launchers, one for each slot. So the
 // update round opens over the pod, whose read keeps a pod that holds work, and a start of that
 // agent, which waits while its pod lacks its slot (runtime.PodLacks, in the launch and in the

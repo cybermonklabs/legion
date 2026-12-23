@@ -61,6 +61,16 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			name: "every condition holds", view: unownedIssue(), sandbox: true, want: IdleHoldNone,
 		},
 		{
+			name: "the merged issue still verifies",
+			view: func() pods.IdleView {
+				v := unownedIssue()
+				v.Phase, v.Status = phase.Verifying, "testing"
+				v.Root.Phase, v.Root.Status = phase.Verifying, "testing"
+				return v
+			}(),
+			sandbox: true, want: IdleHoldVerifying,
+		},
+		{
 			name: "a claim of the issue is live",
 			view: func() pods.IdleView {
 				v := unownedIssue()
@@ -138,7 +148,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 		},
 		{
 			// A held pod whose claim records a process, waits for a slot or is launching is
-			// answered by that claim before the pause's hold is read, the order docs/kubernetes.md's
+			// answered by that claim before the pause's hold is read, the order docs/kubernetes/idle-release.md's
 			// "Idle release" states. This row holds it, with "a post-pause role waits for a slot"
 			// and "a post-pause role is launching".
 			name: "a post-pause claim still records its process",

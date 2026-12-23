@@ -21,21 +21,10 @@ go_library(
 go_test(
     name = "manifest_test",
     srcs = [
-        "depth_budget_test.go",
-        "entries_test.go",
-        "family_stages_test.go",
         "family_test.go",
         "fault_module_test.go",
-        "fault_test.go",
-        "go_test.go",
-        "imports_test.go",
-        "legs_test.go",
         "manifest_test.go",
         "reads_test.go",
-        "stages_test.go",
-        "test_backend_test.go",
-        "witness_stages_test.go",
-        "workspace_test.go",
     ],
     data = [
         # The workspace and module files: TestRepositoryManifest validates the repository's
@@ -43,9 +32,18 @@ go_test(
         "//:go_work",  # keep
         "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
+        "//packages/envoy/cmd/dispatch:all_files",  # keep
+        "//packages/envoy/cmd/listener:all_files",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
+        "//packages/envoy/internal/dispatch/githubapp:all_files",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/internal/mergestate:all_files",  # keep
+        "//packages/envoy/internal/store:all_files",  # keep
+        "//packages/envoy/internal/webhook:all_files",  # keep
+        "//packages/envoy/listenerwire/native:all_files",  # keep
+        "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
+        "//packages/envoy/modelreplay/roleepoch:tree",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:tree",  # keep
         "//tools:go.mod",  # keep

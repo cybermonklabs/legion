@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -42,9 +44,14 @@ type sessionTakenRole struct {
 // through claimant, then its session record goes and its claim stands, as a Legion agent that
 // stopped leaves them; next, whose stand-in the test hears, then registers and claims the role
 // through claimant. behind puts the copy observer's direct gets reach behind next's registration.
+// claimant's routes run on a clock that stands still (onStillClock): they only lay the two claims
+// down, and on the wall clock a loaded runner spent a claim's route budget first and the row
+// failed at its setup with "the message bus did not answer: context deadline exceeded". The
+// observer, whose routes the rows judge, keeps the wall clock.
 func takeRoleThroughAnotherListener(t *testing.T, stopped, next string, behind bool) sessionTakenRole {
 	t.Helper()
 	claimant, observer := trailingListeners(t)
+	onStillClock(claimant, clocktest.New(time.Now()))
 	observer.confirmed = newConfirmedRecord(t)
 	entry := legionAgentEntry(stopped, "INFRA-206", "reviewer")
 	withLegionAgent(t, observer, entry)

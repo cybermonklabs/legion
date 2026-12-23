@@ -81,7 +81,7 @@ func TestAnAskOfImplementingThatNoPhaseAsksAgainIsWithdrawn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleImplementer, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, claim.RoleImplementer, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
 			t.Errorf("the implementer's ask of %s is still delivered in planning, want it ended", conflictHead)
 		}
 		return nil
@@ -257,14 +257,15 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 }
 
 // On the default steps the merger is asked in merging, its row is delivered to its launch 1, and
-// its claim fails, which holds the issue. The architect's retry starts the merger again and sends
-// nothing itself: the ready of the merger's launch 2, which no row reaches, asks it again, once.
+// the fixture seeds a stored hold for the merger's failed claim (heldByFailure). The architect's
+// retry starts the merger again but sends no ask. When launch 2 reports ready, the merger
+// receives the ask once.
 func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	asksDelivered(t, pool, 1)
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleMerger})
+	heldByFailure(t, pool, readsAfter(2*time.Minute), "LEGION-208", claim.RoleMerger, "")
 	if got := issuePhase(t, pool); got != phase.Held {
 		t.Fatalf("after the merger's claim failed the issue is in %s, want held", got)
 	}
@@ -465,7 +466,7 @@ func TestAPlannerBeforeTheImplementerIsToldAndFencedWhileTheMergeIsOwed(t *testi
 	if got := toldWho(mergeForwardMessages(t, pool)[len(asked):]); !reflect.DeepEqual(got, []string{"planner landed"}) {
 		t.Errorf("the landing in planning queued %v, want the planner told the new head", got)
 	}
-	result := applyFacts(t, pool, readsAfter(4*time.Minute))("the planner at the replaced head", intake.HandoffComplete{Generation: 1,
+	result := complete(t, pool, readsAfter(4*time.Minute), "the planner at the replaced head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RolePlanner, Claim: seededClaim(t, claim.RolePlanner), Summary: "planned", Commit: conflictHead,
 		HandoffRecord: "plan-1", HandoffVersion: 1})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
@@ -540,7 +541,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 		if err != nil {
 			return err
 		}
-		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
+		if why := leftMergeForwardAt(issue, s.standsAt(), false, &pr, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 			t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
 		}
 		return nil

@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test";
+import type { SessionAnswer } from "@legion/contracts";
+import { renderSessionAnswers, sessionAnswersWindow } from "@legion/envoy-client/session-answers";
 import { userTextMessage } from "@legion/pi-shared/context-request";
+import {
+  type CarriedAnswers,
+  withSessionAnswers,
+} from "../../pi-envoy/src/session-answers-context";
+import {
+  answersSentEntry,
+  ask,
+  branchOf,
+  ITEM,
+  recordedFor,
+  requestOf,
+  skill,
+} from "../../pi-envoy/test/session-answers-requests";
 import {
   EVENT_PAGE,
   FIRST_READ_LOOKBACK_MS,
@@ -120,7 +135,7 @@ function fakeDispatch(issues: FakeIssue[]) {
                 row?.labels.includes(label) &&
                 (url.searchParams.get("open") !== "true" || row.closed_at === null)
             );
-          return { payload: rows };
+          return { status: 200, payload: rows };
         }
         const since = url.searchParams.get("closed_since");
         const rows = issues.filter(
@@ -134,6 +149,7 @@ function fakeDispatch(issues: FakeIssue[]) {
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
         return {
+          status: 200,
           payload: rows.map(({ asks: _a, messages: _m, events, ...row }) => ({
             ...row,
             last_seq: events.at(-1)?.seq ?? 0,
@@ -146,17 +162,19 @@ function fakeDispatch(issues: FakeIssue[]) {
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
         if (failAsksOf === key) throw new Error("the asks read timed out");
-        return { payload: found.asks };
+        return { status: 200, payload: found.asks };
       }
       if (part === "events") {
         if (failEventsOf === key) throw new Error("the events read timed out");
         const limit = Number(url.searchParams.get("limit") ?? "200");
         const after = Number(url.searchParams.get("after") ?? "0");
         return {
+          status: 200,
           payload: found.events.filter((one) => one.seq > after).slice(0, limit),
         };
       }
       return {
+        status: 200,
         payload: found.messages.map((message, index) => ({
           message: { id: `m-${index}`, ...message },
           replies: [],
@@ -695,7 +713,7 @@ describe("a read of the open records", () => {
 
   test("an answer that is no list fails the read", async () => {
     const client: RecordsClient = {
-      readRoute: async () => ({ payload: { issues: [], total: 0 } }),
+      readRoute: async () => ({ status: 200, payload: { issues: [], total: 0 } }),
     };
     const read: RecordsRead = await readOpenRecords(client, PROJECT, iso(START - HOUR));
     expect(read.kind).toBe("failed");
@@ -809,7 +827,7 @@ describe("the re-read in a model request", () => {
     expect(s.memory.due).toBe(false);
   });
 
-  test("a side turn, a cut conversion and a request while compacting carry nothing and read nothing", async () => {
+  test("a cut conversion and a request while compacting carry nothing, and so does a side turn after that request", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [
       messageEntry(user(1)),
@@ -850,4 +868,248 @@ describe("the re-read in a model request", () => {
       assistant(2),
     ]);
   });
+
+  // A side turn and the handoff go out over the conversation the main loop sent. A re-read that
+  // loop placed is part of it: a request without it changes bytes from it on, and the provider
+  // writes the whole conversation after it to its cache again (INFRA-9360).
+  test("a side turn and the handoff carry the re-read sent where it went, and read and record nothing", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const s = session(dispatch, { now: START }, [messageEntry(user(1))]);
+    const text = lastReread(await s.reread([user(1)]));
+    s.branch.push(messageEntry(assistant(2)));
+    const calls = dispatch.calls.length;
+    const records = s.branch.length;
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    expect(await s.reread([user(1), assistant(2), notice, question])).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      notice,
+      question,
+    ]);
+    const handoff = {
+      role: "user",
+      attribution: "agent",
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+        },
+      ],
+    };
+    expect(await s.reread([user(1), assistant(2), handoff])).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      handoff,
+    ]);
+    // Oh My Pi's handoff runs while the session reads as compacting. A compaction that started
+    // after the main loop's last request changes nothing that request sent.
+    expect(await s.reread([user(1), assistant(2), handoff], { compacting: true })).toEqual([
+      user(1),
+      userTextMessage(text),
+      assistant(2),
+      handoff,
+    ]);
+    expect(dispatch.calls).toHaveLength(calls);
+    expect(s.branch).toHaveLength(records);
+  });
+
+  test("a resumed session replays two re-reads before its due main request without consuming the due read", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const first = `${REREAD_MARKER}: first saved read`;
+    const second = `${REREAD_MARKER}: second saved read`;
+    const s = session(dispatch, { now: START }, [
+      messageEntry(user(1)),
+      custom(REREAD_ENTRY, { after: "user@1", text: first, readAt: iso(START - 2 * HOUR) }),
+      messageEntry(assistant(2)),
+      messageEntry(user(3)),
+      custom(REREAD_ENTRY, { after: "user@3", text: second, readAt: iso(START - HOUR) }),
+      messageEntry(assistant(4)),
+    ]);
+    const conversation = [user(1), assistant(2), user(3), assistant(4)];
+    const expected = [
+      user(1),
+      userTextMessage(first),
+      assistant(2),
+      user(3),
+      userTextMessage(second),
+      assistant(4),
+    ];
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    const handoff = {
+      ...question,
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.",
+        },
+      ],
+    };
+    const records = s.branch.length;
+    for (const own of [[notice, question], [handoff]]) {
+      expect(await s.reread([...conversation, ...own])).toEqual([...expected, ...own]);
+      expect(dispatch.calls).toEqual([]);
+      expect(s.branch).toHaveLength(records);
+      expect(s.memory).toEqual({ text: undefined, due: true, readAt: undefined });
+    }
+    const main = await s.reread(conversation);
+    expect(main?.slice(0, expected.length)).toEqual(expected);
+    expect(lastReread(main)).toContain("ACME-1");
+    expect(dispatch.calls.length).toBeGreaterThan(0);
+    expect(s.since).toEqual([iso(START - HOUR)]);
+    expect(s.memory.due).toBe(false);
+    expect(s.branch).toHaveLength(records + 1);
+  });
+});
+
+// A controller session runs both plugins' `context` handlers on each request, in either order: the
+// envoy plugin's answers list and this re-read. A side turn and the handoff repeat what the main
+// loop's last request carried from both, in its order, and read and record nothing (INFRA-9360).
+describe("the re-read beside the envoy plugin's answers list", () => {
+  const TAKE_NOW = Date.parse("2026-10-27T12:00:00.000Z");
+  const comment: SessionAnswer = {
+    ...ITEM,
+    kind: "comment",
+    relation: "replied_in_a_comment_thread",
+    id: "comment-1",
+    at: "2026-10-27T10:30:00.000Z",
+    text: "Ship it.",
+  };
+  const answered = (): CarriedAnswers => {
+    const options = { now: TAKE_NOW };
+    const rendered = renderSessionAnswers([comment], options);
+    return {
+      text: rendered.text,
+      ...sessionAnswersWindow([comment], TAKE_NOW),
+      answered: true,
+      omittedAtCut: false,
+      snapshot: { items: [comment], options, shown: rendered.shown },
+    };
+  };
+  const reply = {
+    role: "assistant",
+    content: [{ type: "text", text: "Fixed." }],
+    stopReason: "stop",
+    timestamp: 4,
+  };
+  const notice = {
+    role: "developer",
+    attribution: "agent",
+    content: [
+      { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+    ],
+    timestamp: 10,
+  };
+  const question = {
+    role: "user",
+    attribution: "agent",
+    content: [{ type: "text", text: "<btw>\nQuestion:\nWhat is up?\n</btw>" }],
+    timestamp: 11,
+  };
+  const handoff = {
+    role: "user",
+    attribution: "agent",
+    content: [
+      {
+        type: "text",
+        text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+      },
+    ],
+    timestamp: 12,
+  };
+
+  test.each([
+    ["envoy", "legion"],
+    ["legion", "envoy"],
+  ])(
+    "a side turn and the handoff repeat both handlers' messages in the main order: %s then %s",
+    async (first, second) => {
+      const session = {};
+      const branch: unknown[] = [...branchOf(ask)()];
+      const memory: RereadMemory = { text: undefined, due: true, readAt: undefined };
+      let answersReads = 0;
+      let recordsReads = 0;
+      const apply = async (input: unknown[]) => {
+        let messages = input;
+        for (const name of [first, second]) {
+          const output =
+            name === "envoy"
+              ? await withSessionAnswers(
+                  messages,
+                  requestOf(
+                    async () => {
+                      answersReads += 1;
+                      return answered();
+                    },
+                    () => branch,
+                    session
+                  )
+                )
+              : await rereadRecords(
+                  {
+                    messages,
+                    branch: [
+                      ...branch,
+                      ...recordedFor(session).map((data, index) =>
+                        answersSentEntry(data, `answers-${index}`)
+                      ),
+                    ],
+                    compacting: false,
+                    project: PROJECT,
+                    now: () => TAKE_NOW,
+                    read: async (since: string) => {
+                      recordsReads += 1;
+                      return {
+                        kind: "read" as const,
+                        at: "2026-10-27T12:00:00.000Z",
+                        since,
+                        open: [],
+                        closed: [],
+                      };
+                    },
+                    record: (customType: string, data: unknown) =>
+                      branch.push({ type: "custom", customType, data }),
+                  },
+                  memory
+                );
+          messages = output ?? messages;
+        }
+        return messages;
+      };
+      const main = await apply([skill, ask]);
+      expect(main).toHaveLength(4);
+      expect(answersReads).toBe(1);
+      expect(recordsReads).toBe(1);
+      const records = recordedFor(session).length + branch.length;
+      for (const own of [[notice, question], [handoff]]) {
+        expect(await apply([skill, ask, reply, ...own])).toEqual([...main, reply, ...own]);
+        expect(answersReads).toBe(1);
+        expect(recordsReads).toBe(1);
+        expect(recordedFor(session).length + branch.length).toBe(records);
+      }
+    }
+  );
 });

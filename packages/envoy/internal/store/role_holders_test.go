@@ -186,7 +186,7 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	if got := heldRoles(t, reg, "ses_c"); !slices.Equal(got, []string{"planner"}) {
 		t.Fatalf("a claim this registry wrote is not in its view as the write answers: %v", got)
 	}
-	if _, err := reg.Remove(context.Background(), "ses_c", []string{"notifications.role.planner"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_c", []string{"notifications.role.planner"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("release planner: %v", err)
 	}
 	if got := heldRoles(t, reg, "ses_c"); len(got) != 0 {
@@ -383,10 +383,10 @@ func TestWaitForCacheReadyHoldsUntilTheRoleClaimViewAnswers(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg := openRegistry(t, conn)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("claim reviewer: %v", err)
 	}
-	if _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
 		t.Fatalf("claim planner: %v", err)
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -470,7 +470,7 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg := openRegistry(t, conn)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -604,7 +604,7 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	claim := RoleClaimRequest{SessionID: newSession, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
 	var err error
 	testwait.Returns(t, "the claim to answer once its request ended during the cleanup", func() {
-		_, err = reg.SetRoleWithPrevious(ctx, claim)
+		_, _, err = reg.SetRoleWithPrevious(ctx, claim)
 	})
 	if err != nil {
 		t.Fatalf("a claim that landed returned %v when its request ended during the cleanup, want success", err)

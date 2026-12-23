@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -141,6 +143,8 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 			rows = append(rows, record(session))
 		}
 		_ = json.NewEncoder(w).Encode(rows)
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
+		_, _ = w.Write([]byte(`[]`))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 		var input struct {
 			TargetSession  string `json:"target_session"`
@@ -177,7 +181,9 @@ func newRoleRouteReplies(t *testing.T) *roleRouteReplies {
 func newRoleRouteRepliesTraced(t *testing.T, tracer pgx.QueryTracer) *roleRouteReplies {
 	t.Helper()
 	listener := newRoleRouteListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, tracer: tracer})
+	// The relay runs beside the server: each row reads which session the relay resolved a route's
+	// attempt to, in the create's answer, and the reply that session may make.
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, tracer: tracer, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "Replies to a role route", "before")
 	return &roleRouteReplies{listener: listener, handler: handler, database: database, issue: issue.Key}
 }
@@ -189,8 +195,12 @@ func (rig *roleRouteReplies) message(t *testing.T, role, holder, body string) mo
 	message := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
 		"body": body, "target": "role:" + role, "delivery": "steer",
 	}, "alice")
-	if got := message.Deliveries; len(got) != 1 || got[0].SessionID != holder || got[0].State != "sent" {
-		t.Fatalf("the message to role:%s = %#v, want one attempt sent to %s", role, got, holder)
+	// The create commits the attempt and sends nothing itself; the relay resolves the role and
+	// sends it, and a request that answered before that settle answers the attempt pending
+	// (spec R5), so the holder is read off the settled row (dispatch://INFRA-7343).
+	if settled := settledMessageDelivery(t, rig.database, message.ID, 1); settled.State != "sent" ||
+		settled.SessionID != holder {
+		t.Fatalf("the message to role:%s = %#v, want one attempt sent to %s", role, settled, holder)
 	}
 	return message
 }
@@ -225,8 +235,53 @@ func (rig *roleRouteReplies) direct(t *testing.T, session, body string) model.Me
 		t.Fatalf("a direct message to %s: status=%d body=%s", session, response.Code, response.Body.String())
 	}
 	message := decodeBody[model.Message](t, response)
-	if got := message.Deliveries; len(got) != 1 || got[0].SessionID != session || got[0].State != "sent" {
+	// The write commits the attempt and its intent and sends nothing itself, and answers the
+	// attempt as it stood inside its wait for the relay's outcome, which a loaded run can end
+	// before the relay has settled it: the attempt is read off the settled row
+	// (dispatch://INFRA-7343).
+	if got := settledMessageDelivery(t, rig.database, message.ID, 1); got.SessionID != session || got.State != "sent" {
 		t.Fatalf("the direct message to %s = %#v, want one attempt sent to it", session, got)
+	}
+	return message
+}
+
+// newRoleRouteRepliesPending is newRoleRouteReplies with no relay beside the server, so every
+// post it writes leaves attempt 1 as its write committed it: pending, naming no session. The relay
+// pins the resolved session before sending the delivery.
+func newRoleRouteRepliesPending(t *testing.T) *roleRouteReplies {
+	t.Helper()
+	listener := newRoleRouteListener(t)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
+	issue := createInteractionIssue(t, handler, "TEST", "Replies before the relay names a session", "before")
+	return &roleRouteReplies{listener: listener, handler: handler, database: database, issue: issue.Key}
+}
+
+// pendingMention posts a comment mentioning target and returns it with attempt 1 as the write
+// committed it: pending, naming no session. It is mentionOf for a rig that runs no relay.
+func (rig *roleRouteReplies) pendingMention(t *testing.T, target, body string) mentionedCommentRead {
+	t.Helper()
+	comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
+		"body": body, "delivery": "steer", "mentions": []map[string]any{{"target": target}},
+	}))
+	if session, state, _ := rig.commentAttempt(t, comment); session != nil || state != "pending" {
+		t.Fatalf("the mention of %s = session %v in state %s, want attempt 1 pending and naming no session",
+			target, session, state)
+	}
+	return comment
+}
+
+// pendingDirect sends a person's direct message to session, as the Agents page sends one, and
+// returns it with attempt 1 as the write committed it: pending, naming no session. It is direct
+// for a rig that runs no relay.
+func (rig *roleRouteReplies) pendingDirect(t *testing.T, session, body string) model.Message {
+	t.Helper()
+	response := postAgentMessage(t, rig.handler, session, map[string]any{"body": body, "delivery": "steer"}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("a direct message to %s: status=%d body=%s", session, response.Code, response.Body.String())
+	}
+	message := decodeBody[model.Message](t, response)
+	if got := message.Deliveries; len(got) != 1 || got[0].SessionID != "" || got[0].State != "pending" {
+		t.Fatalf("the direct message to %s = %#v, want attempt 1 pending and naming no session", session, got)
 	}
 	return message
 }
@@ -463,6 +518,45 @@ func TestAReplyWhoseRoleHolderTheListenerDoesNotNameIsAskedAgain(t *testing.T) {
 	}
 }
 
+func TestSuccessorDirectReplyNamesThePersonWhoseInboxReceivesIt(t *testing.T) {
+	t.Parallel()
+	listener := newRoleRouteListener(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.server.URL, relay: true})
+	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	}
+	rootResponse := postAgentMessage(t, handler, "original", map[string]any{
+		"body": "Which release?", "delivery": "steer",
+	}, "alice")
+	if rootResponse.Code != http.StatusCreated {
+		t.Fatalf("direct message: %d %s", rootResponse.Code, rootResponse.Body.String())
+	}
+	root := decodeBody[model.Message](t, rootResponse)
+	listener.replace("original", "successor")
+	response := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", map[string]any{
+		"body": "The next release.", "attempt": 1, "actor": map[string]any{"kind": "session", "id": "successor"},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("successor reply: %d %s", response.Code, response.Body.String())
+	}
+	var written struct {
+		model.Message
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &written); err != nil {
+		t.Fatal(err)
+	}
+	if !written.Recipients.Known || !slices.ContainsFunc(written.Recipients.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+	}) {
+		t.Errorf("successor reply audience = %#v, want alice in the Inbox", written.Recipients)
+	}
+	row := replyRow(t, getMyReplies(t, handler, "alice", "?kind=agent&state=inbox"), root.ID)
+	if row.Reply.ID != written.ID || !row.Unread {
+		t.Errorf("Inbox row = %#v, want unread successor reply %s", row, written.ID)
+	}
+}
+
 // A person's direct message to session A, and a mention of A, go to A. A claim that named A as the
 // session it replaces has the listener copy what A had not read to the claimant, B, each copy
 // keeping A's attempt, so B answers that attempt: its reply and its error callback are accepted
@@ -597,7 +691,7 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 	t.Parallel()
 	listener := newRoleRouteListener(t)
-	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL})
+	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL, relay: true})
 	rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database}
 	// Each answer is the broker's for a token of the successor's session: a person-scoped token
 	// of a person, an account entry's naming no person (personlessAccountToken, whose service is
@@ -610,6 +704,20 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			answer.Person = person
 			return answer
 		}
+	}
+	// entryNoProjectToken is an entry's token naming alice and no project (named::alice), and
+	// personPodToken the broker's token for a person's pod that acts for alice, whose trade named
+	// brokerTestProject: the person scope, that project, and no credential time
+	// (internal/cipher/oauth's TestAPersonsPodTradesForItsPersonsToken pins its shape).
+	entryNoProjectToken := func(jkt string) ciphertoken.Introspection {
+		answer := liveNamedToken(jkt)
+		answer.Projects = nil
+		return answer
+	}
+	personPodToken := func(jkt string) ciphertoken.Introspection {
+		answer := personScopedTokenAnswer(jkt)
+		answer.Projects = []string{brokerTestProject}
+		return answer
 	}
 	const (
 		alice        = "person:" + brokerTestPerson
@@ -625,7 +733,9 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 		{name: "case: the successor's token acts for another person", named: alice, answer: personToken("bob"), forbidden: true},
 		{name: "case: the successor's token acts for a service", named: alice, answer: personlessAccountToken, forbidden: true},
 		{name: "case: the successor's token is a project entry's acting for the person whose own session the listener names", named: alice, answer: liveNamedToken, forbidden: true},
+		{name: "case: the successor's token is an entry's naming the person and no project, whose box session the listener names", named: alice, answer: entryNoProjectToken, forbidden: true},
 		{name: "control: the successor's token acts for the person the listener names", named: alice, answer: personToken(brokerTestPerson)},
+		{name: "control: the successor is the person's pod, whose token acts as the person whose box session the listener names", named: alice, answer: personPodToken},
 		{name: "control: the successor's token acts for the service the listener names", named: account, answer: personlessAccountToken},
 		{name: "control: the successor's token is the project entry's the listener names", named: aliceOnEntry, answer: liveNamedToken},
 		{name: "control: the shared agent token, which proves no session", named: alice, shared: true},
@@ -780,4 +890,76 @@ func TestAReplyWhoseRouteReadFailsIsNotRefused(t *testing.T) {
 	if response := rig.replyComment(t, comment, "ses_role_b", map[string]any{"body": "Done."}); response.Code != http.StatusCreated {
 		t.Fatalf("control: the same reply to the mention once the read answers: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
+}
+
+// A pending attempt's committed session intent permits its recipient to reply to a mention
+// or message, or accept a direct message as its turn, before the relay runs. Another session
+// cannot answer or accept it.
+func TestASessionAnswersItsOwnPendingAttemptAfterItNamesTheSession(t *testing.T) {
+	t.Parallel()
+	const addressed, other = "ses_pending_a", "ses_pending_b"
+	rig := newRoleRouteRepliesPending(t)
+
+	t.Run("the mentioned session replies, and no other session does", func(t *testing.T) {
+		mine := rig.pendingMention(t, "session:"+addressed, "Please re-run the broadcast spec.")
+		response := rig.replyComment(t, mine, addressed, map[string]any{"body": "Re-ran: 2 passed."})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the mentioned session's reply to its pending attempt: status=%d body=%s, want 201",
+				response.Code, response.Body.String())
+		}
+		if reply := decodeBody[roleRouteCommentReply](t, response); reply.Body != "Re-ran: 2 passed." ||
+			reply.Author.Kind != "session" || reply.Author.ID != addressed {
+			t.Fatalf("the stored reply = %#v, want the mentioned session's own", reply)
+		}
+		if _, _, replyID := rig.commentAttempt(t, mine); replyID == nil {
+			t.Fatal("the mention's attempt holds no reply after the session it names answered it")
+		}
+		theirs := rig.pendingMention(t, "session:"+addressed, "And the second spec?")
+		replyRefused(t, "another session's reply to a pending mention",
+			rig.replyComment(t, theirs, other, map[string]any{"body": "Not mine to answer."}))
+		if _, _, replyID := rig.commentAttempt(t, theirs); replyID != nil {
+			t.Fatalf("the refused mention's attempt holds reply %s, want none", *replyID)
+		}
+	})
+
+	t.Run("the targeted session replies, and no other session does", func(t *testing.T) {
+		mine := rig.pendingDirect(t, addressed, "How far is the plan?")
+		response := rig.replyMessage(t, mine, addressed, map[string]any{"body": "Half-way; the seed is next."}, false)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the targeted session's reply to its pending attempt: status=%d body=%s, want 201",
+				response.Code, response.Body.String())
+		}
+		if reply := decodeBody[roleRouteMessageReply](t, response); reply.Body != "Half-way; the seed is next." ||
+			reply.Author.Kind != "session" || reply.Author.ID != addressed {
+			t.Fatalf("the stored reply = %#v, want the targeted session's own", reply)
+		}
+		if _, _, replyID := rig.messageAttempt(t, mine); replyID == nil {
+			t.Fatal("the message's attempt holds no reply after the session it was sent to answered it")
+		}
+		theirs := rig.pendingDirect(t, addressed, "And the seed?")
+		replyRefused(t, "another session's reply to a pending direct message",
+			rig.replyMessage(t, theirs, other, map[string]any{"body": "Not mine to answer."}, false))
+		if _, _, replyID := rig.messageAttempt(t, theirs); replyID != nil {
+			t.Fatalf("the refused message's attempt holds reply %s, want none", *replyID)
+		}
+	})
+
+	t.Run("the targeted session accepts, and no other session does", func(t *testing.T) {
+		mine := rig.pendingDirect(t, addressed, "Take this as your turn.")
+		accepted := acceptDelivery(t, rig.handler, mine.ID, 1, addressed)
+		if accepted.Code != http.StatusOK {
+			t.Fatalf("the targeted session's accept of its pending attempt: status=%d body=%s, want 200",
+				accepted.Code, accepted.Body.String())
+		}
+		if attempt := decodeBody[acceptedAttempt](t, accepted); attempt.AcceptedAs == nil ||
+			*attempt.AcceptedAs != "user_turn" || attempt.State != "pending" || attempt.SessionID != addressed {
+			t.Fatalf("the accepted attempt = %+v, want the pending attempt accepted as the session's turn", attempt)
+		}
+		theirs := rig.pendingDirect(t, addressed, "Not yours to take.")
+		refused := acceptDelivery(t, rig.handler, theirs.ID, 1, other)
+		if refused.Code != http.StatusForbidden || responseCode(t, refused) != "ACCEPT_FORBIDDEN" {
+			t.Fatalf("another session's accept of a pending attempt: status=%d body=%s, want 403 ACCEPT_FORBIDDEN",
+				refused.Code, refused.Body.String())
+		}
+	})
 }

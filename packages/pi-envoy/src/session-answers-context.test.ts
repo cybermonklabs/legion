@@ -16,6 +16,7 @@ import {
 } from "@legion/envoy-client/session-answers";
 import { messageKey } from "@legion/pi-shared/context-request";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { newestMessage } from "@legion/pi-shared/test/omp-harness";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -37,6 +38,7 @@ import {
   type CarriedAnswers,
   type LegacyOmission,
   type SessionAnswersRequest,
+  withoutSessionAnswers,
   withSessionAnswers,
 } from "./session-answers-context";
 import { STOP_WITHDRAWN_ENTRY, withdrawnMessages } from "./stop-withdrawn";
@@ -44,6 +46,7 @@ import {
   MESSAGE_TAKEN_ENTRY,
   messageTaken,
   NO_TAKES,
+  readTakesAhead,
   type SessionTakes,
   sessionTakes,
 } from "./untaken-messages";
@@ -55,6 +58,8 @@ import {
  *  exports, where the prefix cases below then fail on bytes rather than at import. */
 const REPLACES =
   "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+const UPDATE =
+  "These items add to or update earlier lists. For each item, its latest version is current; other earlier items remain current unless withdrawn.";
 const NO_ITEM = `${SESSION_ANSWERS_MARKER}\n\nNo item: every item an earlier list showed was withdrawn or is now older than 72 hours.`;
 
 /** An answers message as a request carries it (`userTextMessage`): one user message with a text
@@ -67,6 +72,16 @@ function sent(...blocks: string[]) {
  *  list. */
 function listOf(text: string) {
   return sent(text, REPLACES);
+}
+
+function deltaOf(text: string) {
+  return sent(text, `${UPDATE}\nThis read succeeded; it replaces earlier read-failure lines.`);
+}
+
+/** `value`, failing the case when a request returned no messages where it had to return some. */
+function defined<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("the request returned undefined");
+  return value;
 }
 
 // Message shapes as Oh My Pi hands them to a `context` handler, and the answers messages a request
@@ -1289,7 +1304,17 @@ test("a request an older copy already gave the list gets no second one and no re
     )
   ).toEqual([skill, ask, olderAppended, readCall, readResult]);
   expect(recordedFor(session)).toStrictEqual([
-    { after: "user@1", blocks: [OLDER, REPLACES], taken_rule: true },
+    {
+      after: "user@1",
+      blocks: [OLDER, REPLACES],
+      words: sessionAnswersWords(answerCache.items),
+      snapshot: {
+        items: answerCache.items,
+        options: olderOptions(answerCache, undefined),
+        shown: [{ kind: "message", id: "older-answer" }],
+      },
+      taken_rule: true,
+    },
   ]);
   const failure = sent(sessionAnswersFailureLine("database is down"));
   expect(await withSessionAnswers([ask, failure], requestOf(read, noBranch))).toEqual([
@@ -1299,11 +1324,23 @@ test("a request an older copy already gave the list gets no second one and no re
   expect(calls()).toBe(0);
 });
 
-// A list an older copy placed carries no item fingerprints, so only its text is left to compare,
-// and every difference but the line naming the read counts as something new. Here the read note's
-// own length pushed an item past the reader's character cap, so a list is appended after the last
-// message: a prompt-cache miss, and never a person's words held back. Reading that text more
-// closely to spare the miss swallowed an item twice (see `showsNew`).
+test("an older handler's recovered structured list appends only its new item", async () => {
+  const session = {};
+  const updated = { items: [olderMessage, olderAnswer], readAt: OLDER_READ_AT };
+  const request = olderCopyRequest(readingEach(undefined), noBranch, session, [
+    answerCache,
+    updated,
+  ]);
+  await withSessionAnswers([skill, ask, olderPlaced], request);
+  const next = await withSessionAnswers(
+    [skill, ask, readCall, readResult, sent(olderText(updated))],
+    request
+  );
+  expect(JSON.stringify(next?.at(-1))).toContain("Also check the docs.");
+  expect(JSON.stringify(next?.at(-1))).not.toContain("Ship it.");
+});
+
+// A shortened read counts the omitted tail without claiming that an older item was removed.
 const bothCache: OlderCache = { items: [olderMessage, olderAnswer], readAt: OLDER_READ_AT };
 const cappedCache: OlderCache = { items: [olderMessage], readAt: OLDER_READ_AT, total: 2 };
 const OLDER_CAPPED = olderText(cappedCache, "Dispatch did not answer within 800 ms");
@@ -1324,7 +1361,17 @@ test("an older copy's list the cap shortened is appended after the last message,
       [...turn, sent(OLDER_CAPPED)],
       olderCopyRequest(read, noBranch, session, caches)
     )
-  ).toEqual([skill, ask, listOf(fresh), readCall, readResult, listOf(OLDER_CAPPED)]);
+  ).toEqual([
+    skill,
+    ask,
+    listOf(fresh),
+    readCall,
+    readResult,
+    sent(
+      `${SESSION_ANSWERS_MARKER}\nAs read at ${OLDER_READ_AT}; this read failed: Dispatch did not answer within 800 ms.\n\n1 older item left out to stay under 8,000 characters: run \`dispatch answers\` to read every one in full.`,
+      `${UPDATE}\nThis read failed; the cached-read line above replaces earlier read-failure lines.`
+    ),
+  ]);
   expect(calls()).toBe(0);
 });
 
@@ -1411,13 +1458,20 @@ test("an older copy's list naming a failed read tells that failure once per epis
     ["Dispatch did not answer within 800 ms.", false],
   ];
   expect(told).toStrictEqual(toldTwice);
-  // The failure line is appended, the cached list after it is appended, and a failure kept behind
-  // that list is not told: no read has answered since the episode began.
+  // The failure line is appended; the cached read after it preserves the cached-read line without
+  // repeating its unchanged item.
   const tools = [...turn, grepCall, grepResult];
   const failed = [...kept, grepCall, grepResult, failureLine];
   expect(await withSessionAnswers([...tools, failureLine], request)).toEqual(failed);
   const tail = [...tools, reply];
-  const cached = [...failed, reply, listOf(OLDER_CACHED)];
+  const cached = [
+    ...failed,
+    reply,
+    sent(
+      `${SESSION_ANSWERS_MARKER}\nAs read at ${OLDER_READ_AT}; this read failed: Dispatch did not answer within 800 ms.\n\nNo new or changed items were shown.`,
+      `${UPDATE}\nThis read failed; the cached-read line above replaces earlier read-failure lines.`
+    ),
+  ];
   expect(await withSessionAnswers([...tail, sent(OLDER_CACHED)], request)).toEqual(cached);
   expect(await withSessionAnswers([...tail, sent(OLDER_WAITING)], request)).toEqual(cached);
   expect(told).toStrictEqual(toldTwice);
@@ -1562,11 +1616,7 @@ test("readFailed is told once per failure episode, shown or not, and again after
   ]);
 });
 
-// A person's own paragraph can read like the line the renderer writes when the cap dropped older
-// items. It must not be taken for that line: an item whose only unseen words sit in such a
-// paragraph would be swallowed, and the model would never read what that person wrote. Both lists
-// are an older copy's, which its local cache renders whole with no item marked targeted, so this
-// copy reads them by their text.
+// A person's paragraph that resembles the cap's line is still a new item.
 test("a person's paragraph that reads like the cap's own line still counts as a new item", async () => {
   const session = {};
   const alice: SessionAnswer = {
@@ -1601,7 +1651,16 @@ test("a person's paragraph that reads like the cap's own line still counts as a 
       [...turn, sent(withNew)],
       olderCopyRequest(read, noBranch, session, caches)
     )
-  ).toEqual([skill, ask, listOf(quoting), readCall, readResult, listOf(withNew)]);
+  ).toEqual([
+    skill,
+    ask,
+    listOf(quoting),
+    readCall,
+    readResult,
+    deltaOf(
+      `${SESSION_ANSWERS_MARKER}\n\n2026-10-27T11:00:00.000Z · user u-bob · sent you a message\nDirect message b1, on no issue\n1 older item left out of the plan: hold the deployment.`
+    ),
+  ]);
 });
 
 test("a person's own last message quoting the list's marker is never moved", async () => {
@@ -1782,6 +1841,41 @@ test("the handoff prompt stays last and is not read for", async () => {
   ).toEqual([skill, ask, reply, typed, list]);
 });
 
+// A side turn and the handoff go out over the conversation the main loop sent. The answers messages
+// that loop placed are part of it: a request without them changes bytes from the first of them on,
+// and the provider writes the whole conversation behind it to its cache again (INFRA-9360).
+test("a side turn and the handoff carry every answers message sent where it went, and read and record nothing", async () => {
+  const session = {};
+  const read = readingEach(LIST, LATER);
+  await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  const turn = [skill, ask, readCall, readResult];
+  const main = [skill, ask, list, readCall, readResult, later];
+  expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual(main);
+  const records = recordedFor(session).length;
+
+  const side = reading(LIST);
+  expect(
+    await withSessionAnswers(
+      [...turn, sideTurnNotice, sidePrompt],
+      requestOf(side.read, noBranch, session)
+    )
+  ).toEqual([...main, sideTurnNotice, sidePrompt]);
+  // A /btw follow-up keeps its earlier question and answer after the notice, its prompt last.
+  const earlier = { ...sidePrompt, timestamp: 8 };
+  const earlierAnswer = { ...reply, content: [{ type: "text", text: "Not much." }], timestamp: 9 };
+  expect(
+    await withSessionAnswers(
+      [...turn, sideTurnNotice, earlier, earlierAnswer, sidePrompt],
+      requestOf(side.read, noBranch, session)
+    )
+  ).toEqual([...main, sideTurnNotice, earlier, earlierAnswer, sidePrompt]);
+  expect(
+    await withSessionAnswers([...turn, handoffPrompt], requestOf(side.read, noBranch, session))
+  ).toEqual([...main, handoffPrompt]);
+  expect(side.calls()).toBe(0);
+  expect(recordedFor(session)).toHaveLength(records);
+});
+
 // Anthropic remote compaction converts the conversation up to its cut, counts it, and keeps that
 // many messages of the whole conversation's conversion.
 test("a conversion that ends before the branch's last message is not read for; the whole conversation is", async () => {
@@ -1930,6 +2024,43 @@ test("the shared Stop reader tolerates incomplete entries and a later tagged use
   expect([...withdrawnMessages(entries)]).toEqual(["second", "first"]);
 });
 
+/** A user message as Oh My Pi keeps an older one: its role stays in memory and its tag is read
+ *  back from the session store on each access (a cold entry), and `reads` counts those reads. */
+function coldUserTurn(tag: string, reads: { count: number }): object {
+  const message = { role: "user" };
+  Object.defineProperty(message, "tag", {
+    enumerable: true,
+    get: () => {
+      reads.count += 1;
+      return tag;
+    },
+  });
+  return { type: "message", message };
+}
+
+test("the Stop reader reads each user turn's tag once per process, and each decision still reads the branch it is given", async () => {
+  const reads = { count: 0 };
+  const stop = {
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: ["first", "second"] },
+  };
+  const turns = [coldUserTurn("first", reads), coldUserTurn("other", reads)];
+  // Two requests over the same entries: the second reads no stored record.
+  expect([...withdrawnMessages([stop, ...turns])]).toEqual(["second"]);
+  expect([...withdrawnMessages([stop, ...turns])]).toEqual(["second"]);
+  expect(reads.count).toBe(2);
+  // A branch that leaves the later user turn out, as `/tree` can: its withdrawal counts again.
+  expect([...withdrawnMessages([stop, turns[1]])]).toEqual(["first", "second"]);
+  expect(reads.count).toBe(2);
+  // A turn the request's prepared read reached is read there, and not again by the decision.
+  const later = coldUserTurn("second", reads);
+  await readTakesAhead([stop, ...turns, later]);
+  expect(reads.count).toBe(3);
+  expect([...withdrawnMessages([stop, ...turns, later])]).toEqual([]);
+  expect(reads.count).toBe(3);
+});
+
 // A person's targeted Dispatch message (`targeted: true`, which Dispatch sets on every message the
 // session's own delivery reached, whatever its target names: `model.SessionAnswer.Targeted`) is
 // in a request's lists only once the session's durable record proves it took it
@@ -1980,6 +2111,147 @@ function listText(...items: SessionAnswer[]): string {
   return text;
 }
 
+test("a new item after a structured list appends only the unseen item", async () => {
+  const session = {};
+  const newer = {
+    ...threadComment,
+    id: "comment-new",
+    at: "2026-10-27T11:30:00.000Z",
+    text: "New answer only.",
+  };
+  const read = readingEach(answeredWith(threadComment), answeredWith(newer, threadComment));
+  const first = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(JSON.stringify(first)).toContain("Ship it.");
+  const next = await withSessionAnswers(
+    [skill, ask, readCall, readResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(JSON.stringify(next?.at(-1))).toContain("New answer only.");
+  expect(JSON.stringify(next?.at(-1))).not.toContain("Ship it.");
+  expect(JSON.stringify(next?.at(-1))).not.toContain("This list replaces every earlier list");
+});
+
+test("a compaction that keeps a later update restores only items its cut removed", async () => {
+  const session = {};
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const read = readingEach(answeredWith(threadComment), answeredWith(newer, threadComment));
+  await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  await withSessionAnswers([skill, ask, readCall, readResult], requestOf(read, noBranch, session));
+  const compacted = await withSessionAnswers(
+    [summary, readCall, readResult, grepCall, grepResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(JSON.stringify(compacted?.at(-1))).toContain("Ship it.");
+  expect(JSON.stringify(compacted?.at(-1))).not.toContain("New answer only.");
+});
+
+test("a capped read does not repeat its omitted-tail notice after partial compaction", async () => {
+  const session = {};
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const withTail = (...items: SessionAnswer[]): CarriedAnswers => {
+    const options = { now: TAKE_NOW, total: 3 };
+    const rendered = renderSessionAnswers(items, options);
+    return {
+      ...answeredWith(...items),
+      text: rendered.text,
+      snapshot: { items, options, shown: rendered.shown },
+    };
+  };
+  const read = readingEach(withTail(threadComment), withTail(newer, threadComment));
+  await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  await withSessionAnswers([skill, ask, readCall, readResult], requestOf(read, noBranch, session));
+  const compacted = [summary, readCall, readResult, grepCall, grepResult];
+  const restored = await withSessionAnswers(compacted, requestOf(read, noBranch, session));
+  expect(JSON.stringify(restored?.at(-1))).toContain("Ship it.");
+  const next = await withSessionAnswers(
+    [...compacted, done, docs],
+    requestOf(read, noBranch, session)
+  );
+  expect(next?.at(-1)).toBe(docs);
+});
+
+test("successive updates retain earlier items, report a retraction once, and restore the full list after compaction", async () => {
+  const session = {};
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const edited = {
+    ...threadComment,
+    text: "Updated old answer.",
+    edited_at: "2026-10-27T11:45:00.000Z",
+  };
+  const newest = { ...threadComment, id: "comment-latest", text: "Third answer." };
+  const read = readingEach(
+    answeredWith(threadComment),
+    answeredWith(newer, threadComment),
+    answeredWith(newer, edited),
+    answeredWith(newer),
+    answeredWith(newer),
+    answeredWith(newest, newer),
+    answeredWith(newest, newer)
+  );
+  const turns = [
+    opened,
+    deep,
+    asked,
+    followed,
+    [...followed, { role: "user", content: [{ type: "text", text: "Again." }], timestamp: 20 }],
+    [...followed, { role: "user", content: [{ type: "text", text: "Next." }], timestamp: 21 }],
+    [
+      summary,
+      { role: "user", content: [{ type: "text", text: "After compaction." }], timestamp: 999 },
+    ],
+  ];
+  const results: (unknown[] | undefined)[] = [];
+  for (const messages of turns) {
+    results.push(await withSessionAnswers(messages, requestOf(read, noBranch, session)));
+  }
+  const update = JSON.stringify(results[2]?.at(-1));
+  expect(update).toContain("Updated old answer.");
+  expect(update).not.toContain("New answer only.");
+  const retraction = JSON.stringify(results[3]?.at(-1));
+  expect(retraction).toContain("Items no longer in the latest read");
+  expect(retraction).toContain("comment-1");
+  expect(retraction).not.toContain("Updated old answer.");
+  expect(JSON.stringify(results[4]?.at(-1))).toContain("Again.");
+  const third = JSON.stringify(results[5]?.at(-1));
+  expect(third).toContain("Third answer.");
+  expect(third).not.toContain("New answer only.");
+  expect(third).not.toContain("comment-1");
+  const compacted = JSON.stringify(results[6]?.at(-1));
+  expect(compacted).toContain("Third answer.");
+  expect(compacted).toContain("New answer only.");
+});
+
+test("an opaque legacy list is replaced once and does not return after a restart", async () => {
+  const legacy = answersSentEntry(
+    {
+      after: messageKey(ask),
+      blocks: [`${SESSION_ANSWERS_MARKER}\n\nOpaque old words.`, REPLACES],
+      taken_rule: true,
+    },
+    "legacy"
+  );
+  const newer = { ...threadComment, id: "comment-new", text: "New answer only." };
+  const read = async () => answeredWith(newer, threadComment);
+  const session = {};
+  const branch = branchOf(ask, legacy, readCall, readResult);
+  const messages = [skill, ask, readCall, readResult];
+  const first = await withSessionAnswers([...messages], requestOf(read, branch, session));
+  expect(JSON.stringify(first)).not.toContain("Opaque old words.");
+  expect(JSON.stringify(first?.at(-1))).toContain("New answer only.");
+  expect(JSON.stringify(first?.at(-1))).toContain("Ship it.");
+
+  const saved = recordedFor(session).map((entry, index) =>
+    answersSentEntry(entry, `saved-${index}`)
+  );
+  const resumed = await withSessionAnswers(
+    [...messages, grepCall, grepResult],
+    requestOf(read, branchOf(ask, legacy, readCall, readResult, ...saved, grepCall, grepResult))
+  );
+  expect(JSON.stringify(resumed)).not.toContain("Opaque old words.");
+  expect(JSON.stringify(resumed)).toContain("New answer only.");
+  expect(JSON.stringify(resumed?.at(-1))).not.toContain("New answer only.");
+});
+
 /** What a session's record proves it took: the messages `ids` name, and no
  *  `pi.sendUserMessage` turn. */
 function takesOf(...ids: string[]): SessionTakes {
@@ -2000,6 +2272,111 @@ const answer = {
   stopReason: "stop",
   timestamp: 8,
 };
+
+test("a targeted message below the full-list cap becomes a delta only after its take", async () => {
+  const shown = {
+    ...threadComment,
+    at: "2026-10-27T11:45:00.000Z",
+    text: "s".repeat(7_100),
+  };
+  const held = { ...waitingSend, text: "An untaken Send. ".padEnd(1_000, "h") };
+  const capped = answeredWith(shown, held);
+  expect(capped.snapshot?.shown).toEqual([{ kind: shown.kind, id: shown.id }]);
+
+  const session = {};
+  const read = readingEach(answeredWith(shown), capped);
+  const request = requestOf(read, noBranch, session);
+  await withSessionAnswers([skill, ask], request);
+  const turn = [skill, ask, readCall, readResult];
+  const untaken = await withSessionAnswers(turn, request);
+  expect(untaken).toEqual([skill, ask, listOf(listText(shown)), readCall, readResult]);
+
+  const taken = await withSessionAnswers([...turn, grepCall, grepResult], {
+    ...request,
+    takes: () => takesOf(held.id),
+  });
+  expect(taken?.at(-1)).toEqual(deltaOf(listText(held)));
+  // The live cases route their stand-in model by a request's newest message, which skips people's
+  // answers by the harness's own copy of this notice.
+  expect(newestMessage({ messages: taken ?? [] })).toBe(JSON.stringify(grepResult));
+});
+
+test.each([false, true])(
+  "Stop filtering an empty delta preserves earlier answers (cut read: %s)",
+  async (cut) => {
+    const session = {};
+    const complete = answeredWith(threadComment);
+    const options = { now: TAKE_NOW, total: 2 };
+    const rendered = renderSessionAnswers([takenSend], options);
+    const update = cut
+      ? {
+          ...answeredWith(takenSend),
+          text: rendered.text,
+          snapshot: { items: [takenSend], options, shown: rendered.shown },
+        }
+      : answeredWith(takenSend, threadComment);
+    const read = readingEach(complete, update, complete);
+    const request = {
+      ...requestOf(read, noBranch, session),
+      takes: () => takesOf(takenSend.id),
+    };
+    await withSessionAnswers([skill, ask], request);
+    const turn = [skill, ask, readCall, readResult];
+    const shown = await withSessionAnswers(turn, request);
+    expect(shown?.at(-1)).toEqual(deltaOf(cut ? defined(rendered.text) : listText(takenSend)));
+    const stop = {
+      type: "custom",
+      customType: STOP_WITHDRAWN_ENTRY,
+      data: { messageIds: [takenSend.id] },
+    };
+    const after = await withSessionAnswers([...turn, grepCall, grepResult], {
+      ...requestOf(read, branchOf(stop), session),
+      takes: request.takes,
+    });
+    expect(after?.[2]).toEqual(listOf(listText(threadComment)));
+    expect(JSON.stringify(after)).not.toContain(takenSend.text);
+    expect(JSON.stringify(after)).not.toContain("every item an earlier list showed was withdrawn");
+    expect(after?.at(-1)).toBe(grepResult);
+  }
+);
+
+test("Stop filtering a stored delta does not repeat its earlier invalidation", async () => {
+  const session = {};
+  const original = { ...threadComment, ref: "dispatch://CORE-7/comment/c-1" };
+  const edit = { ...original, text: "Do not ship.".padEnd(9_000, "x") };
+  const newer = {
+    ...threadComment,
+    id: "next-comment",
+    at: "2026-10-27T11:45:00.000Z",
+    text: "Review the release notes.",
+  };
+  const read = readingEach(
+    answeredWith(original),
+    answeredWith(takenSend, edit),
+    answeredWith(newer, takenSend, edit)
+  );
+  const request = {
+    ...requestOf(read, noBranch, session),
+    takes: () => takesOf(takenSend.id),
+  };
+  await withSessionAnswers([skill, ask], request);
+  const turn = [skill, ask, readCall, readResult];
+  const shown = await withSessionAnswers(turn, request);
+  expect(JSON.stringify(shown?.at(-1))).toContain(takenSend.text);
+  expect(JSON.stringify(shown?.at(-1))).toContain(original.ref);
+  const stop = {
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: [takenSend.id] },
+  };
+  const after = await withSessionAnswers([...turn, grepCall, grepResult], {
+    ...requestOf(read, branchOf(stop), session),
+    takes: request.takes,
+  });
+  expect(JSON.stringify(after)).not.toContain(takenSend.text);
+  expect(JSON.stringify(after?.slice(3, -1))).toContain(original.ref);
+  expect(after?.at(-1)).toEqual(deltaOf(listText(newer, edit)));
+});
 
 test("a targeted message the session has not taken leaves the list; the request that carries its turn as new input leaves it out too; the request after the reply appends one that holds it", async () => {
   const session = {};
@@ -2035,7 +2412,7 @@ test("a targeted message the session has not taken leaves the list; the request 
       ...requestOf(read, branchOf(ask, typedTurn, answer), session),
       takes: took,
     })
-  ).toEqual([skill, ask, listOf(without), typedTurn, answer, listOf(listText(...all))]);
+  ).toEqual([skill, ask, listOf(without), typedTurn, answer, deltaOf(listText(waitingSend))]);
 });
 
 test("a targeted message whose frame has not reached the plugin has no take and leaves the list at once; the item of a Dispatch that names no target goes on as at main, with no record read", async () => {
@@ -2206,19 +2583,13 @@ test("a card and a `pi.sendUserMessage` turn the request carries as new input le
   ).toEqual([...replied, listOf(listText(textSend, cardSend, threadComment, onIssue))]);
 });
 
-test("a `task` subagent's request reads its parent's record and carries none of its parent's conversation, so a message the parent took is listed there", async () => {
-  const parentEntries = [{ type: "message", id: "t1", message: typedTurn }];
+test("a task subagent removes a list an older handler placed after its request", () => {
   const task = {
     role: "user",
     content: [{ type: "text", text: "Summarize the diff." }],
     timestamp: 3,
   };
-  expect(
-    await withSessionAnswers([skill, task], {
-      ...requestOf(async () => answeredWith(waitingSend, threadComment), branchOf(task)),
-      takes: () => sessionTakes(parentEntries, "ses_parent"),
-    })
-  ).toEqual([skill, task, listOf(listText(waitingSend, threadComment))]);
+  expect(withoutSessionAnswers([skill, task, list], [])).toEqual([skill, task]);
 });
 
 test("an answers message an earlier build sent that printed a targeted message the session has not taken is rebuilt without it, by the read's target where its items name none; once the session took it, the message keeps its bytes", async () => {
@@ -2245,7 +2616,7 @@ test("an answers message an earlier build sent that printed a targeted message t
   const safe = listOf(listText(threadComment));
   expect(
     await withSessionAnswers([...messages], requestOf(read, branchOf(ask, recorded, reply)))
-  ).toEqual([skill, ask, safe, reply, safe]);
+  ).toEqual([skill, ask, safe, reply]);
 
   // A legacy record, with words alone, cannot be split: the request's own safe list stands in.
   const legacy = answersSentEntry(
@@ -2254,7 +2625,7 @@ test("an answers message an earlier build sent that printed a targeted message t
   );
   expect(
     await withSessionAnswers([...messages], requestOf(read, branchOf(ask, legacy, reply)))
-  ).toEqual([skill, ask, safe, reply, safe]);
+  ).toEqual([skill, ask, safe, reply]);
 
   expect(
     await withSessionAnswers([...messages], {
@@ -2299,7 +2670,7 @@ test("new-input ids are excluded from every rebuilt list, not only the current l
       ),
       takes: () => takesOf(waitingSend.id),
     })
-  ).toEqual([skill, ask, safe, reply, typedTurn, safe]);
+  ).toEqual([skill, ask, safe, reply, typedTurn]);
 });
 
 test("stored target metadata identifies an unsafe legacy list when the current read fails; only that list is omitted and the failure line remains", async () => {
@@ -2437,7 +2808,7 @@ test("a written local command report does not prove a final POST: not_known stay
   expect(await withSessionAnswers([...conversation], request())).toEqual([
     ...conversation,
     safe,
-    listOf(listText(command, threadComment)),
+    deltaOf(listText(command)),
   ]);
 });
 
@@ -2536,9 +2907,94 @@ test("a list main placed last, with its record in the branch, gives way to this 
     readResult,
     grepCall,
     grepResult,
-    listOf(text),
+    deltaOf(listText(waitingSend)),
   ]);
   expect(paths).toEqual(["cache", "cache"]);
+});
+
+test("a list an older copy placed, decided from the local cache, reads its takes' record ahead of the takes", async () => {
+  const order: string[] = [];
+  const paths: string[] = [];
+  const text = listText(waitingSend, threadComment);
+  const result = await withSessionAnswers([skill, ask, listOf(text)], {
+    ...requestOf(
+      async () => answeredWith(waitingSend, threadComment),
+      branchOf(ask, mainRecord(ask, "a-main-1")),
+      {}
+    ),
+    readTakes: async () => {
+      order.push("read ahead");
+    },
+    takes: () => {
+      order.push("takes");
+      return NO_TAKES;
+    },
+    legacySnapshot: async () => answeredWith(waitingSend, threadComment).snapshot,
+    legacyFallback: (source: "cache" | "read") => paths.push(source),
+  });
+  expect(result).toEqual([skill, ask, listOf(listText(threadComment))]);
+  expect(paths).toEqual(["cache"]);
+  expect(order[0]).toBe("read ahead");
+  expect(order).toContain("takes");
+});
+
+test("a failure line an older copy placed, on a request that carries a person's message as new input, reads its takes' record ahead once", async () => {
+  const order: string[] = [];
+  const reason = "Dispatch did not answer within 800 ms";
+  const typed = {
+    role: "user",
+    content: [{ type: "text", text: waitingSend.text }],
+    tag: waitingSend.id,
+    timestamp: 5,
+  };
+  await withSessionAnswers([skill, ask, typed, listOf(sessionAnswersFailureLine(reason))], {
+    ...requestOf(async () => failedRead(reason), branchOf(ask, typed), {}),
+    readTakes: async () => {
+      order.push("read ahead");
+    },
+    takes: () => {
+      order.push("takes");
+      return NO_TAKES;
+    },
+  });
+  expect(order.filter((step) => step === "read ahead")).toEqual(["read ahead"]);
+  expect(order.indexOf("read ahead")).toBeLessThan(order.indexOf("takes"));
+});
+
+// Every request reads every answers message sent the branch records: its anchor, whether the take
+// rule recorded it, and its targeted items. A long session holds a thousand, whose data Oh My Pi
+// parses again on each access of an older entry.
+test("requests over a long branch read each answers message sent at most once per process, those they rebuild included", async () => {
+  const reads = new Map<string, number>();
+  const cold = (entry: unknown, id: string): unknown => {
+    const holder = entry as Record<string, unknown>;
+    const data = JSON.stringify(holder.data);
+    Object.defineProperty(holder, "data", {
+      enumerable: true,
+      get: () => {
+        reads.set(id, (reads.get(id) ?? 0) + 1);
+        return JSON.parse(data);
+      },
+    });
+    return holder;
+  };
+  const before = Array.from({ length: 30 }, (_, index) =>
+    cold(
+      mainRecord({ role: "assistant", timestamp: 1_000 + index }, `old-${index}`),
+      `old-${index}`
+    )
+  );
+  const branch = branchOf(...before, ask, cold(mainRecord(ask, "a-main-1"), "a-main-1"));
+  const session = {};
+  const messages = [skill, ask, listOf(listText(waitingSend, threadComment)), readCall, readResult];
+  for (let request = 0; request < 2; request++) {
+    await withSessionAnswers(
+      [...messages],
+      requestOf(async () => answeredWith(waitingSend, threadComment), branch, session)
+    );
+  }
+  expect(reads.size).toBe(31);
+  expect([...reads].filter(([, count]) => count > 1)).toEqual([]);
 });
 
 test("a list main placed last that no cache rebuilds, with this copy's read failing and nothing cached, gives way to the failure line on every request, and the session is told once", async () => {
@@ -2585,4 +3041,562 @@ test("main's rebuild of its own record, taken off on a request this copy's faili
     await withSessionAnswers([skill, ask, listOf(text), readCall, readResult], request())
   ).toEqual([skill, ask, readCall, readResult, sent(sessionAnswersFailureLine(reason))]);
   expect(omitted).toEqual(["untaken"]);
+});
+
+test("a side turn replays the structured stand-in the main request used after Stop withdrew a legacy item", async () => {
+  const session = {};
+  const legacy = answersSentEntry(
+    {
+      after: messageKey(ask),
+      blocks: [listText(waitingSend, threadComment), REPLACES],
+      words: sessionAnswersWords([waitingSend, threadComment]),
+    },
+    "legacy-before-stop"
+  );
+  const stop = {
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: [waitingSend.id] },
+  };
+  const branch = branchOf(ask, legacy, stop, reply);
+  const read = async () => answeredWith(threadComment);
+  const main = await withSessionAnswers([skill, ask, reply], requestOf(read, branch, session));
+  const safe = listOf(listText(threadComment));
+  expect(main).toEqual([skill, ask, safe, reply]);
+  const records = recordedFor(session).length;
+  const side = await withSessionAnswers([skill, ask, reply, sideTurnNotice, sidePrompt], {
+    ...requestOf(
+      async () => {
+        throw new Error("a side turn must not read");
+      },
+      branch,
+      session
+    ),
+  });
+  expect(side).toEqual([...defined(main), sideTurnNotice, sidePrompt]);
+  expect(recordedFor(session)).toHaveLength(records);
+});
+
+test("a side turn cannot restore an unmarked targeted item the main request held back using its read's metadata", async () => {
+  const session = {};
+  const unmarked = { ...waitingSend, targeted: undefined };
+  const prior = answeredWith(unmarked, threadComment);
+  const old = answersSentEntry(
+    {
+      after: messageKey(ask),
+      blocks: [listText(unmarked, threadComment), REPLACES],
+      words: prior.words,
+      snapshot: prior.snapshot,
+    },
+    "before-target-metadata"
+  );
+  const branch = branchOf(ask, old, reply);
+  const newer = {
+    ...threadComment,
+    id: "comment-after-take-filter",
+    at: "2026-10-27T11:20:00.000Z",
+    text: "Check the release notes too.",
+  };
+  const main = await withSessionAnswers(
+    [skill, ask, reply],
+    requestOf(async () => answeredWith(waitingSend, newer, threadComment), branch, session)
+  );
+  const safe = listOf(listText(threadComment));
+  expect(main).toEqual([skill, ask, safe, reply, deltaOf(listText(newer))]);
+  const side = await withSessionAnswers(
+    [skill, ask, reply, sideTurnNotice, sidePrompt],
+    requestOf(
+      async () => {
+        throw new Error("a side turn must not read");
+      },
+      branch,
+      session
+    )
+  );
+  expect(side).toEqual([...defined(main), sideTurnNotice, sidePrompt]);
+  expect(JSON.stringify(side)).not.toContain(waitingSend.text);
+});
+
+test("a streaming reply and BTW history cannot reopen a targeted item the main request carried as new input", async () => {
+  const session = {};
+  const prior = answeredWith(waitingSend, threadComment);
+  const old = answersSentEntry(
+    {
+      after: messageKey(ask),
+      blocks: [listText(waitingSend, threadComment), REPLACES],
+      words: prior.words,
+      snapshot: prior.snapshot,
+    },
+    "before-new-input"
+  );
+  const branch = branchOf(ask, old, typedTurn);
+  const request = () => ({
+    ...requestOf(async () => prior, branch, session),
+    takes: () => takesOf(waitingSend.id),
+  });
+  const main = await withSessionAnswers([skill, ask, typedTurn], request());
+  const safe = listOf(listText(threadComment));
+  expect(main).toEqual([skill, ask, safe, typedTurn]);
+  const partial = { ...answer, content: [{ type: "text", text: "Checking the docs…" }] };
+  const history = [
+    { ...sidePrompt, timestamp: 20 },
+    { ...reply, timestamp: 21 },
+  ];
+  const records = recordedFor(session).length;
+  expect(
+    await withSessionAnswers([skill, ask, typedTurn, sideTurnNotice, ...history, sidePrompt], {
+      ...request(),
+      read: async () => {
+        throw new Error("a side turn must not read");
+      },
+    })
+  ).toEqual([...defined(main), sideTurnNotice, ...history, sidePrompt]);
+  const side = await withSessionAnswers(
+    [skill, ask, typedTurn, partial, sideTurnNotice, ...history, sidePrompt],
+    request()
+  );
+  expect(side).toEqual([...defined(main), partial, sideTurnNotice, ...history, sidePrompt]);
+  expect(JSON.stringify(side?.slice(0, 3))).not.toContain(waitingSend.text);
+  expect(recordedFor(session)).toHaveLength(records);
+});
+
+test("a side turn strips another handler's placed lists and does not restore records the main request discarded", async () => {
+  const session = {};
+  const unsafe = listOf(listText(waitingSend, threadComment));
+  const safe = listOf(listText(threadComment));
+  const branch = branchOf(ask, mainRecord(ask, "older-handler"));
+  const request = () => ({
+    ...requestOf(async () => answeredWith(waitingSend, threadComment), branch, session),
+    legacySnapshot: async () => answeredWith(waitingSend, threadComment).snapshot,
+  });
+  const main = await withSessionAnswers([skill, ask, unsafe], request());
+  expect(main).toEqual([skill, ask, safe]);
+  // A second copy follows a handler that returned a fresh array. An old copy also rebuilt its
+  // own discarded list; neither list may be copied twice or bring the waiting message back.
+  const side = await withSessionAnswers(
+    [skill, ask, unsafe, safe, reply, sideTurnNotice, sidePrompt],
+    request()
+  );
+  expect(side).toEqual([...defined(main), reply, sideTurnNotice, sidePrompt]);
+  expect(JSON.stringify(side)).not.toContain(waitingSend.text);
+  expect(await withSessionAnswers(defined(side), request())).toBeUndefined();
+});
+
+test("an older copy's trailing list on a side turn is removed without reading or recording for its prompt", async () => {
+  const session = {};
+  const read = async () => answeredWith(threadComment);
+  const main = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(main).toEqual([skill, ask, listOf(listText(threadComment))]);
+  const records = recordedFor(session).length;
+  let recovered = 0;
+  const side = await withSessionAnswers(
+    [skill, ask, reply, sideTurnNotice, sidePrompt, listOf(listText(waitingSend, threadComment))],
+    {
+      ...requestOf(
+        async () => {
+          throw new Error("a side turn must not read");
+        },
+        noBranch,
+        session
+      ),
+      legacySnapshot: async () => {
+        recovered += 1;
+        return answeredWith(waitingSend, threadComment).snapshot;
+      },
+    }
+  );
+  expect(side).toEqual([...defined(main), reply, sideTurnNotice, sidePrompt]);
+  expect(recovered).toBe(0);
+  expect(recordedFor(session)).toHaveLength(records);
+});
+
+test("an older copy deciding a private request first cannot suppress the safe replay", async () => {
+  const session = {};
+  const main = await withSessionAnswers(
+    [skill, ask],
+    requestOf(async () => answeredWith(threadComment), noBranch, session)
+  );
+  expect(main).toEqual([skill, ask, listOf(listText(threadComment))]);
+  const key = Symbol.for("legion.pi-envoy.session-answers-requests.v2");
+  const older: WeakSet<object> = Reflect.get(globalThis, key);
+  for (const own of [[sideTurnNotice, sidePrompt], [handoffPrompt]]) {
+    const messages = [skill, ask, reply, ...own];
+    older.add(messages);
+    const request = requestOf(
+      async () => {
+        throw new Error("a private request must not read");
+      },
+      noBranch,
+      session
+    );
+    const output = await withSessionAnswers(messages, request);
+    expect(output).toEqual([...defined(main), reply, ...own]);
+    expect(older.has(defined(output))).toBe(true);
+    expect(await withSessionAnswers(defined(output), request)).toBeUndefined();
+  }
+});
+
+test.each(["current image", "history image", "per-request notice"])(
+  "a side turn with a %s after its notice stays private",
+  async (kind) => {
+    const session = {};
+    const main = await withSessionAnswers(
+      [skill, ask],
+      requestOf(async () => answeredWith(threadComment), noBranch, session)
+    );
+    expect(main).toEqual([skill, ask, listOf(listText(threadComment))]);
+    const image = {
+      role: "custom",
+      customType: "image-attachment-description",
+      content: [{ type: "text", text: "The image shows a build failure." }],
+      attribution: "user",
+      display: false,
+      timestamp: 15,
+    };
+    const history =
+      kind === "history image"
+        ? [{ ...sidePrompt, timestamp: 14 }, image, { ...reply, timestamp: 16 }]
+        : kind === "current image"
+          ? [image]
+          : [
+              {
+                role: "developer",
+                content: [{ type: "text", text: "per-call note" }],
+                timestamp: 0,
+              },
+            ];
+    const records = recordedFor(session).length;
+    const side = await withSessionAnswers(
+      [skill, ask, reply, sideTurnNotice, ...history, sidePrompt],
+      requestOf(
+        async () => {
+          throw new Error("a side turn must not read");
+        },
+        noBranch,
+        session
+      )
+    );
+    expect(side).toEqual([...defined(main), reply, sideTurnNotice, ...history, sidePrompt]);
+    expect(recordedFor(session)).toHaveLength(records);
+  }
+);
+
+test("a request-local user suffix cannot hide a side turn from the handlers", async () => {
+  const session = {};
+  const main = await withSessionAnswers(
+    [skill, ask],
+    requestOf(async () => answeredWith(threadComment), noBranch, session)
+  );
+  expect(main).toEqual([skill, ask, listOf(listText(threadComment))]);
+  const extra = sent("Another extension's request-local context.");
+  const messages = [skill, ask, reply, sideTurnNotice, sidePrompt, extra];
+  const records = recordedFor(session).length;
+  const side = await withSessionAnswers(
+    messages,
+    requestOf(
+      async () => {
+        throw new Error("a side turn must not read");
+      },
+      noBranch,
+      session
+    )
+  );
+  expect(side).toEqual([...defined(main), reply, sideTurnNotice, sidePrompt, extra]);
+  expect(recordedFor(session)).toHaveLength(records);
+});
+
+test("a real tool result still prevents a historical notice from classifying a later request as a side turn", async () => {
+  const { read, calls } = reading(LIST);
+  const messages = [skill, ask, sideTurnNotice, readResult, sidePrompt];
+  expect(await withSessionAnswers(messages, requestOf(read, noBranch))).toEqual([
+    ...messages,
+    list,
+  ]);
+  expect(calls()).toBe(1);
+});
+
+test.each([true, false])(
+  "a private request replays an unrecorded compaction decision rather than older lists (compacting: %s)",
+  async (compacting) => {
+    const session = {};
+    await withSessionAnswers(
+      [skill, ask],
+      requestOf(async () => carry(LIST), noBranch, session)
+    );
+    const conversation = [skill, ask, readCall, readResult];
+    const branch = branchOf(ask, readCall, readResult);
+    if (!compacting) {
+      // The whole conversion immediately after a remote cut takes the compaction path even
+      // if the live compacting flag has already cleared.
+      expect(
+        await withSessionAnswers(
+          [skill, ask],
+          requestOf(async () => carry(LATER), branch, session)
+        )
+      ).toBeUndefined();
+    }
+    const main = await withSessionAnswers(
+      [...conversation],
+      requestOf(async () => carry(LATER), branch, session, compacting)
+    );
+    expect(main).toEqual([...conversation, later]);
+    const records = recordedFor(session).length;
+    for (const own of [[sideTurnNotice, sidePrompt], [handoffPrompt]]) {
+      expect(
+        await withSessionAnswers(
+          [...conversation, ...own],
+          requestOf(
+            async () => {
+              throw new Error("a private request must not read");
+            },
+            branch,
+            session,
+            compacting
+          )
+        )
+      ).toEqual([...defined(main), ...own]);
+    }
+    expect(recordedFor(session)).toHaveLength(records);
+  }
+);
+
+// Oh My Pi's handoff runs while the session reads as compacting. A compaction that starts after
+// the main loop's last request changes nothing that request sent, so a side request repeats it.
+test("a side request after a compaction starts repeats the main request sent before it", async () => {
+  const session = {};
+  await withSessionAnswers(
+    [skill, ask],
+    requestOf(async () => carry(LIST), noBranch, session)
+  );
+  const side = [skill, ask, reply, sideTurnNotice, sidePrompt];
+  expect(
+    await withSessionAnswers(
+      side,
+      requestOf(
+        async () => {
+          throw new Error("a side request must not read");
+        },
+        noBranch,
+        session,
+        true
+      )
+    )
+  ).toEqual([skill, ask, list, reply, sideTurnNotice, sidePrompt]);
+});
+
+// A person's Stop can withdraw a listed message after the main loop's request sent its list. A
+// side turn must not re-render that list from its snapshot: the snapshot still holds a targeted
+// message the main request held back, which a re-render would show. It leaves the list out.
+test("a side turn after a later Stop leaves out the list rather than re-render a message main held back", async () => {
+  const session = {};
+  const branch: unknown[] = [];
+  const request = (read: () => Promise<CarriedAnswers | undefined>) => ({
+    ...requestOf(read, () => branch, session),
+    takes: () => takesOf(takenSend.id),
+  });
+  const main = await withSessionAnswers(
+    [skill, ask],
+    request(async () => answeredWith(waitingSend, takenSend, threadComment))
+  );
+  expect(JSON.stringify(main)).toContain(takenSend.text);
+  expect(JSON.stringify(main)).not.toContain(waitingSend.text);
+  branch.push({
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { turnId: "turn-1", messageIds: [takenSend.id], at: 0 },
+  });
+  const side = await withSessionAnswers(
+    [skill, ask, sideTurnNotice, sidePrompt],
+    request(async () => {
+      throw new Error("a side request must not read");
+    })
+  );
+  const sent = JSON.stringify(side ?? []);
+  expect(sent).not.toContain(waitingSend.text);
+  expect(sent).not.toContain(takenSend.text);
+});
+
+// The character cap left the oldest message out of the main request's list. A later Stop frees
+// room under the cap, so a re-render would show that message, which the main request never sent:
+// a side turn leaves the list out instead.
+test("a side turn after a later Stop does not re-render a list into a message the cap left out", async () => {
+  const session = {};
+  const branch: unknown[] = [];
+  const long = (word: string) => `${word} `.repeat(450);
+  const newest: SessionAnswer = {
+    ...ITEM,
+    id: "message-newest",
+    at: "2026-10-27T11:50:00.000Z",
+    text: long("newest"),
+  };
+  const middle: SessionAnswer = {
+    ...ITEM,
+    id: "message-middle",
+    at: "2026-10-27T11:40:00.000Z",
+    text: long("middle"),
+  };
+  const oldest: SessionAnswer = {
+    ...ITEM,
+    id: "message-oldest",
+    at: "2026-10-27T11:30:00.000Z",
+    text: long("oldest"),
+  };
+  const main = await withSessionAnswers(
+    [skill, ask],
+    requestOf(
+      async () => answeredWith(newest, middle, oldest),
+      () => branch,
+      session
+    )
+  );
+  expect(JSON.stringify(main)).toContain("middle middle");
+  expect(JSON.stringify(main)).not.toContain("oldest oldest");
+  branch.push({
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { turnId: "turn-1", messageIds: [newest.id], at: 0 },
+  });
+  const side = await withSessionAnswers(
+    [skill, ask, sideTurnNotice, sidePrompt],
+    requestOf(
+      async () => {
+        throw new Error("a side request must not read");
+      },
+      () => branch,
+      session
+    )
+  );
+  const sent = JSON.stringify(side ?? []);
+  expect(sent).not.toContain("oldest oldest");
+  expect(sent).not.toContain("newest newest");
+});
+
+// Two copies of the extension each see a remote compaction's conversion up to its cut. The first
+// passes it on unchanged; the second must not take it for a main-loop request and lose the one
+// side turns repeat.
+test("a second copy passing on a compaction's cut conversion keeps the main request side turns repeat", async () => {
+  const session = {};
+  const main = await withSessionAnswers(
+    [skill, ask],
+    requestOf(async () => carry(LIST), noBranch, session)
+  );
+  expect(main).toEqual([skill, ask, list]);
+  const branch = branchOf(ask, reply);
+  const never = async () => {
+    throw new Error("a conversion or a side request must not read");
+  };
+  const cut = [skill, ask];
+  for (let copy = 0; copy < 2; copy += 1) {
+    expect(await withSessionAnswers(cut, requestOf(never, branch, session, true))).toBeUndefined();
+  }
+  expect(
+    await withSessionAnswers(
+      [skill, ask, reply, sideTurnNotice, sidePrompt],
+      requestOf(never, branch, session, true)
+    )
+  ).toEqual([skill, ask, list, reply, sideTurnNotice, sidePrompt]);
+});
+
+test("a private request observes the safe main decision of an older take-aware handler without rereading it", async () => {
+  const session = {};
+  const branch = branchOf(ask, mainRecord(ask, "older-main"), typedTurn);
+  const request = () => ({
+    ...requestOf(
+      async () => {
+        throw new Error("an already-decided or private request must not read");
+      },
+      branch,
+      session
+    ),
+    takes: () => takesOf(waitingSend.id),
+  });
+  const safe = listOf(listText(threadComment));
+  const main = [skill, ask, safe, typedTurn];
+  const decided: WeakSet<object> = Reflect.get(
+    globalThis,
+    Symbol.for("legion.pi-envoy.session-answers-requests.v2")
+  );
+  decided.add(main);
+  expect(await withSessionAnswers(main, request())).toBeUndefined();
+  const partial = { ...answer, content: [{ type: "text", text: "Checking…" }] };
+  const side = await withSessionAnswers(
+    [skill, ask, typedTurn, partial, sideTurnNotice, sidePrompt],
+    request()
+  );
+  expect(side).toEqual([...main, partial, sideTurnNotice, sidePrompt]);
+  expect(JSON.stringify(side?.slice(0, 3))).not.toContain(waitingSend.text);
+  expect(recordedFor(session)).toHaveLength(0);
+});
+
+test("a private request with no observed safe main decision omits unverifiable old lists", async () => {
+  const branch = branchOf(ask, mainRecord(ask, "unobserved-main"), typedTurn);
+  const partial = { ...answer, content: [{ type: "text", text: "Checking…" }] };
+  expect(
+    await withSessionAnswers([skill, ask, typedTurn, partial, sideTurnNotice, sidePrompt], {
+      ...requestOf(async () => {
+        throw new Error("a private request must not read");
+      }, branch),
+      takes: () => takesOf(waitingSend.id),
+    })
+  ).toBeUndefined();
+});
+
+test("a new Stop omits an unverifiable legacy list observed in a main decision", async () => {
+  const session = {};
+  const branch: unknown[] = [...branchOf(ask)()];
+  const main = await withSessionAnswers(
+    [skill, ask],
+    requestOf(
+      async () => answeredWith(threadComment),
+      () => branch,
+      session
+    )
+  );
+  expect(main).toEqual([skill, ask, listOf(listText(threadComment))]);
+  // An unverifiable legacy source may contain the stopped id. The side request has no safe
+  // structured reread to replace it, so the whole list must be omitted.
+  const olderMain = [skill, ask, sent(listText(threadComment))];
+  const decided: WeakSet<object> = Reflect.get(
+    globalThis,
+    Symbol.for("legion.pi-envoy.session-answers-requests.v2")
+  );
+  decided.add(olderMain);
+  const request = () =>
+    requestOf(
+      async () => {
+        throw new Error("an already-decided or private request must not read");
+      },
+      () => branch,
+      session
+    );
+  await withSessionAnswers(olderMain, request());
+  branch.push({
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { messageIds: [waitingSend.id] },
+  });
+  const messages = [skill, ask, reply, sideTurnNotice, sidePrompt];
+  expect(await withSessionAnswers(messages, request())).toEqual(messages);
+  expect(recordedFor(session)).toHaveLength(1);
+});
+
+test("a streaming assistant replacing the last conversation message keeps every preceding placed byte", async () => {
+  const session = {};
+  const read = async () => answeredWith(threadComment);
+  await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  const main = await withSessionAnswers([skill, ask, reply], requestOf(read, noBranch, session));
+  expect(main).toEqual([skill, ask, listOf(listText(threadComment)), reply]);
+  const partial = { ...answer, content: [{ type: "text", text: "Still checking…" }] };
+  expect(
+    await withSessionAnswers(
+      [skill, ask, partial, sideTurnNotice, sidePrompt],
+      requestOf(
+        async () => {
+          throw new Error("a side turn must not read");
+        },
+        noBranch,
+        session
+      )
+    )
+  ).toEqual([skill, ask, listOf(listText(threadComment)), partial, sideTurnNotice, sidePrompt]);
 });

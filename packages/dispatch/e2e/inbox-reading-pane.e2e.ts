@@ -64,6 +64,7 @@ import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
+  inboxAnswerAsks,
   inboxRead,
   logReads,
   savesEnded,
@@ -256,8 +257,9 @@ async function openQuestionInColumns(context: BrowserContext, askId: string) {
   return { card, page, row };
 }
 
+/** Whether a list answer of the one Inbox read holds no ask `askId`. */
 function omitsAsk(body: unknown, askId: string): boolean {
-  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+  return !inboxAnswerAsks(body).some((ask) => ask.id === askId);
 }
 
 function retractQuestion(askId: string, reason = "No longer needed.") {
@@ -1080,7 +1082,7 @@ test("an option key's pick whose decision block draws after a live update took a
 }) => {
   const seed = await seedInbox();
   const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
-  // The question waits in the reader's Later, so the head of its view offers Un-snooze.
+  // The question waits in the reader's Snoozed band, so the head of its view offers Un-snooze.
   await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
   const alice = await asUser(browser, "alice");
   try {
@@ -1088,7 +1090,7 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.setViewportSize({ height: 800, width: 1024 });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
-    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
     // The block's document is held, as a slow server would hold it, and its text is waited for,
@@ -1772,7 +1774,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     // From here every read of the Inbox waits, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
     let held = 0;
-    await page.route("**/api/v1/inbox", async (route) => {
+    await page.route(inboxRead, async (route) => {
       held += 1;
       await release.promise;
       await route.continue();

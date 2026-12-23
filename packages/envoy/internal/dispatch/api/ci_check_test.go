@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/checknames"
 )
 
 // The check run every ci_check of these tests names, and the negative control a check CI proves
@@ -59,14 +59,14 @@ var ciCheckSelfDependentBreaks = []struct {
 	attributes map[string]any
 }{
 	{
-		ciCheck:    contracts.MergeBotCheck,
-		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + contracts.MergeBotCheck + `"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": contracts.MergeBotCheck},
+		ciCheck:    checknames.MergeBotCheck,
+		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + checknames.MergeBotCheck + `"`,
+		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": checknames.MergeBotCheck},
 	},
 	{
-		ciCheck:    contracts.MergeWindowCheck,
-		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + contracts.MergeWindowCheck + `"`,
-		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": contracts.MergeWindowCheck},
+		ciCheck:    checknames.MergeWindowCheck,
+		markdown:   `negative_control="` + ciCheckNegativeControl + `" ci_check="` + checknames.MergeWindowCheck + `"`,
+		attributes: map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": checknames.MergeWindowCheck},
 	},
 }
 
@@ -454,17 +454,15 @@ var ciRepoBreaks = []struct {
 // Each rule of ci_repo is refused on every route that writes a document, as each rule of a check
 // CI proves is (TestEveryDocumentWriteRefusesACICheckThatBreaksARule): 400 INVALID_CI_CHECK
 // naming the block, its ci_repo and the rule. Nothing of a refused write is stored, and a check
-// whose ci_check and ci_repo keep every rule reads back under the real staged manifest.
-// The next-release fixture permits native writer-rule inputs while ci_repo creation is staged.
+// whose ci_check and ci_repo keep every rule reads back under this build's own manifest.
 func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
-	// Not parallel: the writer-rule fixture swaps the process-global schema manifest.
+	t.Parallel()
 	handler, _, broken := newBrokenTestServer(t)
 	issue := createInteractionIssue(t, handler, "CIP", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
 	id := verification.Artifact.ID
 	before := documentMarkdown(t, handler, id)
 
-	restore := useTheNextReleasesManifest(t)
 	for _, test := range ciRepoBreaks {
 		t.Run(test.name, func(t *testing.T) {
 			added := before + "\n" + ciCheckBlock("c2", test.markdown)
@@ -497,7 +495,6 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	}); response.Code != http.StatusOK {
 		t.Fatalf("insert a check whose ci_check and ci_repo keep every rule: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	restore()
 
 	checks := servedCheckMembers(t, handler, issue.Key)
 	requireCheckMember(t, checks, "c2", "ci_repo", `"acme/widgets"`)
@@ -505,10 +502,10 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	requireCheckMember(t, checks, "c1", "ci_repo", "")
 }
 
-// Existing applicability survives edits beside the check and removal of CI derivation.
-// The future-field seed is restored before this build's own reader and write-retention checks.
+// This build creates ci_repo in a document that holds none. The repository scope survives edits
+// beside the check and removal of CI derivation, while a malformed repository stays refused.
 func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
-	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "CIT", "Check repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -516,17 +513,9 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 	id := verification.Artifact.ID
 	before := documentMarkdown(t, handler, id)
 	withRepo := before + "\n" + ciCheckBlock("c2", ciCheckKept+" "+ciRepoWidgets)
-	requireMarkdownRefused(t, uploadVerification(t, handler, issue.Key, withRepo),
-		"a replacement adding ci_repo to a document that holds none",
-		`this Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`)
-	if after := documentMarkdown(t, handler, id); after != before {
-		t.Fatalf("verification.md after the refused replacement = %q, want %q unchanged", after, before)
+	if response := uploadVerification(t, handler, issue.Key, withRepo); response.Code != http.StatusCreated {
+		t.Fatalf("this build adding ci_repo to a document that holds none: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
-	seedRepositoryApplicability(t, func() {
-		if response := uploadVerification(t, handler, issue.Key, withRepo); response.Code != http.StatusCreated {
-			t.Fatalf("seed future ci_repo: status=%d body=%s, want 201", response.Code, response.Body.String())
-		}
-	})
 	if response := applyOp(t, handler, id, map[string]any{"op": "replace", "find": "Intro.", "with": "Introduction."}); response.Code != http.StatusOK {
 		t.Fatalf("edit beside scoped check: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -554,7 +543,7 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 // scope, a malformed repository is removed, and removing broken CI derivation leaves
 // valid scope intact. A second settlement repairs nothing again.
 func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
-	// Not parallel: browser-document seeding temporarily swaps the process-global schema manifest.
+	t.Parallel()
 	documents, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "CIU", "CI repositories", "A spec\n")
 	verification := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckOrdinary))
@@ -589,14 +578,12 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 		}
 	}
 
-	seedRepositoryApplicability(t, func() {
-		writeBrowserDocument(t, documents, id, strings.Join([]string{
-			ciCheckBlock("c1", ciCheckOrdinary+" "+ciRepoWidgets),
-			ciCheckBlock("c2", ciCheckKept+` ci_repo="acme"`),
-			ciCheckBlock("c3", ciCheckBreaks[0].markdown+" "+ciRepoWidgets),
-			ciCheckBlock("c4", ciCheckKept+" "+ciRepoWidgets),
-		}, "\n"))
-	})
+	writeBrowserDocument(t, documents, id, strings.Join([]string{
+		ciCheckBlock("c1", ciCheckOrdinary+" "+ciRepoWidgets),
+		ciCheckBlock("c2", ciCheckKept+` ci_repo="acme"`),
+		ciCheckBlock("c3", ciCheckBreaks[0].markdown+" "+ciRepoWidgets),
+		ciCheckBlock("c4", ciCheckKept+" "+ciRepoWidgets),
+	}, "\n"))
 	settle("the browser's write")
 	assertSettled("the browser's write settled")
 

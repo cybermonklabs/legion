@@ -1,9 +1,12 @@
 /**
  * The reading column's own pick of a row against the row the reader picks, at 1440 px.
- * The thread read (`api.listMyReplies`) is held until a row lands it (`holdThreadsRead`), and the
- * column picks a row by itself only once every row the list will draw has arrived (`rowsReady`,
- * `pane-selection.ts`). It picks its first row only where the reader picked none, or on the
- * browser's Back onto an entry that names no row.
+ * The thread read (`api.listMyReplies`, answered inside the one Inbox read) is held until a row
+ * lands it (`holdThreadsRead`), and the column picks a row by itself only once every row the list
+ * will draw has arrived (`rowsReady`, `pane-selection.ts`). It picks its first row only where the
+ * reader picked none, or on the browser's Back onto an entry that names no row. A cold load reads
+ * the asks with the threads in one request, so the rows below whose asks are drawn while the first
+ * thread read is out start from the asks an earlier read left (`seedAsksReadBefore`): a reader who
+ * opened Done, which reads the asks and not the threads, and then the Inbox list.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -14,7 +17,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { inboxQuery, inboxThreadsQuery } from "../../api/queries";
+import { inboxKey, inboxThreadsQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useHistoryEntry } from "../../lib/page-address";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -22,7 +25,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { replyRow } from "../threads/replies-fixture";
 import { inboxEntryState } from "./entry-state";
 import { Inbox } from "./Inbox";
-import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
+import { installInboxApiMocks, mockAskReads, mockCommentThreadReads } from "./inbox-fixture";
 import {
   address,
   holdThreadsRead,
@@ -31,6 +34,7 @@ import {
   RouteProbe,
   renderInbox,
   rowIds,
+  seedAsksReadBefore,
   selectedIds,
   shortRow,
 } from "./inbox-page-fixture";
@@ -81,8 +85,9 @@ interface MountedInbox {
   readonly queryClient: QueryClient;
 }
 
-/** The Inbox page at 1440 px, on the last of `paths`: its asks `ask-a` then `ask-b` answer at
- *  once, and its thread read waits for the row to land it. */
+/** The Inbox page at 1440 px, on the last of `paths`: its asks `ask-a` then `ask-b` stand drawn
+ *  from an earlier read (`seedAsksReadBefore`) and answer at once when read again, and its thread
+ *  read waits for the row to land it. */
 function inboxAt(paths: readonly string[]): MountedInbox {
   const narrow = widenToReadingPane();
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -91,11 +96,12 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([askA, askB]);
   const getAsk = mockAskReads([askA, askB, askC]);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  seedAsksReadBefore(queryClient, [askA, askB]);
   const view = render(
     <MemoryRouter initialEntries={[...paths]} initialIndex={paths.length - 1}>
       <QueryClientProvider client={queryClient}>
@@ -110,13 +116,14 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   return {
     addAskC: async () => {
       getInbox.mockResolvedValue([askA, askB, askC]);
-      await act(() => queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey }));
+      // Every list of the asks the page has drawn: this one reads every open ask.
+      await act(() => queryClient.invalidateQueries({ queryKey: inboxKey }));
     },
     end: () => {
       view.unmount();
       narrow();
       threads.restore();
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -385,7 +392,7 @@ test("an own Answer held before the first thread read keeps its hand-off until a
   const response = Promise.withResolvers<typeof first>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(response.promise);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?assignee=everyone");
+  const { unmount } = renderInbox("/?assignee=everyone", { asksReadBefore: [first, next] });
   try {
     await asksDrawnThreadsOut();
     await user.click(ageOf("ask-a"));
@@ -447,7 +454,7 @@ for (const [order, title] of [
     const user = userEvent.setup();
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const getIssue = mockIssueReads();
-    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const getComment = mockCommentThreadReads([]);
     const threads = holdThreadsRead();
     const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
     const { queryClient, unmount } = renderInbox("/?item=reply:c1");
@@ -506,7 +513,7 @@ for (const [order, title] of [
       unmount();
       cancel.mockRestore();
       threads.restore();
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       getInbox.mockRestore();
       narrow();

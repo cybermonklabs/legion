@@ -22,7 +22,10 @@ import { ROW_SELECTOR } from "./row-marker";
  * `useLeavingWatch` until what was clicked leaves or the reader moves (`ControlRow`'s `handOff`),
  * and the Agents page's follow of a row the reader's own pin moved (`AgentsPage`'s
  * `focusAfterPin`), which keeps a pin made from the row holding the focus until the commit that
- * draws it. A hold on what answers the press keeps it live (`holdHandOff`) - a hold over a write
+ * draws it. The Inbox's reading column, row and empty-list hand-offs move the focus only on a
+ * record of the reader's own act that took the row or moved the selection (`Inbox.tsx`'s
+ * `takenByReader` and `readerStep`, and its own Send's `tookRow`), so a press alone hands nothing
+ * on. A hold on what answers the press keeps it live (`holdHandOff`) - a hold over a write
  * holds the press that write began under (`pressOfWrite`), never a later press of the reader's -
  * and so does its control's own hold, up to the write deadline and only until a hold on what
  * answers the press has begun: a control still held once that hold has ended says only that
@@ -430,9 +433,10 @@ function rowsAround(element: Element): Element[] {
   return rows;
 }
 
-/** The one checkbox a row draws for its mark (the project List's `Select <key>`, the Inbox's
- *  mark): the reader empties a selection from a row by it, from the bar itself otherwise. */
-const MARK = 'input[type="checkbox"]';
+/** The control the reader presses to mark a row, not the shared checkbox's backing input:
+ *  the selection bar hands focus back to the control it can actually show. */
+const MARK =
+  'input[type="checkbox"]:not([aria-hidden="true"]), [data-row-part="selection"] button[role="checkbox"]';
 
 /** Whether `element` is a row's mark: the one checkbox a row draws (`MARK`), inside a row by
  *  `row-marker.ts`'s one rule (`ROW_SELECTOR`). A press on one is read apart (`pressOnRowMark`),
@@ -1297,7 +1301,8 @@ export function armHandOff(
 export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   const armOnMark = (event: Event) => {
     const { target } = event;
-    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+    const mark = target instanceof Element ? target.closest(MARK) : null;
+    if (mark !== null && isRowMark(mark) && accepts(mark)) armHandOff(mark);
   };
   document.addEventListener("click", armOnMark, true);
   document.addEventListener("change", armOnMark, true);

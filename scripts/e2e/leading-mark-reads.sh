@@ -1057,7 +1057,7 @@ check=builds
 echo "== builds"
 (cd "$root" && bun install --frozen-lockfile >"$evidence/logs/bun-install.log" 2>&1) ||
   lmr_fail "bun install failed; see $evidence/logs/bun-install.log"
-(cd "$root/packages/envoy" && go build -o "$work/dispatch" ./cmd/dispatch >"$evidence/logs/build-go.log" 2>&1) ||
+(cd "$root/packages/envoy" && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch >"$evidence/logs/build-go.log" 2>&1) ||
   lmr_fail "Dispatch did not build; see $evidence/logs/build-go.log"
 # The decisions part's server holds its own decisions step, so the conversion runs once, by hand.
 # The harness's run-server.sh unsets every inherited DISPATCH_* setting, so the hold is set by a

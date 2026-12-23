@@ -187,7 +187,7 @@ async function saveTitle(user: UserEvent, title: string): Promise<void> {
 /**
  * Dispatch's answers, held until the case gives them: a mocked write returns `answer(reply)`,
  * whose `reply` returns the answer or throws the refusal, and `give()` gives every answer held
- * since its last call inside `act`, once the press that sent it is out, as docs/testing.md
+ * since its last call inside `act`, once the press that sent it is out, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md
  * ("The act rule of a Dispatch unit test") says. On the held clock a press's own wait ends a
  * few turns after its last event, so an answer given at once lands after that wait and updates
  * the page outside `act`.

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
@@ -384,7 +386,7 @@ func TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn(t *testing.T)
 	}
 }
 
-// TestAnIssueAtAStepIsOnTheStepColumn: an issue at `step`, where a role the deployment defines
+// TestAnIssueAtAStepIsOnTheStepColumn: an issue at `step`, where a role the issue's plan defines
 // works a step of its task, is on one card, in the Step column between Reviewing and Accepting. No
 // column of Legion's own phases is its: such a step is of any type the deployment names, so
 // neither Testing nor Reviewing says what it is, and a phase the board placed in no column would
@@ -891,7 +893,7 @@ func TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead(t *t
 	board := legionBoardOf(t, handler, "INFRA")
 	header := board.Header
 	if header.ReadOK || header.ReadError == nil || !strings.HasPrefix(*header.ReadError, "record: ") ||
-		!strings.Contains(*header.ReadError, "SQLSTATE 22P02") {
+		!store.TextNamesSQLState(*header.ReadError, pgerrcode.InvalidTextRepresentation) {
 		t.Errorf("the header = %+v (read_error %v), want the read failed, its error the refusal of its record", header, deref(header.ReadError))
 	}
 	for column, want := range map[string][]string{

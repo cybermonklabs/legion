@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,11 +36,12 @@ const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 // direction and subject, with the call of the daemon's that needs it and the test whose run makes
 // that call under the grant the auth service answers. Every NATS call the daemon makes today but
 // one is one of these: its intake consumers' JetStream API requests and acknowledgements, the
-// role-lane exceptions subscription, and the replies every request is answered on. Its notices go
-// over HTTP (internal/notify, HTTPPublisher.Publish), so it publishes no core subject. The one is
-// each start's delete of the consumers its earlier releases made (deletePreviousConsumers), which
-// the grant does not hold, since it names no project: the hub refuses it, and the start goes on
-// (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
+// role-lane exceptions subscription, its github_rate messages (internal/daemon's
+// rateEvents, through githubrateevents.JetStreamPublish), and the replies every request is answered
+// on. Its notices go over HTTP (internal/notify, HTTPPublisher.Publish), so it publishes no other
+// core subject. The one is each start's delete of the consumers its earlier releases made
+// (deletePreviousConsumers), which the grant does not hold, since it names no project: the hub
+// refuses it, and the start goes on (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 // TestTheConsumersRunUnderTheAuthServicesDaemonGrant fails on an entry of the grant this table does
 // not map, so an entry added to the grant names the call that needs it and the test that makes it.
 var daemonGrantCalls = []daemonGrantCall{
@@ -55,6 +57,8 @@ var daemonGrantCalls = []daemonGrantCall{
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.ACK.ENVOY_NOTIFICATIONS.>", "Ack, NakWithDelay, InProgress",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "notifications.envoy.github_rate.>", "the github_rate pass's stored publish (internal/daemon's rateEvents, githubrateevents.JetStreamPublish)",
+		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
 	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",
@@ -151,8 +155,9 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 // other "Publish Violation" or "Subscription Violation" in the hub's, and no read of the stream's
 // store that went unanswered. A call the grant lacks fails the test naming the refused subject,
 // from both logs.
+//
+//nolint:paralleltest // its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
-	// Not parallel: its Lag and position readings hold only while each NATS read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	grant := natsgrant.Daemon()
 	for _, entry := range []struct {
 		direction string
@@ -206,7 +211,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	names := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
 
 	first := connect("first")
-	if _, err := OpenConsumers(ctx, first, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(ctx, first, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("OpenConsumers under the auth service's daemon grant: %v\n%s", err, refusals())
 	}
 	for _, name := range names {
@@ -216,7 +221,7 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	}
 	first.Conn().Close()
 
-	consumers, err := OpenConsumers(ctx, connect("restarted"), countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, connect("restarted"), testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers on a new connection, over the consumers the first made: %v\n%s", err, refusals())
 	}

@@ -27,7 +27,7 @@ const ciPublishBound = 2 * time.Second
 // the subject, as during a leader change of that stream, is sent again within that bound
 // (sendStored, sentAgainWhileNoStream), a few times at most by that loop's growing pauses. Its
 // answers are those of every stored publish (publishStoredEnvelope): ErrTooLarge for an envelope
-// past the connected server's max payload, read from the server's INFO, before anything is sent,
+// past the max payload every send of the client is held to (payloadLimit), before anything is sent,
 // and before the envelope is encoded where its payload alone is past it, since the encoding holds
 // the payload and more, so a body of up to the webhook route's 25 MiB is not copied to be refused;
 // ErrInvalidSubject; ErrPublishDenied where the grant denies the subject;
@@ -36,16 +36,24 @@ const ciPublishBound = 2 * time.Second
 // the stream. A duplicate is no error: it comes back Duplicate. topology.CIEventsStream discards its
 // oldest messages at its byte limit, so a full stream refuses nothing.
 func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+	return c.publishOnOwnID(ctx, item, topology.CIEventsStream, ciPublishBound)
+}
+
+// publishOnOwnID publishes item on its own topic to stream under its own message id
+// (item.SourceEventID), expecting stream (nats.go's expected-stream header), within bound of ctx:
+// the body of PublishCI and PublishGithubRate. It refuses an envelope whose payload alone is past
+// the connected server's max payload with ErrTooLarge before anything is sent.
+func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, stream string, bound time.Duration) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, ciPublishBound)
+	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, bound)
 	defer cancel()
-	if maxPayload, known := advertisedMaxPayload(ctx, c.Connection()); known && int64(len(item.Payload)) > maxPayload {
+	if maxPayload := c.payloadLimit(); maxPayload > 0 && int64(len(item.Payload)) > maxPayload {
 		return StoredAck{}, fmt.Errorf("%w: a payload of %d bytes against the server's max payload of %d bytes",
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
-	header := nats.Header{nats.ExpectedStreamHdr: []string{topology.CIEventsStream}}
+	header := nats.Header{nats.ExpectedStreamHdr: []string{stream}}
 	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header)
 }
 
