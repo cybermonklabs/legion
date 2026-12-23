@@ -69,6 +69,7 @@ _OMP_PARTS = {
 _OMP_MEDIUM = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
+    "extensions/card-subagent-replies-omp.test.ts",
     "extensions/session-answers-omp.test.ts",
     "extensions/session-answers-prefix-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
@@ -77,7 +78,7 @@ _OMP_MEDIUM = [
 
 bun_test(
     name = "bun_test",
-    size = "small",
+    size = "medium",
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _OMP + [
