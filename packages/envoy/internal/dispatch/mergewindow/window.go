@@ -126,7 +126,9 @@ type PullRequestVerdict struct {
 	// value means this verdict has no peer read grace.
 	PeerReadUntil time.Time
 	peerReadOnly  bool
-	Wait          CapWait
+	// ConflictReadPending leaves admission unresolved until the worker answers.
+	ConflictReadPending bool
+	Wait                CapWait
 	// LowerLayer is, for a pull request that waits for a layer below it in its stack
 	// (WaitsForLayer), the number of that layer, neither in the merge queue nor freed, which it
 	// cannot enter the queue before; 0 for every other verdict.
@@ -799,8 +801,9 @@ func (w *window) addUnreadRanks(f *facts, places []int, peer bool) {
 	}
 }
 
-// Needed is every conflict question Evaluate reads for s, for holders and unread pull requests
-// alike, each once, at s.BaseSHA.
+// Needed is every conflict question Evaluate reads for s, at s.BaseSHA, each once.
+// Questions needed by staged members come first so other work cannot use the
+// worker's whole budget before the staging's comparisons start.
 func Needed(s Snapshot) []conflicts.Question {
 	return newWindow(s).needed()
 }
@@ -808,9 +811,9 @@ func Needed(s Snapshot) []conflicts.Question {
 func (w *window) needed() []conflicts.Question {
 	seen := map[conflicts.Question]bool{}
 	var needed []conflicts.Question
-	for i := range w.prs {
+	add := func(i int) {
 		if !w.subject(i) {
-			continue
+			return
 		}
 		for _, q := range w.questions(i) {
 			if q.noHead {
@@ -823,27 +826,81 @@ func (w *window) needed() []conflicts.Question {
 			}
 		}
 	}
+	priority := w.stagedDecisionSubjects()
+	if len(priority) > 0 {
+		for i := range w.prs {
+			if priority[i] {
+				add(i)
+			}
+		}
+	}
+	for i := range w.prs {
+		if !priority[i] {
+			add(i)
+		}
+	}
 	return needed
+}
+
+// The staged member's own questions can differ from those of the top subject
+// whose judgment it shares. Both sets must reach the worker before ordinary work.
+func (w *window) stagedDecisionSubjects() map[int]bool {
+	if w.s.Bot == nil || len(w.s.Bot.InFlight) == 0 {
+		return nil
+	}
+	priority := make(map[int]bool, len(w.s.Bot.InFlight))
+	seen := map[string]bool{}
+	for i := range w.prs {
+		if !w.inFlight(i) {
+			continue
+		}
+		priority[i] = true
+		head := w.prs[i].Head
+		sharing := w.atHead[head]
+		if len(sharing) < 2 || seen[head] {
+			continue
+		}
+		seen[head] = true
+		members := make([]int, 0, len(sharing))
+		for _, j := range sharing {
+			if w.subject(j) {
+				members = append(members, j)
+			}
+		}
+		for _, k := range w.tops(members) {
+			priority[members[k]] = true
+		}
+	}
+	return priority
 }
 
 // judgement is one subject's own verdict before its head is judged, and, where the queue cap
 // makes it wait, what it waits on: a place in the queue (wait, WaitsForCap) or a layer below it in
 // its stack (lowerLayer, WaitsForLayer).
 type judgement struct {
-	kind          VerdictKind
-	holders       []Holder
-	unread        facts
-	subjectUnread bool
-	wait          CapWait
-	peerReadOnly  bool
-	lowerLayer    int
+	kind             VerdictKind
+	holders          []Holder
+	unread           facts
+	subjectUnread    bool
+	wait             CapWait
+	peerReadOnly     bool
+	conflictReadOnly bool
+	lowerLayer       int
 }
+
+type unreadFactKinds uint8
+
+const (
+	unreadOther unreadFactKinds = 1 << iota
+	unreadPeer
+	unreadConflict
+)
 
 // Preserve discovery order so shared-head aggregation does not reorder displayed facts.
 type facts struct {
 	names  []string
 	causes map[string]string
-	other  bool
+	kinds  unreadFactKinds
 }
 
 func factOf(fact, cause string) facts {
@@ -856,10 +913,18 @@ func factOf(fact, cause string) facts {
 func (f *facts) add(fact, cause string) { f.addRead(fact, cause, false) }
 
 func (f *facts) addRead(fact, cause string, peer bool) {
+	kind := unreadOther
+	if peer {
+		kind = unreadPeer
+	}
+	f.addKind(fact, cause, kind)
+}
+
+func (f *facts) addKind(fact, cause string, kind unreadFactKinds) {
 	if fact == "" {
 		return
 	}
-	f.other = f.other || !peer
+	f.kinds |= kind
 	if !slices.Contains(f.names, fact) {
 		f.names = append(f.names, fact)
 	}
@@ -872,9 +937,9 @@ func (f *facts) addRead(fact, cause string, peer bool) {
 }
 
 func (f *facts) merge(g facts) {
-	f.other = f.other || g.other
+	f.kinds |= g.kinds
 	for _, fact := range g.names {
-		f.addRead(fact, g.causes[fact], true)
+		f.addKind(fact, g.causes[fact], 0)
 	}
 }
 
@@ -983,7 +1048,7 @@ func (w *window) judge(i int, a Answers) judgement {
 			} else if w.stateUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
 			} else {
-				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "")
+				unread.addKind(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "", unreadConflict)
 			}
 		case answer.Verdict == conflicts.VerdictChangeConflictsBase:
 			baseConflict = true
@@ -1022,7 +1087,8 @@ func (w *window) judge(i int, a Answers) judgement {
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
 	case len(unread.names) > 0:
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread,
-			peerReadOnly: !unread.other && !baseConflict && w.canDeferPeerRead(i)}
+			peerReadOnly:     unread.kinds == unreadPeer && !baseConflict && w.canDeferPeerRead(i),
+			conflictReadOnly: unread.kinds == unreadConflict && !baseConflict}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase}
 	}
@@ -1123,8 +1189,8 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 				}
 			}
 			unread.merge(own[k].unread)
-			if best == 1 && !own[k].peerReadOnly {
-				unread.other = true
+			if best == 1 && !own[k].peerReadOnly && !own[k].conflictReadOnly {
+				unread.kinds |= unreadOther
 			}
 		}
 		for k, i := range members {
@@ -1135,7 +1201,8 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 				judged[k] = judgement{kind: Held, holders: holders}
 			case best == 1:
 				judged[k] = judgement{kind: NotJudged, unread: unread,
-					peerReadOnly: !unread.other && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly)}
+					peerReadOnly:     unread.kinds == unreadPeer && w.canDeferPeerRead(i) && (own[k].kind == Free || own[k].peerReadOnly),
+					conflictReadOnly: unread.kinds == unreadConflict && (own[k].kind == Free || own[k].conflictReadOnly)}
 			case score(own[k].kind) != 0:
 				judged[k] = judgement{kind: Free}
 			default:
@@ -1160,6 +1227,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 		j := h.judged[k]
 		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
 		verdict.PullRequests[k].peerReadOnly = j.peerReadOnly
+		verdict.PullRequests[k].ConflictReadPending = j.conflictReadOnly
 		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
 			verdict.Conclusion = "failure"
 		}

@@ -502,6 +502,34 @@ func TestMergeBotLandsDirectAfterPeerReadRecovers(t *testing.T) {
 	}
 }
 
+func TestMergeBotLandsDirectAfterConflictReadRecovers(t *testing.T) {
+	r, g := newLandingRig(t)
+	started := r.first(t)
+	if started.Verdict != mergebot.StagingPassed || len(started.Pushes) != 1 {
+		t.Fatalf("fixture did not reach landing with a tested run: %+v", started)
+	}
+	original := r.readiness.Evaluation
+	r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(original.Admissions), func(a mergewindow.Admission) bool {
+		return a.Number == 2
+	})
+	r.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{
+		Head: "head-2",
+		PullRequests: []mergewindow.PullRequestVerdict{{
+			Number: 2, Kind: mergewindow.NotJudged, ConflictReadPending: true,
+		}},
+	}}
+	r.step(t)
+	if st := r.first(t); len(g.calls) != 0 || !st.EndedAt.IsZero() || landingFailure(t, r) != "" || len(departures(t, r, started.ID)) != 0 {
+		t.Fatalf("pending conflict wrote to GitHub or ended the tested staging: calls=%v staging=%+v", g.calls, st)
+	}
+	r.readiness.Evaluation = original
+	r.step(t)
+	ended := r.first(t)
+	if len(g.merges()) != len(r.group.Members) || !landed(t, r) || ended.ID != started.ID || len(ended.Pushes) != 1 || ended.Pushes[0].Run != started.Pushes[0].Run {
+		t.Fatalf("recovered conflict answer did not release the original staging and run: calls=%v staging=%+v", g.calls, ended)
+	}
+}
+
 // No pull request merges, and no head gets merge-bot, before the staging's check passed.
 func TestMergeBotLandsDirectNothingBeforeTheStagingPasses(t *testing.T) {
 	r := newStagingRig(t)

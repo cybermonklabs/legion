@@ -491,8 +491,8 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, peerWait := b.notReadyAtConclusion(ctx, s, push.Run)
-		if peerWait {
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
+		if pending {
 			return false, errPeerReadPending
 		}
 		if !judged {

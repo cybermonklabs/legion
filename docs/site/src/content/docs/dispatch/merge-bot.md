@@ -458,9 +458,11 @@ fact that held it, which is told on its issue; it is no exclusion, so the member
 once it is ready. A member the window holds, or that its tree made a draft again, leaves the same
 way when the bot ends its staging for that.
 
-If the only missing facts belong to another pull request and are within the window's read bound, the bot keeps the completed run and rechecks its members on the next judgement.
-It neither puts a new member in a staging group nor merges a tested member on the previous verdict.
-A member whose own readiness fails still leaves; when the bound expires, an admission that remains missing ends the staging as `not_ready`.
+If only conflict-worker answers are missing, or only another pull request's facts are missing
+and still within the window's read bound, the bot keeps the same staging and completed run
+for the next judgment. It starts no replacement and merges no member on the pending judgment.
+A known hold, base conflict, or other readiness failure still ends the staging `not_ready`.
+The peer-read bound applies to facts about another pull request, not conflict-worker answers.
 
 ## Cancelled-group and setup recovery
 
@@ -585,6 +587,8 @@ each unit not merged yet it:
 2. Rereads readiness, with linked issue acceptance, `before_merge` results and the design gate, for
    the unit and for every member after it, so no merge lands part of a group whose rest cannot
    follow.
+   If only conflict-worker answers are missing, the passed staging stays intact for the next
+   judgment. The bot posts no success and starts no merge for that unit while it waits.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
