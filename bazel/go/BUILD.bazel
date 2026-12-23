@@ -1,5 +1,8 @@
+load("@rules_go//go:def.bzl", _go_test = "go_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
@@ -83,13 +86,24 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# shard-partition-check.sh over a stand-in binary: a deal that holds passes, and so does one whose
-# benchmarks every shard lists; a dropped test (the control), an example or a fuzz target every
-# shard lists, a binary that ignores its shard, an undeclared name and an empty listing each fail.
+# Check runtime shard assignment; the shell harness also reads this binary's listings. It is a
+# plain go_test, so it holds //:bazel_pins (.bazelversion) itself, as the test macros give theirs.
+_go_test(
+    name = "shard_fixture_test",
+    size = "small",
+    srcs = ["testdata/shard_fixture_test.go"],
+    data = ["//:bazel_pins"],
+    shard_count = 3,
+)
+
 harness_test(
     name = "shard_partition_check_test",
     src = "shard-partition-check.test.sh",
-    data = ["shard-partition-check.sh"],
+    args = ["$(rootpath :shard_fixture_test)"],
+    data = [
+        "shard-partition-check.sh",
+        ":shard_fixture_test",
+    ],
 )
 
 # required-cases-check.sh, the check of a required_cases_check target (required_cases.bzl), over
@@ -121,4 +135,46 @@ go_sdk_command(
 exports_files(
     ["service-test-run.sh"],
     visibility = ["//visibility:public"],
+)
+
+# The Go files of the modules go.work uses, each cut after its imports, and their go.mod files
+# (module_proxy.bzl): the input @go_module_proxy_graph runs go mod tidy and go work sync on, so an
+# edit below a file's imports leaves that tree and :check_go_work_sum's key as they were.
+go_import_skeleton(
+    name = "workspace_import_skeleton",
+    srcs = [
+        "//packages/daemon:go_import_tree",
+        "//packages/envoy:go_import_tree",
+        "//tools:go_import_tree",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# Only changes to the stage's workspace edits reach the checksum test.
+genrule(
+    name = "worker_workspace_drops",
+    srcs = ["//packages/daemon:docker/worker.Dockerfile"],
+    outs = ["worker-workspace-drops.txt"],
+    cmd = "$(location worker-workspace-drops.sh) $(location //packages/daemon:docker/worker.Dockerfile) > $@",
+    tools = ["worker-workspace-drops.sh"],
+    visibility = ["@go_module_proxy_graph//:__pkg__"],
+)
+
+tool_harness_test(
+    name = "check_go_work_sum",
+    size = "medium",
+    src = "check-go-work-sum.sh",
+    args = [
+        "$(rootpath :workspace_import_skeleton)",
+        "$(rootpath :worker_workspace_drops)",
+    ],
+    data = [
+        ":worker_workspace_drops",
+        ":workspace_import_skeleton",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "go_module_graph",
+        "jq",
+    ],
 )
