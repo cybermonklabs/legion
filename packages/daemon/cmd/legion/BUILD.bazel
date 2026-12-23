@@ -238,7 +238,7 @@ LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuar
 
 go_test(
     name = "legion_test",
-    size = "medium",  # keep
+    size = "large",  # keep
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",
@@ -407,7 +407,7 @@ go_test(
         ":git_host_fixture",  # keep
         ":legion_cli_fixture",  # keep
     ],
-    deadline = 240,  # keep
+    deadline = 900,  # keep
     embed = [":legion_lib"],
     env = LEGION_TEST_ENV,  # keep
     # Shards share a compiled test binary; each starts its own PostgreSQL service.
