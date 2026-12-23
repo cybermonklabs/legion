@@ -75,10 +75,10 @@ private def eligible : RuleRunner.EligibilityVerdict := {
 private def edit : RuleRunner.EligibilityVerdict := {
   issue := 0, eligibility := ⟨todo.row.basis, false⟩, source := .blockerEdit 1, ordinal := 2, edit := some .add }
 
-private def publish (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict) : TimedFleet.State :=
+def publish (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict) : TimedFleet.State :=
   { s.fleet with fleet := { s.fleet.fleet with eligibility := put s.fleet.fleet.eligibility v.issue (some v.eligibility) } }
 
-private theorem publishMove {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+theorem publishMove {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
     (authorization : v.authorized s) : TimedFleet.Step s.fleet .dispatch v.event (publish s v) := by
   obtain ⟨_, _, row, found, basis, _⟩ := authorization
   have samePayload : (⟨row.row.basis, v.eligibility.blockersHold⟩ : Admission.Eligibility) = v.eligibility := by
@@ -91,7 +91,7 @@ private theorem publishMove {s : RuleRunner.State} {v : RuleRunner.EligibilityVe
   exact .base s.fleet .dispatch (.admission (.eligibility v.issue)) _
     (.admission _ _ _ _ (.eligibility _ v.issue row v.eligibility.blockersHold found) trivial trivial) trivial trivial
 
-private def after (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
+def after (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
     (next : TimedFleet.State) : RuleRunner.State :=
   { s with
     fleet := next
@@ -100,7 +100,7 @@ private def after (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
       blockers := fun i => if i = v.issue then v.nextBlockers s else s.native.blockers i
       lastVerdict := put s.native.lastVerdict v.issue (some v.ordinal) } }
 
-private theorem permitVerdict (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
+theorem permitVerdict (s : RuleRunner.State) (v : RuleRunner.EligibilityVerdict)
     (rules : Rules) (next : TimedFleet.State)
     (frame : (world s).dispatch.issues = (NativeDrain.world next).dispatch.issues) :
     rules.permitsDrainFleet s v.event next := by
@@ -113,13 +113,17 @@ private theorem permitVerdict (s : RuleRunner.State) (v : RuleRunner.Eligibility
     · rintro i ⟨kind, id⟩ impossible
       cases kind <;> cases impossible
 
-private theorem eligibilityStep {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
+theorem eligibilityStep {s : RuleRunner.State} {v : RuleRunner.EligibilityVerdict}
     (unbound : s.modeIssue = none) (authorization : v.authorized s) (rules : Rules)
     (lost : ¬ rules.losesVerdict v) :
     RuleRunner.Step rules s .dispatch (.eligibility v) (after s v (publish s v)) :=
   .eligibility _ _ authorization (.native (publishMove authorization)) (by simp [publish, put])
     (Or.inl ⟨lost, rfl⟩) (by simp [RuleRunner.State.keepsMode, unbound])
     (permitVerdict _ _ _ _ rfl)
+
+#print axioms publishMove
+#print axioms permitVerdict
+#print axioms eligibilityStep
 
 private def prior := after before eligible (publish before eligible)
 
