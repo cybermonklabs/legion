@@ -39,7 +39,7 @@ type takeKey struct {
 
 type takeAnswer struct {
 	digest [sha256.Size]byte
-	take   bool
+	take   mergewindow.BotTake
 }
 
 // takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
@@ -67,14 +67,14 @@ func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (di
 	return sha256.Sum256(encoded), true
 }
 
-func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte) (take, held bool) {
+func (c *TakeCache) answer(key takeKey, digest [sha256.Size]byte) (take mergewindow.BotTake, held bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	kept, found := c.answers[key]
 	return kept.take, found && kept.digest == digest
 }
 
-func (c *TakeCache) keep(key takeKey, digest [sha256.Size]byte, take bool) {
+func (c *TakeCache) keep(key takeKey, digest [sha256.Size]byte, take mergewindow.BotTake) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.answers == nil {
@@ -163,18 +163,23 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 	}
 }
 
-// WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
-// with the window's own verdict of pr taken as free, and the bot did not exclude that head
-// (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
-// GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
-// read every fact is kept in Takes, and given again while its digest stands (takeDigest).
+// WouldTake is what the bot would do with pr at its head (mergewindow.BotView), with the window's
+// own verdict of pr taken as free, where the bot did not exclude that head (BotFacts.Excluded): take
+// it where Ready holds there, and take it once the facts that wait for the CI of its head pass where
+// RunningHolds does, naming the before_merge checks that wait for that CI (BotTake.Running and
+// Checks). It reads the issue's results where Ready's facts before them hold, and also where a
+// required check still runs at a pull request the window's facts make a running holder
+// (mergewindow.RunningHolder). A fact Ready could not read answers unread, naming it, and so does a
+// head GitHub has not answered mergeable or conflicting: it may be ready a moment later; so do
+// results not read of a running holder. An answer that read every fact is kept in Takes, and given
+// again while its digest stands (takeDigest).
 func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) mergewindow.BotTake {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return mergewindow.BotTake{}
 	}
 	free := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
 	r := Ready(pr, free, IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
-	if !r.Ready {
+	if !r.Ready && !RunningHolds(pr, IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck) {
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
@@ -182,7 +187,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	cached = cached && v.Takes != nil
 	if cached {
 		if take, held := v.Takes.answer(key, digest); held {
-			return mergewindow.BotTake{Take: take}
+			return take
 		}
 	}
 	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
@@ -191,9 +196,21 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return mergewindow.BotTake{Unread: fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)}
 	}
-	take := takeOf(Ready(pr, free, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck), pr)
+	r = Ready(pr, free, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
+	take := takeOf(r, pr)
+	switch {
+	case r.Ready:
+	case RunningHolds(pr, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck):
+		take = mergewindow.BotTake{Running: true, Checks: slices.Clone(results.NotCompleted)}
+	default:
+		// A running holder's results not read answer unread, after the design gate, as Ready orders
+		// them (issueReadiness).
+		if issue := issueReadiness(results); issue.Reason == LeftOutFactNotRead {
+			take = takeOf(issue, pr)
+		}
+	}
 	if cached && take.Unread == "" {
-		v.Takes.keep(key, digest, take.Take)
+		v.Takes.keep(key, digest, take)
 	}
 	return take
 }

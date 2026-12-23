@@ -327,6 +327,28 @@ func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
 	return nil
 }
 
+// mergeWindowRunningHolderLimits is DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS as the boot takes
+// it, each repository one of repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it
+// (mergewindow.ParseRunningHolderLimits): unset, no repository has a running holder, and a refused
+// entry refuses the start, naming the setting.
+func mergeWindowRunningHolderLimits(env settingValues, repos []string) (mergewindow.RunningHolderLimits, error) {
+	limits, err := mergewindow.ParseRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
+	}
+	return limits, nil
+}
+
+// mergeWindowRunningHolderLimitsWithoutRepos is DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS as the
+// boot judges it while DISPATCH_MERGE_WINDOW_REPOS is refused (mergewindow.CheckRunningHolderLimits):
+// an entry refused whatever the list refuses the start, naming the setting.
+func mergeWindowRunningHolderLimitsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
+	}
+	return nil
+}
+
 // mergeBotModes is DISPATCH_MERGE_BOT_MODES as the boot takes it, each repository one of repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseModes): unset, every
 // repository's bot is off, and a refused entry refuses the start, naming the setting.

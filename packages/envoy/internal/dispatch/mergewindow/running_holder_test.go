@@ -205,16 +205,16 @@ func (r *holderRig) started(head string) time.Time {
 	return *start
 }
 
-// requireHolds fails the test unless B is held by A and B's verdict says A's CI still runs, names
-// shows as the check that shows it, and gives the end of A's limit from the first required-check
+// requireHolds fails the test unless B is held by A and B's verdict says A's CI still runs, says
+// clause of the check that shows it, and gives the end of A's limit from the first required-check
 // start Dispatch stored with head, A's head. It answers that start.
-func (r *holderRig) requireHolds(step, shows, head string) time.Time {
+func (r *holderRig) requireHolds(step, clause, head string) time.Time {
 	r.t.Helper()
 	r.requireHeld(r.t, step, 2, 1)
 	v, _ := r.verdict(r.t, 2)
 	start := r.started(head)
 	end := start.Add(holderLimit).UTC().Format(time.RFC3339)
-	for _, want := range []string{"#1's CI still runs", shows, "limit ends at " + end} {
+	for _, want := range []string{"#1's CI still runs at its head: ", clause, "limit ends at " + end} {
 		if !strings.Contains(v.Line, want) {
 			r.t.Fatalf("%s: #2's held line does not say %q:\n%s", step, want, v.Line)
 		}
@@ -328,7 +328,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		t.Parallel()
 		r := newHolderRig(t, holderOptions{})
 		r.pass(false)
-		r.requireHolds("A's ci-ok run queued", "ci-ok", r.a)
+		r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
 	})
 
 	t.Run("no_run_yet_holds", func(t *testing.T) {
@@ -336,7 +336,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), runningRun("test-x86_64 (1)", holderActions)}}
 		r := newHolderRig(t, holderOptions{first: &first})
 		r.pass(false)
-		r.requireHolds("ci-ok with no run while Actions' test-x86_64 (1) runs", "test-x86_64 (1)", r.a)
+		r.requireHolds("ci-ok with no run while Actions' test-x86_64 (1) runs", "ci-ok has no run yet, and test-x86_64 (1) shows it", r.a)
 	})
 
 	t.Run("nothing_runs_holds_nothing", func(t *testing.T) {
@@ -352,14 +352,14 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		t.Parallel()
 		r := newHolderRig(t, holderOptions{})
 		r.pass(false)
-		start := r.requireHolds("the pass at the start", "ci-ok", r.a)
+		start := r.requireHolds("the pass at the start", "ci-ok shows it", r.a)
 		r.at(start, 89*time.Minute)
 		judged := r.judgements()
 		r.pass(false)
 		if r.judgements() != judged {
 			t.Fatal("the pass 89 minutes after the start, with an unchanged input, judged the repository")
 		}
-		r.requireHolds("the pass 89 minutes after the start", "ci-ok", r.a)
+		r.requireHolds("the pass 89 minutes after the start", "ci-ok shows it", r.a)
 		r.at(start, holderLimit+time.Second)
 		r.pass(false)
 		if r.judgements() != judged+1 {
@@ -383,7 +383,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 					t.Parallel()
 					r := newHolderRig(t, holderOptions{})
 					r.pass(false)
-					start := r.requireHolds("A's ci-ok run queued", "ci-ok", r.a)
+					start := r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
 					r.at(start, 30*time.Minute)
 					r.read(1, r.a, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", conclusion, holderActions)}})
 					r.pass(false)
@@ -411,7 +411,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.at(r.firstRead, 61*time.Minute)
 		r.read(1, r.a, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "success", holderActions)}, statuses: first.statuses})
 		r.pass(false)
-		start := r.requireHolds("legacy's status pending after ci-ok and pr-title passed", "legacy", r.a)
+		start := r.requireHolds("legacy's status pending after ci-ok and pr-title passed", "legacy shows it", r.a)
 		if start.Before(r.firstRead.Add(-time.Second)) || start.After(r.firstRead.Add(time.Minute)) {
 			t.Fatalf("the first required-check start is %s; want the status's read at %s, not a later read 60 minutes on", start, r.firstRead)
 		}
@@ -425,7 +425,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		first := holderStart(completedRun("ci-ok", "failure", holderOther))
 		r := newHolderRig(t, holderOptions{first: &first})
 		r.pass(false)
-		r.requireHolds("another App's ci-ok failed while Actions' runs", "ci-ok", r.a)
+		r.requireHolds("another App's ci-ok failed while Actions' runs", "ci-ok shows it", r.a)
 	})
 
 	t.Run("before_merge_not_completed_holds", func(t *testing.T) {
@@ -434,7 +434,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r := newHolderRig(t, holderOptions{first: &first})
 		r.readResultsInProduction()
 		r.pass(false)
-		r.requireHolds("c1 not_completed and ci-ok pending", "ci-ok", r.a)
+		r.requireHolds("c1 not_completed and ci-ok pending", "ci-ok shows it", r.a)
 		if take := r.wouldTake(); take.Take || !take.Running || !slices.Equal(take.Checks, []string{"c1"}) || take.Unread != "" {
 			t.Fatalf("WouldTake of #1 answers %+v; want it taken once its CI passes, c1 waiting for that CI", take)
 		}
@@ -447,7 +447,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r := newHolderRig(t, holderOptions{first: &first})
 		r.readResultsInProduction()
 		r.pass(false)
-		r.requireHolds("ci-ok and pr-title passed, c1 alone not_completed", "c1", r.a)
+		r.requireHolds("ci-ok and pr-title passed, c1 alone not_completed", "its issue's before_merge check c1 waits for it", r.a)
 	})
 
 	t.Run("before_merge_failed_frees", func(t *testing.T) {
@@ -456,7 +456,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r := newHolderRig(t, holderOptions{first: &first})
 		r.readResultsInProduction()
 		r.pass(false)
-		start := r.requireHolds("c1 not_completed and ci-ok pending", "ci-ok", r.a)
+		start := r.requireHolds("c1 not_completed and ci-ok pending", "ci-ok shows it", r.a)
 		r.at(start, 30*time.Minute)
 		r.read(1, r.a, holderStart(completedRun("go-checks", "failure", holderActions)))
 		r.pass(false)
@@ -470,7 +470,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		t.Parallel()
 		r := newHolderRig(t, holderOptions{})
 		r.pass(false)
-		start := r.requireHolds("A's ci-ok run queued", "ci-ok", r.a)
+		start := r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
 		r.at(start, 80*time.Minute)
 		merge := r.mergeMain(r.a)
 		r.h.Push(1, merge)
@@ -479,20 +479,20 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		r.a = merge
 		r.at(start, 80*time.Minute)
 		r.pass(false)
-		restart := r.requireHolds("the merge of main at 80 minutes", "ci-ok", merge)
+		restart := r.requireHolds("the merge of main at 80 minutes", "ci-ok shows it", merge)
 		if restart.Before(start.Add(79 * time.Minute)) {
 			t.Fatalf("the merge of main's first required-check start is %s, the old head's %s; want it at the new head's first read, 80 minutes on", restart, start)
 		}
 		r.at(start, 120*time.Minute)
 		r.pass(false)
-		r.requireHolds("120 minutes after the old head's start", "ci-ok", merge)
+		r.requireHolds("120 minutes after the old head's start", "ci-ok shows it", merge)
 	})
 
 	t.Run("rerun_same_limit", func(t *testing.T) {
 		t.Parallel()
 		r := newHolderRig(t, holderOptions{})
 		r.pass(false)
-		start := r.requireHolds("A's ci-ok run queued", "ci-ok", r.a)
+		start := r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
 		r.at(start, 30*time.Minute)
 		r.read(1, r.a, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("ci-ok", "failure", holderActions)}})
 		r.pass(false)
@@ -502,7 +502,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		rerun.rerun = true
 		r.read(1, r.a, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), rerun}})
 		r.pass(false)
-		if again := r.requireHolds("ci-ok run again at 60 minutes", "ci-ok", r.a); !again.Equal(start) {
+		if again := r.requireHolds("ci-ok run again at 60 minutes", "ci-ok shows it", r.a); !again.Equal(start) {
 			t.Fatalf("the run again at the same head moved the first required-check start from %s to %s", start, again)
 		}
 		r.at(start, holderLimit+time.Second)
@@ -514,7 +514,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 		t.Parallel()
 		r := newHolderRig(t, holderOptions{})
 		r.pass(false)
-		r.requireHolds("A's ci-ok run queued", "ci-ok", r.a)
+		r.requireHolds("A's ci-ok run queued", "ci-ok shows it", r.a)
 		e, s := r.last(t)
 		i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })
 		admission := mergewindow.Admission{Number: 1, Head: r.a, Kind: mergewindow.NotJudged}

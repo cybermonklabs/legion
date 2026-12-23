@@ -19,6 +19,19 @@ A repository with no entry has no cap, and the window judges it as it did before
 Dispatch refuses to start on any other entry, naming the setting and the entry.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it, with no change of code.
 
+`DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` gives repositories of that list a running-holder limit: comma-separated `owner/name=<limit>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each limit a Go duration of at least `1m`, such as `cybermonklabs/legion=90m`.
+A repository with no entry has no running holder, and Dispatch refuses to start on any other entry, naming the setting and the entry.
+A running holder is a pull request of higher effective delivery rank whose only missing facts of readiness at its head wait for the CI of that head (`mergewindow.RunningHolder`): GitHub's review decision there is `APPROVED` and its conflict result `MERGEABLE`, every other fact holds, and no required check failed, was cancelled or ended without success.
+A required check still runs where a counted run has no conclusion yet or a counted status is pending: for a check the rules pin to an App, only that App's newest run counts, and for any other, the newest run of its name by each App and each status of its name (`mergewindow.RunningRequiredChecks`).
+A required check with no run yet runs where a check run of the App the rules take it from, or of any App where they name none, is queued or in progress at the head.
+A `before_merge` result whose answer at the head is `not_completed`, a CI run there that has not concluded with no failure standing for the check (`mergebot.IssueResults.NotCompleted`), is no missing fact either, so the window asks the merge bot about such a pull request (`BotTake.Running`).
+A running holder holds lower pull requests whose merge would add a conflict to it, as a ready holder does, until the first window pass after the limit from the head's first required-check start, and the held line names it, the check that shows its CI runs, and the end of its limit.
+It is not ready: the bot takes it into no group, it lends no rank to the layers below it, and it holds no member of a group in flight, which still holds it.
+The first required-check start is Dispatch's own time of its first read, at the head, of a run or a status of a required check, or of a check run that counts as evidence for one: the intake's record of a checks settlement or the reconcile's read of the listener's CI record stores it with the head's checks (`pull_request_window_checks.required_check_started_at`, migration `20261223043321`), and nothing moves it after.
+A new head starts a new limit, a merge of `main` included, and a run again at the same head starts none.
+The end of a limit changes the window's input (`RunningHolderLimits.Apply`), so the first pass after it judges the repository also when nothing else changed; passes come at most `PassInterval` apart.
+The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it.
+
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
 Both are set or neither; unset, approval is a standing approving review in every repository.
 A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of that name is in check mode (`mergewindow.Ready`), and every other one stays in review mode.

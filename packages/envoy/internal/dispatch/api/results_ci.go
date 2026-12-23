@@ -526,12 +526,14 @@ func ciSnapshotReads(heads []delivery.NewestHead, at string, evidence ciSnapshot
 // ciSnapshotRead is the answer at head for each run of names from checks, the window's view there.
 // A name a commit status shares is unread: the view merges a status with the check run of its name
 // (mergewindow.PullRequest), and a check CI proves reads check runs alone. Then a failed name is a
-// run that concluded failure, a running one a run that has not concluded, and a strictly
-// successful one a run that concluded success. A name the view holds in none of its lists, as a
-// neutral or skipped run, or no run at all, is unread: the view holds no conclusion that decides
-// it, so the gate fails it, as it fails a run that proves nothing. Its runs have no id, so the
-// result derived from one has the id ci-run:0 (ciAnswerOf): derivedAtAnotherHead compares it with
-// its answer's Result and pass_stands names it, and the gate's answer reads neither.
+// run that concluded failure, also where another run of it still runs beside it, a running one a
+// run that is queued or in progress, an unconcluded one a run that completed with no conclusion yet,
+// and a strictly successful one a run that concluded success. A name the view holds in none of its
+// lists, as a neutral or skipped run, or no run at all, is unread: the view holds no conclusion
+// that decides it, so the gate fails it, as it fails a run that proves nothing. Its runs have no
+// id, so the result derived from one has the id ci-run:0 (ciAnswerOf): derivedAtAnotherHead
+// compares it with its answer's Result and pass_stands names it, and the gate's answer reads
+// neither.
 func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, names map[string]struct{}) ciHeadRead {
 	read := ciHeadRead{runs: map[string]*ciRun{}, unread: map[string]string{}}
 	view := fmt.Sprintf("The merge window's view of %s at %s", head.Repo, head.HeadSHA)
@@ -543,10 +545,12 @@ func ciSnapshotRead(head delivery.NewestHead, checks mergebot.SnapshotChecks, na
 			read.runs[name] = &ciRun{name: name, status: ciRunCompleted, conclusion: "failure"}
 		case slices.Contains(checks.Running, name):
 			read.runs[name] = &ciRun{name: name, status: "in_progress"}
+		case slices.Contains(checks.Unconcluded, name):
+			read.runs[name] = &ciRun{name: name, status: ciRunCompleted}
 		case slices.Contains(checks.Successful, name):
 			read.runs[name] = &ciRun{name: name, status: ciRunCompleted, conclusion: "success"}
 		default:
-			read.unread[name] = view + " holds no check run named " + name + " that passed, failed or is running."
+			read.unread[name] = view + " holds no check run named " + name + " that passed, failed, is running or completed with no conclusion."
 		}
 	}
 	return read

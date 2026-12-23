@@ -402,7 +402,35 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 	if w.headOfNumber(h.Layer) != p.Head {
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)
 	}
-	return fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
+	sentence := fmt.Sprintf("%s #%d merges first: wait for it to merge, then merge %s into this branch and resolve the conflict there.", change, h.Number, w.s.DefaultBranch)
+	if w.runningHolder(q) {
+		sentence += " " + w.runningSentence(q)
+	}
+	return sentence
+}
+
+// runningSentence is what a held line says of q, a running holder (spec R12, "What it shows"):
+// that the CI of its head still runs, the check that shows it, each required check that still runs
+// there or, where it has no run yet, the check run that shows its CI runs, and each before_merge
+// check of its issue that waits for that CI (BotTake.Checks), and the time its limit ends, after
+// which the first window pass ends the hold.
+func (w *window) runningSentence(q int) string {
+	n := w.prs[q].Number
+	var shown []string
+	for _, check := range w.running[q].checks {
+		if check.Evidence == "" {
+			shown = append(shown, check.Name+" shows it")
+		} else {
+			shown = append(shown, fmt.Sprintf("%s has no run yet, and %s shows it", check.Name, check.Evidence))
+		}
+	}
+	if w.s.Bot != nil {
+		for _, check := range w.s.Bot.Takes[n].Checks {
+			shown = append(shown, fmt.Sprintf("its issue's before_merge check %s waits for it", check))
+		}
+	}
+	return fmt.Sprintf("#%d's CI still runs at its head: %s. #%d holds as a running holder until its limit ends at %s, and the first window pass after then ends that hold.",
+		n, strings.Join(shown, "; "), n, w.running[q].ends.UTC().Format(time.RFC3339))
 }
 
 // pathCode makes author-controlled paths inert Markdown. A delimiter longer than any run of

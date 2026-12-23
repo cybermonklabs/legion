@@ -220,7 +220,7 @@ func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Poo
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recordWindowFields(ctx, pool, []string{"acme/widgets"}, windowTestApprovalCheck, flatPayload(fields), fields); err != nil {
+	if _, err := recordWindowFields(ctx, pool, []string{"acme/widgets"}, windowTestApprovalCheck, flatPayload(fields), fields, time.Now()); err != nil {
 		t.Fatalf("record the settlement %s: %v", raw, err)
 	}
 }
@@ -720,7 +720,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		if err := json.Unmarshal(raw, &fields); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := recordWindowFields(ctx, r.pool, []string{"acme/widgets"}, check, flatPayload(fields), fields); err != nil {
+		if _, err := recordWindowFields(ctx, r.pool, []string{"acme/widgets"}, check, flatPayload(fields), fields, time.Now()); err != nil {
 			t.Fatalf("record the settlement %s: %v", raw, err)
 		}
 		snapshot, p := approvalCheckPull(t, r, 8)

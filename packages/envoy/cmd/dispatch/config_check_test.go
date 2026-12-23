@@ -143,6 +143,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_WINDOW_REPOS":                  {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":             {"https://user:secret@worker.example", nil},
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":             {"invalid-secret", nil},
+	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS":  {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_MODES":                     {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":               {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                    {"invalid-secret", nil},

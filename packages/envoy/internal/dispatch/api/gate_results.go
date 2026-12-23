@@ -229,6 +229,13 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 // and marks none: a stale head is no missing result. A check whose `ci_repo` Dispatch cannot read
 // is no part of it either, since the one applicability rule holds it failed at every pull request
 // until it is fixed: UnreadableCIRepo names it with that value.
+//
+// NotCompleted names each failing check whose answer at head is no result (no, no_result) with
+// the `ci` case not_completed there, a CI run of the head that is queued, in progress or completed
+// with no conclusion yet (ciAnswerOf): it waits for the CI of the head alone, which R12's running
+// holder passes. A failure standing for the check at head (no, fail; results_pass_stands.go) is no
+// part of it, nor is a run that failed, whose `ci` case is its conclusion, nor any check of a head
+// that is not the stored open head. Failing still names each, and Ready still fails it.
 func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
@@ -246,6 +253,9 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
+			if answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult && check.CI != nil && check.CI.Case == ciCaseNotCompleted {
+				results.NotCompleted = append(results.NotCompleted, check.BlockID)
+			}
 			_, readable := checkapply.RepoScope(check.CIRepo)
 			if !readable {
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})

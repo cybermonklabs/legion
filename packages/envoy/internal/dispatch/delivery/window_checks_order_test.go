@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -169,6 +170,17 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	case "unread":
 		precedingChecksMark(t, r, 7, "head-7")
 	}
+	// This build's read of a head whose required checks the repository's recorded rules name stamps
+	// the head's first required-check start (recordWindowObservation). The fixture's first pass
+	// records those rules only after it reads the checks, so the start is stamped here, as a pass
+	// of a repository whose rules are already recorded stamps it: a settlement that then finds the
+	// row at the view it holds has nothing to write.
+	if before != "" {
+		if _, err := r.pool.Exec(t.Context(), `update pull_request_window_checks set required_check_started_at = now()
+			where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ci.set(cistore.State{}, false, errors.New("the CI record could not be read"))
 	return r, ci
 }
@@ -257,7 +269,7 @@ func (s *windowChecksSettlement) observe() {
 	go func() {
 		defer close(s.done)
 		if !s.writer.preceding {
-			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.answer.view, s.hold)
+			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.answer.view, time.Now(), s.hold)
 			return
 		}
 		defer rollbackOnItsOwnContext(s.ctx, s.tx)

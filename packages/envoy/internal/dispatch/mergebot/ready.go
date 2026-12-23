@@ -185,6 +185,13 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
 		return notPassed(name)
 	}
+	return issueReadiness(results)
+}
+
+// issueReadiness is Ready's facts of results, the pull request's issue as the caller read it, which
+// Ready judges after the head's checks: the design gate, whether the results were read, the
+// acceptance, and the before_merge checks, but for those NoBranchNoResult names.
+func issueReadiness(results IssueResults) Readiness {
 	if results.DesignGateNotOpen {
 		return Readiness{Reason: LeftOutDesignGateNotOpen}
 	}
@@ -198,6 +205,25 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 		return Readiness{Reason: LeftOutIssueResultsNotPassed}
 	}
 	return Readiness{Ready: true}
+}
+
+// RunningHolds is whether the bot would take pr once the facts that wait for the CI of its head
+// pass (spec R12, "Running holders"), with the window's own verdict of pr taken as free, as WouldTake
+// asks: the default branch was read, pr is no draft and names an issue that exists, its rank and its
+// queue place were read, the window's facts of it make it a running holder
+// (mergewindow.RunningHolder), and of results every fact Ready reads holds but the before_merge
+// checks whose answer at the head waits for its CI alone (IssueResults.NotCompleted), which pass a
+// running holder. Ready still refuses such a pull request: the bot takes it only once its checks
+// pass.
+func RunningHolds(pr mergewindow.PullRequest, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) bool {
+	if defaultBranch == "" || pr.Draft || pr.ClaimIssueMissing || !pr.Rank.Known || mergewindow.QueuePlaceUnread(pr) {
+		return false
+	}
+	if _, ok := mergewindow.RunningHolder(pr, required, mergewindow.RequiredHeadChecks(required), apps, approval); !ok {
+		return false
+	}
+	results.Failing = slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool { return slices.Contains(results.NotCompleted, check) })
+	return issueReadiness(results).Ready
 }
 
 func notPassed(name string) Readiness {

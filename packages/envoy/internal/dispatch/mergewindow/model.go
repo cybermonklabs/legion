@@ -158,12 +158,13 @@ type StackPlace struct {
 // status there still running and none failed: delivery derives the three from one view of the
 // head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
-// strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
-// whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. CheckRuns holds the newest run of each name per
-// App. A rule that pins a check to an App reads that App's run (checkRunOfApp). StackKnown
-// says the stack was read at Head and
-// BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
+// strict successes. Statuses are the commit statuses at ChecksHead, each with its context and its
+// state (success, failure, error or pending), in context order: the four lists merge their results
+// with the check runs' of the same name, so a reader of check runs alone can tell a name a status
+// shares, and R12's running holder counts each status by its own state (RunningRequiredChecks).
+// CheckRuns holds the newest run of each name per App, each with its own state. A rule that pins a
+// check to an App reads that App's run (checkRunOfApp). StackKnown says the stack was read at Head
+// and BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
@@ -191,6 +192,13 @@ type StackPlace struct {
 // writer approves. ReviewDecision is GitHub's review decision of the pull request as a read at
 // Head answered it (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or NONE where GitHub answered
 // none), "" where no read at Head answered it.
+//
+// RequiredCheckStart is Dispatch's own time of its first read, at Head, of a run or a status of a
+// required check, or of a check run that counts as evidence for one (spec R12, "The limit";
+// RequiredCheckStarted), as the head's checks store it; zero where none was read. RunningHolderEnded
+// is whether the repository's running-holder limit from that start ended before the pass's now
+// (RunningHolderLimits.Apply), so the first pass after the limit is a change of the input
+// (fingerprintOf) and judges the repository.
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
@@ -203,8 +211,8 @@ type PullRequest struct {
 	PassedChecks                      []string
 	RunningChecks                     []string
 	SuccessfulChecks                  []string
-	StatusContexts                    []string   `json:",omitempty"`
-	CheckRuns                         []CheckRun `json:",omitempty"`
+	Statuses                          []CommitStatus `json:",omitempty"`
+	CheckRuns                         []CheckRun     `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool
@@ -219,19 +227,8 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
-	// Statuses is each commit status at ChecksHead, its context and its state (success, failure,
-	// error or pending), in context order: R12's running holder counts a status of a required
-	// check that no rule pins to an App by its own state (RunningRequiredChecks), which the four
-	// lists, merging a status with the check runs of its name, cannot tell.
-	Statuses []CommitStatus `json:",omitempty"`
-	// RequiredCheckStart is Dispatch's own time of its first read, at Head, of a run or a status
-	// of a required check, or of a check run that counts as evidence for one (spec R12, "The
-	// limit"; RequiredCheckStarted), as the head's checks row stores it; zero where none was read.
-	// RunningHolderEnded is whether the repository's running-holder limit from that start has
-	// passed at the pass's now (RunningHolderLimits.Apply), so the first pass after the limit is a
-	// change of the input (fingerprintOf) and judges the repository.
-	RequiredCheckStart time.Time `json:",omitzero"`
-	RunningHolderEnded bool      `json:",omitempty"`
+	RequiredCheckStart                time.Time `json:",omitzero"`
+	RunningHolderEnded                bool      `json:",omitempty"`
 }
 
 // CommitStatus is one commit status at a pull request's ChecksHead: its context and its state.

@@ -2351,7 +2351,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		return nil, 0, nil, err
 	})
 	if err == nil && present {
-		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), r.clock.Now(), func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)
 		})
 		return err

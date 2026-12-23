@@ -21,17 +21,18 @@ import (
 // repository's snapshot through the process's attributor, every open pull request that is not a
 // draft for a repository whose bot mode is not off (LoadEveryWindowSnapshot), asks the conflict
 // worker the boot names, posts the merge-window check run through gitHub at each repository's
-// queue cap, and hands each evaluation of a pass that judges a repository to bot
-// (Evaluator.OnEvaluation), which only keeps it.
+// queue cap and running-holder limit, and hands each evaluation of a pass that judges a repository
+// to bot (Evaluator.OnEvaluation), which only keeps it.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{
-		Pool:       pool,
-		GitHub:     gitHub,
-		Worker:     worker,
-		Repos:      repos,
-		ClaimRepos: mergeBotRepositories(boot.MergeBotModes, repos),
-		QueueCaps:  boot.MergeWindowQueueCaps,
-		Log:        slog.Default(),
+		Pool:                pool,
+		GitHub:              gitHub,
+		Worker:              worker,
+		Repos:               repos,
+		ClaimRepos:          mergeBotRepositories(boot.MergeBotModes, repos),
+		QueueCaps:           boot.MergeWindowQueueCaps,
+		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
+		Log:                 slog.Default(),
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {

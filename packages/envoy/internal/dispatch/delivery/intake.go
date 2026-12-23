@@ -133,6 +133,16 @@ type Intake struct {
 	heldDurable
 }
 
+// readTime is Dispatch's own time of a read the intake records now: its clock's
+// (heldDurable.clock), which newIntake sets from its tuning, or the wall clock's for an intake a
+// test builds without one to route an envelope alone.
+func (in *Intake) readTime() time.Time {
+	if in.clock == nil {
+		return time.Now()
+	}
+	return in.clock.Now()
+}
+
 // newIntake builds an Intake on natsClient, a connected client StartIntakes opens for it alone,
 // holding its durable and taking it over under a hold and a lease it takes on leases, routing by
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
@@ -345,7 +355,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	}
 	if len(in.windowRepos) != 0 {
 		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields, in.readTime()); windowErr != nil {
 			if errors.Is(windowErr, errWindowBasePushNotRecorded) {
 				err = errors.Join(err, windowErr)
 			} else {
