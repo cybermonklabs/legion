@@ -19,4 +19,9 @@ export const rowMoves: Readonly<Record<string, RowMove>> = {
       kind: "dom",
       test: "web/src/__tests__/issue-page-m-claims.test.tsx › History isolates a refused steps read and catches up after 2 and 5 seconds",
     },
+  "e2e/table-controls-interactions.e2e.ts › every narrowing that is no column opens from its page's one filter trigger › chromium › ":
+    {
+      kind: "dom",
+      test: "web/src/__tests__/table-controls-interactions-claims.test.tsx › every narrowing that is no column opens from its page's one filter trigger",
+    },
 };

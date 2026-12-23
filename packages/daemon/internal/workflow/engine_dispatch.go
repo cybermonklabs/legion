@@ -212,11 +212,17 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
 			return false, err
 		}
+		if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), fact.Status); err != nil {
+			return false, err
+		}
 		issue.Status = fact.Status
 		return true, e.keepStatus(ctx, tx, issue, fact)
 	case record.VerificationParked(issue) && fact.Status == "todo" && fact.ActorSession == "":
 		issue.Status = PhaseStatus(phase.Verifying)
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
+			return false, err
+		}
+		if err := e.store.OpenFlowRun(ctx, tx, issue, e.now(), "resume", false); err != nil {
 			return false, err
 		}
 		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {

@@ -28,7 +28,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
 	if movedBack && handoff.Role != "" {
-		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(handoff, true))); err != nil {
+		if err := record.RememberSendBack(ctx, tx, issue, s.pullRequestTask(), handoff.Role, from, s.walk.placePhase(), string(coreTrigger(from, handoff, true))); err != nil {
 			return false, err
 		}
 	}
@@ -166,12 +166,12 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
-	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(handoff, movedBack), to, place, nil, handoff, pr, reason)
+	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, nil, handoff, pr, reason)
 	if err != nil {
 		return false, err
 	}
 	if movedBack {
-		sender, trigger := handoff.Role, coreTrigger(handoff, true)
+		sender, trigger := handoff.Role, coreTrigger(from, handoff, true)
 		if sender == "" && standing {
 			sender = claim.Role(left.role)
 		}
@@ -202,7 +202,10 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
-func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
+func coreTrigger(from phase.Phase, handoff record.PhaseRow, movedBack bool) TriggerKind {
+	if from == phase.Accepting && !movedBack {
+		return TriggerSignOff
+	}
 	switch handoff.Role {
 	case claim.RolePlanner:
 		return TriggerPlannerCompleted
@@ -286,7 +289,7 @@ func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.startReady(ctx, tx, issue, stored, coreTrigger(record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
+	return e.startReady(ctx, tx, issue, stored, coreTrigger("", record.PhaseRow{Role: role}, false), fmt.Sprintf("task %s passed its last step", task))
 }
 
 func (e *Engine) NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error {

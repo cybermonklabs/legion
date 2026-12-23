@@ -238,7 +238,13 @@ func (s *server) openAsk(
 	}
 	var askedOf *string
 	if input.AskedOf != nil {
-		canonical, err := s.allowedLogin(r.Context(), *input.AskedOf)
+		canonical, err := s.allowedProjectLogin(r.Context(), *input.AskedOf, func() (string, error) {
+			if hidesPathTarget(r) {
+				return "", nil
+			}
+			project, _, err := graphstore.ScopeOf(r.Context(), s.deps.Store.Pool, owner.IssueKey, owner.ArtifactID)
+			return project, err
+		})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return model.Ask{}, nil, nil, false
@@ -337,7 +343,7 @@ func (s *server) openAsk(
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
-	if err := queuePersonMentions(ledger, inbox.MentionWrite{
+	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
 		ThreadID: rowID, Kind: "ask", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
 		At: ask.CreatedAt, Author: actor, Question: true,
 	}, bodyPersonMentions(input.Question, s.deps.Origins), nil, people); err != nil {
