@@ -2052,6 +2052,15 @@ theorem protectedStartCancellationStillSettles (merge : OpaqueMerge.State) :
 
 #print axioms protectedStartCancellationStillSettles
 
+/-- The same fence and live start stamp from the cancellation control
+reject generic transfer of the precise protected attempt. -/
+theorem protectedStartRejectsTransfer (merge : OpaqueMerge.State) (after : RuleRunner.State) :
+    ¬ RuleRunner.Step Original (protectedFenced merge) .dispatch (.drain (.transfer 0 (.start, 3) 4)) after := by
+  intro move
+  exact NativeDrain.Step.transferRejectsPendingStart (ticket := pendingTicket) ⟨rfl, rfl, rfl⟩ rfl move.drainEffect
+
+#print axioms protectedStartRejectsTransfer
+
 #print axioms alternatingRecoveryService
 #print axioms alternatingRecoveryRefutesJointAvailability
 #print axioms alternatingCausalInputs
