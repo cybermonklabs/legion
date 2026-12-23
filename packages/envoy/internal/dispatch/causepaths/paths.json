@@ -373,12 +373,12 @@
     },
     {
       "id": "session-owners-lock",
-      "title": "a person's sessions lock (accessrule.SessionOwnerLock: RecordReachedProjects, the head's access.sessionOwnerKey)",
+      "title": "a person's sessions lock (accessrule.SessionOwnerLock: RecordReachedProjects, and a session's tie to its person, access.TieSession, inside its statement at the base; the head's access.sessionOwnerKey, and the tie's sessionOwnerSharedKey held before BEGIN)",
       "role": "moved-wait",
       "wait": "session-owners",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'dispatch-session-owner'\\s*\\)"],
-      "frames": ["access.TransferProject"]
+      "frames": ["access.TransferProject", "access.TieSession"]
     },
     {
       "id": "delivery-claim",
