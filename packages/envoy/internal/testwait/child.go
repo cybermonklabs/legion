@@ -8,9 +8,6 @@ import (
 	"time"
 )
 
-// childWaitDelay is how long RunChild's wait for a child it killed gives a process the child
-// started, which still holds the child's output, before it closes that output itself and returns
-// what was read. It bounds nothing a child does while it runs.
 const childWaitDelay = 10 * time.Second
 
 // SetUpDone is the step a child test binary takes once its setup has reported done, in a child its

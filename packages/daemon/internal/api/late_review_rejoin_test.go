@@ -35,6 +35,7 @@ import (
 // rebuilds the report from the report the step applied, which holds no review decision, so the
 // message loses the review's reason.
 func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	for _, tc := range []struct {
 		name        string
@@ -109,6 +110,7 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 // reviewer reports at a head no request for changes names, so the report is no late review. It is
 // the control of the words a step joined again answers (the test above).
 func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer, nil)
 	lateReviewOfReturnedInput(t, h, key, false)
@@ -131,6 +133,7 @@ func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testin
 // The fault it catches: a fence that picks the join words for every join wait, which tells a
 // worker that never completed that its completion stands.
 func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records := record.NewStore()

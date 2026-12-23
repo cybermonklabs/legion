@@ -21,8 +21,6 @@ import (
 // neither, and a port is shared only between sockets that all set one of them.
 func Refused(t testing.TB) string {
 	t.Helper()
-	// Under ForkLock, so no child started between the two calls inherits the descriptor; Go's own
-	// net package does the same on a platform without SOCK_CLOEXEC.
 	syscall.ForkLock.RLock()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err == nil {

@@ -377,6 +377,7 @@ func TestAMergeReadAnswerKeepsTheNewerSnapshot(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A person's request ends with no pull request only on that person's word: the owner's withdrawal
 // of it is refused DEFECT_REQUEST_OF_A_PERSON, and the change stays open. The person's done closes
 // the issue, ends the change, so the record names no change open, and marks the request

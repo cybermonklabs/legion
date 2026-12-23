@@ -42,12 +42,6 @@ import { useDashboardNames } from "./useDashboardNames";
 import { useWaitingItems, waitingItems } from "./useWaitingItems";
 import { WAITING_STEP, WaitingList } from "./WaitingList";
 
-// The timing table of the plan: what
-// waits leaves the list and the count as each write lands and the event refreshes the read it
-// changed, with no reload, and the header's count, read from the same hook beside the list, is
-// the list's length on every render. One `QueryClient`, and a fake client over a store each row
-// changes as the server would.
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -75,7 +69,6 @@ function fixtures(): Store {
   });
 }
 
-/** A store of `count` questions that wait on the reader and nothing else, newest first by id. */
 function questions(count: number): Store {
   const store = fixtures();
   const base = store.asks.find(
@@ -106,7 +99,6 @@ function questions(count: number): Store {
   return store;
 }
 
-/** The items R4's rule makes of what `store` holds, as the server would answer it now. */
 function expected(store: Store) {
   return waitingItems({
     asks: store.asks,
@@ -124,7 +116,6 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-/** The fake client: each read answers what `store` holds when it is made. */
 function serve(store: Store): void {
   spies.push(
     spyOn(api, "whoAmI").mockImplementation(async () => ({ login: READER }) as never),
@@ -143,18 +134,14 @@ function serve(store: Store): void {
   );
 }
 
-/** The header's count, as the new page's header reads it: the number of the same hook's items. */
 function HeaderCount(): ReactNode {
   return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
 }
 
-/** What the list draws, beside the header's count, and a mismatch on any render. */
 const mismatches: string[] = [];
 
 function Harness({ store }: { store: Store }): ReactNode {
   const { items } = useWaitingItems(KEY);
-  // The names Dashboard publishes for what its items cite, asked before any read answers them,
-  // so no text reads a reference of its own (R8); no batched read is made here.
   const names = useDashboardNames(store.issue, {
     references: [],
     settled: false,
@@ -288,7 +275,6 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
     };
     spies.push(
       spyOn(api, "keepDecision").mockImplementation(async () => {
-        // The server keeps it: every read after the Keep answers it kept.
         store.decisions = {
           ...store.decisions,
           entries: (store.decisions.entries ?? []).map((one) =>
@@ -300,7 +286,6 @@ test("K4: a kept decision leaves even where a decisions read still out answers i
         return kept as never;
       })
     );
-    // A decisions read asked before the Keep, still out as it lands, which answers it waiting.
     const stillWaiting = structuredClone(store.decisions);
     const read = Promise.withResolvers<IssueDecisions>();
     spies.push(
@@ -404,7 +389,6 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
     const decision = before.flatMap((one) => (one.kind === "decision" ? [one.decision] : []))[0];
     const change = store.changes[0];
     if (decision === undefined || change === undefined) throw new Error("no decision to change");
-    // The person's Change, anchored to the decision's own words, newer than its words.
     store.changes = [
       ...store.changes,
       {
@@ -464,15 +448,11 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
   spies.push(reload);
   const state = (phase: string): LegionIssueResponse =>
     ({ configured: true, state: { phase, roles: [] } }) as unknown as LegionIssueResponse;
-  // The socket writes each delta of the live view into the query's cache (`applyDelta`); the
-  // track reads that cache and subscribes nothing here.
   client.setQueryData(legionIssueQuery(KEY).queryKey, state("planning"));
   function Track(): ReactNode {
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
     return <PhaseTrack handoffs={[]} issueKey={KEY} legion={legion} />;
   }
-  // Under the router every page is drawn in, which the issue page's watch of its following
-  // reads (`AppProviders`).
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -494,10 +474,6 @@ test("L1: a live delta that moves the phase to testing marks Testing with no rel
   }
 });
 
-// The state table's S5 and S6 (S4 is P1 of `PhaseTrack.test.tsx`): in planning, with the captured
-// handoffs drawn, a newer `implement` round lands in `["handoffs", KEY]` as the `handoff.recorded`
-// event's refresh writes it (`api/event-refresh.ts`), with the fake client answering the list the
-// server would; then a live delta moves the phase to testing.
 test("L2: a newer handoff moves its step's link and count with no reload, and a move to testing keeps the links", async () => {
   const store: { handoffs: HandoffSummary[] } = { handoffs: structuredClone(handoffsBody) };
   spies.push(spyOn(api, "listHandoffs").mockImplementation(async () => store.handoffs));
@@ -506,7 +482,6 @@ test("L2: a newer handoff moves its step's link and count with no reload, and a 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const inPlanning: LegionIssueResponse = planningBody;
   client.setQueryData(legionIssueQuery(KEY).queryKey, inPlanning);
-  // The two reads as Dashboard reads them (`DashboardTab.tsx`).
   function Track(): ReactNode {
     const legion = useQuery({ ...legionIssueQuery(KEY), enabled: false }).data;
     const handoffs = useQuery({ ...handoffsQuery(KEY), ...EVENT_FRESH }).data;
@@ -515,8 +490,6 @@ test("L2: a newer handoff moves its step's link and count with no reload, and a 
   const handoffPath = (id: string) => buildIssuePath({ handoffId: id, key: KEY, kind: "handoff" });
   const links = () =>
     screen.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")]);
-  // The captured list's newest row of each phase, and the next `implement` round Legion writes:
-  // the captured newest `implement` row (version 27) with the version after it and an id of its own.
   const implement27 = store.handoffs.find(
     (handoff) => handoff.id === "2dda7916-dbc7-47af-8481-ff6f38e4cfeb"
   );
@@ -547,12 +520,10 @@ test("L2: a newer handoff moves its step's link and count with no reload, and a 
   );
   try {
     await waitFor(() => expect(links()).toEqual(drawnBefore));
-    // S5: the server lists the newer round first, as it lists every phase's newest first.
     store.handoffs = [newer, ...store.handoffs];
     await refresh(client, ["handoffs", KEY]);
     await waitFor(() => expect(links()).toEqual(drawnAfter));
     expect(reload).not.toHaveBeenCalled();
-    // S6: the live delta moves the phase; the track marks Testing and keeps every link.
     const inTesting: LegionIssueResponse = {
       ...planningBody,
       state: { ...planningBody.state, phase: "testing" },
@@ -584,8 +555,6 @@ test("H1: the header's count is the list's length on every render through the ev
   }
 });
 
-/** What `written` gives a decision: its block, `like`'s own where none is given, its heading and
- *  its words, and the time and the document version in which they last changed. */
 interface Written {
   readonly at: string;
   readonly block?: string;
@@ -594,10 +563,6 @@ interface Written {
   readonly words: string;
 }
 
-/** The decision of the spec that `change` describes, as the decisions read answers it, made as
- *  `like` is, an agent's decision of the decisions fixture: its links, its decider and its wait
- *  for review are `like`'s, and its reading is the one the server sends of its text
- *  (`displayTree`). `warmMarkdownRenderer` must have resolved. */
 function written(like: DecisionEntry, change: Written): DecisionEntry {
   const block = change.block ?? decisionBlockId(like);
   const spec = like.document;
@@ -618,16 +583,6 @@ function written(like: DecisionEntry, change: Written): DecisionEntry {
   };
 }
 
-// The decisions read can answer its entries in another order than the answer before it, as when
-// an agent's edit of one decision moves that decision after the others. A decision the next answer
-// holds unchanged is drawn from the entry the page held, wherever the answer places it, so its
-// card, its heading and its body keep the nodes they painted. A table's sideways scroll, a
-// selection or a link's focus in them survives while the card's nodes stay in place in the page,
-// with no removal and reinsertion; the page does not promise to keep them through a redraw that
-// moves those nodes. The new answer below moves the card, so the test checks only that it keeps
-// its nodes. A decision whose words changed draws its new words, one the answer no longer holds
-// leaves, and one it holds for the first time is drawn. Each answer is a copy of its own, as a
-// server's is.
 test("a decision the next decisions read answers unchanged at another place keeps its card's, heading's and body's nodes, while another draws its new words, one leaves and one comes", async () => {
   const store = fixtures();
   store.asks = [];
@@ -641,8 +596,6 @@ test("a decision the next decisions read answers unchanged at another place keep
     })),
   };
   const entries = store.decisions.entries ?? [];
-  // The fixture's two decisions that wait for review, the older first, and its three that do
-  // not: a kept one, a person's and a replaced one, in the read's order.
   const [drawFive, countWaits] = entries.filter((entry) => entry.waiting_review);
   const others = entries.filter((entry) => !entry.waiting_review);
   if (drawFive === undefined || countWaits === undefined) {
@@ -670,9 +623,6 @@ test("a decision the next decisions read answers unchanged at another place keep
     const heading = await within(card).findByText("Count what waits by its items");
     const body = await within(card).findByText(unchangedWords, { exact: false });
 
-    // The agent edits the spec: it gives the older decision new words, which the read now
-    // answers after the others, takes one decision out and writes a new one. The decision the
-    // card above draws is answered as it was, at another place in the read.
     const edited = written(drawFive, {
       at: "2026-11-26T10:00:00Z",
       heading: "Draw five items at a time",
@@ -694,9 +644,6 @@ test("a decision the next decisions read answers unchanged at another place keep
     await waitFor(() =>
       expect(drawnIds()).toEqual([testId(edited), testId(added), testId(countWaits)])
     );
-    // The edited decision's new words are painted in the commit that draws the new answer, the
-    // commit in which a new paint of the unchanged decision's heading or body would have
-    // replaced their nodes.
     const editedCard = screen.getByTestId(testId(edited));
     expect(await within(editedCard).findByText(newWords, { exact: false })).toBeDefined();
     expect(within(editedCard).queryByText(oldWords, { exact: false })).toBeNull();

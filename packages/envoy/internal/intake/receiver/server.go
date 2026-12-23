@@ -19,11 +19,6 @@ import (
 // DrainLimit leaves two seconds before Cloud Run sends SIGKILL.
 const DrainLimit = 8 * time.Second
 
-// The HTTP/1 parser can read up to 8 KiB past its header setting with read-ahead.
-// HTTP/2 counts the decoded header list, including per-field overhead. A receipt
-// copies each selected request field once, including a status receipt's App ID,
-// and adds under 1 KiB of its own headers. It fits NATS's 65,535-byte header block
-// without a separate cap on an App ID.
 const maxRequestHeaderBytes = 48 << 10
 
 // Server owns the receiver's listeners and service-specific stop order. The
@@ -146,8 +141,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	handler.ServeHTTP(w, r)
 }
 
-// recordServerRefusal reports an HTTP/1 refusal from requestConnection.
-// Before Ready installs a counter, it writes the refusal line only.
 func (s *Server) recordServerRefusal(route delivery.Route, status int) {
 	s.mu.RLock()
 	refused := s.refusedByServer

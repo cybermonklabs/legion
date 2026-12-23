@@ -15,9 +15,11 @@
 // LEGION_BASE_SHA) where LEGION_BASE_REQUIRED is not 1, only the fixed boundary below holds.
 //
 // Prints each problem as "check-biome-sleeps: <where>: <what>", then one line with the count of
-// problems, or that the policy is clean, and what the list was compared with. Exits 0 when the
-// policy holds, 1 when it breaks a rule, naming each, and 2 when it cannot read the policy, naming
-// why.
+// problems, or that the policy is clean, and what the list was compared with: under the state
+// base, the path of the list it read at the change base and the sha256 of that file's bytes, the
+// sha256 of `git show <base>:<path>`. Exits 0 when the policy holds, 1 when it breaks a rule,
+// naming each, and 2 when it cannot read the policy, naming why.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -180,10 +182,11 @@ function changeBase(): Base {
 }
 
 /** Each key of the list that the list at the change base lacks; returns what the list was compared
- *  with, by the change base's state. checkEntries holds every key to the fixed boundary on every
- *  run, so under none, and under unset where LEGION_BASE_REQUIRED is not 1, the boundary is the
- *  only limit, and the run proves no shrink-only result. A base that holds the list neither at
- *  LIST nor at OLD_LIST cannot be read: it has no list to shrink from. */
+ *  with, by the change base's state, and under base the path and sha256 of the base's list it read.
+ *  checkEntries holds every key to the fixed boundary on every run, so under none, and under unset
+ *  where LEGION_BASE_REQUIRED is not 1, the boundary is the only limit, and the run proves no
+ *  shrink-only result. A base that holds the list neither at LIST nor at OLD_LIST cannot be read:
+ *  it has no list to shrink from. */
 function checkBase(entries: Json): string {
   const base = changeBase();
   switch (base.state) {
@@ -204,13 +207,15 @@ function checkBase(entries: Json): string {
         );
       }
       const at = `the change base's ${path}`;
-      const before = readList(readFileSync(join(base.dir, "files", path), "utf8"), at);
+      const bytes = readFileSync(join(base.dir, "files", path));
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      const before = readList(bytes.toString("utf8"), at);
       for (const key of Object.keys(entries)) {
         if (!Object.hasOwn(before, key)) {
           problem(LIST, `${key}: not on the list at ${at}; the list only gets shorter`);
         }
       }
-      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${path}`;
+      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${path}, whose sha256 is ${sha256}`;
     }
     default:
       throw new Unreadable(

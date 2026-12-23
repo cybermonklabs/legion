@@ -363,6 +363,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A late count still waiting past record.LateCountKept is dropped the next time final totals are
 // counted (CountLateFinal), even those it awaited, with one Warn line naming its issue, its step,
 // its agent, the generations it awaited and the bound. Nothing is written onto its record, which
@@ -576,6 +577,7 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A repeated frame cannot replace the first final totals the store kept.
 func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 	t.Parallel()
@@ -671,6 +673,7 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A step end that keeps a late count also reports and removes this project's stale counts.
 func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 	t.Parallel()

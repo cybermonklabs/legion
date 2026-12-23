@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipherclient/detect.go
-//
-// The identity a machine can trade at the broker when nothing tells it which one it holds.
-// MachineIdentity reads a deployment's own choice (IdentityVar); DetectMachineIdentity finds one
-// with no setting, from the Google exchange audience the broker answers in GET /v1/settings, so a
-// VM and a workload with an external_account credential each reach the broker as themselves with
-// nothing configured. It looks in a fixed order and takes the first identity whose token can carry
-// the broker's audience: an external_account credential file, and the Compute Engine metadata
-// server. A pod's projected Kubernetes token is not among them: the exchange mints no launcher
-// credential for a Kubernetes subject, so no session could be registered under it.
-
 package cipherclient
 
 import (
@@ -45,11 +34,7 @@ import (
 )
 
 const (
-	// credentialsFileVar is the variable Google's own libraries read a credentials file from.
-	credentialsFileVar = "GOOGLE_APPLICATION_CREDENTIALS"
-	// certificateConfigVar is the variable that names the default certificate configuration of an
-	// X.509 credential with use_default_certificate_config, before gcloud's own file
-	// (enterprise-certificate-proxy's util.GetConfigFilePathFromEnv reads it).
+	credentialsFileVar   = "GOOGLE_APPLICATION_CREDENTIALS"
 	certificateConfigVar = "GOOGLE_API_CERTIFICATE_CONFIG"
 )
 
@@ -89,14 +74,6 @@ func DetectMachineIdentity(ctx context.Context, audience string) (Source, []Skip
 	return &MetadataIdentity{Audience: audience, FromBroker: true}, skipped, nil
 }
 
-// externalAccountFor is the external_account credential GOOGLE_APPLICATION_CREDENTIALS names,
-// acting as the service account its service_account_impersonation_url names, for audience; or nil
-// and why not. A file the variable names that cannot be read, or that is not JSON, is an error.
-//
-// The file holds a credential, so nothing here prints its path - for a person who pasted the
-// credential itself into the variable, the path is the credential - or any of its content: a
-// read error prints the system's reason alone (redact.File), a file that does not parse fixed
-// text, and a credential of another kind its kind only where it is one Google's libraries name.
 func externalAccountFor(audience string) (Source, string, error) {
 	file := os.Getenv(credentialsFileVar)
 	if file == "" {
@@ -132,16 +109,12 @@ func externalAccountFor(audience string) (Source, string, error) {
 	return &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: account, Audience: audience, HTTP: HTTPClient()}, "", nil
 }
 
-// credentialKinds are the credential types Google's libraries read (cloud.google.com/go/auth's
-// credentials.CredType), the only `type` a message about a credentials file names.
 var credentialKinds = map[string]bool{
 	string(credentials.ServiceAccount): true, string(credentials.AuthorizedUser): true, string(credentials.ExternalAccount): true,
 	string(credentials.ExternalAccountAuthorizedUser): true, string(credentials.ImpersonatedServiceAccount): true,
 	string(credentials.GDCHServiceAccount): true,
 }
 
-// impersonatedAccount is the service account a service_account_impersonation_url acts as: its
-// last path element, before the colon that names generateAccessToken.
 func impersonatedAccount(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -174,17 +147,10 @@ func impersonatedAccount(raw string) string {
 //     (baseCredsForImpersonation). The federation's principal needs getOpenIdToken on the account
 //     (roles/iam.workloadIdentityUser carries it), and the account needs no role on itself.
 type ExternalAccountIdentity struct {
-	// CredentialsJSON is the credentials file as it was read.
-	CredentialsJSON []byte
-	// ServiceAccount is the account the file acts as, and the one generateIdToken is called on.
-	ServiceAccount string
-	// Audience is the `aud` of the identity token minted, the broker's Google exchange audience.
-	Audience string
-	// HTTP is the client every call goes through (nil is http.DefaultClient), except an X.509
-	// certificate's exchange, which cloud.google.com/go/auth makes on a client of its own that
-	// presents the certificate.
-	HTTP *http.Client
-	// IAMCredentialsURL is Google's own IAM Credentials service unless a test names a stand-in.
+	CredentialsJSON   []byte
+	ServiceAccount    string
+	Audience          string
+	HTTP              *http.Client
 	IAMCredentialsURL string
 }
 
@@ -201,17 +167,12 @@ func (e *ExternalAccountIdentity) Describe() string {
 	return "a Google identity token for " + audience + " minted as " + e.account() + " through the external_account credential " + credentialsFileVar + " names"
 }
 
-// account is the service account the identity acts as, as a message names it.
 func (e *ExternalAccountIdentity) account() string {
 	return ServiceAccountWords(e.ServiceAccount, credentialsFileVar)
 }
 
-// errCredentialUnread is an external_account credential file cloud.google.com/go/auth does not
-// read.
 var errCredentialUnread = errors.New("the external_account credential " + credentialsFileVar + " names is not one this client reads")
 
-// errCredentialRepeatsKey is a credentials file that repeats a key (repeatsKey), which this client
-// and Google's library could read as two different credentials.
 var errCredentialRepeatsKey = errors.New("the credentials file " + credentialsFileVar + " names repeats a key, which Google's library could read as another credential than this client does")
 
 // Token mints the token generateIdToken spends, the account's access token or, for an X.509
@@ -279,9 +240,6 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 	return token, oauthwire.SubjectTokenTypeGoogle, nil
 }
 
-// mintFailure is the error of a mint that failed for reason, which names the account and never
-// the file or a library's text: of the account's access token, or for an X.509 certificate
-// (certified) of the federated one.
 func (e *ExternalAccountIdentity) mintFailure(certified bool, reason string) error {
 	if certified {
 		return fmt.Errorf("mint a federated access token with the external_account credential %s names, to act as %s: %s", credentialsFileVar, e.account(), reason)
@@ -289,9 +247,6 @@ func (e *ExternalAccountIdentity) mintFailure(certified bool, reason string) err
 	return fmt.Errorf("mint an access token as %s with the external_account credential %s names: %s", e.account(), credentialsFileVar, reason)
 }
 
-// withoutImpersonation is the credentials file less its service_account_impersonation_url, in any
-// case, as Go's JSON decoder and so Google's library match it: the credential's own exchange, whose
-// answer is the federated access token and not the account's.
 func withoutImpersonation(credential []byte) ([]byte, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(credential, &fields); err != nil {
@@ -305,14 +260,6 @@ func withoutImpersonation(credential []byte) ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-// credentialFields is an external_account credentials file in the types cloud.google.com/go/auth
-// decodes it into (internal/credsfile's ExternalAccountFile and the types it holds): every field,
-// with the library's JSON name, and a struct, a pointer, a map or a leaf of the kind the library
-// has there, so that this client reads the bytes it checks as the library reads them, a null and a
-// repeated key included (repeatsKey reads which objects are structs and which are maps from these
-// types). TestTheMirroredTypesAreGooglesLibrarys holds each field's name, shape and leaf kind to
-// the library's own source. This client reads the token service and the files its
-// credential_source names; the other fields are here for repeatsKey.
 type credentialFields struct {
 	Type                     string                 `json:"type"`
 	ClientID                 string                 `json:"client_id"`
@@ -329,11 +276,8 @@ type credentialFields struct {
 	UniverseDomain           string                 `json:"universe_domain"`
 }
 
-// credentialFieldsType is credentialFields' type, the schema repeatsKey reads a credentials file
-// with.
 var credentialFieldsType = reflect.TypeFor[credentialFields]()
 
-// credentialSource is a credential's credential_source (the library's CredentialSource).
 type credentialSource struct {
 	File                        string             `json:"file"`
 	URL                         string             `json:"url"`
@@ -348,34 +292,27 @@ type credentialSource struct {
 	Format                      *subjectFormat     `json:"format,omitempty"`
 }
 
-// executableSource is an executable credential_source (the library's ExecutableConfig).
 type executableSource struct {
 	Command       string `json:"command"`
 	TimeoutMillis int    `json:"timeout_millis"`
 	OutputFile    string `json:"output_file"`
 }
 
-// subjectFormat is how a file or URL credential_source holds its subject token (the library's
-// Format).
 type subjectFormat struct {
 	Type                  string `json:"type"`
 	SubjectTokenFieldName string `json:"subject_token_field_name"`
 }
 
-// impersonationLifetime is a credential's service_account_impersonation (the library's
-// ServiceAccountImpersonationInfo).
 type impersonationLifetime struct {
 	TokenLifetimeSeconds int `json:"token_lifetime_seconds"`
 }
 
-// readCredentialFields is the credentialFields of credential.
 func readCredentialFields(credential []byte) (credentialFields, error) {
 	var fields credentialFields
 	err := json.Unmarshal(credential, &fields)
 	return fields, err
 }
 
-// certificate is the X.509 certificate source the credential names, or nil.
 func (f credentialFields) certificate() *certificateSource {
 	if f.Source == nil {
 		return nil
@@ -383,7 +320,6 @@ func (f credentialFields) certificate() *certificateSource {
 	return f.Source.Certificate
 }
 
-// file is the subject token file the credential names, or "".
 func (f credentialFields) file() string {
 	if f.Source == nil {
 		return ""
@@ -391,24 +327,12 @@ func (f credentialFields) file() string {
 	return f.Source.File
 }
 
-// certificateSource is an X.509 credential's credential_source: the certificate configuration it
-// names, or the default one, and the trust chain beside it.
 type certificateSource struct {
 	Config     string `json:"certificate_config_location"`
 	UseDefault bool   `json:"use_default_certificate_config"`
 	TrustChain string `json:"trust_chain_path"`
 }
 
-// externalAccountFailure is why an external_account credential's mint failed, err, in words of
-// this client's own. A file its credential_source names that cannot be read prints as
-// credentialFileFailure says; a refusal names the service that answered - the security token
-// service, IAM Credentials (at the impersonation URL), the token service the credential names
-// (token_url, else the library's default, defaultTokenURL), or else the subject token source its
-// credential_source names (a url, or AWS's metadata) - and the status and registered code its
-// answer carried (redact.Answered); any other failure prints as its class (redact.Class). An X.509
-// certificate's exchange goes out on the library's own client, which answered does not see, so the
-// status and body of the security token service's answer are read from the library's error instead
-// (libraryAnswer), and only its registered code printed.
 func externalAccountFailure(fields credentialFields, answered *oauthrefusal.Recorder, err error) string {
 	if reason := credentialFileFailure(fields); reason != "" {
 		return reason
@@ -440,24 +364,10 @@ func externalAccountFailure(fields credentialFields, answered *oauthrefusal.Reco
 	return service + ": " + redact.Answered(status, body)
 }
 
-// libraryAnswer is the whole of the error cloud.google.com/go/auth answers for a security token
-// service that refused an exchange, from its first word: `credentials: status code <status>:
-// <body>` (credentials/internal/stsexchange). Another error that quotes those words further in is
-// no answer. TestAnExternalAccountMintsFailureSaysWhatFailed and
-// TestAnX509CredentialPresentsItsCertificateToTheTokenService fail where a release of the library
-// words it otherwise.
 var libraryAnswer = regexp.MustCompile(`(?s)\Acredentials: status code ([0-9]{3}): (.*)\z`)
 
-// defaultTokenURL is where cloud.google.com/go/auth exchanges a credential that names no token_url
-// (credentials/internal/externalaccount's defaultTokenURL, in the default universe: the library
-// does not pass it a credential's universe_domain).
 const defaultTokenURL = "https://sts.googleapis.com/v1/token"
 
-// credentialFileFailure is why a file the credential's credential_source names cannot be used,
-// and "" where each can be: the subject token file, whose read error prints as the file call's
-// reason (redact.File), or an X.509 certificate's files, as certificateFailure says. The library's
-// error quotes the path (and, for the subject token file, does not wrap the file call's error), so
-// each is read again here.
 func credentialFileFailure(fields credentialFields) string {
 	if file := fields.file(); file != "" {
 		if err := opens(file); err != nil {
@@ -506,18 +416,6 @@ func CredentialsFileFailure(credential []byte) string {
 	return certificateFailure(*fields.certificate())
 }
 
-// certificateFailure is why an X.509 credential's files cannot be used, and "" where each can be:
-// its trust chain; its certificate configuration, the one it names or else the default one
-// (GOOGLE_API_CERTIFICATE_CONFIG, else gcloud's), which Google's library finds the same way; and
-// the certificate and private key that configuration names. A file that cannot be read prints as
-// the file call's reason (redact.File), and one that does not parse as Google's library parses it
-// as a fixed reason: the library fails on either before it sends the exchange, or in its TLS
-// handshake, with no answer to name. A configuration that repeats a key (repeatsKey), or names no
-// workload certificate and key, is refused: the one other kind Google's library reads, an
-// enterprise certificate proxy's, makes it start the signer program the configuration names, with
-// no setting that allows it (as GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES allows an executable
-// credential_source) and no time limit. So is a source that names a configuration and asks for
-// the default one too, which the library refuses, rather than read one of the two.
 func certificateFailure(source certificateSource) string {
 	var chain []byte
 	if source.TrustChain != "" {
@@ -537,7 +435,6 @@ func certificateFailure(source certificateSource) string {
 		}
 	}
 	if config == "" {
-		// Neither field: the library refuses the credential itself.
 		return ""
 	}
 	data, err := os.ReadFile(config)
@@ -575,12 +472,6 @@ func certificateFailure(source certificateSource) string {
 	return trustChainFailure(chain, leaf)
 }
 
-// certificateConfig is a certificate configuration decoded into the types Google's library decodes
-// it into (internal/transport/cert's certificateConfig and the types it holds), a pointer where the
-// library's is one, so that a null reads as the library reads it, and the schema repeatsKey reads
-// the configuration with. The library reads a nil Workload as an enterprise certificate proxy's
-// configuration. TestTheMirroredTypesAreGooglesLibrarys holds each field's name, shape and leaf
-// kind to the library's own source.
 type certificateConfig struct {
 	CertConfigs struct {
 		Workload *struct {
@@ -590,12 +481,8 @@ type certificateConfig struct {
 	} `json:"cert_configs"`
 }
 
-// certificateConfigType is certificateConfig's type.
 var certificateConfigType = reflect.TypeFor[certificateConfig]()
 
-// pemCertificate is the certificate whose PEM block leads data, or nil where data leads with none,
-// as Google's library reads a certificate file (credentials/internal/externalaccount's
-// parseCertificate).
 func pemCertificate(data []byte) *x509.Certificate {
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "CERTIFICATE" {
@@ -608,13 +495,8 @@ func pemCertificate(data []byte) *x509.Certificate {
 	return certificate
 }
 
-// pemCertificateHeader opens each certificate of a trust chain file, which Google's library splits
-// on it.
 const pemCertificateHeader = "-----BEGIN CERTIFICATE-----"
 
-// trustChainFailure is why chain, the content of a trust chain file, is not one Google's library
-// reads beside leaf, and "" where it is (x509Provider's readTrustChain and subjectToken): PEM
-// certificates, of which leaf may be only the first.
 func trustChainFailure(chain []byte, leaf *x509.Certificate) string {
 	read := 0
 	for _, block := range strings.Split(string(chain), pemCertificateHeader) {
@@ -633,9 +515,6 @@ func trustChainFailure(chain []byte, leaf *x509.Certificate) string {
 	return ""
 }
 
-// opens is nil where path opens for reading and is no directory, and the file call's error
-// otherwise. It reads none of the file: the subject token file, which holds the credential the
-// exchange is sent.
 func opens(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -652,21 +531,6 @@ func opens(path string) error {
 	return nil
 }
 
-// repeatsKey is whether data, one JSON value that Google's library decodes into a value of type
-// schema, holds an object with two keys the decoder (encoding/json) puts in one place (placeOf): in
-// an object the library decodes into a struct, two keys that name one of its fields, which the
-// decoder matches without case (foldKey); in one it decodes into a map, such as a credential_source's
-// headers, two equal keys, since a map keeps keys that differ in case apart. A key that names no
-// field of its struct is one the decoder skips, value and all, so neither it nor anything under it
-// is compared. A repeated key is read differently by a decoder into a struct, into a pointer and
-// into a map (the last of the keys, a merge of them, or each spelling), so where this client checks
-// a file that Google's library then reads, it can make the two read different files: such a file is
-// refused before either reads it. Numbers are read as text (UseNumber), as the decoder skips one
-// whatever its size. Where data is not one JSON value it answers an error: the decoder's for data
-// that is truncated, has a delimiter, a colon or a comma out of place, or nests deeper than the
-// decoder reads, and its own ("more than one JSON value") for data after the value. The walk stops
-// at the first repeat, so data that repeats a key before such a defect answers true and no error,
-// and its callers refuse it as a file that repeats a key.
 func repeatsKey(data []byte, schema reflect.Type) (bool, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -679,9 +543,6 @@ func repeatsKey(data []byte, schema reflect.Type) (bool, error) {
 	return false, nil
 }
 
-// repeatsIn reads the next JSON value from dec, which the library decodes into a value of type
-// schema (nil for one it skips), and answers whether an object in it repeats a key as repeatsKey
-// says.
 func repeatsIn(dec *json.Decoder, schema reflect.Type) (bool, error) {
 	token, err := dec.Token()
 	if err == io.EOF {
@@ -727,10 +588,6 @@ func repeatsIn(dec *json.Decoder, schema reflect.Type) (bool, error) {
 	return false, err
 }
 
-// placeOf is where the decoder puts key's value in an object it decodes into a value of type
-// schema, and the type of the value there: the field key names in a struct (decoded is false where
-// it names none), and key itself in a map, or in an any, which the decoder fills with a map. In an
-// object where the library decodes a scalar, which it refuses, key goes nowhere.
 func placeOf(schema reflect.Type, key string) (place string, value reflect.Type, decoded bool) {
 	if schema == nil {
 		return "", nil, false
@@ -757,11 +614,6 @@ func placeOf(schema reflect.Type, key string) (place string, value reflect.Type,
 	return "", nil, false
 }
 
-// foldKey is key as Go's JSON decoder matches it with a struct field's name: in its v1 defaults
-// that match is strings.EqualFold (Go 1.27 builds encoding/json on encoding/json/v2, whose own
-// case-insensitive match also drops _ and -, which v1's MatchCaseSensitiveDelimiter turns off).
-// Each ASCII letter is put in upper case, and each other rune as the least of the runes whose case
-// folds to it, so that two keys fold alike exactly where strings.EqualFold holds.
 func foldKey(key string) string {
 	var folded strings.Builder
 	for _, r := range key {

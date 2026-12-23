@@ -33,7 +33,7 @@ const stallBackstopKey = "worker_stall_backstop_hours"
 //
 // The daemon holds them for one purpose: its backstop bound must stay above the whole ladder a
 // working plugin runs, and the file is refused for a bound below it (checkStallBackstops). They
-// are no legion.yaml key, so no settings block carries them (api's settingsExcluded).
+// are no legion.yaml key, so no settings block carries them.
 type StallLimits struct {
 	// CallBound is LEGION_STALL_CALL_BOUND_MS where the deployment set one, and nil where it set
 	// none. It is a pointer because one value set there is every role's — the daemon copies one

@@ -37,6 +37,7 @@ import (
 // Controls: expect the full member's machine naming no project to mint while Dispatch cannot be
 // reached, and that cell fails naming temporarily_unavailable; expect the restricted member's
 // machine to be refused with no check, and that cell fails naming the mint.
+// If this test fails because it is brittle, delete it.
 func TestK3TradesByDispatchState(t *testing.T) {
 	t.Parallel()
 	const full, outside = "ada@example.com", "erin@other.example"

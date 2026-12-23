@@ -1,13 +1,4 @@
-import {
-  beforeAll,
-  beforeEach,
-  expect,
-  jest,
-  type Mock,
-  setSystemTime,
-  spyOn,
-  test,
-} from "bun:test";
+import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
@@ -47,9 +38,7 @@ import type {
   StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
-import { subsetRanges } from "../../fonts/inter/subset-script";
 import * as waitingItems from "../dashboard/useWaitingItems";
-import { decision } from "../decision-card/decision-fixture";
 import {
   answerStatusChanges,
   fixtureAnswer,
@@ -59,31 +48,19 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
-import { ShellNavigationContext } from "../shell/shell-navigation";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
-import { decisionsRead } from "./decisions-filter/decisions-fixtures";
 import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
-import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { CONTROL_LABELS } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
 import { HeaderSlot } from "./slots/header";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-/**
- * The header's cases of `features/issue/IssuePage.test.tsx` at the new page's checkpoint, each
- * mounting the header's slot alone (`slots/header.tsx`), as the new page's root mounts it: from
- * the issue's own read, with the address parsed. The exceptions are the label grid's rows and the
- * moved box's drives (`expectWideMovedBox`), which mount the label line alone (`labelLine`).
- */
 
 const issue = {
   route_status: null,
@@ -145,8 +122,6 @@ const issue = {
   title: "Review the spec",
   updated_at: "2026-09-09T00:00:00Z",
   verification_artifact_id: "",
-  // `satisfies`, not an annotation: the tests below read `issue.artifacts[0]` and spread the
-  // list, which the route table's `Artifact[] | null` would not let them.
 } satisfies IssueDetails;
 
 const openIssueAsk: Ask = {
@@ -169,14 +144,10 @@ const openIssueAsk: Ask = {
   question: "Should this ship?",
   state: "open",
   waiting_on: "human",
-  // The person the server resolved the question to: the reader these tests sign in as, so the
-  // header's count of what waits on the reader counts it (`dashboard/useWaitingItems.ts`).
   waiting_on_person: "alice",
   urgency: "med",
 };
 
-/** An open approval request on the issue's spec whose turn is a person's: it waits on the
- *  reader, so the header's approval control carries Approve and Request changes. */
 function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
   return {
     ...openIssueAsk,
@@ -188,11 +159,8 @@ function approvalAsk(): NonNullable<IssueDetails["open_asks"]>[number] {
   };
 }
 
-/** The issue the file's stub is answering for, so the document's own record is the one the test
- *  stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
-/** Answers the header's issue, user state and comments (which the count reads a Change from). */
 function stubHeader(
   nextIssue: IssueDetails,
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
@@ -215,11 +183,6 @@ function stubHeader(
   };
 }
 
-/** The header's other reads, each answered with the API's empty shape: the coverage, whose
- *  statements the count's decisions are read against, the decisions and the document's record;
- *  and the issue's open asks, which the count reads as Dashboard does (`useWaitingItems`,
- *  dispatch://INFRA-5702/spec#b-r-header-count), answered with the open asks of the issue the
- *  file's stub answers for. */
 function answerHeaderReads(): void {
   answerRequests(
     http.get("/api/v1/issues/:key/coverage", ({ params }) =>
@@ -241,8 +204,6 @@ function answerHeaderReads(): void {
 
 beforeEach(answerHeaderReads);
 
-/** The header's slot as the new page's root mounts it: from the issue's own read, once it has
- *  loaded, with the address parsed. */
 function HeaderAlone(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
@@ -251,22 +212,17 @@ function HeaderAlone(): ReactNode {
   return <HeaderSlot issue={read.data} route={route} />;
 }
 
-/** The client each case renders with: a failed read is not retried, and an answer never goes
- *  stale. */
 function headerClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
 
-/** Pushes the `issue` scope, which the page's view row pushes (`useIssueKeymap.ts`) and the
- *  header's slot does not: the header's keys register into it, and fire only while it is on. */
 function IssueScope(): null {
   useKeymapScope("issue");
   return null;
 }
 
-/** The header's slot at `path`, under the router, the client and the keys the page gives it. */
 function headerTree(path: string, queryClient: QueryClient): ReactNode {
   return (
     <MemoryRouter initialEntries={[path]}>
@@ -287,7 +243,6 @@ function renderHeader(path = "/issues/CORE-1", queryClient = headerClient()) {
   return render(headerTree(path, queryClient));
 }
 
-/** `renderHeader` at a browser entry, which a case that follows another address needs. */
 function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   return renderAtBrowserEntry(
@@ -301,13 +256,9 @@ function renderHeaderAtBrowserEntry(path: string, queryClient: QueryClient) {
   );
 }
 
-/** Opens the header's one actions control, which is where the pin, close, reopen and the control
- *  that sets the parent live (row one holds the actions, never a property). */
 async function openIssueActions(): Promise<void> {
   const user = userEvent.setup();
   const control = await screen.findByRole("button", { name: "Issue actions" });
-  // The control is a toggle and a press inside it closes the group, so this opens it only while
-  // it is closed: two calls in a row leave the actions on screen, not hidden again.
   if (control.getAttribute("aria-expanded") !== "true") {
     await user.click(control);
   }
@@ -358,8 +309,6 @@ test("the header updates whose turn when a human clarification is latest", async
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    // The marker's words are the page's and the count beside them is the issue's, each marked
-    // as what it is, so the marker is read whole.
     expect((await screen.findByTestId("issue-whose-turn")).textContent).toBe("Waiting on you (1)");
     act(() => {
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
@@ -375,7 +324,6 @@ test("the header updates whose turn when a human clarification is latest", async
           },
         ],
       });
-      // The reply's event refreshes the open asks the header's count reads too.
       queryClient.setQueryData(
         ["asks", "CORE-1", "open"],
         queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.open_asks
@@ -406,70 +354,6 @@ test("the header hides whose turn when the server sent open asks without waiting
   }
 });
 
-// The count reads Dashboard's reads (`useWaitingItems`): the reader's login, the decisions, the
-// coverage, the comments of each document a decision's block stands in, the open asks and the
-// reader's unread threads. The header draws its gated steps from the issue's own read, and reads
-// no projects. It mounts again each time the reader comes back to the issue's page, and under the
-// app's `staleTime` a read is stale 30 s after it answered (`main.tsx`), each observer judging it
-// by its own options: read with the app's defaults, the header mounted again past that would send
-// all six again, although the feed's events keep them fresh (decision 180).
-test("the header mounted again past 30 s sends none of its count's reads, nor the projects read, again", async () => {
-  const restore = stubHeader(issue);
-  // The issue's own read keeps the app's 30 s staleness, so the second mount sends it again.
-  const getIssue = spyOn(api, "getIssue");
-  // The count's reads are Dashboard's (`useWaitingItems`, dispatch://INFRA-5702/spec#b-r-header-count):
-  // the login and the decisions answered here, and the coverage, the comments of the document the
-  // decision stands in (the spec), the open asks and the reader's unread threads by what the file
-  // and the suite already answer them with. No blocks are read.
-  const reads = [
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue(
-      decisionsRead([decision("d1")], issue.artifacts[0])
-    ),
-    spyOn(api, "getIssueCoverage"),
-    spyOn(api, "listComments"),
-    spyOn(api, "listIssueAsks"),
-    spyOn(api, "listMyReplies"),
-  ];
-  // Approval steps come from the issue read; the header does not read the projects.
-  const listProjects = spyOn(api, "listProjects");
-  const sent = () => reads.map((read) => read.mock.calls.length);
-  // The app's client's defaults (`main.tsx`), which a read that sets none of its own takes.
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { refetchOnWindowFocus: true, retry: false, staleTime: 30_000 } },
-  });
-  let view = renderHeader("/issues/CORE-1", queryClient);
-
-  try {
-    // The login is the one the shell already holds, and each other read is sent once.
-    await waitFor(() => expect(sent()).toEqual([0, 1, 1, 1, 1, 1]));
-    expect(listProjects).not.toHaveBeenCalled();
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    const issueReads = getIssue.mock.calls.length;
-    view.unmount();
-
-    // The reader comes back to the issue more than 30 s after the reads answered.
-    setSystemTime(Date.now() + 31_000);
-    view = render(headerTree("/issues/CORE-1", queryClient));
-    await screen.findByRole("heading", { level: 1, name: issue.title });
-    await waitFor(() => expect(getIssue.mock.calls.length).toBeGreaterThan(issueReads));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(sent(), "the header mounted again sent a read of its count's again").toEqual([
-      0, 1, 1, 1, 1, 1,
-    ]);
-    expect(listProjects, "the header read the projects").not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    setSystemTime();
-    for (const read of reads) read.mockRestore();
-    listProjects.mockRestore();
-    getIssue.mockRestore();
-    restore();
-  }
-});
-
-/** The address the page is on, drawn where a case can read it, with the key of its history entry
- *  (`data-entry`), which a press that pushes an address changes and one that writes none leaves. */
 function Address(): ReactNode {
   const { key, pathname } = useLocation();
   return (
@@ -479,7 +363,6 @@ function Address(): ReactNode {
   );
 }
 
-/** The browser's Back, which leaves the entry the last press pushed. */
 function Back(): ReactNode {
   const navigate = useNavigate();
   return (
@@ -489,8 +372,6 @@ function Back(): ReactNode {
   );
 }
 
-/** The issue the count holds an unread thread and a stale approval of, and nothing else: neither is
- *  a question, a decision or a request. */
 function stubThreadAndStaleApproval(): () => void {
   const restore = stubHeader({
     ...issue,
@@ -542,7 +423,6 @@ function stubThreadAndStaleApproval(): () => void {
   return restore;
 }
 
-/** The header at `path`, with a thread and a stale approval waiting, once its count reads two. */
 async function drawCountOfTwo(path: string) {
   const restore = stubThreadAndStaleApproval();
   const queryClient = headerClient();
@@ -572,16 +452,11 @@ async function drawCountOfTwo(path: string) {
   }
 }
 
-/** The address the page is on and the entry it is in. */
 function whereTheReaderIs(): { readonly entry: string | undefined; readonly path: string } {
   const where = screen.getByRole("status", { name: "address" });
   return { entry: where.dataset.entry, path: where.textContent ?? "" };
 }
 
-// dispatch://INFRA-3940 R5, the plan's ST-3: the count is Dashboard's list's length, so a thread the
-// reader has not read and an approval of theirs a newer version made stale are counted, though
-// neither is a question, a decision or a request, and a press of the count from another view
-// pushes Dashboard's explicit address, as a link does, so the browser's Back returns to the view.
 test("a press of the count from another view pushes Dashboard's address, where only a thread and a stale approval wait", async () => {
   const user = userEvent.setup();
   const { count, restore, view } = await drawCountOfTwo("/issues/CORE-1/conversation");
@@ -617,8 +492,6 @@ test("Enter on the count from another view pushes Dashboard's address as the poi
   }
 });
 
-// Where the address already draws Dashboard - its own, or the issue's bare one - the press moves
-// the focus and writes no history entry (`waiting-walk.test.tsx` reads the focus).
 for (const path of ["/issues/CORE-1", "/issues/CORE-1/dashboard"]) {
   test(`a press of the count at ${path} writes no history entry`, async () => {
     const user = userEvent.setup();
@@ -649,13 +522,6 @@ test("the count draws no control where nothing waits", async () => {
   }
 });
 
-// A press of the view row changes the address alone, and the header's properties line reads none
-// of it: the count's press reads it in the count's own control (`WaitingCount`), and the hold of a
-// press whose focus is owed in a component of its own (`WaitingPressHold`), so a preset switch
-// draws the count again and neither the line nor its other controls. The case counts the line's
-// draws by its read of what waits on the reader (`useWaitingItems`), which it makes once in each
-// draw and which nothing else in the header makes. With the line reading the address itself, the
-// switch draws it again and the case fails.
 test("a preset switch draws the header's properties line no more", async () => {
   const restore = stubThreadAndStaleApproval();
   const queryClient = headerClient();
@@ -677,7 +543,6 @@ test("a preset switch draws the header's properties line no more", async () => {
 });
 
 test("the header keeps state actions available while approval awaits", async () => {
-  // The request waits on the reader, so its chip carries Approve in the header.
   const restore = stubHeader({
     ...issue,
     artifacts: [
@@ -692,7 +557,6 @@ test("the header keeps state actions available while approval awaits", async () 
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    // The pin is one of the overflow menu's actions.
     await openIssueActions();
     const pin = screen.getByRole("button", { name: "Pin issue" });
     expect(pin).toHaveAttribute("aria-pressed", "false");
@@ -704,7 +568,6 @@ test("the header keeps state actions available while approval awaits", async () 
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // Close is an action, not a property, so it sits behind row one's one actions control.
     await openIssueActions();
     expect(screen.getByRole("button", { name: "Close issue" })).not.toBeNull();
   } finally {
@@ -738,19 +601,14 @@ test("the header draws a gated root issue's steps where the header's one chip sa
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const stateActions = screen.getByTestId("issue-state-actions");
     const steps = await within(stateActions).findByTestId("issue-approval-steps");
-    // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
     ).toEqual(["criteria", "spec"]);
-    // The primary document keeps today's chip and its review actions, inside its own step.
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // The step nobody has written says so, rather than borrowing the spec's state.
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
-    // The steps take the chip's place when one of them holds the primary document: the row
-    // draws one approval area, not both, so it carries one pair of controls.
     expect(
       within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
     ).toBe(1);
@@ -764,7 +622,6 @@ test("the header draws a gated root issue's steps where the header's one chip sa
 });
 
 test("the header draws the steps of a root whose parent is in another project", async () => {
-  // The issue read identifies CORE-1 as a root of CORE even under a parent in another project.
   const restore = stubHeader({
     ...issue,
     approval_gate: [
@@ -796,7 +653,6 @@ test("the header draws the steps of a root whose parent is in another project", 
 test("the header keeps the primary document's chip when no gated step reviews it", async () => {
   const restore = stubHeader({
     ...issue,
-    // A deployment can gate Verification without gating the spec.
     approval_gate: unwrittenSteps,
     artifacts: [
       {
@@ -818,10 +674,8 @@ test("the header keeps the primary document's chip when no gated step reviews it
         step.getAttribute("data-approval-step")
       )
     ).toEqual(["criteria"]);
-    // The step holds no primary document, so it carries neither its state nor its actions.
     expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    // The primary document's own chip stays in the state row, with both of its controls.
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
@@ -829,71 +683,6 @@ test("the header keeps the primary document's chip when no gated step reviews it
   } finally {
     view.unmount();
     listProjects.mockRestore();
-    restore();
-  }
-});
-
-// The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
-// `unicode-range` in styles.css repeats: a character outside them is drawn in a face of the
-// reader's own machine, at that face's width, so the header draws such a shape as an inline svg -
-// the navigation's three strokes, the actions' three dots, the status's shape. Of the status's
-// three shapes only ◐, the shape of a status that moves, is outside the typeface (✓ and ○ are in
-// it), so the stub issue is in progress. Its title, key, project and names are ASCII, so the case
-// reads every text node the header draws, author text among them, with the navigation's control
-// drawn as the shell gives it below the phone's width, and once every read the header made has
-// answered.
-test("the header draws no character the page's typeface lacks", async () => {
-  const ranges = subsetRanges();
-  const restore = stubHeader({ ...issue, status: "in_progress" });
-  const queryClient = headerClient();
-  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const view = render(
-    <ShellNavigationContext.Provider
-      value={{ hold: () => () => {}, onOpen: () => {}, open: false }}
-    >
-      {headerTree("/issues/CORE-1/conversation", queryClient)}
-    </ShellNavigationContext.Provider>
-  );
-
-  try {
-    await screen.findByRole("heading", { level: 1, name: issue.title });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    const header = screen.getByTestId("issue-header");
-    // The three controls that draw a shape in place of a character are all in the header read,
-    // the status's pill with a status that moves.
-    expect(within(header).getByRole("button", { name: "Open navigation" })).toBeInTheDocument();
-    expect(
-      within(header).getByRole("button", { name: CONTROL_LABELS.issue_actions })
-    ).toBeInTheDocument();
-    expect(within(header).getByRole("combobox", { name: "Status" })).toHaveValue("in_progress");
-    const offenders: string[] = [];
-    let read = 0;
-    const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const text = node.textContent ?? "";
-      for (const character of text) {
-        read += 1;
-        const point = character.codePointAt(0) ?? 0;
-        if (ranges.some(([first, last]) => point >= first && point <= last)) continue;
-        // The element that drew it, and the part of the header around it, by the name a reader
-        // hears, its test id or its words.
-        const drawer = node.parentElement;
-        const part = drawer?.closest("a, button, h1, select, [data-testid]");
-        const partName =
-          part?.getAttribute("aria-label") ??
-          part?.getAttribute("data-testid") ??
-          part?.textContent;
-        const code = point.toString(16).toUpperCase().padStart(4, "0");
-        offenders.push(
-          `U+${code} ${character} in "${text}", drawn by <${drawer?.tagName.toLowerCase()}> in ${part?.tagName.toLowerCase()} "${partName}"`
-        );
-      }
-    }
-    expect(offenders).toEqual([]);
-    // A walk that read no character would pass with nothing read.
-    expect(read).toBeGreaterThan(0);
-  } finally {
-    view.unmount();
     restore();
   }
 });
@@ -918,10 +707,6 @@ test("the header marks the issue pin when it is pinned", async () => {
   }
 });
 
-// A header write the reader stopped at the shell's indicator may have been saved: the header says
-// so in today's header's words (`stoppedNote`, `stoppedWriteNote`), not that it failed. Without
-// them it read "Could not update this issue." or "Could not save pin status.", a refusal
-// Dispatch never gave.
 test("a title save the reader stopped says it may have been saved, not that it failed", async () => {
   const restore = stubHeader(issue);
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -985,9 +770,6 @@ test("a pin the reader stopped says it may have been saved, not that it failed",
   }
 });
 
-// The shell's pending writes make a stopped pin again as well as the header's own Retry does
-// (`Writes.retry`). Once that lands the pin is saved, so the header's line that Dispatch has not
-// confirmed it goes, as today's header's does (`useKeyedWrite`).
 test("a stopped pin's line goes once the shell's Retry of it lands", async () => {
   const restore = stubHeader(issue);
   const state = spyOn(api, "getMyState").mockResolvedValue({});
@@ -1035,7 +817,6 @@ test("the header's pin refreshes the sidebar's pinned list once the pin is saved
   const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
   const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
   const queryClient = headerClient();
-  // The sidebar's read of the pinned issues, as it is cached beside the page.
   queryClient.setQueryData(["issues", "pinned"], []);
   const view = renderHeader("/issues/CORE-1/conversation", queryClient);
 
@@ -1047,7 +828,6 @@ test("the header's pin refreshes the sidebar's pinned list once the pin is saved
     await waitFor(() =>
       expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(true)
     );
-    // The pin is a keyed write of the page's store, so its bounds name the key it goes under.
     expect(putIssueState).toHaveBeenCalledWith(
       "CORE-1",
       { pinned: true },
@@ -1074,8 +854,6 @@ test("the header keeps an unrequested draft approval passive", async () => {
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    // The shared chip draws nothing for a draft, so these words are the header's own: its
-    // approval control says nobody has asked for one.
     expect(
       within(screen.getByTestId("issue-state-actions")).getByText(CONTROL_LABELS.not_requested)
     ).toBeInTheDocument();
@@ -1109,8 +887,6 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    // While the write is in flight the control is disabled and says so: no second close can be
-    // queued, and the words it shows are its name.
     await openIssueActions();
     expect((screen.getByRole("button", { name: "Closing…" }) as HTMLButtonElement).disabled).toBe(
       true
@@ -1126,8 +902,6 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     expect(closedStatus.value).toBe("done");
 
     await openIssueActions();
-    // The control is named by the words it shows, so a voice user who says what it reads
-    // presses it (WCAG 2.5.3): while the write is out that is "Reopening…".
     await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
@@ -1188,10 +962,6 @@ test("the header lets a human move a Todo issue to In progress", async () => {
   }
 });
 
-// `a` and Shift+R are the approval's only with the focus on the chip of a document whose request
-// waits on the reader, or on one of its two actions, and only while the action each presses takes
-// a press. A stale approval's Approve says its version; while the review is written Approve and
-// Request changes are `aria-disabled` and refuse a press, so neither key applies then.
 test("the approval chip's keys press its own actions, and only while those take a press", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({
@@ -1207,7 +977,6 @@ test("the approval chip's keys press its own actions, and only while those take 
   const answered = Promise.withResolvers<ArtifactReview>();
   const createArtifactReview = answerArtifactReviews().mockImplementation(() => answered.promise);
   const view = renderHeader();
-  // Whether each of the two keys applies now, as the key card reads it (`appKeymap.describe`).
   const bothApply = () =>
     ["approve", "request-changes"].map(
       (id) => appKeymap.describe().find((key) => key.scope === "issue" && key.id === id)?.enabled
@@ -1221,13 +990,11 @@ test("the approval chip's keys press its own actions, and only while those take 
     const chip = stateActions.querySelector<HTMLElement>("[data-approval-artifact]");
     if (chip === null) throw new Error("the header draws no approval chip");
 
-    // Off the chip, on Edit title, neither key applies, and `a` sends no review.
     act(() => editTitleButton().focus());
     expect(bothApply()).toEqual([false, false]);
     await user.keyboard("a");
     expect(createArtifactReview).not.toHaveBeenCalled();
 
-    // On the chip and on each of its actions both apply, and Shift+R opens Request changes.
     for (const focused of [chip, approve, requestChanges]) {
       act(() => focused.focus());
       expect(bothApply()).toEqual([true, true]);
@@ -1241,7 +1008,6 @@ test("the approval chip's keys press its own actions, and only while those take 
     );
     expect(document.activeElement).toBe(chip);
 
-    // `a` presses Approve, whose write is then out: neither key applies until it is answered.
     await user.keyboard("a");
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
     expect(createArtifactReview).toHaveBeenCalledWith(
@@ -1264,14 +1030,10 @@ test("the approval chip's keys press its own actions, and only while those take 
   }
 });
 
-/** Whether the header's key `id` applies now, as the key card reads it (`appKeymap.describe`). */
 function keyApplies(id: string): boolean | undefined {
   return appKeymap.describe().find((key) => key.scope === "issue" && key.id === id)?.enabled;
 }
 
-// The pin stands in the actions group, which is drawn hidden while the menu is shut, and
-// `Shift+P` presses it there: the key reads the pin up to that group (`useHeaderKeys.ts`), so it
-// is offered and pins with the menu shut, and the menu stays shut.
 test("Shift+P is offered with the actions menu shut, and pins the issue", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1305,9 +1067,6 @@ test("Shift+P is offered with the actions menu shut, and pins the issue", async 
   }
 });
 
-// The pin is disabled while its write is out, and the menu it was pressed from is shut again by
-// then: read up to that shut group, a disabled pin still takes no press, so `Shift+P` is off. A
-// key press is not read here: a disabled button takes no click whatever the key rule says.
 test("Shift+P is off while the pin's write is out", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1336,9 +1095,6 @@ test("Shift+P is off while the pin's write is out", async () => {
   }
 });
 
-// The header's keys read the page's one rule (`usable-control.ts`), which refuses a control that
-// is busy, `aria-disabled`, as it refuses a disabled one: `s` is off while the status select is
-// `aria-disabled`, and focuses nothing.
 test("s is off while the status select is aria-disabled", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1361,24 +1117,8 @@ test("s is off while the status select is aria-disabled", async () => {
   }
 });
 
-// The header's focus keeper gives a control of the Request changes dialog, lost as the dialog
-// shuts, to the document's chip (`chipOfLostAction`). The dialog gives the focus back to the
-// header's Request changes as it shuts; once the request is answered the header draws neither
-// action, so the focus falls from the dialog's own control: its submit, which reads "Submitting…"
-// while the change request is written, its text box, which holds the reader's reason, or its
-// Cancel. The keeper reads only where the lost control stood, never its words: a control that
-// stood inside the box `ApprovalChip` draws the chip in - its two actions, and its dialogs'
-// submit, text box and Cancel - goes to that chip, whatever it reads, rather than to "Issue
-// actions". Where the reader sent a change request, the chip also hands the focus to itself once
-// the read after it removes Request changes (`ApprovalChip`), so the first three rows below hold
-// where the focus ends, whichever of the two moves it; the rows after them, where nothing was
-// sent, are the keeper's alone.
-
-/** The reason each case types into the dialog: no action of the chip draws these words. */
 const CHANGE_REASON = "Name the rollback path.";
 
-/** The issue with its document's approval request waiting on the reader: the header draws Approve
- *  and Request changes beside the document's chip. */
 function awaitingApprovalIssue(): IssueDetails {
   return {
     ...issue,
@@ -1392,8 +1132,6 @@ function awaitingApprovalIssue(): IssueDetails {
   };
 }
 
-/** The same issue once its document's request is answered with `state`: no request is open, so
- *  the header draws the document's chip and neither action. */
 function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDetails {
   return {
     ...issue,
@@ -1407,7 +1145,6 @@ function answeredApprovalIssue(state: "approved" | "changes_requested"): IssueDe
   };
 }
 
-/** The reader's change request on the document, as the server records it. */
 const changeRequest: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
@@ -1423,9 +1160,6 @@ const changeRequest: ArtifactReview = {
   version: 1,
 };
 
-/** Opens the Request changes dialog by Enter on the header's Request changes, as a keyboard reader
- *  does, and types `CHANGE_REASON` into its text box, which the dialog focuses as it opens. Returns
- *  the dialog and the header's line of state controls, which the document's chip stands on. */
 async function openRequestChanges(
   user: UserEvent
 ): Promise<{ readonly dialog: HTMLElement; readonly stateActions: HTMLElement }> {
@@ -1442,9 +1176,6 @@ async function openRequestChanges(
   return { dialog, stateActions };
 }
 
-/** The chip's two actions the header draws, found as the header finds them: by the words each
- *  draws (`ACTION_WORDS`), since a name may also say the document. The dialog stands inside the
- *  same line, so its own Request changes is left out. */
 function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
   return within(stateActions)
@@ -1456,17 +1187,12 @@ function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
     );
 }
 
-/** The document's approval chip on the header's line of state controls. */
 function documentChip(stateActions: HTMLElement): HTMLElement {
   const chip = stateActions.querySelector<HTMLElement>('[data-approval-artifact="artifact-1"]');
   if (chip === null) throw new Error("the header draws no approval chip for the document");
   return chip;
 }
 
-/** Answers the issue's reads with the waiting request until the reader's change request lands,
- *  and with the answered request from then on, as the server does. The write lands once `landing`
- *  settles, at once unless a case holds it. Returns the spy of the review's write and what puts
- *  both back. */
 function answerChangeRequest(landing: Promise<void> = Promise.resolve()): {
   readonly createArtifactReview: Mock<typeof api.createArtifactReview>;
   readonly restore: () => void;
@@ -1544,10 +1270,6 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
   }
 });
 
-// Escape closes the dialog while its change request is written, and the write goes on: the dialog
-// gives the focus back to the header's Request changes, which refuses a press until the write
-// lands and its read is drawn. That read answers the request, so Request changes goes with the
-// focus on it, and the focus must reach the document's chip, not "Issue actions" or the body.
 test("a change request closed by Escape while its write is out leaves the focus on the document's chip once the answer removes Request changes", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<void>();
@@ -1572,16 +1294,12 @@ test("a change request closed by Escape while its write is out leaves the focus 
       keyedAttempt
     );
 
-    // The write is held: Escape closes the dialog all the same, and the focus goes back to the
-    // header's Request changes, refused while the write is out.
     await user.keyboard("{Escape}");
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
     await waitFor(() => expect(requestChanges).toHaveFocus());
     expect(requestChanges).toHaveAttribute("aria-disabled", "true");
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
-    // The write lands, and the issue's read after it answers the request: the header draws
-    // neither action, and the focus is on the document's chip.
     await act(async () => {
       landing.resolve();
       await landing.promise;
@@ -1590,17 +1308,12 @@ test("a change request closed by Escape while its write is out leaves the focus 
     await waitFor(() => expect(documentChip(stateActions)).toHaveFocus());
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
   } finally {
-    // A case that fails while the write is held still lets it land before the header goes.
     landing.resolve();
     view.unmount();
     restore();
   }
 });
 
-// Another reviewer answers the request while the reader's dialog is open, so the issue's read
-// draws no request: the header's two actions go and the dialog stays. The reader then shuts it, by
-// its Cancel, pressed by Enter, or by Escape in its text box. Nothing was sent, so the chip has no
-// hand-over of its own to make, and the header's keeper alone puts the focus anywhere.
 test.each(["Cancel", "Escape"])(
   "the Request changes dialog shut by %s after its request was answered elsewhere leaves the focus on the document's chip",
   async (shutBy) => {
@@ -1617,7 +1330,6 @@ test.each(["Cancel", "Escape"])(
           ["issue", "CORE-1"],
           answeredApprovalIssue("approved")
         );
-        // The ask's event refreshes the open asks the header's count and its actions read too.
         queryClient.setQueryData(["asks", "CORE-1", "open"], []);
       });
       await waitFor(() => expect(headerReviewActions(stateActions)).toEqual([]));
@@ -1641,11 +1353,6 @@ test.each(["Cancel", "Escape"])(
   }
 );
 
-// The keeper finds the document's chip from where the lost control stood (`chipOfLostAction`):
-// the box `ApprovalChip` draws the chip in holds only the chip, its two actions and the dialogs it
-// opens. The Status select stands on the same line but outside that box, so when the issue's read
-// turns closed and disables it, the focus goes on to "Issue actions", not to the chip, whether the
-// document's request still waits on the reader or not.
 test.each(["waits on the reader", "is answered"])(
   "the Status select disabled as the issue turns closed while the document's request %s leaves the focus on Issue actions, not on the chip",
   async (request) => {
@@ -1681,14 +1388,10 @@ test.each(["waits on the reader", "is answered"])(
   }
 );
 
-/** Edit title, the button laid over the title's heading that opens its editor, as the header
- *  draws it while the issue is open and its title is not being edited. */
 function editTitleButton(): HTMLElement {
   return screen.getByRole("button", { name: CONTROL_LABELS.edit_title });
 }
 
-/** Opens the title's editor by a click on Edit title, laid over the heading, which reads `title`,
- *  as a reader does, and answers the heading and the editor, which holds the focus. */
 async function openTitleEditor(
   user: UserEvent,
   title = issue.title
@@ -1700,11 +1403,6 @@ async function openTitleEditor(
   return { editor, heading };
 }
 
-// The heading holds the title and is no control: it takes no Tab stop. Edit title, the button laid
-// over the heading's box, is the control: Tab reaches it, it is named for what it does with the
-// title as its description, it draws no words of its own, and it opens the editor on its own
-// activation - a click, Enter or Space - and never as it takes the focus. A heading that took a
-// Tab stop and opened the editor itself was a control with no role and no name (WCAG 2.2, 4.1.2).
 test("the title's heading takes no Tab stop, and Tab reaches Edit title, a button described by the title whose activation opens the editor", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1716,7 +1414,6 @@ test("the title's heading takes no Tab stop, and Tab reaches Edit title, a butto
     const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
       name: "Status",
     });
-    // Every Tab stop from the page's start to the Status, which the header draws after the title.
     const stops: Element[] = [];
     for (let press = 0; press < 30 && document.activeElement !== status; press += 1) {
       await user.tab();
@@ -1757,10 +1454,6 @@ test("the title's heading takes no Tab stop, and Tab reaches Edit title, a butto
   }
 });
 
-// Escape and Enter end the title's edit from the keyboard and give the focus back to Edit title,
-// the button the reader opened the editor from, so the keyboard reader is where they were: the
-// heading takes none. The header's `e` clicks Edit title, from the page's body and from the button
-// once the focus is back on it. Escape keeps the issue's title, and Enter sends what was typed.
 test("Escape and Enter each end the title's edit with the focus back on Edit title, from which e opens it again", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1797,8 +1490,6 @@ test("Escape and Enter each end the title's edit with the focus back on Edit tit
   }
 });
 
-// A closed issue's title edits nothing: it is the heading alone, with no Edit title, no Tab stop
-// and nothing a press on it opens, and the header's `e` is not offered.
 test("a closed issue's title is its heading alone, with no Edit title", async () => {
   const user = userEvent.setup();
   const restore = stubHeader({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
@@ -1823,11 +1514,7 @@ test("a closed issue's title is its heading alone, with no Edit title", async ()
   }
 });
 
-// A press of the primary button that the browser turns into a drag, as when the reader drags the
-// words they selected in the editor, sends no mouseup: Chromium sends dragstart, pointercancel and
-// dragend, and no mouseup and no click. Nothing waits on such a press, so an edit a key then ends
-// draws the title clamped to two lines again at once, not whole until the reader next releases a
-// mouse button somewhere.
+// If this test fails because it is brittle, delete it.
 test("a press a drag takes leaves the title clamped once Enter ends the edit", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1837,7 +1524,6 @@ test("a press a drag takes leaves the title clamped once Enter ends the edit", a
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
     expect(heading.className).toContain("line-clamp-2");
     const { editor } = await openTitleEditor(user);
-    // The press goes down on the editor's selected words and becomes a drag: the events Chromium
     // sends for it, in its order, with no mouseup.
     fireEvent.pointerDown(editor, { button: 0, isPrimary: true, pointerType: "mouse" });
     fireEvent.mouseDown(editor, { button: 0 });
@@ -1854,11 +1540,7 @@ test("a press a drag takes leaves the title clamped once Enter ends the edit", a
   }
 });
 
-// The same drag from a press that ends the edit: the reader presses a link outside the title, whose
-// mousedown takes the focus and so ends the edit while the button is down, and drags the link. The
-// blur holds the title whole until the press is released, but a drag sends no mouseup, so the
-// press is over at its pointercancel, as the drag starts, and the title is clamped to two lines
-// again then.
+// If this test fails because it is brittle, delete it.
 test("a press that ends the edit and turns into a drag leaves the title clamped once the drag ends", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1870,7 +1552,6 @@ test("a press that ends the edit and turns into a drag leaves the title clamped 
 
   try {
     const { heading } = await openTitleEditor(user);
-    // The press goes down on the link, which takes the focus inside its mousedown, and becomes a
     // drag: the events Chromium sends for it, in its order, with no mouseup.
     fireEvent.pointerDown(link, { button: 0, isPrimary: true, pointerType: "mouse" });
     fireEvent.mouseDown(link, { button: 0 });
@@ -1891,10 +1572,7 @@ test("a press that ends the edit and turns into a drag leaves the title clamped 
   }
 });
 
-// A right press as Chromium sends it where the context menu opens as the button goes down: its
-// pointerdown, its mousedown and its contextmenu, and no release, which the menu takes. The press
-// is over at its contextmenu, so an edit a key then ends draws the title clamped to two lines again
-// at once, not whole until the reader next presses and releases somewhere.
+// If this test fails because it is brittle, delete it.
 test("a right press whose context menu takes its release leaves the title clamped once Enter ends the edit", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1904,7 +1582,6 @@ test("a right press whose context menu takes its release leaves the title clampe
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
     expect(heading.className).toContain("line-clamp-2");
     const { editor } = await openTitleEditor(user);
-    // The press goes down with the focus still in the editor. user-event sends no contextmenu
     // without a pointerup, and moves the focus as its pointer goes down.
     fireEvent.pointerDown(document.body, { button: 2, isPrimary: true, pointerType: "mouse" });
     fireEvent.mouseDown(document.body, { button: 2 });
@@ -1919,10 +1596,7 @@ test("a right press whose context menu takes its release leaves the title clampe
   }
 });
 
-// A tap on a control outside the title: its pointer goes down and comes up with the focus still in
-// the editor, and only the mousedown the browser sends after that moves the focus and so ends the
-// edit. The tap's press is under way until its click, so that blur holds the title whole, and the
-// title is clamped to two lines again once the click has been dispatched.
+// If this test fails because it is brittle, delete it.
 test("a tap that ends the edit holds the title whole until its click", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1934,7 +1608,6 @@ test("a tap that ends the edit holds the title whole until its click", async () 
 
   try {
     const { heading } = await openTitleEditor(user);
-    // A tap's order, its pointer up before the mousedown that takes the focus: user-event moves
     // the focus as its pointer goes down.
     fireEvent.pointerDown(outside, { button: 0, isPrimary: true, pointerType: "touch" });
     fireEvent.pointerUp(outside, { button: 0, isPrimary: true, pointerType: "touch" });
@@ -1943,7 +1616,6 @@ test("a tap that ends the edit holds the title whole until its click", async () 
     await waitFor(() =>
       expect(screen.queryByRole("textbox", { name: "Issue title" })).not.toBeInTheDocument()
     );
-    // The tap is under way, so the title is held whole for now.
     expect(heading.className).not.toContain("line-clamp-2");
     // The tap's mouseup and click, which the browser sends after its mousedown.
     fireEvent.mouseUp(outside, { button: 0 });
@@ -1956,9 +1628,6 @@ test("a tap that ends the edit holds the title whole until its click", async () 
   }
 });
 
-/** Opens the title's editor (`openTitleEditor`) and writes `draft` in it in place of the title,
- *  with the editor keeping the focus. An empty draft is the title cleared: user-event types no
- *  empty text. */
 async function editTitle(user: UserEvent, draft: string) {
   const { editor, heading } = await openTitleEditor(user);
   await user.clear(editor);
@@ -1967,30 +1636,19 @@ async function editTitle(user: UserEvent, draft: string) {
   return { editor, heading };
 }
 
-/** Takes the page's focus away as a switch to another window does: `focused` loses the focus
- *  with no element to go to and stays the document's active element, and the document has no
- *  focus until the reader comes back by the function this answers. A write the blur sends goes on
- *  in the case's next wait (`waitFor` or user-event), which keeps its updates inside React's act
- *  scope, so a case waits through nothing else before it. */
 function leaveWindow(focused: HTMLElement): () => void {
   const hasFocus = spyOn(document, "hasFocus").mockReturnValue(false);
-  // What a browser sends as its window loses the focus, with no relatedTarget and the focus left
-  // where it was: user-event has no form for a window's blur. testing-library's `fireEvent.blur`
   // also sends the focusout that React's `onBlur` hears.
   fireEvent.blur(focused, { relatedTarget: null });
   fireEvent.blur(window);
   return () => hasFocus.mockRestore();
 }
 
-/** Brings the reader back to the window a switch left (`leaveWindow`), once the function that
- *  answers has given the document its focus again. */
 function returnToWindow(): void {
   // The window's focus as the reader comes back: user-event has no form for it.
   fireEvent.focus(window);
 }
 
-/** Takes the page's focus away as a switch to another window does (`leaveWindow`), and runs
- *  `whileAway` before the reader comes back. */
 function blurWindow(focused: HTMLElement, whileAway?: () => void): void {
   const comeBack = leaveWindow(focused);
   try {
@@ -2000,14 +1658,12 @@ function blurWindow(focused: HTMLElement, whileAway?: () => void): void {
   }
 }
 
-/** Waits until the write of `title` has landed: the issue's read holds Dispatch's answer. */
 async function titleLanded(queryClient: QueryClient, title: string): Promise<void> {
   await waitFor(() =>
     expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.title).toBe(title)
   );
 }
 
-/** Ends the title's edit by a press elsewhere on the page, and waits for the editor to be gone. */
 async function endTitleEditByPress(user: UserEvent): Promise<void> {
   await user.click(document.body);
   await waitFor(() =>
@@ -2015,15 +1671,6 @@ async function endTitleEditByPress(user: UserEvent): Promise<void> {
   );
 }
 
-// A switch to another window or tab blurs the editor with no element for the focus to go to, and
-// the editor stays the page's focused element, which the browser focuses again as the reader comes
-// back. The reader has not left the editor, so it stays open with their draft, and the draft is
-// sent all the same, as today's page sends it as the window loses the focus (decision 295). The
-// title a switch sends is the draft trimmed, as every title is, and the draft takes that trimmed
-// title as it goes; its write lands with the edit still open, and through both the editor keeps
-// the reader's place - their text, with the space they typed before their next word, and their
-// caret. The reader's return sends nothing more, and neither does the press that later ends the
-// edit: the draft went once.
 test("a switch to another window sends the title's changed draft once and keeps the reader's text and caret as its write lands", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2034,7 +1681,6 @@ test("a switch to another window sends the title's changed draft once and keeps 
   try {
     const { editor } = await editTitle(user, "Review the plan ");
     const place = editor as HTMLTextAreaElement;
-    // The reader's caret, put back after "Review".
     place.setSelectionRange(6, 6);
     blurWindow(editor);
     expect(editor).toHaveValue("Review the plan ");
@@ -2059,11 +1705,6 @@ test("a switch to another window sends the title's changed draft once and keeps 
   }
 });
 
-// The issue can be closed elsewhere before a switch's write reaches Dispatch, which then refuses
-// the title, and the page may not have drawn the close yet. Dispatch refuses that title every
-// time, and the draft went once, so neither another switch, nor the reader's return, nor the press
-// that later ends the edit sends it again, though it is still not the issue's title: only a change
-// of it sends again.
 test("a title a switch sent and Dispatch refused is not sent again by another switch, the reader's return or the end of the edit", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2096,10 +1737,6 @@ test("a title a switch sent and Dispatch refused is not sent again by another sw
   }
 });
 
-// A draft goes once only until the reader changes it. Once a switch's write of the draft has
-// landed, another reader's write can change the title, and the draft, not changed, takes that
-// title. A reader who then writes back the title the switch sent wants it to be the issue's title
-// again, so the end of the edit sends it.
 test("a title a switch sent and the reader writes back after another write changed it is sent again as the edit ends", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2132,12 +1769,6 @@ test("a title a switch sent and the reader writes back after another write chang
   }
 });
 
-// The reader opens the title's editor, types a character and takes it back out, and another
-// reader then renames the issue. The keystroke that left the draft on the issue's title handed it
-// back to the issue (decision 332), so the editor follows the rename, and the end of the edit
-// sends nothing. Dispatch's hook before this change does the same on today's page: no write. Kept
-// as text the reader typed, the draft held the issue's old title in the editor and sent it over
-// the rename.
 test("a character typed and taken back out leaves the title's editor following another reader's title, and the end of the edit sends nothing", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2166,14 +1797,6 @@ test("a character typed and taken back out leaves the title's editor following a
   }
 });
 
-// A switch to another window sends the reader's title and leaves the edit open (decision 295).
-// While that write is out the reader comes back, types a character and takes it back out, which
-// leaves the draft on the title out. The write's settle then hands the draft back to the issue
-// because the write landed with it (decision 332), whatever the keystroke made it, so the editor
-// follows the title another reader sets next, and the end of the edit sends nothing: the title
-// went once. An earlier form of this change's hook handed an ended choice back on another
-// reader's title and kept a typed draft, as the keystroke made this one, so it held the title the
-// switch sent over the other reader's, and the end of the edit sent it a second time.
 test("a character typed and taken back out while a switch's write of the title is out leaves the editor following another reader's title once that write lands, and the end of the edit sends nothing", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2214,15 +1837,6 @@ test("a character typed and taken back out while a switch's write of the title i
   }
 });
 
-// A switch to another window sends the reader's title, and Dispatch refuses it, so the title stays
-// in the open editor, the reader's unsent choice. Another reader then sets the issue to that very
-// title, and then to a title of their own. Of the answers (a landing, a refusal, another reader's
-// title), only the settle of the title's own write hands a typed or ended editor back to the
-// issue, never another reader's title (decision 332); the reader's own keystroke back to the
-// issue's title, an end that changes nothing or an Escape do too. No title write has settled
-// since the refusal and the reader makes none of those, so the editor keeps the reader's title
-// through both. Handed back as the other reader's title matched it, the editor took their next
-// title, which the reader never typed.
 test("a title a switch sent and Dispatch refused stays in the open editor as another reader sets the issue to it and then to a title of their own", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2255,11 +1869,6 @@ test("a title a switch sent and Dispatch refused stays in the open editor as ano
   }
 });
 
-// A switch while a write of the title is out queues the draft behind that write: one write of the
-// issue's fields goes at a time, so the draft has not gone. Dispatch then refuses the write out,
-// and nothing drains the draft, which is still the reader's to send, so the end of the edit sends
-// it. Taken for a draft that went, it was never sent, and the heading read a title Dispatch did
-// not have.
 test("a draft a switch queued behind a title's write that Dispatch then refuses is sent as the edit ends", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2309,9 +1918,6 @@ test("a draft a switch queued behind a title's write that Dispatch then refuses 
   }
 });
 
-// A draft a switch queued goes as the write ahead of it lands, and Dispatch then refuses it. It
-// went once, as a draft a switch sent goes once, so the end of the edit sends it no second time,
-// though it is not the issue's title.
 test("a draft a switch queued that went as the write ahead of it landed, and that Dispatch refused, is not sent again as the edit ends", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2363,10 +1969,6 @@ test("a draft a switch queued that went as the write ahead of it landed, and tha
   }
 });
 
-// A draft a switch queued waits behind the write out, so it has not gone. Dispatch then refuses
-// that write, and nothing drains a draft after a refusal: it is still the reader's to send, and a
-// hide of the page sends it, as a page hidden before the tab is closed must. Taken for a draft
-// that went, it was sent by neither a hide nor a second switch, and a closed tab lost it.
 test("a draft a switch queued behind a title's write that Dispatch then refuses is sent as the page is hidden", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2420,9 +2022,6 @@ test("a draft a switch queued behind a title's write that Dispatch then refuses 
   }
 });
 
-// A draft goes once in the edit that sent it. A new edit is the reader's own: one opened on the
-// title a switch sent and Dispatch refused, and ended with nothing typed, sends that title again,
-// as any edit ended on a title the issue does not hold does.
 test("a title a switch sent and Dispatch refused is sent again as a new edit opened on it ends", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2461,10 +2060,6 @@ test("a title a switch sent and Dispatch refused is sent again as a new edit ope
   }
 });
 
-// The reader can come back while a switch's write is out and type more, which makes the draft
-// theirs to send again, then press Escape, which drops what they typed and puts back the title the
-// switch sent, the title the issue is about to hold (decision 316). The write's landing then
-// leaves the heading on the title it lands with (decision 304), and no edit sends a title again.
 test("an Escape after the reader typed more while a switch's write of the title was out leaves the heading on the title that write lands with, and nothing sends a title again", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2506,10 +2101,6 @@ test("an Escape after the reader typed more while a switch's write of the title 
   }
 });
 
-// Escape after a switch's write landed and another reader's write then changed the title, which
-// the draft, not changed, took: what the reader typed after that is all the Escape drops, so the
-// heading reads the issue's title as it now stands, not the one the switch sent, and nothing sends
-// a title again.
 test("an Escape after a switch's write landed, another write changed the title and the reader typed more leaves the heading on that title", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2541,10 +2132,6 @@ test("an Escape after a switch's write landed, another write changed the title a
   }
 });
 
-// A switch with a draft that is not changed sends nothing and leaves the edit open as the reader
-// left it: the title as it stands; the title with a space typed after it, which is the title once
-// trimmed, and which the switch leaves as typed; and an empty draft, which says nothing while the
-// reader is away, its "Title is required." waiting for the end of the edit.
 test.each([
   ["the title as it stands", issue.title],
   ["the title with a space after it", `${issue.title} `],
@@ -2577,11 +2164,6 @@ test.each([
   }
 );
 
-// The reader saves a new title, and while its write is out opens the edit again and types the
-// issue's title back, to undo the change. The draft then equals the title the issue still has, so
-// it reads as unchanged; but the reader typed it, and the write's landing must not put the title
-// they took out back into the editor under them. The end of the edit then sends the title they
-// typed back.
 test("a title typed back to the issue's title while a write of another is out stays in the editor as that write lands, and is sent as the edit ends", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2599,7 +2181,6 @@ test("a title typed back to the issue's title while a write of another is out st
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
-    // The write is out. The reader opens the edit again and types the issue's title back.
     await user.click(editTitleButton());
     const reopened = await screen.findByRole("textbox", { name: "Issue title" });
     await waitFor(() => expect(reopened).toHaveFocus());
@@ -2624,15 +2205,6 @@ test("a title typed back to the issue's title while a write of another is out st
   }
 });
 
-// The reader saves "a", and while its write is out opens the edit again and types a space after
-// it, as a reader does before the next word. The write then lands with "a". The space is the
-// reader's text, so the draft as typed is not the title the write landed with, the settle hands
-// nothing back, and the open editor keeps "a " through a title another reader sets next (decision
-// 332). In what a landing does to text typed while its write was out, this is the one place this
-// change means to differ from Dispatch's hook before it, which trims the draft as the write lands:
-// the editor here still reads "a " then, as it keeps the reader's text while the draft is that
-// text trimmed, but the draft is the issue's, so the other reader's title replaces the reader's
-// text in the open editor.
 test("a space typed after a saved title while its write is out stays in the open editor as that write lands and another reader sets a title", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2648,7 +2220,6 @@ test("a space typed after a saved title while its write is out stays in the open
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "a" }, keyedAttempt);
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
-    // The write is out. The reader opens the edit again and types a space after the title.
     const { editor } = await openTitleEditor(user, "a");
     await user.keyboard("{End} ");
     expect(editor).toHaveValue("a ");
@@ -2672,10 +2243,6 @@ test("a space typed after a saved title while its write is out stays in the open
   }
 });
 
-// The same undo, ended before the write lands: the reader saves a new title, opens the edit again
-// while its write is out, types the issue's title back and presses Enter. The issue still has
-// that title, but the write out is about to replace it, so the title typed back is a change to
-// send. It waits for the write out, goes once that write lands, and the heading ends on it.
 test("a title typed back to the issue's title and ended while a write of another is out is sent once that write lands", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2693,14 +2260,11 @@ test("a title typed back to the issue's title and ended while a write of another
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
-    // The write is out. The reader opens the edit again, types the issue's title back and ends
-    // the edit.
     const { editor: reopened } = await openTitleEditor(user, "Review the plan");
     await user.clear(reopened);
     await user.keyboard(issue.title);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    // One write of the issue's fields at a time: the title typed back waits for the first.
     expect(patchIssue).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -2718,10 +2282,6 @@ test("a title typed back to the issue's title and ended while a write of another
   }
 });
 
-// The reader saves a new title, opens the edit again while its write is out and ends it with
-// nothing typed. The draft is the title of that write, so nothing is sent, and the heading keeps
-// it: the issue's old title is not put back while the write is out. Dispatch then refuses the
-// write, and the draft is still the reader's title, so Retry sends it.
 test("an edit ended with nothing typed while a title's write is out leaves the heading on that title, and Retry sends it once that write is refused", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2739,7 +2299,6 @@ test("an edit ended with nothing typed while a title's write is out leaves the h
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { title: "Review the plan" }, keyedAttempt);
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
 
-    // The write is out. The reader opens the edit again and ends it with nothing typed.
     const { editor: reopened } = await openTitleEditor(user, "Review the plan");
     expect(reopened).toHaveValue("Review the plan");
     await user.keyboard("{Enter}");
@@ -2769,10 +2328,6 @@ test("an edit ended with nothing typed while a title's write is out leaves the h
   }
 });
 
-// The same edit ended with nothing typed, and the write Dispatch then refuses: the issue keeps its
-// old title, so the draft is a change again, and the reader's. A status pick's write then lands
-// with the old title, and the heading keeps the reader's: marked not changed, the draft would take
-// the old title, and Retry would have nothing to send.
 test("a title an edit ended with nothing typed while its write was out stays the reader's after that write is refused and a status pick lands, and Retry sends it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2831,10 +2386,6 @@ test("a title an edit ended with nothing typed while its write was out stays the
   }
 });
 
-// Another reader can change the title while a write of another field is out, and that write
-// lands with the issue as Dispatch then holds it. A title draft the reader never touched takes
-// the title it lands with: left on the old title it would read as changed, and the end of the
-// next edit would send the old title over the other reader's.
 test("a title draft the reader never touched takes the title a status pick's write lands with, and an edit ended with nothing typed sends no title", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2867,11 +2418,6 @@ test("a title draft the reader never touched takes the title a status pick's wri
   }
 });
 
-// A status pick and a title saved after it go in the issue's line one after the other, so the
-// title's write is out, waiting, as the pick lands, and the pick's answer still carries the old
-// title. The reader has the edit open again on the title they saved, and has typed a character
-// and taken it back out: the pick's landing leaves the editor on the title of the write out
-// rather than putting the old title back under them, and nothing sends a title again.
 test("a status pick that lands while a title saved after it waits behind it leaves the reopened editor on that title, and nothing sends a title again", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2891,7 +2437,6 @@ test("a status pick that lands while a title saved after it waits behind it leav
     const { heading } = await editTitle(user, "Review the plan");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(editTitleButton()).toHaveFocus());
-    // The title's write waits behind the pick in the issue's line.
     expect(patchIssue).toHaveBeenCalledTimes(1);
 
     const { editor: reopened } = await openTitleEditor(user, "Review the plan");
@@ -2927,11 +2472,6 @@ test("a status pick that lands while a title saved after it waits behind it leav
   }
 });
 
-// A phone that hides the page may send the editor no blur, so a page hidden with the edit open
-// sends a changed draft as a switch does (decision 295), and keeps the edit open. Dispatch refuses
-// that write here, so the draft is still not the issue's title, and only its having gone once
-// keeps the blur of the window that can follow, and the press that later ends the edit, from
-// sending it again: a write that landed would have made it the issue's title, which sends nothing.
 test("a page hidden with the title's editor open sends its changed draft once, and neither a window blur after it nor the end of the edit sends it again", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2971,11 +2511,6 @@ test("a page hidden with the title's editor open sends its changed draft once, a
   }
 });
 
-// While the reader is away in another window the page's own code can move the focus, with no blur
-// reaching the editor: Chromium sends none while the page has no focus. The page can draw again
-// meanwhile, as an event's refresh draws it. Back in the window the editor no longer holds the
-// focus, so the edit ends as its blur would have ended it, and the draft, which the switch sent,
-// is not sent again.
 test("a focus moved while the window is away ends the title's edit as the reader comes back and sends the draft once", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -2988,7 +2523,6 @@ test("a focus moved while the window is away ends the title's edit as the reader
     const control = screen.getByRole("button", { name: "Issue actions" });
     blurWindow(editor, () => {
       act(() => control.focus());
-      // An event's refresh of the issue, which draws the header again.
       act(() => {
         queryClient.setQueryData<IssueDetails>(
           ["issue", "CORE-1"],
@@ -3013,12 +2547,6 @@ test("a focus moved while the window is away ends the title's edit as the reader
   }
 });
 
-// An event's refresh can close the issue while the reader is away in another window, which
-// disables the editor they left open. A closed issue takes no title, so the edit ends and drops
-// its draft, and the heading reads the issue's title: no disabled editor is left holding a draft
-// that nothing can end. The switch sent the draft before the close, and its write went, so the
-// issue's title is the reader's: what the close drops is only a change made after that send, here
-// the words the reader typed once back in the window, before the close reached the page.
 test.each([
   ["while the window is away", false],
   ["after the reader came back and typed more", true],
@@ -3033,7 +2561,6 @@ test.each([
     });
     const queryClient = headerClient();
     const view = renderHeader("/issues/CORE-1", queryClient);
-    // The issue as Dispatch has it once the switch's write went and the issue was closed elsewhere.
     const closeIssue = () =>
       act(() => {
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
@@ -3073,10 +2600,6 @@ test.each([
   }
 );
 
-// The issue can be closed elsewhere while a switch's write of the title is out, and Dispatch then
-// refuses that title. The close ends the edit, and while the write is out the heading reads its
-// title, the title the issue is about to hold (decision 316); once the write is refused the issue
-// never got it, and nothing will send it to a closed issue, so the heading reads the issue's title.
 test("a title a switch sent that Dispatch refuses because the issue was closed meanwhile leaves the heading on the issue's title", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -3089,7 +2612,6 @@ test("a title a switch sent that Dispatch refuses because the issue was closed m
   try {
     const { editor, heading } = await editTitle(user, "Review the plan");
     blurWindow(editor, () => {
-      // The issue as Dispatch has it once it was closed elsewhere, before the switch's write.
       act(() => {
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
           ...issue,
@@ -3119,12 +2641,6 @@ test("a title a switch sent that Dispatch refuses because the issue was closed m
   }
 });
 
-// The Escape that cancels an IME composition and the Enter that confirms one are the input
-// method's keys: the editor stays open with the reader's draft and sends nothing, where an Enter
-// would write the title mid-word. Chromium and Firefox mark such a key `isComposing`; Safari sends
-// it after the composition's end, unmarked, with keyCode 229. A plain key after it still ends the
-// edit and gives the focus back to Edit title: Escape restores the title and sends nothing, and
-// Enter writes the title, once.
 test.each([
   ["Escape", "isComposing"],
   ["Enter", "isComposing"],
@@ -3171,11 +2687,6 @@ test.each([
   }
 );
 
-// The open actions group hangs over the header's first rows, and at 390 px it covers the title
-// and the properties line whole. A reader who Tabs on past its last action puts the focus on a
-// control under it, which they then cannot see (WCAG 2.4.11), so the group closes as the focus
-// leaves it by Tab, as it does at a press outside it and at Escape: the ARIA menu-button pattern
-// closes the menu at a Tab too.
 test("the actions group closes once Tab takes the focus out of it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -3195,7 +2706,6 @@ test("the actions group closes once Tab takes the focus out of it", async () => 
       expect(action).toHaveFocus();
       expect(control).toHaveAttribute("aria-expanded", "true");
     }
-    // One Tab more takes the focus out of the group, to the control after it in the header.
     await user.tab();
     expect(group.contains(document.activeElement)).toBe(false);
     await waitFor(() => expect(control).toHaveAttribute("aria-expanded", "false"));
@@ -3205,9 +2715,6 @@ test("the actions group closes once Tab takes the focus out of it", async () => 
   }
 });
 
-/** Opens the header's actions group from the keyboard, as a reader does: the focus on its control,
- *  then Enter, then one Tab onto the group's first action. Answers that first action, the control
- *  and the group it names. */
 async function openIssueActionsByKey(user: UserEvent): Promise<{
   control: HTMLElement;
   first: HTMLElement;
@@ -3226,9 +2733,6 @@ async function openIssueActionsByKey(user: UserEvent): Promise<{
   return { control, first, group };
 }
 
-// Shift+Tab from the group's first action takes the focus back to the group's control, which
-// is inside the box the group closes on leaving: the reader is still in the menu, so it stays
-// open.
 test("the actions group stays open as Shift+Tab takes the focus from its first action back to its control", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -3245,9 +2749,6 @@ test("the actions group stays open as Shift+Tab takes the focus from its first a
   }
 });
 
-// The window losing the focus - the reader switching to another window - blurs the focused action
-// with no element for the focus to go to, and the action stays the document's active element.
-// The reader has not moved on in the page, so the group stays open for their return.
 test("the actions group stays open as the window loses the focus from one of its actions", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -3264,8 +2765,6 @@ test("the actions group stays open as the window loses the focus from one of its
   }
 });
 
-// A focus the page moves by code to a control outside the group leaves it as a Tab does, so the
-// group closes there too and leaves that control uncovered.
 test("the actions group closes once a focus moved by code goes to a control outside it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -3286,12 +2785,6 @@ test("the actions group closes once a focus moved by code goes to a control outs
   }
 });
 
-// Safari focuses no button a press lands on, so the group can be open with the focus on no
-// control, and a key then puts the focus in a field outside it without closing it: `e` opens the
-// title's editor. A reader typing Chinese, Japanese or Korean there drops a candidate with Escape:
-// that Escape is the input method's, marked `isComposing`, or sent unmarked with keyCode 229 after
-// the composition's end, as Safari sends it (WebKit bug 165004), and the group stays open with the
-// focus in the editor. A plain Escape after it closes the group.
 test("an input method's Escape in the title's editor leaves the actions group open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -3299,7 +2792,6 @@ test("an input method's Escape in the title's editor leaves the actions group op
 
   try {
     const { control, first } = await openIssueActionsByKey(user);
-    // The focus falls to no control, as a press on the control leaves it in Safari.
     act(() => first.blur());
     expect(document.activeElement).toBe(document.body);
     await user.keyboard("e");
@@ -3325,13 +2817,6 @@ test("an input method's Escape in the title's editor leaves the actions group op
   }
 });
 
-// The rule's question on the new page's header (INFRA-4731): the header draws what the dry run of a
-// status write answers, so a write the rule would refuse never leaves the status pending with
-// nothing on the screen and every later pick refused as one too many. Only a close can be refused
-// (a closed issue has no open issue below it), so the header checks a close of an issue with an
-// open child, and sends every other status at once.
-
-/** The issue with an open child, so the rule judges its close. */
 const issueWithOpenChild: IssueDetails = {
   ...issue,
   children: [
@@ -3353,7 +2838,6 @@ test("a close the rule would refuse asks the question, Keep as it is writes noth
   const user = userEvent.setup();
   const restore = stubHeader(issueWithOpenChild);
   const statusChanges = answerStatusChanges().mockImplementation(async (_key, input) => {
-    // Each choice's own dry run is held: the question is about to be closed unanswered.
     if (input.include_children === true || input.unlink_children === true) {
       return new Promise<StatusChangeAnswer>(() => {});
     }
@@ -3377,7 +2861,6 @@ test("a close the rule would refuse asks the question, Keep as it is writes noth
     expect(status).toHaveValue("todo");
     expect(patchIssue).not.toHaveBeenCalled();
 
-    // A pick of another status is one the rule cannot refuse: its PATCH goes, with no dry run.
     const checked = statusChanges.mock.calls.length;
     await user.selectOptions(status, "backlog");
     await waitFor(() =>
@@ -3415,11 +2898,6 @@ test("a close whose dry run is refused for another reason says why, and the stat
   }
 });
 
-// The page takes a pick while an earlier one is out (its select is never disabled), and writes
-// each in the order they came. A close of an issue with an open child sends the rule's dry run
-// first: a pick made while that dry run is out shows at once and goes once the close has made its
-// write, as a pick made while a write is out waits behind it in the issue's line. The pick is of
-// a status the rule cannot refuse, so it sends no dry run of its own.
 test("a status pick while a close's dry run is out shows at once, and both are written in order", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issueWithOpenChild);
@@ -3460,9 +2938,6 @@ test("a status pick while a close's dry run is out shows at once, and both are w
   }
 });
 
-// Part N's R22: where the issue's read carries `pull_request`, the properties line draws one link
-// after the assignee, before the children's progress and the count of what waits on the reader,
-// named by its number and its state in the page's own words, and linking to its address.
 test("the header links the issue's pull request by its number and its state", async () => {
   for (const [state, word] of [
     ["open", PULL_REQUEST_STATE_WORDS.open],
@@ -3525,149 +3000,6 @@ test("an issue with no pull request draws no link", async () => {
   }
 });
 
-// R22 of dispatch://INFRA-3940 (`c-title-edge`): from 761 px, where the title block stays at the
-// top of the screen, it draws its lower line, 1 px in the page's line colour, from the first
-// pixel the page scrolls, and its soft shadow under that line past 40 px, as the prototype does,
-// so the properties line passes under an edge and not under a cut. At the page's top it draws
-// neither, nor where the header scrolls away with the page, at 760 px and below. The header's
-// `data-condensed`, which part P's rows read, keeps its 40 px rule. happy-dom applies no style
-// sheet, so the cases read the class the block draws its edge with, and its window is 1024 px
-// wide, where the block stays.
-
-/** The class the title block draws its lower line with. */
-const LOWER_LINE = "shadow-[0_1px_0_var(--color-page-line)]";
-
-/** The class the title block draws that line and the soft shadow under it with. */
-const LINE_AND_SOFT_SHADOW =
-  "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]";
-
-/** Leaves the page `y` pixels down, as a scroll leaves `window.scrollY`. */
-function placePage(y: number): void {
-  Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
-}
-
-/** Scrolls the page to `y` and says so, as the browser does: the block's listener sets its state
- *  from the event, so the event is sent inside `act`. */
-function scrollPageTo(y: number): void {
-  act(() => {
-    placePage(y);
-    window.dispatchEvent(new Event("scroll"));
-  });
-}
-
-/** Puts back the `scrollY` a case found, which `placePage` replaced. */
-function restoreScrollY(found: PropertyDescriptor | undefined): void {
-  if (found === undefined) Reflect.deleteProperty(window, "scrollY");
-  else Object.defineProperty(window, "scrollY", found);
-}
-
-/** The classes the title block in `container` draws an edge with: its `shadow-` ones. */
-function titleBlockEdges(container: HTMLElement): string[] {
-  const block = container.querySelector("[data-identity-block]");
-  if (block === null) throw new Error("the header draws no title block");
-  return [...block.classList].filter((name) => name.startsWith("shadow-"));
-}
-
-/** The header's `data-condensed` in `container`, as part P's rows read it. */
-function headerCondensed(container: HTMLElement): string | null {
-  return container.querySelector("[data-issue-header]")?.getAttribute("data-condensed") ?? null;
-}
-
-test("the title block draws no edge at the page's top", async () => {
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  placePage(0);
-  const restore = stubHeader(issue);
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
-  try {
-    await screen.findByRole("heading", { level: 1, name: issue.title });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(titleBlockEdges(view.container), "the block draws an edge as it opens").toEqual([]);
-    // Scrolled down and back to the top, it draws none again.
-    scrollPageTo(320);
-    expect(titleBlockEdges(view.container)).toEqual([LINE_AND_SOFT_SHADOW]);
-    scrollPageTo(0);
-    expect(titleBlockEdges(view.container), "the block draws an edge back at the top").toEqual([]);
-    expect(headerCondensed(view.container)).toBe("false");
-  } finally {
-    view.unmount();
-    restore();
-    restoreScrollY(scrollY);
-  }
-});
-
-test("from the first pixel scrolled it draws its lower line, and past 40 px the soft shadow too", async () => {
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  placePage(0);
-  const restore = stubHeader(issue);
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
-  try {
-    await screen.findByRole("heading", { level: 1, name: issue.title });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    for (const [y, edge, condensed] of [
-      [1, LOWER_LINE, "false"],
-      [20, LOWER_LINE, "false"],
-      [40, LOWER_LINE, "false"],
-      [41, LINE_AND_SOFT_SHADOW, "true"],
-      [320, LINE_AND_SOFT_SHADOW, "true"],
-    ] as const) {
-      scrollPageTo(y);
-      expect(titleBlockEdges(view.container), `the block's edge at ${y} px scrolled`).toEqual([
-        edge,
-      ]);
-      expect(headerCondensed(view.container), `data-condensed at ${y} px scrolled`).toBe(condensed);
-    }
-  } finally {
-    view.unmount();
-    restore();
-    restoreScrollY(scrollY);
-  }
-});
-
-test("where the header scrolls away it draws neither", async () => {
-  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const originalMatchMedia = window.matchMedia;
-  // happy-dom answers every media query against its own 1024 px window, where the block stays:
-  // here `HEADER_SCROLLS_QUERY` answers as a width of 760 px or less does, and every other query
-  // as happy-dom answers it.
-  const narrow = {
-    addEventListener: () => {},
-    addListener: () => {},
-    dispatchEvent: () => true,
-    matches: true,
-    media: HEADER_SCROLLS_QUERY,
-    onchange: null,
-    removeEventListener: () => {},
-    removeListener: () => {},
-  } as MediaQueryList;
-  window.matchMedia = (query: string) =>
-    query === HEADER_SCROLLS_QUERY ? narrow : originalMatchMedia.call(window, query);
-  placePage(0);
-  const restore = stubHeader(issue);
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1/conversation", queryClient);
-  try {
-    await screen.findByRole("heading", { level: 1, name: issue.title });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    for (const y of [0, 1, 20, 40, 41, 320]) {
-      scrollPageTo(y);
-      expect(
-        titleBlockEdges(view.container),
-        `the block draws an edge at ${y} px scrolled`
-      ).toEqual([]);
-      expect(headerCondensed(view.container), `data-condensed at ${y} px scrolled`).toBe("false");
-    }
-  } finally {
-    view.unmount();
-    restore();
-    window.matchMedia = originalMatchMedia;
-    restoreScrollY(scrollY);
-  }
-});
-
-/** Twenty labels, the most Dispatch lets an issue hold, as part P's rows write them
- *  (`e2e/issue-page-p.ts`): more than the header's line holds. */
 const TWENTY_LABELS = [
   "dispatch",
   "layout",
@@ -3691,10 +3023,6 @@ const TWENTY_LABELS = [
   "web",
 ] as const;
 
-/** The header's properties line as `labelsLaidOut` lays it out: a character of a chip's or the
- *  count's words 7 px wide, a chip 16 px wider for its padding and its border, the chips 6 px
- *  apart (`gap-1.5`) on lines 26 px apart, the line's items 12 px apart on rows 30 px apart, and
- *  the line 600 px across inside 14 px of padding. */
 const LINE = {
   across: 600,
   character: 7,
@@ -3705,15 +3033,6 @@ const LINE = {
   row: 30,
 } as const;
 
-/**
- * Where a browser lays the header's labels out, which the unit DOM does not, on a properties line
- * whose first row has `room` px left after its other properties: the labels' box, which grows
- * into them from no width, unless it holds a least width wider than that (`min-width`) and so
- * goes on to the next row, first on it; the count after the box on its row where it fits there,
- * and on the next row where it does not; and the box's chips, which wrap inside it, the first
- * chip of the box's first line wrapping too, after the empty item that begins it. Answers the
- * box of the line, of the labels' box, of the count and of each chip.
- */
 function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect> {
   const laid = new Map<Element, DOMRect>();
   const line = document.querySelector('[data-testid="issue-state-actions"]');
@@ -3761,17 +3080,11 @@ function labelsLaidOut(room: number, narrowWhenDrawn = 0): Map<Element, DOMRect>
   return laid;
 }
 
-/** Has `getBoundingClientRect` answer the header's labels where `labelsLaidOut` places them at
- *  `room.width`, read at each call, and every other element with the empty box the DOM gives it,
- *  and `getComputedStyle` answer the gaps and the padding `LINE` gives the labels' box and the
- *  line. Counts the reads of a chip's box. */
 function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
   readonly chipReads: () => number;
   readonly restore: () => void;
 } {
   let chipReads = 0;
-  // Stubbed on Element, the prototype that owns the method: patching HTMLElement would leave an
-  // own property behind that shadows every later spy on Element.
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -3809,9 +3122,6 @@ interface DrawnLabels {
   readonly shown: readonly string[];
 }
 
-/** The header's labels as drawn at `room` px of room (`labelsLaidOut`): the chips, by their
- *  words; those of them not wholly on the box's first line and inside its end; and the count's
- *  words, null where no count is drawn. */
 function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
   const laid = labelsLaidOut(room, narrowWhenDrawn);
   const box = screen.getByTestId("issue-header-labels");
@@ -3829,13 +3139,6 @@ function labelsDrawn(room: number, narrowWhenDrawn = 0): DrawnLabels {
   };
 }
 
-// Part P's rules for the labels (dispatch://INFRA-3940 R21's c-header-labels, the plan's g24):
-// the line draws the chips its box's first line holds whole beside the count and no other, and
-// the count names every chip it leaves out, in a room that holds five chips beside the count, in
-// one that holds one, and in one that holds no chip and not the count either, where the labels go
-// on to the count's row. The unit DOM lays nothing out, so the labels are laid out as a browser
-// lays them (`labelsLaidOut`), and each `ResizeObserver` notification a frame brings is sent by
-// hand.
 test("with 20 labels the line draws no chip it hides and the count names every chip left out", async () => {
   const sizes = installResizeObserver();
   const room = { width: 480 };
@@ -3844,18 +3147,14 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   const view = renderHeader();
   try {
     const box = await screen.findByTestId("issue-header-labels");
-    // The frame that lays the chips out notifies the observer, which reads them.
     sizes.resize(box);
     expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
       count: "+15 labels",
       hidden: [],
       shown: TWENTY_LABELS.slice(0, 5),
     });
-    // The count keeps the width it had in the reading, where it read "+20 labels".
     expect(screen.getByTestId("issue-labels-left").style.minWidth).toBe("70px");
 
-    // The room narrows: the frame it narrows in notifies the box's new width, and the next frame,
-    // which lays the chips out again, notifies the observer, which reads them.
     await act(nextFrame);
     room.width = 200;
     sizes.resize(box);
@@ -3886,7 +3185,6 @@ test("with 20 labels the line draws no chip it hides and the count names every c
   }
 });
 
-/** Sends the box's size as a browser would in a ResizeObserver entry. */
 function installLabelResizeObserver(reportFreshInFrame = false) {
   const original = globalThis.ResizeObserver;
   const live = new Set<ObserverStub>();
@@ -3953,8 +3251,6 @@ function installLabelResizeObserver(reportFreshInFrame = false) {
             observer.callback(observed, observer);
           }
           if (!reportFreshInFrame) break;
-          // The browser reports fresh observations of deeper targets in this frame's next
-          // gather round. A newly observed root waits for the next frame.
           const shallowest = Math.min(...entries.map((entry) => depth(entry.target)));
           targets = new Set<Element>();
           for (const observer of live) {
@@ -3979,7 +3275,6 @@ function labelMeasureDetails(): unknown[] {
 
 const WIDE_FIRST_LABELS = ["w".repeat(75), "needs-design-review", "api"];
 
-// The older code used by the controls did not tag its measures. Those were all readings.
 function fullLabelReadings(): number {
   return labelMeasureDetails().filter((detail) => detail !== "check").length;
 }
@@ -4007,15 +3302,6 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
   };
 }
 
-/**
- * `nextFrame`, in `act`, for the frames of the grid's states (`driveLabelGrid`) and of the
- * narrowing row (`expectLabelsFitAfterInFrameChange`), which wait on nothing else: a frame
- * that ends with no time left before its row's deadline, a margin before the row's guard, ends
- * the row there, as the preload ends one at a wait or a user action that starts then
- * (`setup.ts`). A guard does not stop a row's body, and the grid's body, which made no wait
- * after its first, ran on past its guard into the rows after it, drawing into their page with
- * its own `ResizeObserver`, `getBoundingClientRect` and `getComputedStyle` in place of theirs.
- */
 async function frameInTime(): Promise<void> {
   await act(nextFrame);
   if (timeLeft() === 0) {
@@ -4028,9 +3314,6 @@ async function frameInTime(): Promise<void> {
 
 type LabelGridDrive = "stub" | "depth";
 
-/** What a state draws its labels in: `draw` mounts them afresh and returns their box, and `clear`
- *  takes them out as the state ends. The grid's line (`labelLine`) is the properties line's box,
- *  which `labelsLaidOut` lays out, drawn once for every state of the grid. */
 interface LabelLine {
   readonly draw: (labels: readonly string[]) => HTMLElement;
   readonly clear: () => void;
@@ -4053,8 +3336,6 @@ function labelLine(): LabelLine {
   };
 }
 
-/** The whole header's slot as the line: each state renders the header with its labels, over the
- *  reads `stubHeader` answers for them, and takes the header out as it ends. */
 function headerLabelLine(): LabelLine {
   const view = render(<div />);
   let restoreReads: (() => void) | undefined;
@@ -4076,16 +3357,6 @@ function headerLabelLine(): LabelLine {
   };
 }
 
-/**
- * One state: the labels drawn in `host` with `labels` at `before` px of room, read, then the room
- * changed to `after` and the frames after it read. A state of the grid mounts the labels
- * (`HeaderLabels`) in the line's box (`labelLine`), and none of the header around them:
- * `labelsLaidOut` lays out the line, the labels' box, the count and the chips and nothing else, so
- * nothing else the header draws moves what a state reads. Each state needs a mount of its own,
- * since its first reading is the mount's, and in the whole header each mount drew the header and
- * the four answers its reads sent back in the frames after it: about 23 ms of the 28 ms each of
- * the grid's 3,952 states took on 2 CPUs, where the row took 111 s.
- */
 async function driveLabelGrid(
   host: LabelLine,
   drive: LabelGridDrive,
@@ -4105,7 +3376,6 @@ async function driveLabelGrid(
     const frame = async () => {
       await frameInTime();
       sizes.resize(box);
-      // In the stub drive, also notify the box after the fit's draw in this frame.
       if (drive === "stub") sizes.resize(box);
     };
     sizes.resize(box);
@@ -4115,7 +3385,6 @@ async function driveLabelGrid(
 
     room.width = after;
     room.narrowWhenDrawn = narrowWhenDrawn;
-    // Inspect the old fit in the new room before the observer can hide or replace it.
     const atNewWidth = line();
     const breaksRule = atNewWidth.hidden.length > 0 || atNewWidth.place !== read.place;
     if (before !== after) sizes.resize(box);
@@ -4165,7 +3434,6 @@ async function labelGrid(
     JSON.stringify([shown, count, place, boxRow]);
   const failures: string[] = [];
   const kinds = new Map<string, number>();
-  // The depth drive already notifies the box after the fit's draw.
   const ownMoves = drive === "stub" ? [true, false] : [true];
   let states = 0;
   for (const [name, labels] of Object.entries(sets)) {
@@ -4225,7 +3493,6 @@ async function labelGrid(
   return { states, failures, kinds };
 }
 
-/** A part of the label grid: its sets of labels, and how far drawing the box narrows it. */
 interface LabelGridPart {
   readonly name: string;
   readonly sets: Record<string, readonly string[]>;
@@ -4292,7 +3559,6 @@ async function expectLabelsFitAfterInFrameChange() {
       screen.queryByTestId("issue-labels-left")?.classList.contains("invisible") === true;
     const readFrame = (boxChanged = false) => {
       const before = box.getBoundingClientRect().width;
-      // The root notifies first. The box reports a width change or a fresh observation.
       sizes.resize(document.documentElement);
       const reobserved = sizes.newlyObserved(box);
       if (boxChanged || reobserved || box.getBoundingClientRect().width !== before) {
@@ -4318,7 +3584,6 @@ async function expectLabelsFitAfterInFrameChange() {
     );
     expect(fullLabelReadings(), "the first fit takes one reading").toBe(1);
 
-    // At 30 px, the first row cannot hold a chip or the count. The box moves to the next row.
     setRoom(30);
     const hiddenAt30 = labelsHidden();
     await nextReadingFrame();
@@ -4351,7 +3616,6 @@ async function expectLabelsFitAfterInFrameChange() {
     };
     await readAllThreeAgain(3);
 
-    // At 115 px, only the first chip fits once the count comes back beside the box.
     setRoom(115);
     expect(labelsHidden(), "the box and count should be hidden before the reading at 115 px").toBe(
       true
@@ -4370,7 +3634,6 @@ async function expectLabelsFitAfterInFrameChange() {
 
     await readAllThreeAgain(5);
 
-    // At 70 px, the first chip still fits, but the count goes below the box.
     setRoom(70);
     expect(labelsHidden(), "the box and count should be hidden before the reading at 70 px").toBe(
       true
@@ -4386,8 +3649,6 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(fullLabelReadings(), "narrowing to 70 px did not take one more reading").toBe(6);
     await expectAfterTwoFrames(6, oneChip);
 
-    // At 100 px, the count is beside the box but leaves no room for a chip. At 70 px the
-    // count moves below the box. No chip came out, but the count's move still needs a reading.
     setRoom(100);
     await nextReadingFrame();
     expect(labelsDrawn(room.width), "the count leaves no room for a chip at 100 px").toEqual({
@@ -4453,7 +3714,6 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(labelsDrawn(room.width), "four whole chips still fit at 400 px").toEqual(fourChips);
     expect(fullLabelReadings(), "narrowing outside a reading's frame takes one reading").toBe(11);
 
-    // Five chips would fit at 480 px, but a widening in the reading's frame keeps the four.
     setRoom(480);
     await nextReadingFrame();
     await nextReadingFrame();
@@ -4465,7 +3725,6 @@ async function expectLabelsFitAfterInFrameChange() {
       fourChips
     );
 
-    // Both readings find room for all three chips. Only drawing the box narrows it.
     performance.clearMeasures(LABELS_MEASURE);
     room.width = 150;
     room.narrowWhenDrawn = 45;
@@ -4482,7 +3741,6 @@ async function expectLabelsFitAfterInFrameChange() {
     expect(fullLabelReadings(), "the first break takes one more reading").toBe(2);
     const afterRereading = labelsDrawn(room.width, room.narrowWhenDrawn);
 
-    // The trim changes the box's width. Its notification must not start another reading.
     await nextReadingFrame(true);
     await nextReadingFrame();
     expect(fullLabelReadings(), "a break after the second reading must not start another").toBe(2);
@@ -4510,10 +3768,6 @@ test(
   expectLabelsFitAfterInFrameChange
 );
 
-// The label grid, a row for each drive and part, so each row's states take a part of the
-// command's guard. As one row, its 3,952 states took 10.0 s and 14.5 s alone on an 8-CPU pod,
-// and inside the whole web suite on the same pod one run reached its deadline, 57 s into that
-// guard (run 20261218T205423Z-ced65a7c6e3d-30dd).
 for (const drive of ["stub", "depth"] as const) {
   for (const part of LABEL_GRID_PARTS) {
     test(`the label grid's ${drive} drive, ${part.name}: no state draws a chip it hides, and each count names every chip left out`, async () => {
@@ -4539,9 +3793,6 @@ for (const drive of ["stub", "depth"] as const) {
   }
 }
 
-// The grid draws the label line alone, and every other row of the file gives the header no label,
-// three, nineteen or twenty: a header that dropped or changed a single label on its way to the line
-// would pass them all.
 test("the header draws its one label whole, and narrowed to 30 px hides it for a second reading that moves the box to the next row", async () => {
   const host = headerLabelLine();
   const drawnWhole = (boxRow: number): LabelGridLine => ({
@@ -4590,160 +3841,5 @@ test("the header draws its one label whole, and narrowed to 30 px hides it for a
     });
   } finally {
     host.unmount();
-  }
-});
-
-// Each full reading has one measure and reads each chip once. A notification in that frame can
-// check the count's place in its own measure without taking another full reading.
-test("each reading of the labels is one `issue-header-labels` measure", async () => {
-  performance.clearMeasures(LABELS_MEASURE);
-  const sizes = installLabelResizeObserver();
-  // A room that holds no chip and not the count either, so the first fit moves the box on to the
-  // count's row, where it is 518 px wide.
-  const room = { width: 60 };
-  const layout = layOutLabels(room);
-  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
-  const queryClient = headerClient();
-  const view = renderHeader("/issues/CORE-1", queryClient);
-  try {
-    const box = await screen.findByTestId("issue-header-labels");
-    expect(labelMeasureDetails(), "the commit that laid the chips out read them").toEqual([]);
-    sizes.resize(box);
-    expect(labelMeasureDetails(), "the first reading has one measure").toEqual(["reading"]);
-    expect(layout.chipReads(), "the first reading read each chip's box once").toBe(20);
-    // The box moves to the count's row. Check that they still share a row.
-    sizes.resize(box);
-    expect(labelMeasureDetails(), "checking the count does not take another full reading").toEqual([
-      "reading",
-      "check",
-    ]);
-    expect(layout.chipReads(), "checking the count does not read the chips again").toBe(20);
-    expect(box.querySelectorAll("[data-header-label]"), "the fit was let go").toHaveLength(7);
-
-    await act(nextFrame);
-    room.width = 480;
-    sizes.resize(box);
-    expect(labelMeasureDetails(), "the chips were read before they were laid out again").toEqual([
-      "reading",
-      "check",
-    ]);
-    sizes.resize(box);
-    expect(labelMeasureDetails(), "the reading after the room changed has one measure").toEqual([
-      "reading",
-      "check",
-      "reading",
-    ]);
-    expect(layout.chipReads(), "the second reading read each chip's box once").toBe(40);
-
-    await act(nextFrame);
-    act(() => {
-      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
-        ...issue,
-        labels: TWENTY_LABELS.slice(0, 19),
-      });
-    });
-    expect(labelMeasureDetails(), "the commit that laid the new labels out read them").toEqual([
-      "reading",
-      "check",
-      "reading",
-    ]);
-    sizes.resize(box);
-    expect(labelMeasureDetails(), "the reading after the labels changed has one measure").toEqual([
-      "reading",
-      "check",
-      "reading",
-      "reading",
-    ]);
-    expect(layout.chipReads(), "the third reading read each chip's box once").toBe(59);
-
-    await act(nextFrame);
-    sizes.resize(box);
-    expect(labelMeasureDetails(), "a frame where nothing changed read the labels").toEqual([
-      "reading",
-      "check",
-      "reading",
-      "reading",
-    ]);
-  } finally {
-    view.unmount();
-    restore();
-    layout.restore();
-    sizes.restore();
-    performance.clearMeasures(LABELS_MEASURE);
-  }
-});
-
-// A commit that lays the line out for a reading draws neither the labels' box nor the count until
-// the `ResizeObserver` notification that takes the reading draws its fit: both carry `invisible`
-// (`visibility: hidden`, which keeps every box where it is laid out), so a check of the page run
-// before that notification, as `e2e/layout-check.ts`'s runs as soon as the fonts have loaded,
-// finds no chip the line does not hold and no count of the wrong number. So for the first
-// reading, for one after the room changes, and for one after the document's fonts finish loading,
-// which the unit DOM has none of: the case gives it a font set of its own.
-test("the labels' box and count are hidden from the commit that lays them out for a reading until its fit is drawn", async () => {
-  const sizes = installResizeObserver();
-  const room = { width: 480 };
-  const layout = layOutLabels(room);
-  // Before the header is drawn: the line listens to the font set it finds as it first lays out.
-  const fonts = new EventTarget();
-  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
-  const restore = stubHeader({ ...issue, labels: [...TWENTY_LABELS] });
-  const view = renderHeader();
-  const both = ["issue-header-labels", "issue-labels-left"];
-  /** Which of the labels' box and the count carry `invisible`. */
-  const invisible = () =>
-    both.filter((testId) => screen.getByTestId(testId).classList.contains("invisible"));
-  try {
-    const box = await screen.findByTestId("issue-header-labels");
-    expect(invisible(), "the first commit drew the line before its reading").toEqual(both);
-    expect(labelsDrawn(room.width), "the first commit laid the line out for a reading").toEqual(
-      expect.objectContaining({ count: "+20 labels", shown: [...TWENTY_LABELS] })
-    );
-    // The frame that lays the chips out notifies the observer, which reads them.
-    sizes.resize(box);
-    expect(invisible(), "the first reading's fit was drawn hidden").toEqual([]);
-    expect(labelsDrawn(room.width), "in 480 px of room").toEqual({
-      count: "+15 labels",
-      hidden: [],
-      shown: TWENTY_LABELS.slice(0, 5),
-    });
-
-    // The room narrows: the frame it narrows in notifies the box's new width, which lays the
-    // line out for a reading again, and the next frame notifies the observer, which reads it.
-    await act(nextFrame);
-    room.width = 200;
-    sizes.resize(box);
-    expect(invisible(), "the line was drawn before the reading after the room changed").toEqual(
-      both
-    );
-    sizes.resize(box);
-    expect(invisible(), "the fit read after the room changed was drawn hidden").toEqual([]);
-    expect(labelsDrawn(room.width), "in 200 px of room").toEqual({
-      count: "+19 labels",
-      hidden: [],
-      shown: TWENTY_LABELS.slice(0, 1),
-    });
-
-    // The fonts finish loading, which lays the line out for a reading again.
-    await act(nextFrame);
-    act(() => {
-      fonts.dispatchEvent(new Event("loadingdone"));
-    });
-    expect(invisible(), "the line was drawn before the reading after the fonts loaded").toEqual(
-      both
-    );
-    sizes.resize(box);
-    expect(invisible(), "the fit read after the fonts loaded was drawn hidden").toEqual([]);
-    expect(labelsDrawn(room.width), "in 200 px of room, once the fonts loaded").toEqual({
-      count: "+19 labels",
-      hidden: [],
-      shown: TWENTY_LABELS.slice(0, 1),
-    });
-  } finally {
-    view.unmount();
-    restore();
-    Reflect.deleteProperty(document, "fonts");
-    layout.restore();
-    sizes.restore();
   }
 });

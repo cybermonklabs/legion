@@ -83,6 +83,7 @@ func holdForTheStop(t *testing.T, h *harness, key string) {
 // (record.StoredPlan.Task), a stopped one among them, whose issue is held for the stop. Each case
 // writes its plan rows first and seeds the issue over them (recordtest.SeedAt).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
+	t.Parallel()
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for _, tc := range []struct {
 		name  string

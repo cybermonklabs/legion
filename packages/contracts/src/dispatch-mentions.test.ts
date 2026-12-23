@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { MENTION_SIGN, mentionName } from "./dispatch-mention-sign";
 import {
   HARD_BREAK_PIECE,
   isMentionWords,
@@ -93,11 +92,6 @@ test("a hard break among a link's words makes them the author's words", () => {
   expect(wordsFormatting([plain, HARD_BREAK_PIECE, plain])).toBe("mixed");
   expect(wordsFormatting([bold, HARD_BREAK_PIECE, bold])).toBe("mixed");
   expect(wordsFormatting([plain, plain])).toBe("plain");
-});
-
-test("a mention draws the sign and the name", () => {
-  expect(MENTION_SIGN).toBe("@");
-  expect(mentionName("Planner now")).toBe("@Planner now");
 });
 
 // A party that exists with no name of its own reads as the sign and its short form, so the

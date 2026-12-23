@@ -26,6 +26,7 @@ import (
 // as Dispatch's own, KEY_REUSED, and a fresh refusal of the same write sent again under the key of
 // its standing row, which proves nothing of that row's first request.
 func TestAStatusWriteThatMayHaveLandedClaimsNeitherARefusalNorNoWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		set     func(*statusRecorder)
@@ -116,6 +117,7 @@ const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Disp
 // another status write holds names the fence of that write, or the read after it, that failed,
 // under DISPATCH_FAILED whatever code that call carries: Dispatch refused no write of it.
 func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t *testing.T) {
+	t.Parallel()
 	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}
 	starting := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
 	// heldAcceptance is another status write's row standing at the issue's reading, which the

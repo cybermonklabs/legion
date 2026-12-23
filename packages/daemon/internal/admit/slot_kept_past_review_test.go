@@ -111,6 +111,7 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 	oweMemberStart(t, pool, competitor, competitor, phase.Implementing)
 }
 
+// If this test fails because it is brittle, delete it.
 // An issue keeps its admission slot from the reviewer's approval through its acceptance and its
 // merge: accepting, retro and merging keep the slot the issue held in reviewing when the
 // effective review approval of its head binds it (record.SlotRule.KeepsSlotAt). Each worker's

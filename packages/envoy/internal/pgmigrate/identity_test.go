@@ -15,17 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 )
 
-// sha256Hex is the checksum a runner records of text, computed apart from Checksum so the test
-// does not read the code under test back to itself.
 func sha256Hex(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// Load gives each file its name and the sha256 of its whole text, and reads every replaces line,
-// however many there are, as Postgres reads a comment. A literal that holds the same words in the
-// middle of a line is the literal's text and declares nothing. The control is a file with no
-// replaces line, which declares none.
 func TestLoadReadsEachFilesIdentityAndItsReplacesLines(t *testing.T) {
 	t.Parallel()
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
@@ -56,9 +50,6 @@ func TestLoadReadsEachFilesIdentityAndItsReplacesLines(t *testing.T) {
 	}
 }
 
-// A file with CRLF line endings declares its replaces lines as one with LF endings does: the
-// carriage return ends the line and is not part of the checksum's hex. The control is a line with
-// a stray character after the checksum, which is still refused.
 func TestLoadReadsAReplacesLineOfAFileWithCRLFLineEndings(t *testing.T) {
 	t.Parallel()
 	a := strings.Repeat("a", 64)
@@ -76,12 +67,6 @@ func TestLoadReadsAReplacesLineOfAFileWithCRLFLineEndings(t *testing.T) {
 	}
 }
 
-// A line that reads as a replaces line but that Postgres reads as part of a literal is refused at
-// load, naming the file and the line: inside a string, inside a dollar-quoted body, and between
-// the parts of a continued string, whose comment Postgres reads inside the string's token. Read
-// as declaring nothing, it would neither save the database its author meant it to nor be refused
-// when malformed. The control is the same line on a line of its own outside the literal, which
-// loads and declares the identity.
 func TestLoadRefusesAReplacesLinePostgresReadsAsPartOfALiteral(t *testing.T) {
 	t.Parallel()
 	line := "-- replaces: 0002_second.up.sql sha256:" + strings.Repeat("0", 64)
@@ -112,12 +97,6 @@ func TestLoadRefusesAReplacesLinePostgresReadsAsPartOfALiteral(t *testing.T) {
 	})
 }
 
-// A comment that begins with replaces:, in any case, is a replaces line, and one not written in
-// the form a runner can match refuses the whole set at load, naming the file, its line and the
-// form: a runner that skipped it would refuse a database the author meant the line to save, or
-// read a wrong checksum as a promise. A line naming a file of another version is refused too,
-// since a runner judges the row of a version against the file of that version alone. The control
-// is the same file with the well-formed line, which loads.
 func TestLoadRefusesAMalformedReplacesLine(t *testing.T) {
 	t.Parallel()
 	good := "-- replaces: 0002_second.up.sql sha256:" + strings.Repeat("0", 64)
@@ -153,8 +132,6 @@ func TestLoadRefusesAMalformedReplacesLine(t *testing.T) {
 	})
 }
 
-// Reconcile's rule, row by row, without a database; the stores' tests hold each runner to it
-// against one (pgmigratetest.RunIdentityChecks).
 func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 	t.Parallel()
 	own := Identity{Name: "0002_second.up.sql", Checksum: strings.Repeat("1", 64)}
@@ -211,7 +188,6 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			if !IsRefusal(err) {
 				t.Errorf("IsRefusal(%v) = false; a refusal must be told from a failed read or write", err)
 			}
-			// Every line a refusal offers is one Load accepts in the file it names.
 			if offered := offeredLines.FindAllString(err.Error(), -1); len(offered) > 0 {
 				set := fstest.MapFS{"migrations/" + own.Name: file("select 1;\n" + strings.Join(offered, "\n") + "\n")}
 				if _, err := Load(set, "migrations"); err != nil {
@@ -220,21 +196,14 @@ func TestReconcileJudgesEachRecordedRowAgainstItsFile(t *testing.T) {
 			}
 		})
 	}
-	// One refused row refuses every fix the other rows needed: nothing is written.
 	fixes, err := Reconcile(set, []Recorded{{Version: 2, Unnamed: true}, {Version: 2, Identity: other}})
 	if err == nil || fixes != nil {
 		t.Errorf("Reconcile of a row to fill beside a refused one = %+v, %v; want the refusal and no fix", fixes, err)
 	}
 }
 
-// offeredLines finds each replaces line a refusal offers.
 var offeredLines = regexp.MustCompile(`-- replaces: \S+\.up\.sql sha256:[0-9a-f]{64}`)
 
-// Two branches edit the same shipped migration, each declaring its first identity as CheckEdits
-// requires, so a runner records the same identity of either. A database branch X's runner
-// migrated records X's text as applied, so branch Y's file, which names no text of X's, refuses
-// it, and so does the original file. The controls: X's own file, and a later edit of X that
-// declares X's text, accept the same row.
 func TestReconcileRefusesAnotherEditsTextUnderTheSameFirstIdentity(t *testing.T) {
 	t.Parallel()
 	const original = "create table a (id int)"
@@ -279,11 +248,6 @@ func TestReconcileRefusesAnotherEditsTextUnderTheSameFirstIdentity(t *testing.T)
 	}
 }
 
-// CheckVersions says "not OK" for each fault alone, and for a check that compared nothing, and
-// refuses a connection whose search_path names no schema. Each row builds one database: the
-// control, a version table recording both files under their own identities, reads OK; then one
-// fault each, which must turn the verdict by itself. An absent table and an empty one each read as
-// nothing checked, not as a clean audit, so a check pointed at the wrong database cannot pass.
 func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -294,7 +258,6 @@ func TestCheckVersionsSaysNotOKForEachFaultAloneAndForNothingChecked(t *testing.
 	}
 	const table = "versions_check"
 	create := "create table " + table + " (version bigint primary key, applied_at timestamptz not null default now(), " + IdentityColumns + ")"
-	// As a runner records the set: the third file's first replaces line, and each text applied.
 	both := "insert into " + table + " (version, name, checksum, applied_checksum) values (1, '0001_a.up.sql', '" + sha256Hex("a") + "', '" + sha256Hex("a") + "'), (2, '0002_b.up.sql', '" + sha256Hex("b") + "', '" + sha256Hex("b") + "'), (3, '0003_c.up.sql', '" + sha256Hex("c") + "', '" + sha256Hex("c2") + "')"
 	for name, tc := range map[string]struct {
 		setup      []string

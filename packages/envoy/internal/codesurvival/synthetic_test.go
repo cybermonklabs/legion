@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// synthetic is a long branch built in memory, for the tests that need more history than a git
-// fixture holds: one to four commits a day that insert, remove and replace lines of a few files
-// and now and then make, rename or delete a file, three in five of them tracked, and about one in
-// twenty dated before the commit before it. Its hunks are the zero-context hunks git writes, kept
-// consistent with each file's length. The same seed builds the same branch.
 type synthetic struct {
 	replayed
 	track []int
@@ -101,8 +96,6 @@ func syntheticBranch(seed uint64, days int) synthetic {
 	return out
 }
 
-// edit is one to three hunks of a file of length lines, apart from each other, each removing up to
-// six lines and adding up to five, and the file's length after them.
 func edit(rng *rand.Rand, length int) ([]Hunk, int) {
 	var hunks []Hunk
 	at, delta := 1, 0
@@ -126,10 +119,6 @@ func edit(rng *rand.Rand, length int) ([]Hunk, int) {
 	return hunks, length + delta
 }
 
-// everyLine is what Measure answers for track, read by a replay of another shape: it holds every
-// line of every file, tracked or not, as a list in file order, so a line's place is its index and
-// no place is shifted by a delta. A removal counts where counts says so. It fails the test on a
-// hunk that reaches past its file, which a consistent patch never holds.
 func everyLine(t *testing.T, r replayed, track []int, counts func(by, adder int) bool) []Result {
 	t.Helper()
 	type held struct{ origin, id int }

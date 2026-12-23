@@ -20,7 +20,6 @@ type GitHub interface {
 	MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error)
 }
 
-// pullFields are the fields one alias reads.
 const pullFields = "number state headRefOid baseRefName mergeable"
 
 // Query is the GraphQL query of numbers in one repository, with the variables owner and name: one
@@ -85,7 +84,6 @@ func ParseAnswer(owner, repo string, numbers []string, body []byte) (map[string]
 	return out, nil
 }
 
-// validNumber accepts the canonical positive decimal spelling of GitHub's GraphQL Int.
 func validNumber(number string) bool {
 	if number == "" || number[0] < '1' || number[0] > '9' {
 		return false

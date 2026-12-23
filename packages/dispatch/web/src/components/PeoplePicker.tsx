@@ -26,13 +26,6 @@ import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { useTooltips } from "./tooltips";
 
-/**
- * Each colour the picker draws inside `NoTooltips`, the new issue page's, by the role its colour
- * has on today's pages: the panel is the page's paper inside its hairline rule, the box the
- * page's field, which keeps the application's focus rule, a person the ink, the mark grey under
- * the pointer, what qualifies a person the muted grey, the wait for the people the quiet grey,
- * a read of them that failed the failed red, and the tick of the person asked now the ink.
- */
 const ON_PAGE = {
   failure: pageFailedText,
   field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
@@ -43,21 +36,6 @@ const ON_PAGE = {
   tick: pageInkText,
 } as const;
 
-/**
- * A list of the people who can be handed something, open under the control that opened it:
- * everyone who has signed in (`usersQuery`, read when the picker opens and kept for the session),
- * with `assignee` first, and the person `waitingOn` names ticked. Typing narrows the list; Enter
- * picks the first person left. The ask card's **Hand this question to…** opens it under its
- * split button (`ask-body/useAskCardMenu.tsx`), with the assignee of the ask's own
- * issue first, since handing it back to them is what lets the ask follow its issue again. Inside
- * `NoTooltips` it draws in the page's colours (`ON_PAGE`), and a login, a value, breaks anywhere
- * rather than be cut short, since no tooltip there gives back what an ellipsis cut. A read of the
- * people that failed says so in place of the list, as every list of people does, rather than
- * offer the people it holds as if they were everyone. Escape, Tab out of it and a pick each give
- * the focus back to the control that held it as the picker opened (the card's More actions, or
- * the card whose `a` opened it), as a dialog's close does (`useDialog`), so it never drops to the
- * page: the anchor is the frame around the split button, which takes no focus.
- */
 export function PeoplePicker({
   anchorRef,
   assignee,
@@ -67,10 +45,7 @@ export function PeoplePicker({
   waitingOn,
 }: {
   anchorRef: RefObject<HTMLElement | null>;
-  /** The person offered first, where the host has one (the ask card has it only for an Inbox
-   *  row, the one read that carries the issue's assignee). */
   assignee: string | null;
-  /** The picker's name, and its box's: what a pick does ("Hand this question to"). */
   label: string;
   onClose: () => void;
   onPick: (login: string) => void;
@@ -86,8 +61,6 @@ export function PeoplePicker({
   ];
   const needle = filter.trim().toLowerCase();
   const shown = needle === "" ? ordered : ordered.filter((login) => login.includes(needle));
-  // The control that held the focus as the picker opened, read in its first render, before the
-  // panel moves the focus into its box.
   const opener = useRef(
     document.activeElement instanceof HTMLElement ? document.activeElement : null
   );

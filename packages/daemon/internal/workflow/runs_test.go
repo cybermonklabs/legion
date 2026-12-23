@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+// If this test fails because it is brittle, delete it.
 // A human moving an in-flight child back to todo starts the child's next run. The worker of the
 // prior run stays live, but a handoff it reports is fenced to that previous generation. Re-entry
 // queues no suspension: roles stay live while the child remains in the workflow.

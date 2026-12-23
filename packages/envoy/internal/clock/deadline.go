@@ -18,7 +18,6 @@ type Deadline struct {
 	unbounded bool
 }
 
-// deadlineNone is Deadline's written form for no end at all.
 const deadlineNone = "none"
 
 // DeadlineAt is the Deadline at end, or no end at all when bounded is false: what

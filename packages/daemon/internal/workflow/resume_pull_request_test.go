@@ -279,6 +279,7 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 	return reads
 }
 
+// If this test fails because it is brittle, delete it.
 // A start reads the pull request of its task once in its transaction, up to the start it writes:
 // a handler that judged its move on that row hands it on (readPull), and the started step's task
 // names that row (Standing.pull) with no read of its own; a start whose handler read none reads it

@@ -74,6 +74,7 @@ func (r podRenewalRig) lease(t *testing.T) time.Time {
 //
 // The control (the pull request records the run): Renew answering its lease end to the
 // nanosecond again fails the comparison with the row's own.
+// If this test fails because it is brittle, delete it.
 func TestARenewalCarryingThePodsCurrentTokenExtendsTheLease(t *testing.T) {
 	r := newPodRenewalRig(t)
 	renewal, err := r.svc.Renew(context.Background(), r.id, mintPodToken(t, r.issuer, r.key, renewAccount, renewPodUID))
@@ -98,6 +99,7 @@ func TestARenewalCarryingThePodsCurrentTokenExtendsTheLease(t *testing.T) {
 // past its expiry is ErrPodTokenExpired naming that expiry (as Create answers it), and the lease is
 // left where it was: a renewal carrying a token never renews an enrollment the token does not name,
 // and a token from another pod never renews this one.
+// If this test fails because it is brittle, delete it.
 func TestARenewalCarryingAnotherPodsOrAccountsTokenIsRefused(t *testing.T) {
 	r := newPodRenewalRig(t)
 	expiry := time.Now().Add(-time.Hour).Truncate(time.Second)
@@ -138,6 +140,7 @@ func TestARenewalCarryingAnotherPodsOrAccountsTokenIsRefused(t *testing.T) {
 // lease and reports it renewed without one (which the API logs), as does one migration 0014 found.
 // Its first renewal carrying the pod's token sets the column, and from then on a renewal without
 // one is ErrPodTokenRequired and leaves the lease where it was.
+// If this test fails because it is brittle, delete it.
 func TestAPodEnrollmentRenewsWithoutItsTokenUntilItFirstRenewsWithIt(t *testing.T) {
 	r := newPodRenewalRig(t)
 	ctx := context.Background()
@@ -256,6 +259,7 @@ func (r podUIDRig) token(t *testing.T, podUID string) string {
 // per role slot, all naming its one pod UID. Once the first role renews with its token the UID is
 // marked, and every role, each renewing with the same pod's token as a new-image renewer does,
 // keeps renewing, while a token-less renewal of any of them is now refused.
+// If this test fails because it is brittle, delete it.
 func TestEveryRoleOfANewImagePodKeepsRenewingOnceOneRoleMarksItsUID(t *testing.T) {
 	r := newPodUIDRig(t)
 	ctx := context.Background()
@@ -321,6 +325,7 @@ func TestACopiedTokensRowIsRefusedTokenlessOnceTheRealPodRenewsWithItsToken(t *t
 
 // TestAnOldImagePodKeepsRenewingTokenless: a pod whose renewer never sends a token marks nothing,
 // so its roles keep renewing token-less, each renewal reported so the API logs it.
+// If this test fails because it is brittle, delete it.
 func TestAnOldImagePodKeepsRenewingTokenless(t *testing.T) {
 	r := newPodUIDRig(t)
 	ctx := context.Background()

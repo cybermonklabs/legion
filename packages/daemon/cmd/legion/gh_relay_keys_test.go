@@ -334,6 +334,7 @@ func ghRelayHoldJournalLock(t *testing.T, env map[string]string, arrived <-chan 
 	return given
 }
 
+// If this test fails because it is brittle, delete it.
 // The relay journals a write's answer after gh has it, and gh's exit ends the request's context,
 // so that write must be made on a context of its own. Another `legion gh` of the session takes the
 // journal's lock once the post has reached GitHub, and GitHub answers only once that lock is held;
@@ -388,6 +389,7 @@ func TestARetriedPostLooksAgainBeforeItPosts(t *testing.T) {
 	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
 	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Status: 200, Body: `[]`}, ghRelayReply{Status: 200, Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	seen := proxy.relayTake()
@@ -433,6 +435,7 @@ func TestARetriedPostReadsAgainAfterAFailedRead(t *testing.T) {
 	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
 	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Close: true},
 		ghRelayReply{Status: 502, Body: `{"message":"Server Error"}`}, ghRelayReply{Status: 200, Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	seen := proxy.relayTake()
@@ -692,6 +695,7 @@ func TestARetriedCommentCreateReadsAgainAfterAnUntypedError(t *testing.T) {
 	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments",
 		ghRelayReply{Body: `{"data":null,"errors":[{"message":"Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug."}]}`},
 		ghRelayReply{Body: took})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	var mutations, lists int

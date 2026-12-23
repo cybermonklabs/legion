@@ -100,6 +100,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 }
 
 // A configured step prompt replaces the job text and keeps the phase protocol.
+// If this test fails because it is brittle, delete it.
 func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)

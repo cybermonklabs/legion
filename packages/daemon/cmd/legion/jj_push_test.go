@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // The tests in this file are those of the step that runs before every `jj git push` and sets the
@@ -651,9 +650,10 @@ func (f *rolePushFixture) refusedPush(args []string) string {
 // the same command, with the commit id the role first gave, sends the trailer's author and leaves
 // no change divergent; where that commit's change is divergent, it sends the rewritten commit with
 // the trailer's author. The refused push's rewrite hid that commit, so the retry's step prints the
-// one line of that commit id, of one commit in one word. That retry, of a divergent change's
-// commit, runs in a later second than the refused push's rewrite;
-// TestASameSecondRetrySendsTheCommitTheRefusedPushMade runs it in the same second.
+// one line of that commit id, of one commit in one word. The setup and the refused push run at
+// one fixed JJ_TIMESTAMP, and that retry, of a divergent change's commit, at the second after it
+// (rolePushLaterTimestamp); TestASameSecondRetrySendsTheCommitTheRefusedPushMade runs it in the
+// same second.
 func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 	t.Parallel()
 	for _, row := range rolePushRefusedRows() {
@@ -661,6 +661,7 @@ func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 			t.Parallel()
 			rolePushStepLogic(t, func(t *testing.T, form rolePushForm) {
 				f := newRolePushFixture(t, form, "")
+				f.timestamp = rolePushFixedTimestamp
 				want := row.setup(f)
 				args := f.resolve(row.args)
 				name := strings.TrimPrefix(want.refs[0].ref, "refs/heads/")
@@ -674,7 +675,7 @@ func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 					// The retry runs in a later second than the refused push's rewrite: the
 					// step's rewrite of the hidden commit makes a new commit, which the change
 					// has beside the two.
-					rolePushNextSecond()
+					f.timestamp = rolePushLaterTimestamp
 				}
 				want.others = true
 				want.ids = []rolePushIDs{rolePushOneIDLine(want.rewrites[0].old)}
@@ -687,12 +688,9 @@ func TestARefusedPushLeavesNoBookmarkAndItsRetrySends(t *testing.T) {
 	}
 }
 
-// rolePushNextSecond waits until the wall clock is in the next second: a commit's timestamps are
+// rolePushLaterTimestamp is the second after rolePushFixedTimestamp: a commit's timestamps are
 // whole seconds.
-func rolePushNextSecond() {
-	now := time.Now()
-	time.Sleep(now.Truncate(time.Second).Add(time.Second).Sub(now))
-}
+const rolePushLaterTimestamp = "2026-11-20T10:00:01+00:00"
 
 // The push of rolePushDivergentRefusedRow, refused, and its retry in the second of the refused
 // push's rewrite (one fixed JJ_TIMESTAMP): the step's rewrite of D1, the hidden commit the retry

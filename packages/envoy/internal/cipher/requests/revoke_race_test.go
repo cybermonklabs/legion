@@ -59,6 +59,7 @@ func TestARevokeDecidesOnlyOnTheGrantTheRuleJudged(t *testing.T) {
 // After revokeJudgeAttempts tries the revoke answers ErrGrantMoving, which the API answers 409
 // GRANT_MOVING, having revoked and withheld nothing; once the grant stays put, the same revoke
 // ends it.
+// If this test fails because it is brittle, delete it.
 func TestARevokeOfAGrantThatKeepsMovingAnswersErrGrantMoving(t *testing.T) {
 	t.Parallel()
 	m, a, keyA, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)

@@ -53,7 +53,6 @@ func (r *kindReach) column() *string {
 	if r == nil {
 		return nil
 	}
-	// Marshal cannot fail for two lists of strings.
 	encoded, _ := json.Marshal(r)
 	text := string(encoded)
 	return &text

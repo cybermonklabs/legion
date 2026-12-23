@@ -139,6 +139,7 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 // which is the whole App's, so no target narrows it: a request naming an account or a repository
 // is refused ErrTargetRefused at Create, saying so, and the minter is never asked. The control:
 // the same profile with no target is granted.
+// If this test fails because it is brittle, delete it.
 func TestATargetOfAnAppProfileIsRefused(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.KindsFile(
@@ -284,7 +285,6 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 		grants[ask.name] = *request.GrantID
 	}
 	for _, ask := range asks {
-		// The same repositories in another order are the same target.
 		locations := slices.Clone(ask.locations)
 		slices.Reverse(locations)
 		again, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, ask.profile, locations...), "")
@@ -352,6 +352,7 @@ func TestAPendingRequestIsJoinedOnlyForTheSameTarget(t *testing.T) {
 // request still pending with the fingerprint it was made under, so no grant is bound to an entry
 // whose every release would refuse its target. A target the rolled profile still holds is
 // approved across the same roll as before.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalHoldsTheTargetToTheProfileItIsGivenUnder(t *testing.T) {
 	t.Parallel()
 	const block = `"permissions": {"contents": "read", "metadata": "read"}`
@@ -393,6 +394,7 @@ func TestAnApprovalHoldsTheTargetToTheProfileItIsGivenUnder(t *testing.T) {
 // TestATargetRefusalIsOneOfThisPackagesRefusals: ErrTargetRefused is a sentinel of this package,
 // which every reader of IsRefusal must read as the broker's answer about a request or a grant
 // rather than as a read that did not happen, wrapped as gitHubScope and checkTarget wrap it.
+// If this test fails because it is brittle, delete it.
 func TestATargetRefusalIsOneOfThisPackagesRefusals(t *testing.T) {
 	t.Parallel()
 	if err := fmt.Errorf("%w: APP_KEY: the target ada/site is outside the profile", ErrTargetRefused); !IsRefusal(err) {
@@ -405,6 +407,7 @@ func TestATargetRefusalIsOneOfThisPackagesRefusals(t *testing.T) {
 // denied by the requesters rule whatever target it names, outside the profile included, and is
 // never answered a target refusal, which names the profile's accounts and repositories to a
 // requester the profile is not for.
+// If this test fails because it is brittle, delete it.
 func TestARequesterTheProfileDoesNotListIsDeniedWhateverItsTarget(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
@@ -429,6 +432,7 @@ func TestARequesterTheProfileDoesNotListIsDeniedWhateverItsTarget(t *testing.T) 
 // rule the release and Create share (gitHubScope), as ErrTargetRefused, and the minter is never
 // asked. The grant here names a target at Create, which records it, and loses it in the database
 // afterwards, the one way a grant of such a scope with no target can reach a release.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseOfABareTokenOfSeveralAccountsWithNoTargetIsRefused(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(

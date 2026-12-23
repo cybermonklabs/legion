@@ -10,17 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// A grant ends for good when a release finds its secret's type changed or its lifetime over the
-// current max-grant (TestATypeChangedAwayAndBackLeavesTheGrantEnded and
-// TestAMaxGrantLoweredBelowAGrantAndRaisedBackLeavesItEnded pin that, with a release between the
-// change and its revert). A change reverted before any release finds it leaves the grant as it
-// was: the grant was approved for that secret, type and source, and on its next release it mints
-// a token of that same type from that same frozen source, never the stored value. To end a grant,
-// revoke it. The tests below pin the revert with no release between.
-
 // TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas: a type retag reverted
 // before any release leaves the grant live, and its next release goes through the minter of its
 // original type, returning that minter's token and never the stored value.
+// If this test fails because it is brittle, delete it.
 func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *testing.T) {
 	t.Parallel()
 	for name, away := range map[string]string{"removed": "", "changed": policy.TypeGoogleLogin} {
@@ -54,8 +47,6 @@ func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *tes
 				delete(moved.Tags, policy.TagType)
 			} else {
 				moved.Tags[policy.TagType] = away
-				// The value the away type's decoder reads, so the policy serves the secret as
-				// that type while it is away, rather than refusing it for its value.
 				moved.Value = policytest.TypeValue(away)
 			}
 			retag(t, machine, moved)
@@ -85,6 +76,7 @@ func TestATypeChangedAwayAndBackWithNoReleaseBetweenLeavesTheGrantAsItWas(t *tes
 // TestAMaxGrantLoweredAndRaisedWithNoReleaseBetweenLeavesTheGrantAsItWas: a max-grant lowered
 // below a live grant's lifetime and raised back before any release leaves that grant live, and its
 // next release mints its type's token, never the stored value.
+// If this test fails because it is brittle, delete it.
 func TestAMaxGrantLoweredAndRaisedWithNoReleaseBetweenLeavesTheGrantAsItWas(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)

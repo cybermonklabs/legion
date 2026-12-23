@@ -209,6 +209,7 @@ func countedOnceAs(t *testing.T, registry *metrics.Registry, code, outcome, othe
 
 // TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline: cmd/cipherd builds
 // the proxy with New, which bounds its grant reads at the release route's own bound.
+// If this test fails because it is brittle, delete it.
 func TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline(t *testing.T) {
 	t.Parallel()
 	if got := New(Options{}).grantReadBound; got != wire.ReleaseDeadline {
@@ -266,6 +267,7 @@ func TestAGrantReadWhoseCallerWentAwayWritesNoError(t *testing.T) {
 //
 // The control: serveBound reading its grant on the request's own context, with no bound; the
 // read waits until the command gives up, and the row fails naming the command's own timeout.
+// If this test fails because it is brittle, delete it.
 func TestAGrantReadPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	grants := newStalledGrants(1)
@@ -329,6 +331,7 @@ func TestAHoldCheckWhoseCallerWentAwayWritesNoError(t *testing.T) {
 //
 // The control: serveProxy asking the hold on the request's own context, with no bound; the check
 // waits until the row's own deadline, and the row fails reading no answer.
+// If this test fails because it is brittle, delete it.
 func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	gate, _ := stalledHold(t)
@@ -392,6 +395,7 @@ func TestACarriedCallsCheckWhoseCallEndedWritesNoError(t *testing.T) {
 //
 // The control: carryRefusal reading on the watch's own context, with no bound; the check never
 // returns, and the row fails at the shared wait.
+// If this test fails because it is brittle, delete it.
 func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	grants := newStalledGrants(0)
@@ -435,6 +439,7 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 //
 // The control: carryRefusal asking the hold on the watch's own context, with no bound; the check
 // never returns, and the row fails at the shared wait.
+// If this test fails because it is brittle, delete it.
 func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	gate, _ := stalledHold(t)
@@ -456,6 +461,7 @@ func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 //
 // The control: placeholderGrant reading on the context it is given, with no bound of its own; the
 // read never returns, and the row fails at the shared wait.
+// If this test fails because it is brittle, delete it.
 func TestAPlaceholderGrantReadThatFailedWritesItsLineByWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

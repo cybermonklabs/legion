@@ -6,10 +6,7 @@ import (
 	"strings"
 )
 
-// ProtectedVault is the vault no live run may write: it holds the agents' own website logins, and
-// the live runs create, change and archive items. The live runs are the store's own
-// (onepassword/live_test.go) and cmd/cipher's e2e forms, each under -tags onepasswordlive; the
-// guard is built without the tag, so its own test runs on every push.
+// ProtectedVault is the vault that a test must not write to.
 const ProtectedVault = "Agent"
 
 // GuardLiveVault answers nil only when vault is safe for a live run to write. A live run is given

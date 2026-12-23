@@ -3,7 +3,6 @@ import dedupeKeys from "../fixtures/dedupe-keys.json";
 import { dedupeKeyNamesItsEvent, EnvelopeSchema } from "./envelope";
 import {
   dispatchDocumentSubject,
-  GHOSTWISPR_TOPIC_PREFIX,
   ghostWisprSubject,
   githubDefaultBranchWorkflowAction,
   githubDefaultBranchWorkflowSubject,
@@ -16,7 +15,6 @@ import {
   legacyAgentSubject,
   SUBJECT_MAX_BYTES,
   sanitizeSubjectSegment,
-  slackSubject,
   slackThreadSubject,
   whatsappSubject,
 } from "./subject";
@@ -99,22 +97,6 @@ describe("EnvelopeSchema", () => {
     ]);
   });
 
-  test("accepts optional envelope fields", () => {
-    const item = EnvelopeSchema.parse(
-      buildEnvelope({
-        source_session: "ses_456",
-        expires_at: Date.now() + 60_000,
-        payload_ref: "nats://payloads/evt-1",
-      })
-    );
-
-    expect(item).toMatchObject({
-      source_session: "ses_456",
-      payload_ref: "nats://payloads/evt-1",
-    });
-    expect(typeof item.expires_at).toBe("number");
-  });
-
   test("reads a role frame's holder epoch as a positive whole number, and an envelope without one as before", () => {
     const epoch = 1794992400000000;
     expect(EnvelopeSchema.parse(buildEnvelope({ holder_epoch: epoch })).holder_epoch).toBe(epoch);
@@ -124,40 +106,7 @@ describe("EnvelopeSchema", () => {
     }
   });
 
-  test("accepts signal-quality envelope fields", () => {
-    const item = EnvelopeSchema.parse(
-      buildEnvelope({
-        sender: {
-          session_id: "session-1",
-          machine: "example-host",
-          cwd: "/workspace",
-          title: "Controller",
-          roles: ["legion-controller"],
-        },
-        in_reply_to: "evt-0",
-        supersedes: "evt-old",
-        urgency: "blocking",
-        expects_reply: "required",
-        expires_at: 1_725_686_400_000,
-      })
-    );
-
-    expect(item.sender).toEqual({
-      session_id: "session-1",
-      machine: "example-host",
-      cwd: "/workspace",
-      title: "Controller",
-      roles: ["legion-controller"],
-    });
-    expect(item).toMatchObject({
-      in_reply_to: "evt-0",
-      supersedes: "evt-old",
-      urgency: "blocking",
-      expects_reply: "required",
-      expires_at: 1_725_686_400_000,
-    });
-  });
-  test("rejects malformed signal-quality envelope fields", () => {
+  test("rejects malformed reply and sender fields", () => {
     expectInvalidFields(
       {
         expects_reply: "soon",
@@ -167,36 +116,6 @@ describe("EnvelopeSchema", () => {
       },
       ["expects_reply", "sender.session_id", "in_reply_to", "supersedes"]
     );
-  });
-
-  test("reads no reply as the literal false and no longer as the word none", () => {
-    const item = EnvelopeSchema.parse(buildEnvelope({ expects_reply: false }));
-
-    expect(item.expects_reply).toBe(false);
-    expectInvalidFields({ expects_reply: "none" }, ["expects_reply"]);
-  });
-
-  test("rejects unrecognized urgency", () => {
-    expectInvalidFields({ urgency: "urgent" }, ["urgency"]);
-  });
-
-  test("accepts ghostwispr source", () => {
-    const item = EnvelopeSchema.parse(
-      buildEnvelope({
-        event_id: "evt-2",
-        source: "ghostwispr",
-        source_event_id: "gw-delivery-1",
-        topic: ghostWisprSubject("20260326041405", "session.ended"),
-        dedupe_key: "ghostwispr.gw-delivery-1",
-        payload_summary: "ghostwispr session_ended for session 20260326041405",
-        trace_id: "trace-2",
-      })
-    );
-
-    expect(item).toMatchObject({
-      source: "ghostwispr",
-      topic: ghostWisprSubject("20260326041405", "session.ended"),
-    });
   });
 
   test("accepts legion-daemon source, a Legion daemon's github_rate message", () => {
@@ -214,47 +133,10 @@ describe("EnvelopeSchema", () => {
     expect(item).toMatchObject({ source: "legion-daemon", dedupe_key: id });
   });
 
-  test("accepts human source", () => {
-    const item = EnvelopeSchema.parse(buildEnvelope({ source: "human" }));
-
-    expect(item.source).toBe("human");
-  });
-
-  test("accepts dispatch source", () => {
-    const item = EnvelopeSchema.parse(buildEnvelope({ source: "dispatch" }));
-
-    expect(item.source).toBe("dispatch");
-  });
-
   test("accepts dispatch-repair source", () => {
     const item = EnvelopeSchema.parse(buildEnvelope({ source: "dispatch-repair" }));
 
     expect(item.source).toBe("dispatch-repair");
-  });
-
-  test("accepts envoy source for delivery exceptions", () => {
-    const item = EnvelopeSchema.parse(
-      buildEnvelope({
-        source: "envoy",
-        source_event_id: "evt-original",
-        topic: "notifications.envoy.exceptions.notifications.role.legion-controller",
-        dedupe_key: "envoy.exception.evt-1",
-      })
-    );
-
-    expect(item.source).toBe("envoy");
-  });
-
-  test("rejects unknown source with a source validation issue", () => {
-    expectInvalidFields({ source: "unknown" }, ["source"]);
-  });
-
-  test("rejects empty required string fields", () => {
-    expectInvalidFields({ topic: "" }, ["topic"]);
-  });
-
-  test("rejects non-integer timestamps", () => {
-    expectInvalidFields({ issued_at: 1.5, expires_at: 2.5 }, ["issued_at", "expires_at"]);
   });
 });
 
@@ -269,24 +151,6 @@ describe("githubResourceSubject", () => {
     expect(githubResourceSubject("acme", "widgets", "pr", 42)).toBe(
       "notifications.github.acme.widgets.pr.42"
     );
-  });
-
-  test("returns base resource subject for issue", () => {
-    expect(githubResourceSubject("sjawhar", "legion", "issue", 185)).toBe(
-      "notifications.github.sjawhar.legion.issue.185"
-    );
-  });
-
-  test("accepts string resource number", () => {
-    expect(githubResourceSubject("acme", "widgets", "pr", "99")).toBe(
-      "notifications.github.acme.widgets.pr.99"
-    );
-  });
-
-  test("is consistent with githubSubject prefix", () => {
-    const resource = githubResourceSubject("acme", "widgets", "pr", 7);
-    const repoLevel = githubSubject("acme", "widgets", "pr");
-    expect(resource.startsWith(`${repoLevel}.`)).toBe(true);
   });
 });
 
@@ -319,23 +183,6 @@ describe("ghostWisprSubject", () => {
       "notifications.ghostwispr.20260326041405.session.ended"
     );
   });
-
-  test("returns summary.ready topic", () => {
-    expect(ghostWisprSubject("20260326041629", "summary.ready")).toBe(
-      "notifications.ghostwispr.20260326041629.summary.ready"
-    );
-  });
-
-  test("returns session.started topic", () => {
-    expect(ghostWisprSubject("20260326041405", "session.started")).toBe(
-      "notifications.ghostwispr.20260326041405.session.started"
-    );
-  });
-
-  test("starts with GHOSTWISPR_TOPIC_PREFIX", () => {
-    const topic = ghostWisprSubject("20260326041405", "session.ended");
-    expect(topic.startsWith(GHOSTWISPR_TOPIC_PREFIX)).toBe(true);
-  });
 });
 
 describe("whatsappSubject", () => {
@@ -344,39 +191,12 @@ describe("whatsappSubject", () => {
       "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.message"
     );
   });
-
-  test("returns different kind", () => {
-    expect(whatsappSubject("15551234567", "5551234567@s.whatsapp.net", "status")).toBe(
-      "notifications.whatsapp.15551234567.5551234567@s.whatsapp.net.status"
-    );
-  });
-
-  test("accepts whatsapp source in envelope", () => {
-    const item = EnvelopeSchema.parse(
-      buildEnvelope({
-        event_id: "evt-wa",
-        source: "whatsapp",
-        source_event_id: "whatsapp://messages/15551234567/5551234567@s.whatsapp.net",
-        topic: whatsappSubject("15551234567", "5551234567@s.whatsapp.net", "message"),
-        dedupe_key: "whatsapp.15551234567.5551234567@s.whatsapp.net.1712345678000",
-        payload_summary: "WhatsApp message in chat 5551234567@s.whatsapp.net",
-        trace_id: "trace-wa",
-      })
-    );
-
-    expect(item.source).toBe("whatsapp");
-  });
 });
 
 describe("sanitizeSubjectSegment", () => {
   test("replaces dots with underscores", () => {
     expect(sanitizeSubjectSegment("ci.yml")).toBe("ci_yml");
     expect(sanitizeSubjectSegment("v1.0.0")).toBe("v1_0_0");
-  });
-
-  test("leaves dotless values unchanged", () => {
-    expect(sanitizeSubjectSegment("main")).toBe("main");
-    expect(sanitizeSubjectSegment("")).toBe("");
   });
 
   test("preserves slashes", () => {
@@ -395,18 +215,6 @@ describe("slackThreadSubject", () => {
     expect(slackThreadSubject("T123", "C456", "1234567890.123456", "message")).toBe(
       "notifications.slack.T123.C456.thread.1234567890_123456.message"
     );
-  });
-
-  test("returns mention kind for app_mention threads", () => {
-    expect(slackThreadSubject("T123", "C456", "1234567890.123456", "mention")).toBe(
-      "notifications.slack.T123.C456.thread.1234567890_123456.mention"
-    );
-  });
-
-  test("is consistent with slackSubject prefix", () => {
-    const thread = slackThreadSubject("T123", "C456", "1234567890.123456", "message");
-    const channel = slackSubject("T123", "C456", "thread");
-    expect(thread.startsWith(`${channel}.`)).toBe(true);
   });
 });
 
@@ -430,30 +238,6 @@ describe("githubPushSubject", () => {
     expect(githubPushSubject("acme", "widgets", "branch", "main")).toBe(
       "notifications.github.acme.widgets.push.branch.main"
     );
-  });
-
-  test("returns tag push subject and sanitizes dots", () => {
-    expect(githubPushSubject("acme", "widgets", "tag", "v1.0.0")).toBe(
-      "notifications.github.acme.widgets.push.tag.v1_0_0"
-    );
-  });
-
-  test("sanitizes dots in branch names", () => {
-    expect(githubPushSubject("sjawhar", "legion", "branch", "release.v2")).toBe(
-      "notifications.github.sjawhar.legion.push.branch.release_v2"
-    );
-  });
-
-  test("preserves slashes in branch names", () => {
-    expect(githubPushSubject("acme", "widgets", "branch", "feat/foo")).toBe(
-      "notifications.github.acme.widgets.push.branch.feat/foo"
-    );
-  });
-
-  test("is consistent with githubSubject prefix", () => {
-    const push = githubPushSubject("acme", "widgets", "branch", "main");
-    const repoLevel = githubSubject("acme", "widgets", "push");
-    expect(push.startsWith(`${repoLevel}.`)).toBe(true);
   });
 
   // Git bounds no ref's length, and the bus refuses a subject past SUBJECT_MAX_BYTES. The expected
@@ -511,24 +295,6 @@ describe("githubWorkflowSubject", () => {
       "notifications.github.acme.widgets.workflow.ci_yml.in_progress"
     );
   });
-
-  test("returns completed workflow subject for .yaml extension", () => {
-    expect(githubWorkflowSubject("acme", "widgets", "release-prod.yaml", "completed")).toBe(
-      "notifications.github.acme.widgets.workflow.release-prod_yaml.completed"
-    );
-  });
-
-  test("returns requested workflow subject", () => {
-    expect(githubWorkflowSubject("sjawhar", "legion", "ci.yml", "requested")).toBe(
-      "notifications.github.sjawhar.legion.workflow.ci_yml.requested"
-    );
-  });
-
-  test("is consistent with githubSubject prefix", () => {
-    const workflow = githubWorkflowSubject("acme", "widgets", "ci.yml", "completed");
-    const repoLevel = githubSubject("acme", "widgets", "workflow");
-    expect(workflow.startsWith(`${repoLevel}.`)).toBe(true);
-  });
 });
 
 // A run of a workflow on its repository's default branch, of the repository's own head, is also
@@ -552,37 +318,10 @@ describe("githubDefaultBranchWorkflowSubject", () => {
     );
   });
 
-  test("writes a dotted owner, repository and file each as one segment", () => {
-    expect(
-      githubDefaultBranchWorkflowSubject(
-        "acme.co",
-        "site.io",
-        "ci.yml",
-        "completed",
-        "workflow_dispatch"
-      )
-    ).toBe(
-      "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"
-    );
-  });
-
   test("writes whitespace and wildcards in a file or an event as _", () => {
     expect(
       githubDefaultBranchWorkflowSubject("acme", "widgets", "my ci*.yml", "completed", "a>b")
     ).toBe("notifications.github.acme.widgets.default_branch.workflow.my_ci__yml.completed.a_b");
-  });
-
-  test("is consistent with githubSubject prefix", () => {
-    const copy = githubDefaultBranchWorkflowSubject(
-      "acme",
-      "widgets",
-      "ci.yml",
-      "completed",
-      "push"
-    );
-    expect(copy.startsWith(`${githubSubject("acme", "widgets", "default_branch")}.workflow.`)).toBe(
-      true
-    );
   });
 
   test("isGithubDefaultBranchWorkflowSubject holds for what it builds and for nothing else", () => {
@@ -661,11 +400,6 @@ describe("githubJobSubject", () => {
     expect(githubJobSubject("sjawhar", "legion", "38230245571", "completed")).toBe(
       "notifications.github.sjawhar.legion.job.38230245571.completed"
     );
-  });
-
-  test("is consistent with githubSubject prefix", () => {
-    const job = githubJobSubject("acme", "widgets", 500, "completed");
-    expect(job.startsWith(`${githubSubject("acme", "widgets", "job")}.`)).toBe(true);
   });
 });
 

@@ -12,6 +12,7 @@ import (
 )
 
 func TestTurnOutcomeAfterIssueCloseNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -66,6 +67,7 @@ func (l outcomeRetireLog) Handle(ctx context.Context, record slog.Record) error 
 }
 
 func TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim(t *testing.T) {
+	t.Parallel()
 	for _, byBoot := range []bool{false, true} {
 		name := "secret"
 		if byBoot {
@@ -111,6 +113,7 @@ func TestTurnOutcomeRetiredAfterAuthenticationNamesTheRetiredClaim(t *testing.T)
 }
 
 func TestBootOutcomeOfAnInMemoryRetiredClaimNamesTheRetirement(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(boot, "ses_implementer")

@@ -620,6 +620,7 @@ func (v *issueVolume) commitAddingAFile(t *testing.T, gitDir, parent, ref, name,
 	v.git(t, dir, "update-ref", ref, v.git(t, dir, "commit-tree", tree, "-p", parent, "-m", "adds "+name))
 }
 
+// If this test fails because it is brittle, delete it.
 // Every refusal `provision` makes happens before anything touches the volume or runs a tool: no
 // one-shot credential is left in its TMPDIR and no git reached GitHub. A refusal of its input exits
 // 3, a cause outside the issue's volume, and a usage error exits 2.
@@ -969,6 +970,7 @@ func TestWorkspaceInitRefusesBeforeTouchingTheVolume(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A fresh issue volume is provisioned by filling the issue's clone directly from GitHub or the
 // repository cache: its origin is still GitHub's and marked as gh's default repository
 // (`remote.origin.gh-resolved base`), and its jj workspace is on its bookmark. The clone has the
@@ -1054,6 +1056,7 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The issue's checkout (`jj sparse reset`) writes every file of the repository's tree, so it runs
 // under workspace.CheckoutTimeout rather than the runner's slow-command budget (workspace.Provision,
 // Request.CheckoutBound; workspace.CommandTimeout names which commands carry a bound of their

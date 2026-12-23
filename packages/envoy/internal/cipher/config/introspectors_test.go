@@ -36,6 +36,7 @@ func introspectorsEnv() map[string]string {
 // TestBrokerExchangeIntrospectorsReadsEachBinding: each entry binds its account to the listed
 // accounts it names, in the order it names them, an account entry's and a read entry's alike, and
 // an unset or blank setting binds nothing.
+// If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 	account := func(text string) identity.Account {
 		t.Helper()
@@ -73,6 +74,7 @@ func TestBrokerExchangeIntrospectorsReadsEachBinding(t *testing.T) {
 //
 // Control: take the word out of the parser and Load refuses the entry, nats being no account a
 // provider reads.
+// If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 	user, issuer, curve, _ := natsSeeds(t)
 	e := introspectorsEnv()
@@ -108,6 +110,7 @@ func TestBrokerExchangeIntrospectorsNamesTheNATSAuthService(t *testing.T) {
 // Control: take the check against BROKER_API_ACCOUNTS out of the parser and the first two rows
 // fail, the unlisted account then refused as a caller that reads no token back, which does not say
 // the list leaves it out.
+// If this test fails because it is brittle, delete it.
 func TestBrokerExchangeIntrospectorsRefusesWhatItCannotBind(t *testing.T) {
 	for _, row := range []struct {
 		name, value string

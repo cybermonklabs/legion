@@ -47,8 +47,6 @@ func ConstValue(path, name string) (constant.Value, error) {
 	return evaluated.Value, nil
 }
 
-// constExpr is the expression the constant named name is declared with in file, or nil when the
-// file declares no constant of that name with a value of its own.
 func constExpr(file *ast.File, name string) ast.Expr {
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)

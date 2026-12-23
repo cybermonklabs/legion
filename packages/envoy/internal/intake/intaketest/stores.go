@@ -80,10 +80,8 @@ func Unacknowledged(route delivery.Route, n int) Option {
 	}
 }
 
-// testBytes keeps fixture stores within the one-server fixture's disk budget.
 const testBytes = 16 << 20
 
-// withinTheTestServer caps each byte limit of store at testBytes.
 func withinTheTestServer(store *stores.Store) {
 	limit := func(declared *int64) {
 		if *declared > testBytes {

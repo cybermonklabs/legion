@@ -21,25 +21,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reconnectBufferRefusal is the text of nats.go's refusal of a send while it reconnects with the
-// reconnect buffer off (nats.ErrReconnectBufExceeded), without nats.go's "nats: " prefix. A
-// standing session's role claim refresh answered it during the hub's NATS restart on 2026-11-16,
-// as a 503 that named a buffer and no reconnect. TestAWriteThroughANATSReconnectWaitsOrFailsByName
-// shows a send in an outage holds it.
 var reconnectBufferRefusal = strings.TrimPrefix(natsgo.ErrReconnectBufExceeded.Error(), "nats: ")
 
-// reconnectingReason is what a 503 says when the bus is reconnecting (bus.ErrReconnecting).
 const reconnectingReason = "NATS is reconnecting"
 
-// reconnectWritesAnswer is one route's answer to the test: its status and body, or the error of a
-// request the test gave up on itself.
 type reconnectWritesAnswer struct {
 	status int
 	body   string
 	err    error
 }
 
-// String says the answer for a failure message.
 func (a reconnectWritesAnswer) String() string {
 	if a.err != nil {
 		return "no answer: " + a.err.Error()
@@ -47,7 +38,6 @@ func (a reconnectWritesAnswer) String() string {
 	return fmt.Sprintf("%d %s", a.status, strings.TrimSpace(a.body))
 }
 
-// reconnectWritesCall posts one request. The only wait bound is in ctx.
 func reconnectWritesCall(ctx context.Context, port int, path, body string, written func()) reconnectWritesAnswer {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
 	if err != nil {
@@ -83,27 +73,14 @@ func callReconnectRoute(t *testing.T, listener *listenerProcess, path, body stri
 	return answer
 }
 
-// postReconnectRoute makes a call the reconnect rows need to land - a setup registration or claim,
-// a control, a marker - and fails t unless the listener takes it. It is sent again as a deployed
-// client sends it again (postAsTheClientDoes: a 5xx or a 408): the rows judge the calls they make
-// during an outage (callReconnectRoute, reconnectWritesCall), not these, and on a loaded runner a
-// setup registration was refused, most likely by its session consumer call running past its bound,
-// so the row failed before any outage with "/v1/interests/subscribe answered 503
-// {…\"reason\":\"consumer_error\"}, want 200".
 func postReconnectRoute(t *testing.T, listener *listenerProcess, path, body string) {
 	t.Helper()
 	postAsTheClientDoes(t, listener.port, path, body, path)
 }
 
-// childDisconnect and childReconnect are the main client's connection lines (bus.Client's
-// connection callbacks, in Go's text format). That client is named `envoy-listener <instance>`
-// (connectListenerBus), which slog quotes for its space; the listener's other connections log the
-// same lines under names of their own, the role lane's `envoy-role-lane` and the session
-// consumers' `envoy-session-consumers`.
 const childDisconnect = `envoy nats disconnected name="envoy-listener `
 const childReconnect = `envoy nats reconnected name="envoy-listener `
 
-// waitReconnectOutput reads only lines after the action that may have caused them.
 func waitReconnectOutput(t *testing.T, listener *listenerProcess, from int, what string, match func(string) bool) string {
 	t.Helper()
 	return testwait.Until(t, what, func() (string, bool) {
@@ -143,8 +120,6 @@ func stopReconnectServer(t *testing.T, server *testnats.Server, listener *listen
 	waitChildLine(t, listener, from, childDisconnect)
 }
 
-// replaceWithShortBudgetListener leaves the fixture's stored registration on the bus.
-// Setup requests use the production budget. Only the outage runs in the shorter build.
 func replaceWithShortBudgetListener(t *testing.T, setup *listenerProcess, binary, uri, machineID string) *listenerProcess {
 	t.Helper()
 	if err := setup.Cmd.Process.Kill(); err != nil {
@@ -166,13 +141,6 @@ func startShortBudgetReconnectFixture(t *testing.T, machineID, registration stri
 	return server, replaceWithShortBudgetListener(t, setup, short, uri, machineID)
 }
 
-// A write submitted while NATS reconnects waits for the connection or answers 503 by
-// name. A refused or cancelled write does not reach the server once it returns.
-//
-// A role claim reads the claimant's session from the session bucket's stream leader (#5132), and
-// that read fails at once, by name, while NATS reconnects, so the claim does not wait within its
-// deadline. R14 of dispatch://INFRA-3589 allows both. So the write the third outage gives up on is
-// a publish, which waits for the connection.
 func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "reconnect-writes", "ses_reconnect_writes"
@@ -239,8 +207,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 			t.Errorf("%s during the outage answered %s, want 200 once the server was back or 503 naming %q", what, answer, reconnectingReason)
 		}
 	}
-	// The marker uses the same listener publish path and connection. A publish buffered
-	// through the outage would reach JetStream on that connection before the marker.
 	waitForMarker := func(t *testing.T, js natsgo.JetStreamContext, topic string) {
 		t.Helper()
 		_ = testwait.Until(t, "the listener's marker "+topic+" to reach the stream", func() (error, bool) {
@@ -341,8 +307,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		markerTopic := topic + "-marker"
 		const publishPath = "/v1/messages/publish"
 		body := publishBody(markerTopic)
-		// The short route budget can expire even after reconnect. The marker must land,
-		// but it need not land on the first attempt.
 		testwait.Until(t, "the listener's marker "+markerTopic+" to answer 200", func() (reconnectWritesAnswer, bool) {
 			answer := callReconnectRoute(t, listener, publishPath, body)
 			if answer.err != nil || (answer.status != http.StatusOK && answer.status != http.StatusServiceUnavailable) {
@@ -375,7 +339,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		if answer := readAnswer(t, "the client to give up on the publish", answered); !errors.Is(answer.err, context.Canceled) {
 			t.Fatalf("the publish the caller cancelled answered %s, want context canceled", answer)
 		}
-		// The route must end because of the caller, not because its own deadline expired.
 		line := waitChildRecord(t, listener, from, "listener publish bus call failed", "topic", topic)
 		if !strings.Contains(line, reconnectingReason+": context canceled") {
 			t.Fatalf("the child's bus call ended with %s, want the reconnect wait cancelled by its caller", line)
@@ -397,13 +360,12 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	})
 }
 
-// A hand-over can fail because a send was refused during reconnect, or because its pull
-// reconnected while the inbox drained. The latter can happen even after every NAK succeeded.
 func reconnectHandOverFailure(failure, sessionID string) bool {
 	drainReconnect := fmt.Sprintf("bus: the connection of the pull of consumer %q reconnected while its inbox subscription drained", "s-"+sessionID)
 	return strings.Contains(failure, reconnectingReason) || strings.Contains(failure, drainReconnect)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReconnectHandOverFailureNamesItsCause(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_control"
@@ -425,24 +387,6 @@ func TestReconnectHandOverFailureNamesItsCause(t *testing.T) {
 	}
 }
 
-// A session relay run through two NATS outages writes no line that holds nats.go's "outbound
-// buffer limit exceeded", and each send it makes in an outage that nats.go refuses names the
-// reconnect. The ack nats.go refused is not sent once the bus is back: the relay that takes the
-// session again restarts at the ack floor, which is still below the first message, so the session
-// is delivered both messages again. That restart sends the second message whether or not its nak
-// reached the server, so the row shows the nak only by its line, which names the reconnect.
-//
-// In the first outage the listener's connections are cut while the server runs on, as a network
-// that drops them does, so the relay still holds its two frames. The session answers one of them
-// done, so the relay acks that message, and the listener loses its machine's durable binding, so
-// the relay hands the other back with a nak. The rows above cannot reach either send through the
-// routes. nats.go refuses both, since the client keeps no reconnect buffer, and each line names
-// the reconnect.
-//
-// The second outage stops the server and starts it again. A stopping server ends each pull
-// request it holds with "409 Server Shutdown" (nats-server v2.15.1 signalPullConsumers), so a
-// restart line the relay writes then names that; a restart line for a pull request nats.go
-// refused names the reconnect. A hand-over can also report a reconnect during the pull's drain.
 func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing.T) {
 	t.Parallel()
 	const (
@@ -452,9 +396,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 	)
 	_, handOverFailed := relayHandOverLines(relayCancelBindingLost)
 	server, uri := testnats.Start(t)
-	// The listener reaches the server through a proxy the row can cut, its main connection and
-	// its session-consumer connection alike. The session's stand-in reaches it directly, so it
-	// stays connected while the listener's connections are cut.
 	proxy := testnats.StartProxy(t, uri)
 	rig := newPromptSessionConsumerRig(t, proxy.URL(), proxy.URL())
 	ctx := testwait.Context(t)
@@ -468,7 +409,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		t.Fatalf("start the session relays: %v", err)
 	}
 	t.Cleanup(func() { relays.stop(ctx) })
-	// This row takes the frames away by withdrawing ownership, not by a receipt timeout.
 	relays.receiptWait = math.MaxInt64
 	relays.setOwned(true)
 	sessionID := "ses_relay_reconnect_" + id.New()
@@ -516,16 +456,12 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		from := rig.harness.logs.Len()
 		proxy.Cut()
 		waitConsumerConnectionEvent(t, rig, from, "envoy nats disconnected")
-		// The session's done for the first frame, handed to the relay as its reply subscription
-		// hands one on: with the listener's connections cut, no reply reaches it any other way.
 		relays.onReply(&natsgo.Msg{Subject: frames[0].msg.Reply, Data: []byte(relayReplyDone)})
 		relays.setOwned(false)
 		testwait.Until(t, "the relay to log "+handOverFailed, func() (string, bool) {
 			logs := rig.harness.logs.String()[from:]
 			return logs, len(linesIn(logs, handOverFailed, map[string]any{"session_id": sessionID})) > 0
 		})
-		// This hand-over completed before restore, so it must report the refused NAK rather
-		// than merely a later reconnect during a different run's drain.
 		for _, record := range linesIn(rig.harness.logs.String()[from:], handOverFailed, map[string]any{"session_id": sessionID}) {
 			failure, _ := record["error"].(string)
 			if !strings.Contains(failure, reconnectingReason) {
@@ -535,10 +471,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		proxy.Restore()
 		reconnected(t, from)
 		relays.setOwned(true)
-		// The refused ack did not reach the server: the ack floor is still below the first
-		// message, so the relay that takes the session again, which restarts at that floor,
-		// delivers both. The second comes back at the floor whether or not its nak reached the
-		// server.
 		requireFrames(t, collect(t, standIn), first, second)
 	}) {
 		return
@@ -549,12 +481,9 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 		pulledBefore = len(rig.harness.logs.String())
 		server.Stop(t)
 		waitConsumerConnectionEvent(t, rig, pulledBefore, "envoy nats disconnected")
-		// The relay stops until the session's stand-in is back on the server, so no frame goes
-		// out before something reads it.
 		relays.setOwned(false)
 		server.Start(t)
 		reconnected(t, pulledBefore)
-		// The stand-in's own connection ended with the server, so the session is back on another.
 		again := startSessionStandIn(t, uri, sessionID, nil)
 		relays.setOwned(true)
 		requireFrames(t, collect(t, again), first, second)
@@ -589,8 +518,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByNameInASessionRelay(t *testing
 			}
 		}
 	}
-	// The pull line's control: the second outage ends the relay's pull request, so at least one
-	// such line comes after its start, and the error check above reads a line that is there.
 	if pulled := len(linesIn(logs[pulledBefore:], pullEnded, map[string]any{"session_id": sessionID})); pulled == 0 {
 		t.Errorf("the relay logged no %q for %s after the second outage began", pullEnded, sessionID)
 	}

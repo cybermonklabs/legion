@@ -129,6 +129,7 @@ var legionHidden = [][]string{
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
 }
 
+// If this test fails because it is brittle, delete it.
 // The built `legion` keeps the rules every command line on cobra keeps (clitest's package
 // documentation): help on every command, a usage error that exits 2 and asks the daemon nothing,
 // flags read after a positional, and completion scripts each shell reads. Every address legion
@@ -215,6 +216,7 @@ func TestCobraBuiltinsRefuseAWordTheyDoNotKnow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A pass-through command hands every word after its name to the program it wraps, unread: a flag
 // of git's or gh's is git's or gh's, and cobra parsing it would refuse it or take it away. Each
 // case runs the built legion as its runtime's wrapper runs it and reads what the stand-in for the

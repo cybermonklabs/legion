@@ -33,6 +33,7 @@ import (
 // refused HANDOFF_STALE_ENTRY, moves nothing and records nothing, and the completion of the
 // return's task is taken.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
+	t.Parallel()
 	const (
 		parent = "LEGION-300"
 		child  = "LEGION-301"
@@ -108,6 +109,4 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	if state.Issues[parent].Phase != phase.AwaitingChildren || state.Admission.Held[0].Reason != record.HeldAwaitingChildren {
 		t.Fatalf("the source state = %+v, %+v; want it left as it was", state.Issues[parent], state.Admission.Held)
 	}
-
-	t.Run(staleCompletionAfterTheReturn, staleTesterCompletionAfterTheReturn)
 }

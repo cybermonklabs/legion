@@ -30,8 +30,6 @@ import (
 // constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
 
-// imageEnv names the tag a requires-docker target's Docker holds the image under: a loaded tarball
-// records no registry digest, so Image would make that Docker pull, which it cannot.
 const imageEnv = "LEGION_TEST_PG_IMAGE"
 
 // ImageFor is the image a start runs where loaded is LEGION_TEST_PG_IMAGE's value: Image when it
@@ -49,7 +47,6 @@ func ImageFor(loaded string) (string, error) {
 	return loaded, nil
 }
 
-// image is ImageFor of LEGION_TEST_PG_IMAGE, failing t where it refuses the tag.
 func image(t testing.TB) string {
 	t.Helper()
 	ref, err := ImageFor(os.Getenv(imageEnv))
@@ -59,12 +56,6 @@ func image(t testing.TB) string {
 	return ref
 }
 
-// databaseURLEnv names the Postgres server a test may be given instead of starting one. It is
-// spelled here rather than taken from internal/dispatch/store/storetest, which declares the same
-// name as DatabaseURLEnv: importing that package would pull Dispatch's whole store, and with it
-// its dependency tree, into every module that builds this one — among them packages/envoy/infra,
-// whose go.work.sum would grow for a test helper's one string. The two must stay in step; they
-// are one variable with one meaning, "the Postgres server this lane provides".
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // URL returns the loopback connection URL of an empty Postgres database of this test's own,
@@ -89,14 +80,10 @@ func URL(t testing.TB) string {
 	return containerURL(t)
 }
 
-// databaseOn creates a database of this test's own on the server raw names, and drops it when the
-// test ends: testdb.DatabaseOn over that server's postgres database, as storetest's admin
-// connection uses it.
 func databaseOn(t testing.TB, raw string) string {
 	t.Helper()
 	server, err := url.Parse(raw)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatalf("%s does not parse", databaseURLEnv)
 	}
 	server.Path = "/postgres"
@@ -126,12 +113,7 @@ func StartContainer(ctx context.Context, image string, command ...string) (Serve
 			Cmd:          command,
 			ExposedPorts: []string{"5432/tcp"},
 			Env:          map[string]string{"POSTGRES_PASSWORD": "test"},
-			// The data directory's parent on tmpfs leaves no anonymous volume behind (the image
-			// declares one at /var/lib/postgresql, and its PostgreSQL 18 entrypoint refuses a mount at
-			// the old /var/lib/postgresql/data), and with it the server fits in two CPUs and 2 GiB, as
-			// every container the repository's tests start is capped on a shared host; tmpfs counts
-			// against that memory.
-			Tmpfs: map[string]string{"/var/lib/postgresql": "rw"},
+			Tmpfs:        map[string]string{"/var/lib/postgresql": "rw"},
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
 				hostConfig.NanoCPUs = 2_000_000_000
 				hostConfig.Memory = 2 << 30
@@ -152,8 +134,6 @@ func StartContainer(ctx context.Context, image string, command ...string) (Serve
 	return Server{ID: ctr.GetContainerID(), URL: "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable", Remove: remove}, nil
 }
 
-// containerURL starts image(t) (StartContainer) and returns its postgres database's loopback
-// connection URL. The container ends with t.
 func containerURL(t testing.TB) string {
 	t.Helper()
 	server, err := StartContainer(context.Background(), image(t))

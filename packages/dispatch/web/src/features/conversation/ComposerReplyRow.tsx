@@ -17,10 +17,7 @@ export function ComposerReplyRow({
   return (
     <div className="flex items-center gap-1">
       {replyQuote}
-      {/* The reply is part of the message's address, fixed once the send is out, so the
-          composer's control fieldset holds it with every other draft control. A standing
-          box's reply is the box's own address, which nothing ends, so it offers no Cancel
-          reply: the control would do nothing there, and the draft stays in the field. */}
+      {}
       {standing ? null : (
         <button
           aria-disabled={sending || undefined}

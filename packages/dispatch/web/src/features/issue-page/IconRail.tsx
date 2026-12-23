@@ -14,16 +14,6 @@ import { focusVisibleRing } from "../../theme/shell-classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
 
-/**
- * The shell's navigation on the issue page, from the phone's width up: a 56 px column of icons
- * in place of the 320 px sidebar, so the issue's header and outline have the window less 56 px
- * (R14, the prototype's `#rail`). Every other page keeps the sidebar.
- *
- * Each icon is a link whose accessible name is its label, the words the sidebar gives the same
- * entry, and nothing opens on hover: the page carries no tooltip (R6). What the sidebar holds
- * beyond these - search, a new issue, the pinned agents and issues, every project, sign-out - is
- * one press away, under the control at the foot, which opens the whole navigation over the page.
- */
 export function IconRail({
   inboxCount,
   navigationOpen,
@@ -31,17 +21,12 @@ export function IconRail({
   project,
   user,
 }: {
-  /** The one number the sidebar's Inbox carries, which is part of the entry's name: none until
-   *  every read it adds up has answered (`useInboxCount`), and none at zero, as the sidebar's. */
   inboxCount: number | undefined;
   navigationOpen: boolean;
   onOpenNavigation: () => void;
-  /** The project of the issue on the page, which the rail marks as where the reader is. */
   project: string | undefined;
   user: AuthenticatedUser;
 }): ReactNode {
-  // A panel over the window's left side, which `<main>` pads for: the page's region starts at its
-  // edge, so a float kept from the region's edges stays off the rail (`useColumnSide`).
   const rail = useRef<HTMLElement>(null);
   useColumnSide(rail, true);
   return (
@@ -66,8 +51,7 @@ export function IconRail({
       <RailLink icon={AGENTS_ICON} label="Agents" to="/agents" />
       <RailLink icon={PRIORITIES_ICON} label="Priorities" to={PRIORITIES_PATH} />
       <RailLink icon={DELIVERY_ICON} label="Delivery" to="/delivery" />
-      {/* The issue's own project, marked as where the reader is by the accent rule at its edge
-          as well as its colour. */}
+      {}
       {project === undefined ? null : (
         <RailLink
           current
@@ -119,8 +103,6 @@ function RailLink({
   );
 }
 
-/** The prototype's own icons (`#rail`), 20 px, drawn in the entry's colour. Each is decoration:
- *  the link around it carries the entry's name. */
 function icon(children: ReactNode): ReactNode {
   return (
     <svg

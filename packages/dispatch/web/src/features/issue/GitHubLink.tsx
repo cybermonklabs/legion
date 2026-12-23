@@ -41,7 +41,6 @@ interface WorkflowRun {
 
 const pageSize = 100;
 
-/** Every item of a paged GitHub list, read a page of `pageSize` at a time until a short page. */
 async function readEveryPage<T>(path: string, field: string): Promise<T[]> {
   const items: T[] = [];
   for (let page = 1; ; page += 1) {
@@ -56,12 +55,6 @@ async function readEveryPage<T>(path: string, field: string): Promise<T[]> {
   }
 }
 
-/**
- * The events whose workflow runs' checks GitHub evaluates for a pull request ("Checks from some
- * workflow jobs are not evaluated" in GitHub's troubleshooting-required-status-checks): a check
- * from a run any other event started (an inline review comment's, a `workflow_dispatch`) is left
- * out of the pull request's checks, so it neither blocks nor waits.
- */
 const evaluatedEvents: Record<string, true> = {
   deployment: true,
   deployment_status: true,
@@ -71,8 +64,6 @@ const evaluatedEvents: Record<string, true> = {
   push: true,
 };
 
-/** The id of the GitHub App that GitHub Actions runs as, the same on every repository (the
- *  server's `contracts.GithubActionsAppID`). */
 const GITHUB_ACTIONS_APP_ID = 15368;
 
 function checkKey(checkRun: CheckRun, workflow: WorkflowRun | undefined): string {
@@ -80,8 +71,6 @@ function checkKey(checkRun: CheckRun, workflow: WorkflowRun | undefined): string
     return JSON.stringify(["workflow", checkRun.name, workflow.name, workflow.event]);
   }
   const appId = checkRun.app?.id ?? null;
-  // The server's `contracts.GithubSuiteCanHold` tests a suite's App the same way: one that names no
-  // App may be GitHub Actions'.
   const mayBeGitHubActions = appId === null || appId === GITHUB_ACTIONS_APP_ID;
   if (checkRun.check_suite && mayBeGitHubActions) {
     return JSON.stringify(["suite", checkRun.name, checkRun.check_suite.id]);
@@ -89,19 +78,6 @@ function checkKey(checkRun: CheckRun, workflow: WorkflowRun | undefined): string
   return JSON.stringify(["app", checkRun.name, appId]);
 }
 
-/**
- * The check runs GitHub's merge reads: for each check, only its newest run (the highest id). A
- * check is its name, workflow name and triggering event when its check suite is a workflow run's,
- * as `gh pr checks` keys it, so a run a newer run of the same event replaced no longer counts
- * while a failed run of one event still blocks beside a passing run of another; a workflow run's
- * check of an event GitHub does not evaluate is dropped. A run of GitHub Actions, or of no named
- * App, whose suite the workflow listing lacks is its name and suite: with its workflow unknown,
- * nothing says two such suites are one workflow's runs, so a newer success of one workflow hides
- * no failure of another. The cost falls the other way: while the listing lacks them, an older run
- * that a newer run of its own workflow replaced still counts, and so does a run of an event GitHub
- * does not evaluate, so either can show a failure or a wait GitHub does not count. Any other check
- * run (an external App's, or a run that names no suite) is its name and App.
- */
 function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): CheckRun[] {
   const workflowBySuite = new Map(workflowRuns.map((run) => [run.check_suite_id, run]));
   const newest = new Map<string, CheckRun>();
@@ -117,32 +93,10 @@ function newestCheckRuns(checkRuns: CheckRun[], workflowRuns: WorkflowRun[]): Ch
   return [...newest.values()];
 }
 
-/** Whether `link` is a GitHub pull request, read from its address as `GitHubLink` draws it: the
- *  server stores a link the CLI or an agent sends with no kind as `url`, so a pull request linked
- *  that way is told by its address alone. */
 export function isPullRequestLink(link: ExternalLink): boolean {
   return parseGitHubAddress(link.url)?.kind === "pull";
 }
 
-/**
- * One external link in today's issue header's Details, under Pull requests or Links. A GitHub
- * issue or pull request is shown as its number and title (the repository while the title is
- * unknown — loading, or no GitHub App installation for the repository), never as the raw address,
- * so it fits its row on a phone; the title is truncated and carried in full by the link's tooltip.
- * The link is one group: the number and the title (or the address), then a pull request's state
- * and its checks, which stay beside them.
- *
- * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) no link carries a
- * `title`, so what the tooltip said is drawn instead: a GitHub
- * issue or pull request reads as `<owner>/<repo>#<n>` and its title, whole; while the title
- * loads, or when it could not be read, as its whole address; and when Dispatch holds no GitHub
- * token for the repository, as `<owner>/<repo>#<n>` and the sentence saying so. A link with no
- * GitHub reading is its whole address, and an unsafe link says so in words. Every text there
- * wraps with `[overflow-wrap:anywhere]`, not `break-all`, so a line breaks between words where
- * it can and cuts a word only where it cannot. There each colour is one of that page's: a link
- * is its ink with the underline, an unsafe address its quiet words, and the state and the
- * checks its label chips.
- */
 export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -168,9 +122,6 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     queryKey: ["github-link-checks", link.url, headSHA],
     queryFn: async () => {
       const repositoryPath = `repos/${address?.owner}/${address?.name}`;
-      // Check runs first: a workflow run exists before its check runs, so every suite in the
-      // check-run list is in the workflow-run list read after it, unless GitHub's listing lags or
-      // is cut short (`newestCheckRuns` keys such a run without its workflow).
       const allCheckRuns = await readEveryPage<CheckRun>(
         `${repositoryPath}/commits/${headSHA}/check-runs`,
         "check_runs"
@@ -199,8 +150,6 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
 
   if (href === null) {
     return page === null ? (
-      // Cut to its cell, so its title carries the whole address and why it is not a link: the
-      // reader reads what was cut there, and it stays text no click opens (dispatch://INFRA-5200).
       <span
         className={`inline-block max-w-[min(18ch,100%)] truncate text-sm sm:max-w-[min(32ch,100%)] ${textMutedOnSurface}`}
         title={`Unsafe external link, not opened: ${link.url}`}
@@ -237,9 +186,6 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   }
   const repository = `${address.owner}/${address.name}`;
   const number = `#${address.number}`;
-  // The reference (title, state) and the checks are separate lookups: a failed check-runs or
-  // workflow-runs read shows the checks as unavailable, and never takes the title and state
-  // already loaded.
   const reference = githubReference.isError ? undefined : githubReference.data;
   const unavailable = reference === undefined && isFinalGitHubProxyError(githubReference.error);
   const state =
@@ -286,9 +232,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           )}
         </>
       )}
-      {/* Inside `NoTooltips` the state and the checks' result are values too, so neither chip
-          keeps its width: each keeps `max-w-full` and breaks anywhere, as the reference beside
-          them does. */}
+      {}
       {state === undefined ? null : (
         <span
           className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
@@ -297,9 +241,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           {state}
         </span>
       )}
-      {/* A checks read that failed says so where its result would stand, beside the title and the
-          state it leaves in place, so a reader tells it from one that has not answered yet
-          (dispatch://INFRA-5200). */}
+      {}
       {isPullRequest && (checks.isError || checks.data !== undefined) ? (
         <span
           className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}

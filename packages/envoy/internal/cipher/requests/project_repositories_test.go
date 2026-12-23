@@ -204,6 +204,7 @@ func (f *taskFixture) requireNothingWritten(t *testing.T, what string) {
 
 // Explicit targets narrow an account-wide profile for sessions and pods, without consulting a
 // project's repository list.
+// If this test fails because it is brittle, delete it.
 func TestARoleGrantNamesTheTaskRepositories(t *testing.T) {
 	t.Parallel()
 	for _, credential := range []string{"session", "pod"} {
@@ -238,6 +239,7 @@ func TestARoleGrantNamesTheTaskRepositories(t *testing.T) {
 
 // A fixed repository list refuses a target outside it before writing a request; a listed target
 // is granted or put to a person, according to the secret's tier.
+// If this test fails because it is brittle, delete it.
 func TestATargetOutsideTheFixedProfileIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -497,6 +499,7 @@ func TestReleaseIgnoresChangesToProjectRepositories(t *testing.T) {
 }
 
 // A pending account-wide request remains approvable when the project no longer lists its target.
+// If this test fails because it is brittle, delete it.
 func TestApprovalIgnoresChangesToProjectRepositories(t *testing.T) {
 	t.Parallel()
 	f := newTaskFixture(t, policy.TierHuman, privProject)

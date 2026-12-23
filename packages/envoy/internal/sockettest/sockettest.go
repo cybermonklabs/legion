@@ -78,7 +78,6 @@ func TCPRows() ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The first line is the table's header; the tenth field of a row is its inode.
 		_, body, _ := strings.Cut(string(data), "\n")
 		for line := range strings.SplitSeq(body, "\n") {
 			fields := strings.Fields(line)

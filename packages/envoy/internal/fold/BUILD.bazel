@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "fold_test",
+    size = "small",  # keep
     srcs = ["fold_test.go"],
     embed = [":fold"],
 )

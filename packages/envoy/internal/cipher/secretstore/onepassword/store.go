@@ -144,17 +144,11 @@ func (s *Store) list(ctx context.Context, call Spending, want func(o Overview, k
 	started := s.now()
 	retryAt := s.retryListAt
 	if call == SpendList && s.listBackoff == 5*time.Minute {
-		// A reload's entry time varies with scheduling and policy work. At
-		// the cap, let it retry within 30 seconds of due; value reads keep
-		// the full delay so they cannot add attempts between reload ticks.
 		retryAt = retryAt.Add(-30 * time.Second)
 	}
 	if started.Before(retryAt) {
 		return false, s.listErr
 	}
-	// Only a failed service call starts the backoff, never a Postgres count failure
-	// or a hold. Count from the refresh's start, before spending, so neither the
-	// budget transaction nor the service call can push it past the next tick.
 	var serviceErr error
 	defer func() {
 		if serviceErr != nil && !errors.Is(serviceErr, context.Canceled) {
@@ -393,8 +387,6 @@ func (s *Store) Describe(ctx context.Context, id string, opts secretstore.ReadOp
 			s.mu.Lock()
 			for _, item := range items {
 				s.keep(item)
-				// A Get answers an archived item only where its client names the state (op), and the
-				// SDK refuses one (Client.Get), so an item it answers with no State is active.
 				state := item.State
 				if state == "" {
 					state = StateActive
@@ -458,7 +450,6 @@ func (s *Store) Read(ctx context.Context, source string, opts secretstore.ReadOp
 	}
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
-	// Another read may have listed the vault while this one waited.
 	if value, held, err := s.held(id, true); held {
 		return value, err
 	}

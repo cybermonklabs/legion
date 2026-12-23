@@ -52,12 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 )
 
-// stores are the migration sets the check compares, each a directory of the repository, with the
-// rule its landed migrations are held to (pgmigrate.EditRule). former is the directory a store's
-// set had before it moved, which a base commit from before the move holds it under; "" for a store
-// that never moved. isNew marks a store a base from before it existed lacks: the event store's,
-// whose migrations ClickHouse runs, and whose history no fill writes again, so an edit of a file
-// it applied is refused here before a deployment refuses it.
 var stores = []struct {
 	name, dir, former string
 	rule              pgmigrate.EditRule
@@ -93,7 +87,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: edited-migrations --base <commit>, or CI_COMPARISON_KIND=none edited-migrations")
 		return 2
 	}
-	// The switch refused every value of a set CI_COMPARISON_KIND but none.
 	noBase := comparisonSet
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
@@ -144,11 +137,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// checkStore loads the base's set of dir, every file of dir as the base commit holds it
-// (gitfs.Read), and this tree's, both with pgmigrate.Load, and compares them under the store's
-// rule. A base that has no dir but has former, the store's directory before it moved, holds the
-// set there. Historical census companions are left out before Load reads the base, since they
-// are no longer valid migration files.
 func checkStore(repository, base, store, dir, former string, rule pgmigrate.EditRule) (*pgmigrate.EditCheck, error) {
 	baseDir := dir
 	if former != "" {
@@ -165,8 +153,6 @@ func checkStore(repository, base, store, dir, former string, rule pgmigrate.Edit
 			delete(files, name)
 		}
 	}
-	// Load names each migration by its file name alone, so the set read under former is the one a
-	// base that holds it under dir gives.
 	baseSet, err := pgmigrate.Load(files, baseDir)
 	if err != nil {
 		return nil, fmt.Errorf("load the base's %s: %w", baseDir, err)
@@ -178,13 +164,6 @@ func checkStore(repository, base, store, dir, former string, rule pgmigrate.Edit
 	return pgmigrate.CheckEdits(store, rule, baseSet, head), nil
 }
 
-// newIn answers how many migrations this tree's set of dir holds when the base holds no part of
-// that set: no dir, no former, and none of the set's file names at any path outside others, the
-// directories of the other stores, whose files are their own sets. It answers -1 when the base
-// holds dir or former, which checkStore compares, and an error naming the path where the base
-// holds a file of the set under another directory: a moved set is compared from where it was,
-// which its store's former names, so a move that left former out is refused rather than passed as
-// new.
 func newIn(repository, base, dir, former string, others []string) (int, error) {
 	for _, held := range []string{dir, former} {
 		if held == "" {
@@ -214,7 +193,6 @@ func newIn(repository, base, dir, former string, others []string) (int, error) {
 	return len(head), nil
 }
 
-// othersDirs are the directories, and the former directories, of every store but name.
 func othersDirs(name string) []string {
 	var dirs []string
 	for _, store := range stores {
@@ -229,8 +207,6 @@ func othersDirs(name string) []string {
 	return dirs
 }
 
-// loadHead loads this tree's set of dir, as the repository's working tree holds it, with
-// pgmigrate.Load.
 func loadHead(repository, dir string) ([]pgmigrate.Migration, error) {
 	head, err := pgmigrate.Load(os.DirFS(repository), dir)
 	if err != nil {
@@ -239,7 +215,6 @@ func loadHead(repository, dir string) ([]pgmigrate.Migration, error) {
 	return head, nil
 }
 
-// git runs git with args and answers its standard output, or an error carrying its standard error.
 func git(args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd := exec.Command("git", args...)

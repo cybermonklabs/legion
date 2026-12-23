@@ -78,6 +78,7 @@ func (s *stallFor) States(ctx context.Context, projects []string) (map[string]pr
 // seam, testRowRead): the list then answers, the two other rows listed, the TEAM row's question
 // asked beside the stalled one, and the SLOW row left off and logged. The pending list and the
 // grant list each do so.
+// If this test fails because it is brittle, delete it.
 func TestAStalledProjectLeavesOffOnlyTheRowsNamingIt(t *testing.T) {
 	t.Parallel()
 	requireOwnRowsClockInsideListWindow(t)

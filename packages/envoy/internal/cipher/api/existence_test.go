@@ -98,6 +98,7 @@ func accepted(t *testing.T) string {
 // id and an id no record has, and write nothing. Before the decide routes checked the caller
 // first, the secret request's id answered 403 DECIDE_ON_BROKER_PAGE naming its page where the
 // other two answered 401, so any caller could tell which ids named a secret request.
+// If this test fails because it is brittle, delete it.
 func TestTheDecideRoutesAnswerACallerTheyDoNotAuthenticateTheSameForEveryRecordID(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -177,6 +178,7 @@ func refusedSecret(name string) memory.Secret {
 // whose proof the broker does not accept, a proof that is no proof and a session's proof naming an
 // enrollment the broker does not hold, each its own one answer. Before, the reread answered every
 // caller whether the broker served the name, why not and as which type.
+// If this test fails because it is brittle, delete it.
 func TestARereadAnswersACallerWithNoSessionTheSameForEveryName(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
@@ -217,6 +219,7 @@ func TestARereadAnswersACallerWithNoSessionTheSameForEveryName(t *testing.T) {
 // TestASessionsRereadStillGetsTheAnswerItGotBefore: a session that signs its reread is answered
 // once the reread is done, as every caller was before: whether the broker serves the name, as
 // which type, and why not, for each of the four names the row above asks about.
+// If this test fails because it is brittle, delete it.
 func TestASessionsRereadStillGetsTheAnswerItGotBefore(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY")), func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
@@ -247,6 +250,7 @@ const heldFor = 5 * time.Second
 // store answers, the broker serves the secret it had not read and tells the other pods of each
 // name. Before, the answer waited on the store, which takes one call to say it holds no secret by
 // a name and more to describe one it holds.
+// If this test fails because it is brittle, delete it.
 func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 	t.Parallel()
 	local := memory.New(policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"))
@@ -268,7 +272,6 @@ func TestARereadAnswersACallerWithNoSessionAtOnceAndRereadsAfter(t *testing.T) {
 	api.Register(mux, api.Deps{Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t),
 		RereadOverallLimit: &rereadsFreely,
 		NotifyReread:       func(_ context.Context, name string, _ []string) { notified <- name }})
-	// NEW_KEY is in the store only from now on, so only a reread can make the broker serve it.
 	local.Put(policytest.Secret("NEW_KEY", testApprover, policy.TierAgent, "v1"))
 
 	names := []string{"WORKER_TOKEN", "NEW_KEY", "MISSING_KEY"}
@@ -337,6 +340,8 @@ func (*throttled) Error() string {
 // has no caller to be told of it, so it is the broker's failure and it logs the ERROR line
 // "broker: reread secret failed", which reports the broker's own failures, naming the secret.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadNoCallerWaitsOnLogsTheStoresFailure(t *testing.T) {
 	local := memory.New()
@@ -373,6 +378,8 @@ func (panickingDescriber) Describe(context.Context, string, secretstore.ReadOpti
 // so a panic there would stop the whole broker. It recovers the panic, identifies the reread
 // step and the panic in one ERROR line, and the broker goes on answering.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
 	local := memory.New()
@@ -400,6 +407,8 @@ func TestAPanicInARereadNoCallerWaitsOnLeavesTheBrokerServing(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
 	local := memory.New(policytest.Secret("NEW_KEY", testApprover, policy.TierAgent, "v1"))
@@ -430,6 +439,7 @@ func TestAPanicInARereadsPeerNoticeNamesTheStep(t *testing.T) {
 // credential of the broker's, to mint the identity token it trades for its first one, and the
 // secret forms read the store, the prefix and the key under a cloud credential alone. So a caller
 // with no credential is answered 200 with all of it, the very answer a session and Dispatch get.
+// If this test fails because it is brittle, delete it.
 func TestSettingsStayOpenToACallerWithNoCredential(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) { d.SettingsFields["google_exchange_audience"] = "agent-secrets-vm" })

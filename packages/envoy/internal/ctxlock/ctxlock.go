@@ -22,7 +22,7 @@ import (
 // copied after its first use.
 type Mutex struct {
 	once sync.Once
-	slot chan struct{} // holds one value while m is locked; made at its first use (ready)
+	slot chan struct{}
 }
 
 // Lock locks m, waiting for as long as its holder holds it.
@@ -56,7 +56,6 @@ func (m *Mutex) Unlock() {
 	}
 }
 
-// ready is m's slot, made at its first use.
 func (m *Mutex) ready() chan struct{} {
 	m.once.Do(func() { m.slot = make(chan struct{}, 1) })
 	return m.slot

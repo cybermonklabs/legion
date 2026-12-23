@@ -40,22 +40,12 @@ func (r EditRule) String() string {
 // EditCheck is CheckEdits' answer for one store's set: how many files the base holds were compared
 // with the head's file of the same version, under which rule, and how each compared.
 type EditCheck struct {
-	Store string
-	// Rule is the rule the store's files were held to.
-	Rule EditRule
-	// Compared is the number of the base's forward migration files.
-	Compared int
-	// Unchanged is the number whose head file has the base file's identity.
+	Store     string
+	Rule      EditRule
+	Compared  int
 	Unchanged int
-	// Declared is the number whose head file differs and accepts what a database the base accepts
-	// records of it: the head's replaces lines begin with the base's chain (chainLine), every
-	// identity and text the base's file is or names.
-	Declared int
-	// Refusals name each base file whose head file changes a statement or a directive line of it,
-	// under StatementRule; each whose head file a database the base accepts refuses, or that does
-	// not keep a line of the base's chain at its place in it; and each the head no longer has a
-	// file of the version for.
-	Refusals []error
+	Declared  int
+	Refusals  []error
 }
 
 // CheckEdits compares each forward migration of base, the set a base commit holds as Load gives
@@ -90,8 +80,6 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 		first := file.RecordedIdentity()
 		migration, ok := byVersion[file.Version]
 		chain := brokenChain(file, migration)
-		// Only a head file whose text differs from the base's can differ in a token or a directive
-		// line, so a file the head keeps is not scanned.
 		var landed string
 		changed := false
 		if rule == StatementRule && ok && migration.Checksum != file.Checksum {
@@ -113,10 +101,6 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 				"%s is %s, and a database the base migrated records version %d as %s, the first identity of the base's %s, which this head's file does not record: that database refuses this head at its next boot; leave the file as the base has it, or make this line its first replaces line, before any other: -- replaces: %s",
 				migration.Name, migration.Identity(), file.Version, first, file.Name, first))
 		case chain >= 0:
-			// The first line is the first identity, which the case above holds; each later one is an
-			// identity the base accepts, whose text a release before the base applied. A head that
-			// accepts that identity at another place refuses no database for it, but every edit keeps
-			// the lines before it in their order.
 			line, what := chainLine(file, chain), "the base's replaces line"
 			if chain == len(file.Replaces) {
 				what = "the base's own identity"
@@ -131,8 +115,6 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 					"%s is %s, and names the text of %s -- replaces: %s only under another file name, so it does not accept that identity: a database the base accepts may record version %d as %s, and it refuses this head at its next boot; leave the file as the base has it, or make its first replaces lines these, in this order: %s",
 					migration.Name, migration.Identity(), what, line, file.Version, line, keptLines(file)))
 			case chain == len(file.Replaces):
-				// The head's own text is the first identity when it declares nothing; any line
-				// changes that text, so the first identity must then be declared first.
 				add := "add this line after the base's replaces lines: -- replaces: " + line.String()
 				if len(migration.Replaces) == 0 {
 					add = "add these two lines, in this order: -- replaces: " + first.String() + " and -- replaces: " + line.String()
@@ -152,8 +134,6 @@ func CheckEdits(store string, rule EditRule, base, head []Migration) *EditCheck 
 	return check
 }
 
-// chainLine is line i of base's chain, the replaces lines a head file that differs from base
-// begins with: base's own replaces lines, in their order, then base's identity.
 func chainLine(base Migration, i int) Identity {
 	if i < len(base.Replaces) {
 		return base.Replaces[i]
@@ -161,11 +141,6 @@ func chainLine(base Migration, i int) Identity {
 	return base.Identity()
 }
 
-// brokenChain is the index of the first line of base's chain after its first (chainLine) that
-// head's replaces lines do not hold at the same index, or -1 where they begin with the whole
-// chain. The first line is the identity a runner records (Migration.RecordedIdentity), which
-// CheckEdits compares on its own: a head that declares nothing and is the base's first file holds
-// it too. A base that declares nothing has a chain of one line, its own identity.
 func brokenChain(base, head Migration) int {
 	for i := 1; i <= len(base.Replaces); i++ {
 		if i >= len(head.Replaces) || head.Replaces[i] != chainLine(base, i) {
@@ -175,8 +150,6 @@ func brokenChain(base, head Migration) int {
 	return -1
 }
 
-// keptLines writes base's chain (chainLine) as replaces lines: base's own, in their order, then
-// the one naming base itself.
 func keptLines(base Migration) string {
 	lines := make([]string, 0, len(base.Replaces))
 	for _, replaced := range base.Replaces {

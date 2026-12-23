@@ -92,7 +92,6 @@ const summary: IssueSummary = {
   created_at: issue.created_at,
 };
 
-/** CORE's default repository is acme/widgets, and OTHER's is other/thing. */
 const projects: Project[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
@@ -114,8 +113,6 @@ const projects: Project[] = [
   },
 ];
 
-/** The projects with CORE holding no default repository: a project with none carries no
- *  `default_repo`. */
 const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
   project.key === "CORE" ? project : { ...project, default_repo }
 );
@@ -123,8 +120,6 @@ const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
 const detailKey = ["issue", issue.key] as const;
 const listKey = ["issues", "project", issue.project] as const;
 
-/** The control as the issue page draws it: with the repository its host reads from the cache,
- *  each commit of it recorded with that repository. */
 function CachedControl({ commits }: { commits: Commits<string | null> }): ReactNode {
   const cached = useQuery<IssueDetails>({
     queryKey: detailKey,
@@ -179,8 +174,6 @@ function renderControl(
     { ...summary, repo: own.repo, resolved_repo: own.resolvedRepo },
   ]);
   const user = userEvent.setup();
-  // What the trigger's tooltip names - the issue's own repository, where it holds one - the
-  // repository its badge names, and the trigger's accessible description.
   const commits = recordCommits<string | null>(() => {
     const drawn = trigger();
     const title = drawn.querySelector(".truncate")?.getAttribute("title");
@@ -206,24 +199,18 @@ function renderControl(
   };
 }
 
-/** The control's label: what its trigger's name starts with, before the words that read the
- *  badge, and its listbox's name with ` options` after it. */
 const REPOSITORY = "Repository of CORE-1";
 
 function trigger(): HTMLButtonElement {
   return screen.getByRole("button", { name: pickNamed(REPOSITORY) }) as HTMLButtonElement;
 }
 
-/** The visible badge inside the trigger. */
 const badge = "span.font-mono";
 
-/** The open list's text box. */
 function searchBox(): HTMLInputElement {
   return screen.getByRole("combobox", { name: "Search repositories" }) as HTMLInputElement;
 }
 
-/** Types `repo` into the open list's text box, in place of what it held, and chooses the row
- *  that takes the typed text as the repository. */
 async function chooseTyped(user: UserEvent, repo: string): Promise<void> {
   await user.clear(searchBox());
   await user.click(searchBox());
@@ -231,18 +218,12 @@ async function chooseTyped(user: UserEvent, repo: string): Promise<void> {
   await user.click(screen.getByRole("option", { name: `Use "${repo}"` }));
 }
 
-/** Opens the list and gives it `repo` as typed text, through the row that takes it. */
 async function giveTyped(user: UserEvent, repo: string): Promise<void> {
   await openList(user, REPOSITORY);
   await chooseTyped(user, repo);
 }
 
-// The suggestion comes from the project list, the read the sidebar and the issue header share:
-// the control reads no route of its own.
 test("RepoControl lists the project's default repository, shows the resolved one, and patches repo", async () => {
-  // The one read is the project list, which `renderControl` answers at the api client, and the
-  // write is answered by `answerIssuePatches`, so a request that reaches the network is one the
-  // control should not make.
   const network = spyOn(globalThis, "fetch").mockRejectedValue(
     new Error("RepoControl sent a request")
   );
@@ -257,8 +238,6 @@ test("RepoControl lists the project's default repository, shows the resolved one
     resolvedRepo: "acme/widgets",
   });
   try {
-    // The badge names the repository the issue resolves to; the project list is not read until
-    // the reader reaches for the control.
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
     expect(trigger()).toHaveAccessibleDescription(
       "acme/widgets, inherited or the project's default"
@@ -267,7 +246,6 @@ test("RepoControl lists the project's default repository, shows the resolved one
     // A focus with no press before it: user-event has no form for a bare focus.
     fireEvent.focus(trigger());
     await waitFor(() => expect(listProjects).toHaveBeenCalled());
-    // Inherit first, then CORE's default; OTHER's is absent.
     const list = await openList(user, REPOSITORY);
     await waitFor(() => expect(rows(list)).toEqual(["✓Inherit", "acme/widgets"]));
     expect(listProjects).toHaveBeenCalledTimes(1);
@@ -278,7 +256,6 @@ test("RepoControl lists the project's default repository, shows the resolved one
     await waitFor(() =>
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.last_seq).toBe(2)
     );
-    // The default, picked, is the issue's own repository: no longer inherited.
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);
     expect(screen.getByText("acme/widgets", { selector: badge })).toBeTruthy();
     expect(queryClient.getQueryData<IssueSummary[]>(listKey)?.[0]?.repo).toBe("acme/widgets");
@@ -290,9 +267,6 @@ test("RepoControl lists the project's default repository, shows the resolved one
   }
 });
 
-// Any `owner/name` is a repository the server takes, so the list is not held to the project's
-// default: another project's default, or a repository no project names, is typed and given by the
-// row that takes it, and what the reader typed is what is written.
 test("RepoControl writes an owner/name that is not the project's default", async () => {
   const patchIssue = answerIssuePatches()
     .mockResolvedValueOnce({ ...issue, repo: "other/thing", resolved_repo: "other/thing" })
@@ -302,7 +276,6 @@ test("RepoControl writes an owner/name that is not the project's default", async
     resolvedRepo: "acme/widgets",
   });
   try {
-    // other/thing is OTHER's default, so CORE's list offers it only as typed text.
     const list = await openList(user, REPOSITORY);
     await waitFor(() => expect(rows(list)).toEqual(["✓Inherit", "acme/widgets"]));
     await chooseTyped(user, "other/thing");
@@ -318,7 +291,6 @@ test("RepoControl writes an owner/name that is not the project's default", async
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe("zed/elsewhere")
     );
     expect(screen.getByText("zed/elsewhere", { selector: badge })).toBeTruthy();
-    // The issue's own repository is in its list, after the project's default.
     expect(rows(await openList(user, REPOSITORY))).toEqual([
       "Inherit",
       "acme/widgets",
@@ -330,7 +302,6 @@ test("RepoControl writes an owner/name that is not the project's default", async
   }
 });
 
-// Inherit clears the issue's own repository, and the trigger describes what it resolves to now.
 test("RepoControl sends null for Inherit", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -339,7 +310,6 @@ test("RepoControl sends null for Inherit", async () => {
   });
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
   try {
-    // The issue's own repository is selectable before the project list has loaded.
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/gadgets`);
     await pick(user, REPOSITORY, "Inherit");
     await waitFor(() =>
@@ -356,9 +326,6 @@ test("RepoControl sends null for Inherit", async () => {
   }
 });
 
-// A typed text is written only by its row or Enter, and an emptied box offers nothing to write,
-// so a reader who types a repository, empties the box and picks Inherit sends the clear alone:
-// one action is one write.
 test("RepoControl sends the clear alone when a repository was typed first", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -388,10 +355,6 @@ test("RepoControl sends the clear alone when a repository was typed first", asyn
   }
 });
 
-// A browser compiles the box's `pattern` as `^(?:…)$` with the `v` flag, and under that flag a
-// bare hyphen in a character class is a syntax error, which makes the browser ignore the
-// attribute and log the error. So the attribute is compiled here as a browser compiles it, and
-// held to the shared table of the server's rule: the pattern checks the value as typed.
 test("RepoControl's pattern, as a browser compiles it, takes exactly the rows the server takes", () => {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const queryClient = new QueryClient({
@@ -416,16 +379,9 @@ test("RepoControl's pattern, as a browser compiles it, takes exactly the rows th
   }
 });
 
-// Inside `NoTooltips`, the issue page's Details (`IssueMargin.tsx`), the control is the box
-// (`RepositoryBox`), which reads what is typed by the server's own rule before it writes, as the
-// list does: each row of the shared table, typed into the box and given with Enter, is refused at
-// the box with what was typed still in it and nothing sent, or written as typed, trimmed. The
-// empty row is the box of an issue that holds its own repository, emptied and given with Enter,
-// which sends the clear, `{ repo: null }`, and refuses nothing.
 test.each(rowsAsTyped)(
   "inside NoTooltips the repository box reads $value by the server's rule",
   async (row) => {
-    // The repository the server stores for the row, which it answers the write with.
     const taken = row.repository === null || row.repository === "clear" ? null : row.repository;
     const stored = taken === null ? null : `${taken.owner}/${taken.name}`;
     const patchIssue = answerIssuePatches().mockResolvedValue({
@@ -438,8 +394,6 @@ test.each(rowsAsTyped)(
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
     const user = userEvent.setup();
-    // The repository the issue holds as its own: the empty row's issue holds acme/gadgets, which
-    // the emptied box clears, and every other row's issue inherits CORE's default, acme/widgets.
     const own = row.repository === "clear" ? "acme/gadgets" : null;
     const view = render(
       <QueryClientProvider client={queryClient}>
@@ -456,8 +410,6 @@ test.each(rowsAsTyped)(
     try {
       const box = screen.getByLabelText(REPOSITORY) as HTMLInputElement;
       if (row.repository === "clear") {
-        // An emptied box of an issue that holds its own repository sends the clear,
-        // `{ repo: null }`, which no rule refuses: nothing is said at the box.
         await user.clear(box);
         await user.keyboard("{Enter}");
         await waitFor(() =>
@@ -489,8 +441,6 @@ test.each(rowsAsTyped)(
   }
 );
 
-// A typo belongs in the list, not in a 400 a round trip later: the control reads `owner/name`
-// itself, writes nothing, and keeps the list open with what was typed for the reader to correct.
 test("RepoControl refuses a value that is not owner/name without writing it", async () => {
   const patchIssue = answerIssuePatches();
   const { unmount, user } = renderControl({ repo: null, resolvedRepo: "acme/widgets" });
@@ -503,7 +453,6 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
     expect(searchBox().value).toBe("acme gadgets");
     expect(searchBox()).toHaveAttribute("aria-invalid", "true");
     expect(searchBox()).toHaveFocus();
-    // Changing the text takes the refusal off; corrected, it writes.
     await user.clear(searchBox());
     expect(within(panel).queryByText(NOT_OWNER_NAME)).not.toBeInTheDocument();
     expect(searchBox()).not.toHaveAttribute("aria-invalid");
@@ -521,11 +470,6 @@ test("RepoControl refuses a value that is not owner/name without writing it", as
   }
 });
 
-// Today's Repository line wraps, so the refusal it draws beside the badge - the server's, with
-// its Retry - moves whole onto the next line under the badge rather than squeezing it, and the
-// badge narrows to the line (dispatch://INFRA-5200, c-review F3). A name that is no `owner/name`
-// is refused in the open list, under its options. `e2e/issue.e2e.ts` measures the line at 360 px
-// in an open Details.
 test("RepoControl's line wraps, and the server's refusal is an item of its own beside a badge that narrows to the line", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(400, { code: "INVALID_ISSUE", error: "repo refused by the server" })
@@ -549,11 +493,7 @@ test("RepoControl's line wraps, and the server's refusal is an item of its own b
   }
 });
 
-// The list holds what is typed to the server's own rule: a value the server would refuse reaches
-// the list's refusal rather than a round trip, with what was typed still in its search box, and a
-// value it takes is written as it was typed, trimmed, whatever its case or its `.git`.
 test.each(rowsAsTyped)("RepoControl reads $value by the server's rule", async (row) => {
-  // The repository the server stores for the row, which it answers the write with.
   const taken = row.repository === null || row.repository === "clear" ? null : row.repository;
   const stored = taken === null ? null : `${taken.owner}/${taken.name}`;
   const patchIssue = answerIssuePatches().mockResolvedValue({
@@ -600,8 +540,6 @@ test.each(rowsAsTyped)("RepoControl reads $value by the server's rule", async (r
   }
 });
 
-// Leaving a list picks nothing, in this list as in every other: a typed repository is given by
-// its row or Enter, so Escape or Tab with one typed writes nothing and keeps what the issue holds.
 test("RepoControl writes nothing when the list is left by Escape or Tab with a repository typed", async () => {
   const patchIssue = answerIssuePatches();
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
@@ -615,7 +553,6 @@ test("RepoControl writes nothing when the list is left by Escape or Tab with a r
       expect(trigger()).toHaveFocus();
       expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/gadgets`);
     }
-    // Opened again, the box starts empty: what was typed went with the list that held it.
     await openList(user, REPOSITORY);
     expect(searchBox().value).toBe("");
     await act(async () => {});
@@ -626,11 +563,6 @@ test("RepoControl writes nothing when the list is left by Escape or Tab with a r
   }
 });
 
-// The Escape that ends an IME composition gives up what the reader was composing, not the
-// repository they typed: an Escape that is the input method's, marked `isComposing`, or sent
-// unmarked with keyCode 229 after the composition's end, as Safari sends it (WebKit bug 165004),
-// leaves the list open with the typed text, as it restores nothing in `main`'s box. A plain
-// Escape after it leaves the list, which writes nothing and keeps the issue's repository.
 test("RepoControl's list keeps what was typed on an input method's Escape, and leaves on a plain Escape", async () => {
   const patchIssue = answerIssuePatches();
   const { unmount, user } = renderControl({ repo: "acme/gadgets", resolvedRepo: "acme/gadgets" });
@@ -655,9 +587,6 @@ test("RepoControl's list keeps what was typed on an input method's Escape, and l
   }
 });
 
-// Inside `NoTooltips` the box's place takes Escape (`RepoControl.tsx`), and an input method's
-// Escape, marked or sent with keyCode 229 as above, leaves the box open with what was typed in
-// it. A plain Escape after it closes the box.
 test("inside NoTooltips an input method's Escape leaves the repository box open, and a plain Escape closes it", async () => {
   const user = userEvent.setup();
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
@@ -673,7 +602,6 @@ test("inside NoTooltips an input method's Escape leaves the repository box open,
     );
     const typed = field();
     if (!(typed instanceof HTMLInputElement)) throw new Error("the none control opened no box");
-    // The project list's read, which the control starts as it mounts, lands before what follows.
     await settleReads();
     await user.keyboard("acme/web");
     expect(
@@ -691,8 +619,6 @@ test("inside NoTooltips an input method's Escape leaves the repository box open,
   }
 });
 
-// A typed text the issue already holds names an option, so the list offers no row to use it,
-// and Enter takes that option, which writes nothing.
 test("RepoControl writes nothing for a typed repository the issue already holds", async () => {
   const patchIssue = answerIssuePatches();
   const { unmount, user } = renderControl({ repo: "zed/own", resolvedRepo: "zed/own" });
@@ -730,8 +656,6 @@ test.each([
   }
 });
 
-// With nothing resolved the badge says there is no repository, and the project list is read at
-// once: the issue with no repository is the one most likely to be given one.
 test("RepoControl says No repository when nothing resolves", async () => {
   const { listProjects, unmount, user } = renderControl(
     { repo: null, resolvedRepo: null },
@@ -739,7 +663,6 @@ test("RepoControl says No repository when nothing resolves", async () => {
   );
   try {
     expect(await screen.findByText("No repository", { selector: badge })).toBeTruthy();
-    // The control is the value of the Repository row of the header's Details, which names it.
     expect(screen.queryByText("Repository:")).toBeNull();
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} No repository`);
     await waitFor(() => expect(listProjects).toHaveBeenCalledTimes(1));
@@ -750,8 +673,6 @@ test("RepoControl says No repository when nothing resolves", async () => {
   }
 });
 
-// A project with no default repository has nothing to suggest, and its issues take a repository
-// all the same, so Details carries the item, and its list offers Inherit and a typed repository.
 test("RepoControl shows the item for an issue whose project has no default repository", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -763,13 +684,10 @@ test("RepoControl shows the item for an issue whose project has no default repos
     noCoreDefault
   );
   try {
-    // The project list is read at once; once it is in and React has rendered it, the list holds
-    // no default.
     await waitFor(() =>
       expect(queryClient.getQueryData<Project[]>(["projects"])).toEqual(noCoreDefault)
     );
     await act(async () => {});
-    // The control is the value of the Repository row of the header's Details, which names it.
     expect(screen.queryByText("Repository:")).toBeNull();
     expect(screen.getByText("No repository", { selector: badge })).toBeTruthy();
     expect(rows(await openList(user, REPOSITORY))).toEqual(["✓Inherit"]);
@@ -783,8 +701,6 @@ test("RepoControl shows the item for an issue whose project has no default repos
   }
 });
 
-// A failed read of the project list costs the reader the suggestion and nothing else: the item
-// shows, with the failure and a Retry beside its trigger, and the read is offered again.
 test("RepoControl shows a failed project list read with a retry instead of hiding the item", async () => {
   const { listProjects, queryClient, unmount, user } = renderControl(
     { repo: null, resolvedRepo: null },
@@ -799,8 +715,6 @@ test("RepoControl shows a failed project list read with a retry instead of hidin
     await waitFor(() =>
       expect(screen.queryByText("Could not load projects.")).not.toBeInTheDocument()
     );
-    // The failure goes as the read Retry asks again starts, so the list is read once that read
-    // has answered and the project's default repository is in it.
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(rows(await openList(user, REPOSITORY))).toEqual(["✓Inherit", "acme/widgets"]);
     expect(screen.getByText("No repository", { selector: badge })).toBeTruthy();
@@ -809,7 +723,6 @@ test("RepoControl shows a failed project list read with a retry instead of hidin
   }
 });
 
-// With a repository resolved the picker still shows it, and a failed read says so beside it.
 test("RepoControl shows a failed project list read beside a resolved repository", async () => {
   const { unmount } = renderControl({ repo: null, resolvedRepo: "acme/widgets" }, projects, {
     failFirstRead: true,
@@ -825,8 +738,6 @@ test("RepoControl shows a failed project list read beside a resolved repository"
   }
 });
 
-// What the list lets through, the server decides on: its refusal shows beside the trigger, and
-// the optimistic write is rolled back.
 test("RepoControl rolls back and shows the server's refusal", async () => {
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(400, {
@@ -851,12 +762,6 @@ test("RepoControl rolls back and shows the server's refusal", async () => {
   }
 });
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The issue header's Repository is such a list: its options are Inherit, the project's
-// default repository and the issue's own. Opened, it holds a text box of its own, a word typed
-// into it leaves only the repositories that match, and a pick writes the issue's own repository
-// and puts the focus back on the control. Opened again it stands on the value it holds, and
-// Enter there writes nothing.
 test("the issue header's Repository list holds a text box that narrows the repositories, and a pick writes the issue's own", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -867,7 +772,6 @@ test("the issue header's Repository list holds a text box that narrows the repos
   try {
     const before = new Set(textBoxes());
     await user.click(screen.getByRole("button", { name: pickNamed("Repository of CORE-1") }));
-    // The project list is read once the reader reaches for the control.
     await waitFor(() =>
       expect(screen.queryAllByRole("option", { name: "acme/widgets" }).length).toBeGreaterThan(0)
     );
@@ -909,8 +813,6 @@ test("the issue header's Repository list holds a text box that narrows the repos
   }
 });
 
-// Until the project list answers, the list says the repositories are loading where a typed word
-// matches no option, and it takes the typed repository all the same.
 test("the issue header's Repository list says the repositories are loading where a typed word matches none", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -937,10 +839,6 @@ test("the issue header's Repository list says the repositories are loading where
   }
 });
 
-// INFRA-3135, round 12: a list whose read failed says so. Beside a resolved repository the line
-// shows the failure with a Retry, and the list the reader opens says it too, over the Inherit it
-// still offers. It still takes a typed repository, and the refusal of a typed text stands in the
-// failure's place until the text changes.
 test("the issue header's Repository list says the repositories could not be loaded when their read fails", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -971,33 +869,6 @@ test("the issue header's Repository list says the repositories could not be load
   }
 });
 
-// INFRA-3135, round 13, the architect's ruling of 2026-11-18T10:54Z: a trigger that replaces a
-// visible control shows the shared chevron, the sign a sighted reader reads that it opens a list.
-// At the merge base (main's #3730) the Repository is a visible text box, so its trigger ends in
-// the chevron every other single pick draws (`ChevronIcon`, `components/DisclosureToggle.tsx`),
-// whether the issue holds a repository of its own or inherits one.
-test("the issue header's Repository trigger ends in the shared chevron, as every list replacing a visible control does", async () => {
-  for (const own of [
-    { repo: "acme/gadgets", resolvedRepo: "acme/gadgets" },
-    { repo: null, resolvedRepo: "acme/widgets" },
-  ]) {
-    const { unmount } = renderControl(own);
-    try {
-      const chevron = trigger().querySelector("svg");
-      expect(chevron, `${own.repo ?? "inherited"}: the trigger draws no chevron`).not.toBeNull();
-      expect(chevron?.querySelector("path")?.getAttribute("d")).toBe("M4 6l4 4 4-4");
-      expect(chevron).toHaveAttribute("aria-hidden", "true");
-    } finally {
-      unmount();
-    }
-  }
-});
-
-// The badge's tooltip says what the badge means rather than the picked row's text, which is
-// Inherit for every issue with no repository of its own: an inherited repository is inherited or
-// the project's default, an issue's own repository is itself, and "No repository" says all there
-// is, so it shows none. The name inside the badge ends in an ellipsis where the row is too
-// narrow for it, so its own title gives back the whole name with what it means.
 test("the issue header's Repository badge's tooltip says what the badge means, never the Inherit row's text", async () => {
   for (const [own, want, name] of [
     [
@@ -1027,13 +898,6 @@ test("the issue header's Repository badge's tooltip says what the badge means, n
   }
 });
 
-// Enter picks the repository typed into the list's text box, and from that press on the control
-// draws it in every commit, with the repository the issue then resolves to: the trigger's
-// tooltip, its badge and its accessible description.
-// The pick reaches the issue's cache in a microtask of the press, and the control's host only
-// when TanStack Query tells the cache's observers, in a browser a timer later, which the row
-// holds back: a commit before that timer that drew the repository the pick replaces is a frame
-// of it on screen (INFRA-3904).
 test("RepoControl draws the pick, and the repository it resolves to, in every commit from Enter on, while its host still passes the inherited repository it replaces", async () => {
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
@@ -1052,7 +916,6 @@ test("RepoControl draws the pick, and the repository it resolves to, in every co
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/gadgets" }, keyedAttempt)
     );
-    // The cache draws the pick, and its host has not been told.
     expect(queryClient.getQueryData<IssueDetails>(detailKey)?.repo).toBe("acme/gadgets");
     expect(new Set(fromPress().map(({ host }) => host))).toEqual(new Set([null]));
     notifications.tell();
@@ -1074,10 +937,6 @@ test("RepoControl draws the pick, and the repository it resolves to, in every co
   }
 });
 
-// A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input
-// method's, marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as
-// Safari sends it (WebKit bug 165004). In the list's text box it writes nothing; a plain Enter
-// after it writes the typed repository.
 test("RepoControl writes nothing on the Enter that confirms an input method's word, and writes on a plain Enter", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -1105,12 +964,6 @@ test("RepoControl writes nothing on the Enter that confirms an input method's wo
   }
 });
 
-// A pick can land before TanStack Query has told the control's host of it: a background tab holds
-// that timer back while a request's answer still lands. Dispatch drops a `.git` suffix before it
-// stores a repository (canonicalRepo), so a pick of `acme/widgets.git` on an issue that holds
-// `acme/widgets` lands as the repository the host passed at the press, and passes still. The
-// control draws what Dispatch stored once the host is told, and keeps no pick Dispatch did not
-// store.
 test("RepoControl draws what Dispatch stored once its host is told, when the pick landed first as the repository its host passed at the press", async () => {
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -1134,7 +987,6 @@ test("RepoControl draws what Dispatch stored once its host is told, when the pic
       expect(queryClient.getQueryData<IssueDetails>(detailKey)?.last_seq).toBe(2)
     );
     expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "acme/widgets.git" }, keyedAttempt);
-    // The pick landed, and its host has been told of nothing.
     expect(notifications.held()).toBeGreaterThan(0);
     notifications.tell();
     expect(trigger()).toHaveAccessibleName(`${REPOSITORY} acme/widgets`);

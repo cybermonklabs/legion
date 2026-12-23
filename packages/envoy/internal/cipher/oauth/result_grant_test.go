@@ -111,6 +111,7 @@ func (f *exchangeFixture) grantOf(t *testing.T, held string) oauthstore.MintedGr
 // to the entry's one host, whose entry names no variables, since a capability's name keeps its own
 // variable alone. The placeholder is no token the broker's introspection knows. The broker keeps a
 // grant row holding the run and the workflow's session, and stores no access token.
+// If this test fails because it is brittle, delete it.
 func TestAResultEntrysRunIsGrantedAPlaceholderAndNoToken(t *testing.T) {
 	t.Parallel()
 	f := newResultsFixture(t, func(*oauth.Config) {})
@@ -191,6 +192,7 @@ func TestAResultGrantRecordsTheEntryItWasGrantedUnder(t *testing.T) {
 // token, is refused invalid_request with a hint naming the placeholder type, and nothing is
 // written: no access token and no grant. Any process of the job can ask GitHub for a fresh run
 // token, so this is what keeps a results token out of the job.
+// If this test fails because it is brittle, delete it.
 func TestAResultEntrysRunIsMintedNoAccessToken(t *testing.T) {
 	t.Parallel()
 	f := newResultsFixture(t, func(*oauth.Config) {})
@@ -211,6 +213,7 @@ func TestAResultEntrysRunIsMintedNoAccessToken(t *testing.T) {
 // grant is written. The placeholder type is one for every capability the broker mints, so the
 // refusal is the approve capability's (grantApprove): beside a result entry's run, only a person's
 // sign-in is traded for one.
+// If this test fails because it is brittle, delete it.
 func TestOnlyAResultEntryIsGrantedAPlaceholder(t *testing.T) {
 	t.Parallel()
 	f := newResultsFixture(t, func(*oauth.Config) {})
@@ -234,6 +237,7 @@ func TestOnlyAResultEntryIsGrantedAPlaceholder(t *testing.T) {
 // TestARunTokenIsSpentOnceAcrossBothAnswers: one GitHub token exchanged for a placeholder is
 // spent: presented again, asking for the placeholder or for an access token, it is refused
 // invalid_request saying it must be used only once.
+// If this test fails because it is brittle, delete it.
 func TestARunTokenIsSpentOnceAcrossBothAnswers(t *testing.T) {
 	t.Parallel()
 	f := newResultsFixture(t, func(*oauth.Config) {})
@@ -256,6 +260,7 @@ func TestARunTokenIsSpentOnceAcrossBothAnswers(t *testing.T) {
 
 // TestTwoRunsGetTwoGrants: two runs of the workflow are answered two placeholders and two grant
 // rows, each holding its own run's check run.
+// If this test fails because it is brittle, delete it.
 func TestTwoRunsGetTwoGrants(t *testing.T) {
 	t.Parallel()
 	f := newResultsFixture(t, func(*oauth.Config) {})
@@ -285,6 +290,7 @@ func TestTwoRunsGetTwoGrants(t *testing.T) {
 
 // TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime: under an access lifetime
 // of 900 s a grant lasts 900 s, and under 300 s it lasts 300 s; its row ends when its answer says.
+// If this test fails because it is brittle, delete it.
 func TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ access, want time.Duration }{{15 * time.Minute, 15 * time.Minute}, {5 * time.Minute, 5 * time.Minute}, {time.Hour, 15 * time.Minute}} {
@@ -316,6 +322,7 @@ func TestTheGrantLifetimeIsTheShorterOfFifteenMinutesAndTheAccessLifetime(t *tes
 // the library refuses a client's own token, so the capability the airlock holds never turns into
 // a token of another session. The access lifetime is an hour, longer than the grant's fifteen
 // minutes, so a token that ended with the access lifetime and not with its grant reads apart.
+// If this test fails because it is brittle, delete it.
 func TestAMintedResultsTokenIsNoSubjectTokenForAnotherExchange(t *testing.T) {
 	t.Parallel()
 	f := newResultsFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })

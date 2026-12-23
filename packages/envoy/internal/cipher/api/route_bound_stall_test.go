@@ -37,7 +37,6 @@ import (
 )
 
 // callerMargin is how far below the timeout of each of its callers a bounded route must end,
-// matching boundMargin in route_bounds_test.go.
 const callerMargin = time.Second
 
 // TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp: each route the broker bounds below its
@@ -62,13 +61,12 @@ const callerMargin = time.Second
 // clocktest.Fake deadline context reports its parent's deadline, never its own). A row that wires
 // one of those keeps the real clock or reads its deadline from the server's clock.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	// Each row builds a test server and Postgres database of its own and reads only its own
-	// route's line from the one capture, so the rows fan out on goroutines of their own rather
-	// than under t.Parallel, whose -parallel cap would run them in turn on a runner of few CPUs.
 	var rows sync.WaitGroup
 	for _, row := range []struct {
 		name string
@@ -79,7 +77,6 @@ func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 		{"a session's reread whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledReread(t)} }},
 		{"a read of the pending list whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledPendingList(t)} }},
 		{"a grant's revoke whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledGrantRevoke(t)} }},
-		// The two share their line, so one row checks the one and then the other.
 		{"a device authorization and a token request whose store does not answer", func(t *testing.T) []stalledCall {
 			return []stalledCall{stalledDeviceAuthorization(t), stalledTokenRequest(t)}
 		}},
@@ -227,8 +224,6 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 	if err := testwait.Receive(t, c.what+" whose caller left to end", left); err == nil {
 		t.Fatalf("%s was answered before its caller left, want it still waiting on the stalled store", c.what)
 	}
-	// The answer is counted once its handler returns, after its caller stopped waiting: wait for
-	// it under either outcome, so one counted failed fails here at once.
 	got := testwait.Until(t, c.what+" whose caller left to be counted", func() (endedOutcomes, bool) {
 		now := c.ts.endedOutcomes(t)
 		return now, now.cancelled+now.failed > before.cancelled+before.failed
@@ -600,9 +595,6 @@ func stalledTokenRequest(t *testing.T) stalledCall {
 func stalledOAuthRevocation(t *testing.T) stalledCall {
 	form := url.Values{"token": {"not-a-live-token"}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ClientID}}.Encode()
 
-	// Hold POST /v1/oauth/revoke's real bound against being mistyped short (e.g. 8 instead of
-	// 8*time.Second): on a real-clock server with nothing locked, the same revocation must answer
-	// 200.
 	realTS := newTestServerOf(t, "", nil, nil, func(*api.Deps) {})
 	realHeader := formHeader.Clone()
 	realHeader.Set("Authorization", "Bearer "+realTS.uiToken)

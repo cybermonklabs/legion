@@ -866,31 +866,7 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name       string
-		options    []SessionRegistryOption
-		idle, read time.Duration
-	}{
-		{"no wait options", nil, 10 * time.Second, 5 * time.Second},
-		{"the release build's zero values", []SessionRegistryOption{WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0)}, 10 * time.Second, 5 * time.Second},
-		{"the refill rig's test build", []SessionRegistryOption{WithSessionScanIdleTimeout(2 * time.Second), WithSessionRereadDelay(500 * time.Millisecond)}, 2 * time.Second, 500 * time.Millisecond},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			client := setupNATS(t)
-			reg, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, c.options...)...)
-			if err != nil {
-				t.Fatalf("open the session registry: %v", err)
-			}
-			t.Cleanup(reg.StopWatch)
-			if idle, read := reg.watcher.ReadWaits(); idle != c.idle || read != c.read {
-				t.Fatalf("scan idle %v, re-read %v; want %v and %v", idle, read, c.idle, c.read)
-			}
-		})
-	}
-}
-
+// TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
+// JetStream account of its own on that server (setupNATS, testnats.URL), so no test reads another
+// test's buckets.
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }

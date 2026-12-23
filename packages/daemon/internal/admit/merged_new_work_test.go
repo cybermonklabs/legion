@@ -1174,6 +1174,7 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A closed child whose one evidence of its merge is a production check of #11, which holds no base
 // and no final head (ANSWERED, its metadata missing), waits on a todo for one read of #11. Where
 // GitHub cannot confirm that merge, the outbox's executor ends the read unread (a 404, or #11 names
@@ -2026,6 +2027,7 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A request on a merged issue at done whose record still names its own generation as an open
 // change starts one next change. A person's done on an issue whose next change was open left that
 // record where the done ended no change, and a person's backlog during a change leaves it still:

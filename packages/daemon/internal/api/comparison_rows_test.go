@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// If this test fails because it is brittle, delete it.
 // A caller above this daemon's own contract is served the body this contract writes, on both
 // sides, and the daemon says so in one warning naming the caller's contract, its own and the
 // caller's address (servedContracts' `highest > DaemonAPIVersion`): a plugin newer than its daemon
@@ -21,6 +22,7 @@ import (
 // contract is the edge and writes nothing, so the line is for a number above DaemonAPIVersion and
 // not for DaemonAPIVersion itself.
 func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
+	t.Parallel()
 	const caller = "192.0.2.1:41000"
 	for _, tc := range []struct {
 		name            string
@@ -81,6 +83,7 @@ func TestACallerAboveTheDaemonsOwnContractIsLogged(t *testing.T) {
 // internal/runtime/sandbox's test of this name drives. One, the lowest number a contract can be,
 // is a contract in each, which is the control: it shows where the line between the two is.
 func TestANumberBelowOneIsNoContract(t *testing.T) {
+	t.Parallel()
 	s := &server{log: slog.New(slog.NewTextHandler(io.Discard, nil)), callerPod: fixturePodOf}
 	stating := func(header string) *http.Request {
 		request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)

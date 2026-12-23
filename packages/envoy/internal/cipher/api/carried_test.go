@@ -38,6 +38,7 @@ func (ts *testServer) askCarried(t *testing.T, key *ecdsa.PrivateKey, credential
 //
 // The control (the pull request records the run): Create answering its lease end to the
 // nanosecond again fails the comparison with the enrolment's own answer.
+// If this test fails because it is brittle, delete it.
 func TestTheCarriedRouteAnswersTheCallersOwnPodEnrollments(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -141,6 +142,7 @@ func TestTheCarriedRouteRefusesSessionIDsOutsideItsBounds(t *testing.T) {
 // that, of 4,096 ids so the count does not refuse it first, is still 413 REQUEST_TOO_LARGE, so
 // the route keeps a cap of its own; a list of 4,097 ids is refused at its last entry
 // (TestTheCarriedRouteRefusesSessionIDsOutsideItsBounds).
+// If this test fails because it is brittle, delete it.
 func TestTheCarriedRouteAnswersTheLongestListItsBoundsAllow(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -160,7 +162,6 @@ func TestTheCarriedRouteAnswersTheLongestListItsBoundsAllow(t *testing.T) {
 		}
 		return len(b)
 	}
-	// json.Marshal writes U+0001 as \u0001, six bytes for each byte of the id.
 	plain, escaped := strings.Repeat("x", 255), strings.Repeat("\x01", 255)
 	for _, c := range []struct {
 		name string

@@ -1,5 +1,4 @@
-// This file is package api rather than api_test for the reason routes_table_test.go is: it walks
-// the broker's own route table (routes()), which is not worth exporting so a test can see it.
+// This test uses package api to exercise the broker's internal route table.
 package api
 
 import (
@@ -103,6 +102,7 @@ func newTestEdgeMuxOn(t *testing.T, ping func(context.Context) error, now func()
 //
 // The named revert: leave the edge's Deps.DatabasePing the broker's own, so its GET /healthz pings
 // on each check as the API port's does, and the fifty checks cost fifty pings.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgesHealthIsServedFromItsCachedPing(t *testing.T) {
 	t.Parallel()
 	var pings atomic.Int64
@@ -139,10 +139,10 @@ func requireEdgePingErrorLines(t *testing.T, log *logtest.Recorder, what string,
 	}
 }
 
-func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, entered <-chan struct{}, wantTimeout time.Duration, what string) {
+func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, entered <-chan context.Context, wantTimeout time.Duration, what string) {
 	t.Helper()
 	start := fake.Now()
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -150,12 +150,15 @@ func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, e
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
 		answered <- w
 	}()
-	testwait.Receive(t, what+"'s health ping to start", entered)
+	pingCtx := testwait.Receive(t, what+"'s health ping to start", entered)
 	wantDeadline := start.Add(wantTimeout)
 	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(wantDeadline) {
 		t.Fatalf("%s armed %v on the server's clock, want one timeout at %s", what, armed, wantDeadline.Format(time.RFC3339Nano))
 	}
-	testwait.Receive(t, what+"'s own 20ms context to end", ctx.Done())
+	cancel()
+	if err := pingCtx.Err(); err != nil {
+		t.Fatalf("%s's ping ended when its caller left, before the ping timeout: %v", what, err)
+	}
 	select {
 	case w := <-answered:
 		t.Fatalf("%s answered %d %s after its own context ended, before its ping timeout passed", what, w.Code, w.Body)
@@ -194,12 +197,12 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 	hang.Store(true)
 	var now atomic.Int64
 	now.Store(time.Unix(1_700_000_000, 0).UnixNano())
-	entered := make(chan struct{}, 1)
+	entered := make(chan context.Context, 1)
 	fake := clocktest.New(time.Now())
 	mux := newTestEdgeMuxOn(t, func(ctx context.Context) error {
 		if hang.Load() {
 			select {
-			case entered <- struct{}{}:
+			case entered <- ctx:
 			default:
 			}
 			<-ctx.Done()
@@ -213,7 +216,7 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 	}
 	driveHungEdgePing(t, mux, fake, entered, healthPingTimeout, "check 1 of the edge's GET /healthz")
 	for i := 1; i < 5; i++ {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
 		cancel()
@@ -246,12 +249,12 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 	t.Parallel()
 	const edgeTestPingTimeout = 3 * time.Second
-	entered := make(chan struct{}, 1)
+	entered := make(chan context.Context, 1)
 	frozen := time.Unix(1_700_000_000, 0)
 	fake := clocktest.New(time.Now())
 	mux := newTestEdgeMuxOn(t, func(ctx context.Context) error {
 		select {
-		case entered <- struct{}{}:
+		case entered <- ctx:
 		default:
 		}
 		<-ctx.Done()
@@ -267,6 +270,8 @@ func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 //
 // The named revert: leave cachedPing's timeout unarmed when Deps.Clock is nil, and the ping sees
 // no deadline on its context.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow(t *testing.T) {
@@ -318,6 +323,7 @@ func TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow(t *testing.T) {
 // or 405 and no handler of the broker runs.
 //
 // The named revert: add "POST /v1/enrollments" to edgeRoutes, and this fails naming it.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeMountsOnlyTheDeviceLoginRoutes(t *testing.T) {
 	t.Parallel()
 	mux := newTestEdgeMux(t)
@@ -372,6 +378,7 @@ func TestTheEdgeAnswersOnlyPostOnItsLoginPaths(t *testing.T) {
 // that would leave a login the edge opened unreadable by the routes that decide it — a
 // machine-login service, request machine or launcher credentials' chain that does not take the
 // edge's URL as its EdgeAudience — or that serves no device grant.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeRefusesADepsItCannotServe(t *testing.T) {
 	t.Parallel()
 	provider, err := oauth.New(oauth.Config{

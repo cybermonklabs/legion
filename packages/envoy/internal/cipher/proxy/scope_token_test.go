@@ -58,6 +58,7 @@ func carriedToken(t *testing.T, seen seenRequest) string {
 //
 // The named revert: mint for every release, as each did before the scope's token was kept, and
 // four tokens are minted, the two reads carry two tokens, and the second carries no ETag.
+// If this test fails because it is brittle, delete it.
 func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{GitHubAPIHost: boundHost})
 	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
@@ -318,6 +319,7 @@ func (panickingRefuser) ScopeTokenRefused(_ context.Context, token string) []str
 //
 // The named reverts: drop the recover, and the panic ends the test binary; log the panic value
 // itself, and the token is in the line.
+// If this test fails because it is brittle, delete it.
 func TestAPanicInTheBackgroundScopeTokenCheckIsLoggedNotRaised(t *testing.T) {
 	const token = "ghs_0123456789abcdefghijABCDEFGHIJ012345"
 	logs := newLogCapture()

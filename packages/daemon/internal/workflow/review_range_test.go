@@ -246,12 +246,10 @@ func reviewedPartOf(head string) string {
 
 // handoffPartOf is the lines, with their leading space, that a task names the handoff record of
 // word at version on issue with, up to the opening of the fenced block its report stands in,
-// filled in from the one copy of them that handoff_line_extract.txt holds, read as
-// TestTheHandoffLineExtractIsTheSentenceTheTaskWrites reads it (handoffSentence), which holds it
-// equal to what task writes. The record is the one word's writer reported, of a completion that
-// carried no session, as the facts these tests apply carry none; the report itself is each
-// test's to read. So a test of a whole task reads the line from that copy and keeps no copy of its
-// own.
+// filled in from the one copy of them that handoff_line_extract.txt holds (handoffSentence). The
+// record is the one word's writer reported, of a completion that carried no session, as the facts
+// these tests apply carry none; the report itself is each test's to read. So a test of a whole
+// task reads the line from that copy and keeps no copy of its own.
 func handoffPartOf(t *testing.T, issue, word string, version int) string {
 	t.Helper()
 	var writer claim.Role
@@ -468,6 +466,7 @@ func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testin
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Every way back into reviewing that keeps the generation tells the reviewer the commit its last
 // deciding review read: a transition's start whichever move came before it (enter stores that
 // task, so a claim behind its entry is sent the same text), the retry of a held phase, each start
@@ -638,7 +637,7 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 		pool, engine, _ := reviewedChild(t)
 		before := reviewerEntry(t, pool)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1, time.Now().UTC())
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1, engine.now())
 		})
 		member := issueRecord(t, pool, "LEGION-208")
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {

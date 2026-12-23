@@ -24,7 +24,6 @@ import (
 // MaxAttemptID is the longest attempt ID in an object's name, in bytes.
 const MaxAttemptID = 22
 
-// attemptSegment is the attempt's position in <route>.<token>.<digest>.<attempt>.
 const attemptSegment = 3
 
 // ErrName is wrapped by Put's refusal of a name that holds no attempt id, or one longer than
@@ -95,9 +94,6 @@ func (s *Store) Delete(ctx context.Context, name string) error {
 	return nil
 }
 
-// purge sends request, a purge of stream, unless ctx has ended. nats.go v1.55.0's PurgeStream
-// reads no context among its options (only the request), so the purge is bounded by the JetStream
-// context's own wait, and ctx is read before it is sent.
 func (s *Store) purge(ctx context.Context, stream string, request *nats.StreamPurgeRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err

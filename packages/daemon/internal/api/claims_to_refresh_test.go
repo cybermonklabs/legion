@@ -18,6 +18,7 @@ func claimsToRefreshState() State {
 // never a missing key, since a reader that found the key absent would have been served the
 // stripped body of a caller below the contract and could tell neither case from the other.
 func TestTheCountOfClaimsLeftToRefreshIsServedAsANumber(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, claimsToRefreshState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	count, carried := claimsToRefreshServed(t, body)
 	if !carried || count != 7 {

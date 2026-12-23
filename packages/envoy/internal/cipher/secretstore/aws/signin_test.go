@@ -17,6 +17,7 @@ import (
 // which here carries a made-up credential, and so does a later failed read of it (FileName),
 // in a store call whose credential refresh reads it again as well as in the sign-in. Control: the
 // command a person pastes to run again still names the file, which signed in.
+// If this test fails because it is brittle, delete it.
 func TestTheWebIdentityTokenFileIsNamedByItsVariable(t *testing.T) {
 	planted := "hunter2pw-" + "webidpath-" + "31d0"
 	file := filepath.Join(t.TempDir(), planted, "token")
@@ -36,7 +37,6 @@ func TestTheWebIdentityTokenFileIsNamedByItsVariable(t *testing.T) {
 		if read == nil {
 			t.Fatal("control: the token file was read, so the row is blind")
 		}
-		// The SDK's chain for a store call whose credential refresh failed to read the token.
 		failed := &smithy.OperationError{ServiceID: secretsmanager.ServiceID, OperationName: "ListSecrets",
 			Err: fmt.Errorf("failed to refresh cached credentials, %w", fmt.Errorf("failed to retrieve jwt from provide source, %w", read))}
 		wantNamedNotPrinted(t, "the store call's words", awsstore.StoreFailure("ListSecrets", failed).Error(),

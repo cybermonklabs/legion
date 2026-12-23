@@ -49,7 +49,6 @@ export function createLiveTimings(
     if (pressedAt === undefined) return;
     const visit = currentLiveVisit(sessionId);
     if (visit === undefined) return;
-    // The write store owns the request, including retries; this only holds timings in memory.
     if (sends.size === SEND_LIMIT) {
       const oldest = sends.keys().next().value;
       if (oldest !== undefined) sends.delete(oldest);
@@ -66,9 +65,6 @@ export function createLiveTimings(
     if (typeof answer !== "object" || answer === null || !("id" in answer)) return;
     if (!isSavedWriteId(answer.id)) return;
     sends.delete(send.key);
-    // Datadog's view is where the answer arrived. The delivery report uses the view at the press.
-    // A replayed write answer does not tell us which HTTP attempt actually made the write.
-    // A replay header also proves at least two attempts if this tab did not send the first.
     const attempts = replayed ? Math.max(2, send.attempts) : send.attempts;
     rumMark(TIMING_MARK.send, {
       message_id: answer.id,
@@ -86,7 +82,6 @@ export function createLiveTimings(
     }
   }
 
-  /** Each subscription remembers which replies it already heard, even out of view or on replay. */
   function trackLiveDisplay(sessionId: string) {
     if (!rumTracking()) return;
     const owner = {};
@@ -99,8 +94,6 @@ export function createLiveTimings(
         const previous = seen;
         seen = undefined;
         if (!rumTracking()) return;
-        // Keep only replies still in the session's replay. A long-lived view does not retain old
-        // message IDs through each socket rotation.
         return (frame: AgentStreamFrame) => {
           if (
             frame.kind === "message" &&
@@ -121,7 +114,6 @@ export function createLiveTimings(
         if (visit === undefined) return;
         const main = document.getElementById("main-content");
         if (main === null) return;
-        // If someone is reading earlier turns, don't accumulate observers for unseen new output.
         if (liveDraws.size === LIVE_DRAW_LIMIT) liveDraws.values().next().value?.cancel();
         const selector = `${LIVE_FRONT}[data-session-id="${CSS.escape(sessionId)}"] [data-agent-turn=assistant][data-message-id="${CSS.escape(streamId(id))}"] ${LIVE_TURN_CONTENT}`;
         let roundTripMs = roundTrip.latest();
@@ -172,7 +164,6 @@ export function createLiveTimings(
             roundTripMs = measured;
             if (draw !== undefined) finish();
           });
-          // An already ended source can finish synchronously.
           if (finished) stop();
           else cancelRoundTrip = stop;
         };
@@ -183,8 +174,6 @@ export function createLiveTimings(
           selector,
           (drawn) => {
             draw = drawn;
-            // The draw watch releases before this callback. A held draw keeps its slot and owner
-            // until its RTT arrives, so LIVE_DRAW_LIMIT also bounds the socket's pending waits.
             liveDraws.add(watcher);
             if (roundTripMs === undefined) waitForRoundTrip();
             else finish();

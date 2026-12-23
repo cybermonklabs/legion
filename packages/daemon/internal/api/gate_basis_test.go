@@ -234,6 +234,7 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 // NotAPersonsApprovalLine naming P's review, as the ancestor's approval read showed it, and not
 // R's.
 func TestBasisGateRefusals(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	// ancestorsLine is the line that names P's version 3 approved by by, of kind, as the read of
 	// the ancestor's approval showed it.
@@ -495,6 +496,7 @@ func setStatus(world *statusRecorder, key, status string) {
 // records one registration fact naming the basis it rests on, the requirement references R's
 // checks serve, the reason and the registering session, and the view fact naming the ancestor.
 func TestBasisGateOpenings(t *testing.T) {
+	t.Parallel()
 	// A deployment that gates no step reads nothing of the root's older reviews (olderReview).
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepSpec})
 	served := func(refs ...string) []string { return refs }
@@ -650,6 +652,7 @@ func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 // held to the requirement blocks of P's primary document at its latest version, which a basis of
 // another document never names. A registration of the criteria step reads no view fact.
 func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec})
 	*statuses = basisWorld(300)
 	body := basisBody(architect.grant(t))
@@ -682,6 +685,7 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 // gives without its blocks with BLOCKS_UNREADABLE; each records nothing, so no registration
 // records a view fact it could not read.
 func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	noBasis := func() map[string]any {
 		return map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
@@ -775,6 +779,7 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 // fact's id names the basis document, its version and whether it is pending, so the second is not
 // taken as a duplicate that answers 200 and changes nothing. A retry of the same basis stays one.
 func TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	*statuses = basisWorld(500)
 	for range 2 {
@@ -852,6 +857,7 @@ func specGateOf(t *testing.T, h *harness) *record.DesignGate {
 // step back on it. A call made again over a step whose basis its first attempt left as it was
 // stays one fact.
 func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
+	t.Parallel()
 	noBasis := func(architect liveClaim) map[string]any {
 		return map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4}
 	}
@@ -901,6 +907,7 @@ func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
 // and refuses the registration as the route refuses an accepted ancestor, with 409 BASIS_ACCEPTED,
 // and nothing is recorded: no gate row for R, and no register_gate fact marked as applied.
 func TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused(t *testing.T) {
+	t.Parallel()
 	world := basisWorld(530)
 	var h *harness
 	h, _, architect := basisEngineHarness(t, &world, func(context.Context, string) { putBasisRecord(t, h, phase.Retro) })
@@ -976,6 +983,7 @@ func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version
 // BASIS_NO_REQUIREMENTS and R's own requirements read as none; and a reader of the Markdown counts
 // the p2 the blocks leave out.
 func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
 	const acme = "ACME-1"
 	requirements := dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")

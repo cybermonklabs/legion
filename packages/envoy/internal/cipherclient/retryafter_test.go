@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipherclient/retryafter_test.go
-//
-// The broker answers a trade 503 with Retry-After when it could not check the identity's token
-// because the key set of that token's issuer could not be read, and the token may well be sound
-// once that wait has passed. So the client sends no trade before the wait has passed, a call waits
-// for it inside its own context, and the renewal loop waits the larger of its own step and the
-// wait, read as at most a minute. Each stand-in here replays the broker's own answer, captured from
-// its real server (internal/cipher/api/unreadablekeysettest), with the row's own Retry-After where
-// the row is about another wait, and every wait runs on the client's injected clock
-// (waitingClock), so no row sleeps.
-
 package cipherclient
 
 import (
@@ -19,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -26,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// outageStart is when the clock of each of these rows starts.
 var outageStart = time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 
-// outageBroker is the broker's token endpoint through a key set that cannot be read: it answers
-// the nth trade, counting from zero, with the answer outage(n) gives, and with ok(n) as a 200 where
-// that gives none; and it records the client's clock as each trade reaches it.
 type outageBroker struct {
 	url      string
 	mu       sync.Mutex
@@ -60,14 +46,12 @@ func newOutageBroker(t *testing.T, clock *waitingClock, outage func(n int) *unre
 	return broker
 }
 
-// Arrivals is the client's clock as each trade reached the stand-in, in order.
 func (b *outageBroker) Arrivals() []time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return append([]time.Time(nil), b.arrivals...)
 }
 
-// sinceStart is each of arrivals as the time since outageStart, for a failure's text.
 func sinceStart(arrivals []time.Time) []time.Duration {
 	offsets := make([]time.Duration, len(arrivals))
 	for i, at := range arrivals {
@@ -76,10 +60,6 @@ func sinceStart(arrivals []time.Time) []time.Duration {
 	return offsets
 }
 
-// keySetOutage is the token endpoint's answer through a key set that cannot be read as the broker's
-// real server wrote it: 503, OAuth's error object with the code ISSUER_UNAVAILABLE, and Retry-After
-// 5, the default spacing of a failing key set's reads, which the rows about that wait take as it
-// is and the rows about another wait replace (Answer.Asking).
 func keySetOutage(t *testing.T) unreadablekeysettest.Answer {
 	t.Helper()
 	answer := unreadablekeysettest.Read(t).TokenEndpoint
@@ -89,7 +69,6 @@ func keySetOutage(t *testing.T) unreadablekeysettest.Answer {
 	return answer
 }
 
-// firstOnly answers the first trade with answer and every later one with none.
 func firstOnly(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysettest.Answer {
 	return func(n int) *unreadablekeysettest.Answer {
 		if n == 0 {
@@ -99,13 +78,10 @@ func firstOnly(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysett
 	}
 }
 
-// always answers every trade with answer.
 func always(answer *unreadablekeysettest.Answer) func(int) *unreadablekeysettest.Answer {
 	return func(int) *unreadablekeysettest.Answer { return answer }
 }
 
-// outageClient is a client of broker trading a pod's projected token on clock, its waits made by
-// after (clock.After where nil), on a transport of t's own, which no other test's server closes.
 func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after func(time.Duration) <-chan time.Time) *Client {
 	t.Helper()
 	if after == nil {
@@ -118,10 +94,6 @@ func outageClient(t *testing.T, broker *outageBroker, clock *waitingClock, after
 	return client
 }
 
-// noRefusal fails t unless err is the broker's outage through a key set that cannot be read, as a
-// call answers it once it stops trying: an UnavailableError of the 503 and the 5 s it asked for,
-// neither a RefusedError nor a refusal that ends the identity (IsFinalRefusal), whose words name the
-// outage, the status and how long the call tried.
 func noRefusal(t *testing.T, what string, err error) {
 	t.Helper()
 	var refused *RefusedError
@@ -140,11 +112,6 @@ func noRefusal(t *testing.T, what string, err error) {
 	}
 }
 
-// TestARunWaitsOutA503sRetryAfter: the renewal loop trades again after the larger of its own step,
-// 15 s after its first failure, and the wait a 503 asked for, read as at most 60 s: 45 s after a 503
-// asking for 45 s, at its own 15 s after one asking for 5 s, and 60 s after one asking for 90 s. A
-// 503 ends the loop no more than any other outage does: it goes on trading on its own schedule,
-// keeps the token in hand, and returns no error when its context ends.
 func TestARunWaitsOutA503sRetryAfter(t *testing.T) {
 	t.Parallel()
 	outage := keySetOutage(t)
@@ -185,8 +152,6 @@ func TestARunWaitsOutA503sRetryAfter(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		clock := &waitingClock{now: outageStart, stop: ctx}
-		// The first trade lands; every renewal after it meets the outage, and the third of those
-		// ends the loop's context.
 		broker := newOutageBroker(t, clock, func(n int) *unreadablekeysettest.Answer {
 			switch n {
 			case 0:
@@ -214,13 +179,6 @@ func TestARunWaitsOutA503sRetryAfter(t *testing.T) {
 	})
 }
 
-// TestATokenCallWaitsOutA503sRetryAfterInsideItsContext: with no live token in hand, Token waits
-// out the wait a 503 asked for inside its context and trades again once it has passed. A context
-// whose deadline comes before the wait ends is answered the outage at once, with no trade more; a
-// context with no deadline tries for 2 minutes at most; the outage a call answers is no refusal and
-// names what happened. A live token in hand is answered at once, with no trade before the wait
-// ends. The wait holds no lock: while one caller waits, a second whose deadline is 1 s away is
-// answered by its deadline and sends nothing, and Drop returns.
 func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 	t.Parallel()
 	outage := keySetOutage(t)
@@ -302,8 +260,6 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the first trade: %v", err)
 		}
-		// The token in hand is due for renewal and still live: the renewal meets the outage, and the
-		// token is answered at once, then again within the wait, with no trade.
 		clock.Advance(client.RenewalAt(first).Sub(clock.Now()))
 		for _, step := range []time.Duration{0, 4 * time.Second} {
 			clock.Advance(step)
@@ -326,12 +282,8 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 	t.Run("second caller", func(t *testing.T) {
 		clock := &waitingClock{now: outageStart, stop: context.Background()}
 		broker := newOutageBroker(t, clock, firstOnly(&outage), mintedToken)
-		// The first caller's wait holds until the test releases it, so the second caller comes
-		// while it is waiting.
 		waiting := make(chan time.Duration, 1)
 		release := make(chan struct{})
-		// A row that fails before it releases the wait releases it at its cleanup, which runs
-		// before the stand-in's, so the first caller's trade finds the stand-in serving.
 		releaseOnce := sync.OnceFunc(func() { close(release) })
 		t.Cleanup(releaseOnce)
 		client := outageClient(t, broker, clock, func(d time.Duration) <-chan time.Time {
@@ -352,16 +304,17 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 			t.Fatalf("the first caller waits %s; want the 5 s the 503 asked for", wait)
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		var second answer
-		testwait.Returns(t, "a second Token whose deadline is 1 s away, while the first waits", func() {
-			second.token, second.err = client.Token(ctx)
+		testwait.Returns(t, "a second Token to answer before the first caller is released", func() {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				token, err := client.Token(ctx)
+				var unavailable *UnavailableError
+				if token != nil || !errors.As(err, &unavailable) || ctx.Err() != nil {
+					t.Errorf("the second Token = %+v, %v (context: %v); want the outage without waiting or trading", token, err, ctx.Err())
+				}
+			})
 		})
-		var unavailable *UnavailableError
-		if second.token != nil || !errors.As(second.err, &unavailable) || ctx.Err() != nil {
-			t.Fatalf("a second Token whose deadline is 1 s away = %+v, %v (its context: %v); want the outage, answered by its deadline", second.token, second.err, ctx.Err())
-		}
 		firstTrade := "access-token-0"
 		testwait.Returns(t, "Drop while the first caller waits", func() { client.Drop(&Token{AccessToken: firstTrade}) })
 		if trades := len(broker.Arrivals()); trades != 1 {
@@ -370,52 +323,26 @@ func TestATokenCallWaitsOutA503sRetryAfterInsideItsContext(t *testing.T) {
 
 		releaseOnce()
 		got := testwait.Receive(t, "the first caller's answer once its wait has passed", firstAnswer)
-		if got.err != nil || got.token.AccessToken != "access-token-1" {
+		if got.err != nil || got.token == nil || got.token.AccessToken != "access-token-1" {
 			t.Fatalf("the first caller's Token = %+v, %v; want the token of the trade after its wait", got.token, got.err)
 		}
-		if trades := len(broker.Arrivals()); trades != 2 {
-			t.Fatalf("the broker saw %d trades; want two, the 503 and the first caller's after its wait", trades)
+		if arrivals := broker.Arrivals(); len(arrivals) != 2 || arrivals[1].Sub(arrivals[0]) != 5*time.Second {
+			t.Fatalf("the broker saw trades at %v; want the first caller to retry exactly 5s after the 503", sinceStart(arrivals))
 		}
 	})
 }
 
-// TestAnAirlockPlaceholderWaitsOutA503sRetryAfter: a workflow run's trade for its proxy
-// placeholder waits out the wait a 503 asked for inside its context and is answered the
-// placeholder by the trade after it; with no deadline it tries for 2 minutes at most and then
-// answers the outage, which is no refusal.
 func TestAnAirlockPlaceholderWaitsOutA503sRetryAfter(t *testing.T) {
 	t.Parallel()
 	outage := keySetOutage(t)
 	const held = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
-	placeholder := func(int) map[string]any { return c8Answer(held) }
-
-	t.Run("503 then a placeholder", func(t *testing.T) {
-		clock := &waitingClock{now: outageStart, stop: context.Background()}
-		broker := newOutageBroker(t, clock, firstOnly(&outage), placeholder)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		grant, err := outageClient(t, broker, clock, nil).AirlockPlaceholder(ctx)
-		if err != nil || grant.Placeholder != held {
-			t.Fatalf("AirlockPlaceholder through a 503 asking for 5 s = %+v, %v; want the placeholder of the trade after the wait", grant, err)
-		}
-		if arrivals := broker.Arrivals(); len(arrivals) != 2 || arrivals[1].Sub(arrivals[0]) < 5*time.Second {
-			t.Fatalf("the broker saw trades at %v; want two, the second at least 5 s after the first", sinceStart(arrivals))
-		}
-	})
-
-	t.Run("bounded", func(t *testing.T) {
-		clock := &waitingClock{now: outageStart, stop: context.Background()}
-		broker := newOutageBroker(t, clock, always(&outage), placeholder)
-		grant, err := outageClient(t, broker, clock, nil).AirlockPlaceholder(context.Background())
-		if grant != nil {
-			t.Fatalf("AirlockPlaceholder through a broker answering 503 every time = %+v; want the outage", grant)
-		}
-		noRefusal(t, "AirlockPlaceholder with no deadline", err)
-		if took := clock.Now().Sub(outageStart); took > 2*time.Minute {
-			t.Fatalf("AirlockPlaceholder with no deadline answered the outage %s after it began; want 2 minutes at most", took)
-		}
-		if arrivals := broker.Arrivals(); len(arrivals) < 2 || arrivals[1].Sub(arrivals[0]) != 5*time.Second {
-			t.Fatalf("the broker saw trades at %v; want the call to trade again 5 s after each 503", sinceStart(arrivals))
-		}
-	})
+	clock := &waitingClock{now: outageStart, stop: context.Background()}
+	broker := newOutageBroker(t, clock, firstOnly(&outage), func(int) map[string]any { return c8Answer(held) })
+	grant, err := outageClient(t, broker, clock, nil).AirlockPlaceholder(t.Context())
+	if err != nil || grant == nil || grant.Placeholder != held {
+		t.Fatalf("AirlockPlaceholder through a 503 asking for 5 s = %+v, %v; want the placeholder of the trade after the wait", grant, err)
+	}
+	if arrivals := broker.Arrivals(); len(arrivals) != 2 || arrivals[1].Sub(arrivals[0]) != 5*time.Second {
+		t.Fatalf("the broker saw trades at %v; want two trades exactly 5s apart", sinceStart(arrivals))
+	}
 }

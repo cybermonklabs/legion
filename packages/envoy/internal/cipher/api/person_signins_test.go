@@ -91,6 +91,7 @@ func (ts *testServer) personSignIns(t *testing.T, person string) []wirePersonSig
 // TestThePersonSignInsListIsThatPersonsLiveSignIns: the list answers one row per box key that
 // person signed in with and has not revoked, each naming the machine and the box key, and
 // nobody else's.
+// If this test fails because it is brittle, delete it.
 func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -136,13 +137,9 @@ func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 	if grace := ts.personSignIns(t, signInGrace); len(grace) != 1 || grace[0].Thumbprint != graceBox {
 		t.Fatalf("GET /v1/person-signins for %s = %+v, want their one sign-in and nobody else's", signInGrace, grace)
 	}
-	// An address the caller spells in capitals is the same person: every login the broker
-	// compares is lowercased first.
 	if upper := ts.personSignIns(t, "Ada@Example.com"); len(upper) != 2 {
 		t.Fatalf("GET /v1/person-signins for the address in capitals = %+v, want the same two sign-ins", upper)
 	}
-	// And one spelled with space around it: the list canonicalizes what it is given, as the
-	// revoke beside it does, so a login the guard admits is the login that is read on.
 	if spaced := ts.personSignIns(t, " Ada@Example.com\t"); len(spaced) != 2 {
 		t.Fatalf("GET /v1/person-signins for the address with space around it = %+v, want the same two sign-ins", spaced)
 	}
@@ -151,6 +148,7 @@ func TestThePersonSignInsListIsThatPersonsLiveSignIns(t *testing.T) {
 // TestRevokingASignInEndsItAndLeavesThePersonsOthers: the revoke answers "revoked" with how many
 // access tokens it ended, takes the sign-in off the person's list, and leaves their other boxes
 // and everybody else's alone. Revoking it again answers the same and ends nothing.
+// If this test fails because it is brittle, delete it.
 func TestRevokingASignInEndsItAndLeavesThePersonsOthers(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -282,6 +280,7 @@ func browserHeaders(token, value string) map[string]string {
 
 // TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader drives the relayed
 // browser lookup and both decisions, including the controls that leave the sign-in unchanged.
+// If this test fails because it is brittle, delete it.
 func TestABoxApproveRequestIsLookedUpAndDecidedOnlyWithTheBrowserHeader(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

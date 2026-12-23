@@ -122,6 +122,7 @@ func TestAListReadsOnlyChangedItems(t *testing.T) {
 // TestTwoActiveItemsOfOneTitleAreMarked: two active items of one title are one listing whose
 // Duplicates holds both items' sources, from List and from Describe alike; an archived item of the
 // same title is not among them.
+// If this test fails because it is brittle, delete it.
 func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	store := onepassword.New(fake, testVault, onepassword.Unlimited, nil)
@@ -152,6 +153,7 @@ func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 // TestAValueReadUsesTheKeptItem: a value read right after a List answers the kept item, with no
 // call; one once that List is older than the store trusts it for lists the vault again and reads
 // no item whose UpdatedAt has not moved; and one after the item changed reads that item.
+// If this test fails because it is brittle, delete it.
 func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	client := &recordingClient{Client: fake}
@@ -277,6 +279,7 @@ func TestAMissPathDescribeAnswersTheLastListRegardlessOfAge(t *testing.T) {
 // differs from it only in case is not listed; a title under the prefix whose rest breaks the
 // policy's slug rule - capitals, a trailing space - is listed and refused as name-malformed; and
 // none of them is served as DEEL_API_KEY, whose reread answers absent.
+// If this test fails because it is brittle, delete it.
 func TestATitleOutsideTheSlugRuleIsNeverServed(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	for _, title := range []string{"Cipher-Deel-Api-Key", "cipher-Deel-Api-Key", "cipher-deel-api-key "} {
@@ -317,6 +320,7 @@ type oneSource struct{ listed, served string }
 // policy loads with no profile and serves by a mint: source), on a load (List, Load) and on a
 // reread of the one secret (Describe, LoadOne). Every source must also be of the form a real
 // vault answers: an item id is 26 lowercase letters and digits, as a vault id is.
+// If this test fails because it is brittle, delete it.
 func TestTheSourcesAreTheFormAGrantStores(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	deel := fake.Hold(onepassword.Item{Title: testPrefix + "deel-api-key", Credential: "deel-value", Cipher: owned()})
@@ -405,16 +409,13 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 		t.Fatalf("the first Read = %q, %v; want the item's value", got, err)
 	}
 
-	// From now on the service refuses every List and Get, as it would a deleted service account.
 	fake.DenyAll("the service account was deleted")
 
-	// Control: a store that holds nothing asks the refusing service and fails at once.
 	cold := onepassword.New(fake, testVault, onepassword.Unlimited, at.Now)
 	if _, err := cold.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrDenied) {
 		t.Fatalf("control: a cold store's Read against a refusing service = %v; want onepassword.ErrDenied", err)
 	}
 
-	// The warm store answers its kept value inside ReadLag, with no call at all.
 	at.Advance(time.Minute)
 	calls := fake.Calls()
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); err != nil || got != "the-kept-value" {
@@ -424,7 +425,6 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 		t.Fatalf("the warm Read inside ReadLag called 1Password (List %d to %d, Get %d to %d); it must answer the kept copy with no call", calls[onepasswordtest.CallList], after[onepasswordtest.CallList], calls[onepasswordtest.CallGet], after[onepasswordtest.CallGet])
 	}
 
-	// Past ReadLag the kept copy has expired, so the read asks the service and fails.
 	at.Advance(onepassword.ReadLag)
 	if got, err := warm.Read(ctx, source, secretstore.ReadOptions{}); !errors.Is(err, onepassword.ErrDenied) {
 		t.Fatalf("past ReadLag the warm Read = %q, %v; want onepassword.ErrDenied, since the kept copy has expired", got, err)

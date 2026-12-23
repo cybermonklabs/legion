@@ -1,25 +1,3 @@
-// packages/envoy/internal/cipherclient/signinauthority.go
-//
-// Which launcher credential a machine's sessions enrol under: the person signed in on the box,
-// or the machine itself.
-//
-// A machine's own credential, the one its identity token trades for, names its fleet's service
-// and no person at all, so the sessions it enrols read that service's secrets and nobody's own.
-// A person's sign-in on the box trades for a credential of its own carrying that person
-// (enroll.Service.IssueTokenLoginTx), and the sessions it enrols are theirs. Both are launcher
-// credentials, and a process that enrols sessions holds the key of whichever it signs with,
-// which is why one type (Authority) describes both.
-//
-// The rule, which `agent-secrets-helper` applies at every enrolment, is the one the issue's
-// architect decided: a session enrols under the person signed in as the user the enroller runs
-// as, when there is one, and under the machine otherwise. It follows the box rather than the
-// moment the process started, so a sign-in made or revoked while the helper runs changes what
-// the next session enrols under and needs no restart.
-//
-// A session of one user never reaches another user's sign-in: the records are one directory per
-// user, 0700, under that user's own state directory (SignIns, signinstore.go), and the only
-// store read here is the one the reading process's own environment names.
-
 package cipherclient
 
 import (
@@ -76,57 +54,29 @@ func SignIns(getenv func(string) string) SignInStore {
 // credential does not carry — any operator at all under a credential that carries none
 // (enroll.Service.Create, ErrOperatorMismatch).
 type Authority struct {
-	// Key is the key the credential was minted for, which signs every launcher proof under it:
-	// the box key of a person's sign-in, the process's own key for a machine.
-	Key *ecdsa.PrivateKey
-	// CredentialID is the launcher credential's id, the "lid" of those proofs.
+	Key          *ecdsa.PrivateKey
 	CredentialID string
-	// Operator is the person the credential acts for, empty where it acts for none.
-	Operator string
+	Operator     string
 }
 
 // SignInAuthority is the launcher credential of the person signed in on this box, kept live for
 // a process that enrols sessions under it. The zero value answers nothing: Store, Machine, Flow
 // and BrokerURL are all required.
 type SignInAuthority struct {
-	// Store is where this machine's sign-ins live: SignIns of this process's own environment,
-	// and never another user's.
-	Store SignInStore
-	// Person is what PersonVar says in this process's own environment, which picks one of
-	// several sign-ins of this user; empty where it says nothing. It is never read from a
-	// session's environment: a session does not choose whose authority it enrols under.
-	Person string
-	// Machine is this machine's own identity, presented as the actor token of every trade a
-	// person makes here (RFC 8693 Section 2.1).
-	Machine Source
-	// Flow is the device-flow client the sign-ins were made with, which mints a person's next
-	// identity token from the refresh token their record holds.
-	Flow *DeviceFlow
-	// BrokerURL, HTTP and Log are the trade's, as Config's own members of those names. The
-	// session name is not: it is the person's, and SessionFor settles it.
+	Store     SignInStore
+	Person    string
+	Machine   Source
+	Flow      *DeviceFlow
 	BrokerURL cipheraddr.Address
 	HTTP      *http.Client
 	Log       *slog.Logger
-	// now is the Now of each sign-in's client (Config.Now): time.Now unless a test replaces it.
-	now func() time.Time
+	now       func() time.Time
 
-	// mu guards every member below: Current holds it from its read of held to the end of the
-	// trade that renews it, and Refused for its one check. A caller waits for it only while its
-	// own context lives (LockContext): a trade runs on whatever context its caller gave, which
-	// for the helper's own enrolments has no deadline, and a call waiting behind one must still
-	// answer inside its own bound.
-	mu ctxlock.Mutex
-	// held is the client of the record heldFor names, and heldCredential the credential its
-	// last trade minted, which Refused is told about. A record the store no longer answers,
-	// or answers with another box key, is a different sign-in and gets a client of its own.
+	mu             ctxlock.Mutex
 	held           *Client
 	heldFor        string
 	heldCredential string
-	// refused names every record whose sign-in the broker has refused, so a box whose person
-	// has revoked their sign-in asks once and then enrols under the machine. Only a new
-	// `agent-secrets login`, which makes a box key of its own, clears it, because the key is
-	// part of the name.
-	refused map[string]bool
+	refused        map[string]bool
 }
 
 // Current is the launcher credential a session enrolling now acts under, or nil where this box
@@ -193,16 +143,6 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 	}
 	token, err := a.held.Token(ctx)
 	if IsFinalRefusal(err) {
-		// The sign-in is over: the broker refused it for good, or the issuer no longer honours
-		// the person's refresh token, which is as final as a revoke; asking again at every
-		// enrolment would fail every enrolment on this box rather than fall back to the machine.
-		// A refusal a retry could cure — a 408 or the broker's 429, a skewed DPoP proof, a person
-		// Dispatch holds — is not this sign-in ending: marking it refused on one of those would
-		// enrol every later session under this machine for the life of the process. A broker's
-		// code is the answer's own text, so it is logged as the address lets it print
-		// (cipheraddr.Address.Words): beside an address that is not clean, whoever answers for
-		// it can write the credential the address carries into the code. The issuer's ending
-		// carries no RefusedError, and its code is this package's own invalid_grant.
 		code := "invalid_grant"
 		var refusal *RefusedError
 		if errors.As(err, &refusal) {
@@ -293,13 +233,6 @@ func (a *SignInAuthority) Refused(ctx context.Context, credentialID string) erro
 	return nil
 }
 
-// markRefused records that this record's sign-in has been refused for good — by the broker, or
-// by the issuer that no longer honours the person's refresh token — and logs it once with the
-// person and code, the code that named the refusal as a message may print it (the broker's
-// through cipheraddr.Address.Words, the issuer's this package's own invalid_grant): the person
-// reads the refusal on Dispatch's sign-ins page, and the box goes on working under its own
-// authority. The line prints none of the refusal's words, which can quote a URL with a
-// credential in it, and adds no cure of its own (Hint). The caller holds a.mu.
 func (a *SignInAuthority) markRefused(name, person, code string) {
 	if a.refused == nil {
 		a.refused = map[string]bool{}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
+// If this test fails because it is brittle, delete it.
 // In the environment `agent-secrets NAME -- git push` gives a command whose NAME the secrets
 // broker's airlock holds back, both HTTPS_PROXY and https_proxy name the airlock's proxy, whose
 // URL's user is cipheraddr.AirlockProxyUser, and SSL_CERT_FILE names the airlock's authority. The

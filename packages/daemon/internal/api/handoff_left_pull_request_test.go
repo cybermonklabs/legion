@@ -27,6 +27,7 @@ import (
 // links is its own in any repository, so its merge at the completion's commit moves the task on
 // to testing, as before.
 func TestHandoffCompleteJudgesNoPullRequestOfTheRepositoryItsIssueLeft(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		state  record.PullRequestState

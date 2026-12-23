@@ -7,8 +7,6 @@ import "github.com/sjawhar/envoy/topology"
 // store beside the stored messages, and which no byte limit bounds.
 const RaftHeadroom = 0.10
 
-// raftHeadroomPercent is RaftHeadroom in hundredths, an exact integer: a headroom of more than two
-// decimal places does not compile here.
 const raftHeadroomPercent = int64(RaftHeadroom * 100)
 
 // FileStore is the file store, in bytes, that each member of a hub holding rows needs: the sum of

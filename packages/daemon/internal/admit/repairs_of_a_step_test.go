@@ -138,6 +138,7 @@ func wantsTheSecondStepsStart(t *testing.T, pool *pgxpool.Pool, numbered claim.T
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // Each repair that starts or weighs a phase worker takes the claim of the step it starts, the
 // claim of that step's open run (workflow.StepWorker over record.RunOfStep, on that step's scope),
 // reads the entry from that run, and builds the start on it: admission's owed-entry repair, which

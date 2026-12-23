@@ -11,30 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// approveOnlyToken is the broker's answer for the token its proxy spends for a person's approve
-// grant: live, bound to jkt (the broker pod's own key in production), acting as its person, naming
-// no project, and holding the one scope approve.
 func approveOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	answer := liveToken(jkt, life)
 	answer.ProjectScope, answer.Projects, answer.Scope = ciphertoken.ProjectScopePerson, nil, ciphertoken.ScopeApprove
 	return answer
 }
 
-// TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne: an approve-only token - the project
-// scope person beside the one scope approve, a person, no service and no projects - is a session's
-// credential only to a verifier whose service asked for it (Options.ServesApproveOnly), which
-// answers its Caller marked approve-only, and is ErrNotASession to every other, so a service that
-// does not hold such a token to its approve routes never reads it as its person's ordinary token.
-// The rule is exact: approve beside another word, named twice, beside the named scope, with no
-// person, with a service beside its person, with a project in its list, with a cut (as_of), or
-// under the project scope none or any of the narrowed read words is refused by both verifiers; the
-// person-scoped token with no approve is the control both accept unmarked. A confirmed box
-// sign-in's token, the scope set {person, approve} under the project scope person, is admitted by
-// every verifier as an ordinary session marked Approve, in either order and with or without
-// projects, and the same words twice, with no person, beside a service, a cut or a run, or under
-// any other project scope are refused. Each row goes through Verify and through LiveUntil, with
-// the switch and without it, and through SessionCaller, the NATS auth service's reading, which
-// serves no approve-only token.
 func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 	caller := newSigner(t)
 	approveOnly := approveOnlyToken(caller.jkt, time.Hour)

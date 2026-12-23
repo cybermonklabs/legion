@@ -1068,6 +1068,7 @@ func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A rerun child whose earlier run merged into main keeps that merge on its row (record.Issue.Merge)
 // and the earlier run's check open on it, and its new run's pull request merges into another
 // issue's branch (record.PullRequest.MergedIntoIssueBase), which writes no snapshot and moves the

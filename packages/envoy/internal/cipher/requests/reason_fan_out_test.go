@@ -84,6 +84,8 @@ func (f *fanOutLog) States(ctx context.Context, projects []string) (map[string]p
 // it are left off, asked about it once, and the third is listed: a project Dispatch could not be
 // asked about hides the rows it is named by, and no other.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (`took >= dispatchListWindow/2`).
 func TestAListReadsAStoredReasonOfEightyProjectsWellInsideDispatchsWindow(t *testing.T) {
 	reason := densestReason(80)

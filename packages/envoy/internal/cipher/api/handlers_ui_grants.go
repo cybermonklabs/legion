@@ -86,8 +86,6 @@ func (s *server) revokeByApprover(w http.ResponseWriter, r *http.Request, caller
 	if !requireApprover(w, body.Approver) {
 		return
 	}
-	// The approver is the caller's word, of any length requireApprover takes, so the line cuts it
-	// (answer.ClipFields).
 	slog.Info("grant revocation relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "grant", id})...)
 	s.revokeGrantAs(w, r, id, body.Approver, record.HumanActor(body.Approver))
 }
@@ -132,26 +130,14 @@ func writeRevokeRefusal(w http.ResponseWriter, err error) {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
-		// Dispatch could not say whether the person may see the grant's project, so nothing was
-		// revoked; the same revoke succeeds once Dispatch answers.
 		writeProjectAccessUnavailable(w, "revoke grant", err)
 	case errors.Is(err, requests.ErrNotApprover):
 		writeError(w, http.StatusForbidden, "NOT_APPROVER", err.Error())
 	case writeMemberKindUncheckable(w, "the revoke", err):
-		// The grant admits the person only as an approver, and the broker could not read what kind
-		// of member they are: Dispatch answered what the broker cannot read, the caller went away,
-		// or Dispatch did not answer and the grant does not name the person as its approver.
-		// Nothing was revoked.
 	case errors.Is(err, requests.ErrGrantMoving):
-		// Adoptions kept moving the grant between the person rule and the transaction, so the
-		// revoke decided nothing; it succeeds once the grant stays on one session.
 		slog.Warn("broker: revoke grant: the grant kept moving", "error", err)
 		writeError(w, http.StatusConflict, "GRANT_MOVING", grantMoving)
 	case errors.Is(err, context.Canceled):
-		// The caller hung up, and a read or the transaction after the member-kind read failed on
-		// the request's own cancellation: that says nothing of the broker or of Dispatch, so it
-		// writes no line and is counted cancelled, as a hang-up during that read is
-		// (writeMemberKindUncheckable).
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the revoke finished; send it again")
 	default:

@@ -29,6 +29,7 @@ import (
 )
 
 func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) { testAmbiguousAttestationRole(t, role) })
 	}
@@ -162,6 +163,7 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 // request merged, is the workflow core's to refuse, FAILED_INPUTS_ON_MAIN with its words and its key
 // unspent: the failure is main's, and the tester's pass of the same read then applies.
 func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
 			const key = "LEGION-211"
@@ -217,6 +219,7 @@ func (c *attestationTokenCalls) Token(ctx context.Context, role appauth.AppRole,
 }
 
 func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
+	t.Parallel()
 	tokens := &attestationTokenCalls{}
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = tokens })
 	req.Verdict, req.FailedTasks = "pass", nil
@@ -311,6 +314,7 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 // the completion is taken. The control that a read of an entry the run has left is still refused
 // is the core's (step_attest_test.go).
 func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records := record.NewStore()
@@ -514,6 +518,7 @@ func (p passInputAfterAttestationRead) Apply(ctx context.Context, subject, key s
 // (readEntry), and rule 14c compares entries only where both are above 0, so the completion is
 // taken rather than refused at every try.
 func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records, ctx := record.NewStore(), context.Background()

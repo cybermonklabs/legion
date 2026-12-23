@@ -18,7 +18,7 @@ import (
 // when an answer was lost.
 func (w *Writer) PrepareCreate(id string, tags map[string]string) secretstore.Create {
 	var b [16]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails (its documentation, Go 1.24 and on)
+	_, _ = rand.Read(b[:])
 	return &create{w: w, id: id, tags: maps.Clone(tags), token: hex.EncodeToString(b[:])}
 }
 

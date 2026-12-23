@@ -44,6 +44,7 @@ func daemonKeyServed(t *testing.T, body []byte, key string) (json.RawMessage, bo
 // absent key: the pointer keeps the sequence 0 apart from the body served down, which a reader at
 // this contract takes as a daemon that serves no sequence at all.
 func TestAStateSeqOfZeroIsServedAtItsContract(t *testing.T) {
+	t.Parallel()
 	state := populatedState(t)
 	state.Daemon.StateSeq = new(int64(0))
 	body := stateFrom(t, state, statePodAddr+":41000", podClaims(entryNumber(stateSeqContract)))

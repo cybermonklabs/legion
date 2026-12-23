@@ -24,6 +24,7 @@ import (
 // real call fail: AfterReplace moves the file's directory aside, so the sync's open of it finds
 // nothing, or moves the file aside, so the read back finds nothing; the row moves it back after
 // the call.
+// If this test fails because it is brittle, delete it.
 func TestMemoryWriteFailureAfterReplacement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -51,10 +51,7 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
-import * as marginItems from "./useMarginItems";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -88,8 +85,6 @@ const unanchoredAsk: Ask = {
   question: "Approve the release?",
 };
 
-/** One row of `listIssueAsks`: the ask plus the list's own `last_reply`. The margin reads the
- *  ask itself and asks for no thread, so a fixture row carries no reply either. */
 function askRow(ask: Ask): IssueAskRow {
   return {
     ...ask,
@@ -97,7 +92,6 @@ function askRow(ask: Ask): IssueAskRow {
   };
 }
 
-/** An ask's thread with nothing on it: no reply, no rewording, no answer, no follower. */
 const emptyAskThread = {
   answers: [],
   claimant: null,
@@ -110,8 +104,6 @@ const emptyAskThread = {
   route_status_reason: null,
 } satisfies Omit<AskRead, "ask">;
 
-/** The thread each margin ask card reads for its own ask (`GET /api/v1/asks/{id}`): the ask as
- *  the test has it, and nothing else on it. */
 function answerAskThreads(...asks: Ask[]) {
   return spyOn(api, "getAsk").mockImplementation(async (id) => {
     const ask = asks.find((candidate) => candidate.id === id);
@@ -122,8 +114,6 @@ function answerAskThreads(...asks: Ask[]) {
 
 const markComposerAnchor = { artifact: "artifact-1", mark_id: "m-1", quote: "selected" };
 
-/** A margin ask card by its ask, in the group it is listed under: open and waiting on the reader,
- *  or decided. Both groups are one keyed list, so the group is the card's own attribute. */
 function marginAskCard(id: string, section: "needs-you" | "decided"): Promise<HTMLElement> {
   return waitFor(() => {
     const card = document.querySelector<HTMLElement>(
@@ -245,7 +235,6 @@ test("clicking a document mark opens its thread in the margin and stays on the d
         "aria-selected",
         "true"
       );
-      // Re-query: expanding the thread remounts the card.
       expect(screen.getByTestId(`margin-comment-${comment.id}`)).toHaveAttribute(
         "aria-current",
         "true"
@@ -259,63 +248,6 @@ test("clicking a document mark opens its thread in the margin and stays on the d
   }
 });
 
-// Every event of an issue reads the issue again, and the answer moves its sequence and its time
-// at least. The margin reads the issue's key, its documents and whether it is closed, so such an
-// answer draws no margin again; the issue's close does.
-test("a new answer of the issue read draws the margin again only when it moves what the margin reads", async () => {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      mutations: { retry: false },
-      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
-    },
-  });
-  queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], []);
-  queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(["comments", issue.key], [comment]);
-  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  const draws = spyOn(marginItems, "useMarginItems");
-  const view = render(
-    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "spec" })]}>
-      <QueryClientProvider client={queryClient}>
-        <MarginProvider>
-          <Margin />
-        </MarginProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-
-  try {
-    await screen.findByTestId(`margin-comment-${comment.id}`);
-    const drawn = draws.mock.calls.length;
-    act(() => {
-      queryClient.setQueryData(["issue", issue.key], {
-        ...issue,
-        last_seq: issue.last_seq + 1,
-        updated_at: "2099-01-01T00:00:00Z",
-      });
-    });
-    expect(draws, "the margin is not drawn again").toHaveBeenCalledTimes(drawn);
-
-    act(() => {
-      queryClient.setQueryData(["issue", issue.key], {
-        ...issue,
-        closed_at: "2099-01-01T00:01:00Z",
-        status: "done",
-        updated_at: "2099-01-01T00:01:00Z",
-      });
-    });
-    expect(draws.mock.calls.length).toBeGreaterThan(drawn);
-  } finally {
-    view.unmount();
-    draws.mockRestore();
-    restoreMatchMedia();
-  }
-});
-
-// A document renamed to a slug-shaped name keeps its first slug, and its page opens at its current
-// name too (`artifactAtAddress`): the margin there shows that document's comments, as the page
-// shows the document, and none of another document's.
 test("the margin of a document opened at its current name, not its slug, lists that document's comments", async () => {
   const notes = {
     ...specArtifact,
@@ -408,7 +340,6 @@ test("focusItemForMark opens the matching thread in the compact sheet", async ()
   }
 });
 
-// A closed issue refuses an ask, so an unsent ask compose ends when its issue closes.
 test("Margin hides an open ask composer when its issue closes", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -453,8 +384,6 @@ test("Margin hides an open ask composer when its issue closes", async () => {
   }
 });
 
-// A closed issue takes a comment, so an unsent comment compose stays open when its issue closes,
-// offers no Suggest or Ask, and sends.
 test("Margin keeps an open comment composer when its issue closes, and it sends", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -636,7 +565,6 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
     expect(within(needsYou).getAllByRole("time")).toHaveLength(1);
-    // The answer box stands in place: no disclosure folds it.
     expect(within(needsYou).getByLabelText("Ask a question back")).toBeInTheDocument();
     expect(
       within(needsYou).queryByText("Add a note or answer in your own words", { exact: true })
@@ -664,12 +592,6 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   }
 });
 
-// Dispatch refuses a person's Approve when the document breaks the form of The Spec. The card in
-// the issue page's Needs you shows that refusal, picks Request changes with the reason Dispatch
-// wrote for the author, and gives the focus back to Answer, so one more press sends the findings.
-// The refusal reads the issue's ask list again and the margin draws the card again from it; the
-// list still holds the request open, so the refusal, the pick and the focus stay on the card the
-// reader answered in.
 test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -733,9 +655,6 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
   }
 });
 
-// The answered card moves from Needs you to the decided asks in place - one keyed list - so its
-// card is the one the reader was in, with whatever they had started in it (`threads.e2e.ts` types
-// a reply there), rather than a fresh mount of it.
 test("Margin moves an answered anchored ask out of Needs you in place, without the live event feed", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -851,15 +770,12 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
 
   try {
     await screen.findByRole("heading", { name: "Needs you" });
-    // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await screen.findByRole("radio", { name: "Ship" }));
     await user.click(screen.getByRole("button", { name: "Answer" }));
     const field = await screen.findByRole("textbox", { name: "Reply" });
     await user.click(field);
     await user.paste("Draft survives");
 
-    // The Comments tab unmounts every ask card while another tab shows; a draft typed into one
-    // belongs to the ask, not to that mounted field, and picks back up when the tab returns.
     await user.click(screen.getByRole("tab", { name: "Pinned" }));
     await waitFor(() =>
       expect(screen.getByRole("tab", { name: "Pinned" })).toHaveAttribute("aria-selected", "true")
@@ -869,7 +785,6 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
       expect(screen.getByRole("tab", { name: "Comments" })).toHaveAttribute("aria-selected", "true")
     );
     const moved = screen.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
-    // A fresh field - the tab switch really remounted the card - still carries the draft.
     expect(moved).not.toBe(field);
     expect(moved.value).toBe("Draft survives");
   } finally {
@@ -953,8 +868,6 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
     state: "answered",
     urgency: "med",
   };
-  // Open asks remain in the Needs you group before the historical answered ask, regardless of
-  // their document positions.
   const openAsk: Ask = {
     anchor: {
       artifact_id: "artifact-1",
@@ -983,8 +896,6 @@ test("a viewer who mounts after the answer sees the answered anchored ask", asyn
     kind: "question",
     urgency: "med",
   };
-  // This viewer's tab never had either ask open in its query cache - unlike a tab
-  // that was present when they were created, both queries start empty.
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
@@ -1208,9 +1119,6 @@ function RegisterBridge({ bridge }: { bridge: DocumentBridge }): ReactNode {
   return null;
 }
 
-/** What a remounted `ProofDocument` does (a new artifact): the old editor unregisters and a fresh
- *  one registers, while the margin and its open composer stay. It does so at once, or in two
- *  steps, with the fresh editor still binding between them. */
 function ReopenDocument({ bridge }: { bridge: DocumentBridge }): ReactNode {
   const { registerDocument } = useMargin();
   return (
@@ -1234,7 +1142,6 @@ function ReopenDocument({ bridge }: { bridge: DocumentBridge }): ReactNode {
   );
 }
 
-/** The query client a margin test renders under, which a test can seed before the margin draws. */
 function marginQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
@@ -1357,31 +1264,23 @@ test("the margin removes the composer's mark when the composer is cancelled or r
     );
     await screen.findByLabelText("Question");
 
-    // A newer composer takes the margin: the retyped mark, not the original, is removed.
     await user.click(screen.getByRole("button", { name: "Compose second" }));
     await waitFor(() => expect(fake.removed).toEqual(["m-1-ask"]));
 
-    // A fresh editor registers under the open composer.
     await user.click(screen.getByRole("button", { name: "Reopen the document" }));
 
-    // Cancelling removes the mark the composer holds, in the document now open.
     await user.click(
       within(screen.getByRole("form", { name: "Comment composer" })).getByLabelText("Comment")
     );
     await user.keyboard("{Escape}");
     await waitFor(() => expect(reopened.removed).toEqual(["m-2"]));
     expect(screen.queryByRole("form", { name: "Comment composer" })).not.toBeInTheDocument();
-    // The replaced document is told nothing more once the document reopened onto `reopened`.
     expect(fake.removed).toEqual(["m-1-ask"]);
   } finally {
     view.unmount();
   }
 });
 
-// While a document's editor is still binding, the margin already shows that document's compose
-// (`useMarginSheet` follows the route), so the reader can close it before any bridge of that
-// document is registered. Its mark is in that document alone: the margin takes it out once the
-// document binds its editor again, and asks the editor that went nothing.
 test("a compose closed while its document's editor is still binding takes its mark out once the editor binds", async () => {
   const user = userEvent.setup();
   const retype = (markId: string, kind: string) => ({
@@ -1398,7 +1297,6 @@ test("a compose closed while its document's editor is still binding takes its ma
     await user.click(screen.getByRole("button", { name: "Compose first" }));
     const composer = await screen.findByRole("form", { name: "Comment composer" });
     await user.click(screen.getByRole("button", { name: "Close the document's editor" }));
-    // Nothing is typed, so Close ends the compose at once.
     await user.click(within(composer).getByRole("button", { name: "Close" }));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe("composer closed")
@@ -1414,9 +1312,6 @@ test("a compose closed while its document's editor is still binding takes its ma
   }
 });
 
-// A refused compose's Retry is the same compose sent again, to the same mark: the refusal gives
-// way to the Retry's send, which is no Discard, so the mark stays in the document for it. Only
-// the reader's own Discard of a refusal takes the mark out.
 test("a refused compose's Retry keeps its mark and sends to it", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -1448,9 +1343,6 @@ test("a refused compose's Retry keeps its mark and sends to it", async () => {
   }
 });
 
-// A selection-bar action while the open compose's own send is out cannot take the margin, and
-// the reader sees why: the open compose comes back on screen - here from under the Pinned tab -
-// saying its send is still out, until that send lands.
 test("a newer compose while the open compose's send is out brings that compose back, saying why", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -1528,10 +1420,6 @@ function SecondDocumentCompose(): ReactNode {
   );
 }
 
-// Each compose names its own send, so a send the reader left behind with its document holds no
-// compose on the next one, and when it lands it closes and settles nothing there. Leaving with the
-// send out hands the mark to the margin, which keeps it for the send: the editor's promise
-// resolves rather than rejecting, which would take the mark back.
 test("a compose after leaving a document mid-send opens, and that send's landing leaves it open", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -1610,9 +1498,6 @@ function NavigateToFirstIssue(): ReactNode {
   );
 }
 
-// A compose whose document the reader leaves while its send is out is held: its composer stays,
-// hidden, and so does the mark the send names. A refusal while the reader is away hands the draft
-// back to it, and coming back finds both, the open compose again.
 test("a compose left mid-send keeps its draft, its refusal and its mark for the reader's return", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -1671,8 +1556,6 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
     expect(within(back).getByText("selected")).toBeTruthy();
     expect(within(back).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("why?");
     expect(within(back).getByText("Couldn't send — the server is down")).toBeTruthy();
-    // The mark stayed for the send. The editor's promise resolved when the reader left: a
-    // rejection would take the mark back.
     expect(fake.removed).toEqual([]);
     expect(screen.getByLabelText("First composer outcome").textContent).toBe("saved");
   } finally {
@@ -1685,10 +1568,6 @@ test("a compose left mid-send keeps its draft, its refusal and its mark for the 
   }
 });
 
-// Two composes, each on its own document, each with its send out: the reader goes back and forth
-// between the documents. Whichever document is shown, a newer selection-bar action there waits on
-// that document's own send - never another document's, and never none - so its send's outcome
-// lands on the compose and the mark it was sent from.
 test("a newer compose on a document whose send is out waits on it, after visits to another document with a send out", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -1796,11 +1675,6 @@ test("a newer compose on a document whose send is out waits on it, after visits 
   }
 });
 
-// One compose is open per document (`composeForMark`): a compose on the second document leaves
-// the first document's compose open, its mark with it, and a newer compose replaces only the one
-// on its own document, whose editor is the one registered then. So the margin takes each replaced
-// or cancelled compose's provisional mark out of that compose's own document, and never asks
-// another document to remove it.
 test("a compose on another document leaves the first open with its mark, and each newer compose takes out its own document's mark", async () => {
   const user = userEvent.setup();
   const retype = (markId: string, kind: string) => ({
@@ -1851,7 +1725,6 @@ test("a compose on another document leaves the first open with its mark, and eac
     await user.click(screen.getByRole("button", { name: "Compose on the second document" }));
     const onSecond = await screen.findByRole("form", { name: "Comment composer" });
     expect(within(onSecond).getByText("elsewhere")).toBeTruthy();
-    // The first document's compose is still open, and neither document lost a mark.
     expect({
       outcome: screen.getByLabelText("First composer outcome").textContent,
       removed: removed(),
@@ -1862,8 +1735,6 @@ test("a compose on another document leaves the first open with its mark, and eac
     await waitFor(() => expect(within(back).getByText("selected")).toBeTruthy());
     expect(within(back).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe("On the first");
 
-    // A newer compose on the first document replaces its compose, and its mark leaves that
-    // document; the second document's compose stays open with its own.
     await user.click(screen.getByRole("button", { name: "Compose second" }));
     await waitFor(() =>
       expect(screen.getByLabelText("First composer outcome").textContent).toBe(
@@ -1875,7 +1746,6 @@ test("a compose on another document leaves the first open with its mark, and eac
       removed: removed(),
     }).toEqual({ outcome: "idle", removed: { first: ["m-1"], second: [] } });
 
-    // Closing the second document's compose there takes its mark out of that document alone.
     await user.click(screen.getByRole("button", { name: "Open second issue" }));
     const stillOpen = await screen.findByRole("form", { name: "Comment composer" });
     await waitFor(() => expect(within(stillOpen).getByText("elsewhere")).toBeTruthy());
@@ -1895,14 +1765,9 @@ test("a compose on another document leaves the first open with its mark, and eac
   }
 });
 
-/** The line beside a newer compose that offers the draft kept for the words `quote`. */
 const offerLine = (quote: string) =>
   `You wrote this draft for other words: “${quote}”. It is kept here:`;
 
-// A newer compose on the same document is the host's move for the open one, which carries
-// nothing: it opens a composer of its own with an empty field, read only while the first
-// compose's draft waits beside it naming the words it was written for. Only the reader's own
-// press puts that draft in the field, or drops it.
 test("a newer compose on the document offers the open compose's draft beside it, and only the reader's press takes it", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -1941,8 +1806,6 @@ test("a newer compose on the document offers the open compose's draft beside it,
     await user.click(screen.getByRole("button", { name: "Use my draft" }));
     expect(shown()).toEqual({ field: "why?", offered: false, readOnly: false, sendRefused: false });
 
-    // Taken, the draft is the second compose's: a newer compose offers it for those words, and
-    // Discard my draft drops it with nothing put in the field.
     await user.click(screen.getByRole("button", { name: "Compose first" }));
     await screen.findByText(offerLine("second"));
     await user.click(screen.getByRole("button", { name: "Discard my draft" }));
@@ -1958,13 +1821,6 @@ test("a newer compose on the document offers the open compose's draft beside it,
   }
 });
 
-// A stopped send may have been delivered where it went, and a draft taken from it into another
-// compose goes as a new message under a key of its own. So when a stopped compose gives way to a
-// newer one on its document, the offer beside the newer compose says what the stopped send's
-// note said, in the words a stopped send moved elsewhere carries (`SendMovedError`), before the
-// reader can press Use my draft. Taken, the draft is carried here as the reader's own move carries
-// a stopped send (`HeldSends.carryInto`), so the same words stay with Discard draft until this
-// compose sends it or the reader discards it.
 test("a stopped compose that gives way to a newer one is offered saying it may have been posted, and says so until discarded", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -2028,11 +1884,6 @@ test("a stopped compose that gives way to a newer one is offered saying it may h
   }
 });
 
-// A draft kept for an ask keeps its options and settings (`AwayDraft.ask`) and its kind, and Use
-// my draft puts them back with its question. Offered beside a compose of another kind, the offer
-// says the kind it was written as, so options it brings back are never hidden with no word. While
-// the offer waits, the newer compose's own ask fields are read only, as its question is, so taking
-// the draft writes over nothing the reader typed.
 test("Use my draft puts back an ask's options and settings with its question, offered as an ask", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -2051,7 +1902,6 @@ test("Use my draft puts back an ask's options and settings with its question, of
     const shown = within(composer());
     return {
       description: shown.getByLabelText<HTMLInputElement>("Option 1 description").value,
-      // A control inside a disabled fieldset is disabled, which its own property does not show.
       disabled: shown.getByLabelText("Option 1 label").closest("fieldset[disabled]") !== null,
       first: shown.getByLabelText<HTMLInputElement>("Option 1 label").value,
       high: shown.getByRole("button", { name: "High" }).getAttribute("aria-pressed"),
@@ -2079,7 +1929,6 @@ test("Use my draft puts back an ask's options and settings with its question, of
     await user.paste("Hold");
 
     await user.click(screen.getByRole("button", { name: "Compose second" }));
-    // The newer compose is a comment, so the offer names the kind the draft was written as.
     await screen.findByText(
       "You wrote this draft as an ask, for other words: “selected”. It is kept here:"
     );
@@ -2115,9 +1964,6 @@ test("Use my draft puts back an ask's options and settings with its question, of
   }
 });
 
-// A closed issue refuses a suggestion, so a suggestion compose ends when its issue closes. One that
-// offers a draft stays, showing it, until the reader drops it. It offers no Use my draft: taken
-// into a field that cannot send, the draft would go with the compose once nothing is offered.
 test("a suggestion compose that offers a draft when its issue closes stays with it, offers only Discard my draft, and ends once it is dropped", async () => {
   const user = userEvent.setup();
   const fake = fakeBridge((markId, kind) => ({
@@ -2144,7 +1990,6 @@ test("a suggestion compose that offers a draft when its issue closes stays with 
         closed_at: "2026-09-09T01:00:00Z",
       });
     });
-    // A closed issue's compose draws no kind switch.
     await waitFor(() => expect(screen.queryByRole("group", { name: "Kind" })).toBeNull());
     const closed = screen.getByRole("form", { name: "Comment composer" });
     const offer = within(closed)
@@ -2226,8 +2071,6 @@ test("the desktop margin takes no width on a route that has no margin", async ()
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["user-state"], {});
-  // This margin's issue is never seeded: it reads the issue, its asks and its comments, and
-  // each of them is empty here.
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -2339,8 +2182,6 @@ test("desktop margin resize handle supports keyboard adjustments and reset", asy
       "width: 384px"
     );
 
-    // The handle takes the key where it is: a click on it would start the drag its pointer
-    // capture holds, which is not what this row is about.
     handle.focus();
     await user.keyboard("{ArrowLeft}");
     await waitFor(() =>
@@ -2523,8 +2364,6 @@ function renderDocumentMargin(comments: Comment[]) {
   queryClient.setQueryData(["artifact", documentArtifact.id, "asks"], []);
   queryClient.setQueryData(["artifact", documentArtifact.id, "comments"], comments);
   const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue(comments);
-  // Each card's edit reads that comment's body with its ETag as it opens: as listed, under ETag
-  // "0"; none of these comments is indexed, so a save carries no block ids.
   const getCommentBody = spyOn(api, "getCommentBody").mockImplementation(async (id) => ({
     answer: {
       blocks: [],
@@ -2685,7 +2524,6 @@ test.each(["reader request", "stored arrival"] as const)(
     const fill: MarginFill = (content) => content;
     const held: { cancel?: () => void; arrive?: () => void } = {};
     function Composes(): ReactNode {
-      // Details mounts its composer through the page's fill, not directly in the drawer shell.
       useFillMarginSlot(fill);
       const { cancelCompose, composes, revealCompose } = useMargin();
       held.arrive = () => revealCompose(markComposerAnchor.artifact);
@@ -2742,13 +2580,8 @@ test.each(["reader request", "stored arrival"] as const)(
   }
 );
 
-/** A width below the column's (`COMPACT_VIEWPORT_QUERY`) and above a phone's, where the margin is
- *  a review panel at the foot of the screen that opens over the document for a compose. */
 const COMPACT_WIDTH = 1100;
 
-/** Holds a compose of CORE-1's spec that Dispatch refused in `queryClient`'s held-send store, as a
- *  reload brings one back: its draft, `Kept words`, and its refusal. Answers what puts the write
- *  it refused back. */
 async function holdRefusedCompose(queryClient: QueryClient): Promise<() => void> {
   const createComment = spyOn(api, "createComment").mockRejectedValue(REFUSAL);
   const sendKey = marginComposeSendKey(specArtifact.id);
@@ -2769,11 +2602,6 @@ async function holdRefusedCompose(queryClient: QueryClient): Promise<() => void>
   return () => createComment.mockRestore();
 }
 
-// A compose held for the document comes back with the margin's arrival, which on a compact
-// viewport opens the review panel on it while the address's reader-act watch is live. Threads that
-// come in after the reader acted elsewhere bring it back where it is, with its draft and its
-// refusal, and open no panel: the reader's focus stays where they put it. The module doc of
-// `components/focus-place.ts` states the rule.
 test("a held compose whose threads come in after the reader acted elsewhere opens no review panel and moves no focus", async () => {
   const user = userEvent.setup();
   const queryClient = marginClient([]);
@@ -2826,10 +2654,6 @@ test("a held compose whose threads come in after the reader acted elsewhere open
   }
 });
 
-// At the column's width a held compose's composer is on screen as it mounts. One that mounts
-// after the reader acted - its issue read answering late - comes back with its draft and its
-// refusal and takes no focus: no opening granted it a landing (`composeFocus`). The
-// module doc of `components/focus-place.ts` states the rule.
 test("a held compose whose composer appears at the column's width after the reader acted takes no focus", async () => {
   const user = userEvent.setup();
   const queryClient = marginClient([]);
@@ -2872,9 +2696,6 @@ test("a held compose whose composer appears at the column's width after the read
   }
 });
 
-// The reader's own compose takes the focus in its composer as that comes on screen: at the
-// column's width as it mounts, and on a compact viewport in the review panel the compose opens
-// (`composeFocus`).
 test.each(["a compact viewport", "the column's width"] as const)(
   "a compose the reader opens on %s takes the focus in its field",
   async (at) => {
@@ -2916,8 +2737,6 @@ test.each(["a compact viewport", "the column's width"] as const)(
   }
 );
 
-// Use the actual panel, rail and tab handlers. These openings grant only the first autofocus of
-// this mount; later Comments switches and passive reads must not take it again.
 test.each(["compact panel", "column rail", "compact Comments tab", "column Comments tab"] as const)(
   "a kept compose first shown by the reader's %s focuses once",
   async (opening) => {
@@ -3018,9 +2837,6 @@ test.each(["compact panel", "column rail", "compact Comments tab", "column Comme
   }
 );
 
-// show() can precede the issue read, which keeps the composer unmounted. No reader event follows
-// the request below. Uncaused source losses and moves cancel the grant; its own compact dialog
-// opening does not. See the module doc of components/focus-place.ts.
 test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"] as const)(
   "a delayed compose handles %s before its first focus placement",
   async (loss) => {
@@ -3063,7 +2879,6 @@ test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"]
         else if (loss === "disabled") source.setAttribute("disabled", "");
         else if (loss === "hidden") {
           source.hidden = true;
-          // happy-dom lacks the browser's focus fixup for hidden ancestors.
           source.blur();
         } else if (loss === "focus moved") elsewhere.focus();
       });

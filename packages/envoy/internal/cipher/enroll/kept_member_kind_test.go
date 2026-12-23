@@ -28,6 +28,7 @@ import (
 //
 // Control: a client with no keeper refuses ines's enrollment while Dispatch is down, so the outage
 // is real. The fault: MemberKind not reading the kept kind; ines's enrollment is refused.
+// If this test fails because it is brittle, delete it.
 func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	const (
 		outsider = "outsider@outside.example"
@@ -41,9 +42,6 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 		unasked:  projectaccess.MemberFull,
 	})
 	svc := newService(t)
-	// keeping is a client of a broker process keeping in svc's store, logging to logs and counting
-	// on registry; its clock stands still, so every read it makes falls in one minute whatever the
-	// box's load.
 	keeping := func(logs *logtest.Recorder, registry *metrics.Registry) *projectaccess.Client {
 		client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		now := time.Now()

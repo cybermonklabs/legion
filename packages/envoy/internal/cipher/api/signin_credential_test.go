@@ -103,6 +103,7 @@ func TestRevokingASignInEndsTheCredentialItHolds(t *testing.T) {
 // and once the expiry the person's last traded identity token gave it has passed, its renewal is
 // answered 401 ENROLLMENT_NOT_LIVE, the one code every renewer stops on, with the broker's words
 // saying the sign-in ended.
+// If this test fails because it is brittle, delete it.
 func TestASignInSessionPastItsCredentialsExpiryIsNotLive(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {

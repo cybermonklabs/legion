@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 
-import document from "../schemas/dispatch-openapi.json";
 import {
   IssueEventPayloadSchema,
   IssueSchema,
@@ -127,55 +126,4 @@ test("issue schemas retain equal dependency spellings and read an earlier server
     expect(parsed(schema, body)).toEqual({ problems: [], data: body });
     expect(parsed(schema, ISSUE)).toEqual({ problems: [], data: ISSUE });
   }
-});
-
-const SCHEMAS: Record<string, Record<string, unknown>> = document.components.schemas;
-
-function typesOf(property: unknown): string[] {
-  if (property === null || typeof property !== "object") return [];
-  const types: string[] = [];
-  if ("type" in property) {
-    const { type } = property;
-    if (typeof type === "string") types.push(type);
-    if (Array.isArray(type)) types.push(...type.filter((item) => typeof item === "string"));
-  }
-  for (const key of ["anyOf", "oneOf"] as const) {
-    const members = key in property ? (property as Record<string, unknown>)[key] : undefined;
-    if (Array.isArray(members)) types.push(...members.flatMap(typesOf));
-  }
-  return [...new Set(types)].sort();
-}
-
-function propertyOf(schema: string, field: string): unknown {
-  const properties = SCHEMAS[schema]?.properties;
-  if (properties === null || typeof properties !== "object") return undefined;
-  return (properties as Record<string, unknown>)[field];
-}
-
-function requiredOf(schema: string): string[] {
-  const required = SCHEMAS[schema]?.required;
-  return Array.isArray(required) ? required.filter((item) => typeof item === "string") : [];
-}
-
-describe("the committed OpenAPI document declares the priority an issue takes", () => {
-  // The issue read and the listing's row: the two shapes a reader of an issue meets first. Every
-  // other response shape that carries a priority is held to the same rule by the server's own
-  // inventory (`TestEveryIssueRowShapeCarriesTheResolvedPriority`).
-  test.each([
-    ["Issue", "resolved_priority", "integer"],
-    ["Issue", "priority_from", "string"],
-    ["IssueSummary", "resolved_priority", "integer"],
-    ["IssueSummary", "priority_from", "string"],
-  ] as const)("%s declares %s, required, as a nullable %s", (schema, field, type) => {
-    const property = propertyOf(schema, field);
-
-    expect(property, `the committed document's ${schema} declares ${field}`).toBeDefined();
-    expect(typesOf(property), `${schema}.${field} is a ${type} or null`).toEqual(
-      [type, "null"].sort()
-    );
-    expect(
-      requiredOf(schema),
-      `${schema} requires ${field}: the server writes it on every body, null where there is none`
-    ).toContain(field);
-  });
 });

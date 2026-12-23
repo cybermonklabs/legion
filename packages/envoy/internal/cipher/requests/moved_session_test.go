@@ -84,8 +84,6 @@ func TestAnApprovalAfterTheMoveGrantsToTheEnrollmentTheRequestNamesNow(t *testin
 		t.Fatalf("Create = %+v, %v; want it pending on a record %s decides", req, err, approver)
 	}
 
-	// The move, as enroll.Create makes it: the request hangs off the enrollment the second box
-	// made, and the first box's enrollment has ended holding nothing.
 	second, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 	if _, err := m.Store.Pool.Exec(ctx, `update requests set enrollment_id=$2 where id=$1`, req.ID, second); err != nil {
 		t.Fatalf("move the request to the second box: %v", err)
@@ -183,6 +181,7 @@ func TestSelfListsTheMovedGrantUnderTheEnrollmentThatHoldsItNow(t *testing.T) {
 // session's next ask for the same name coalesces onto the request a person is already holding
 // rather than opening a second card, and the box it left, which holds nothing now, is refused
 // nothing and opens a card of its own. The approver's list shows each card once.
+// If this test fails because it is brittle, delete it.
 func TestTheMovedSessionFindsItsPendingRequestAndTheBoxItLeftDoesNot(t *testing.T) {
 	t.Parallel()
 	m, first, key, approver := newFixture(t)
@@ -275,6 +274,7 @@ func TestTheMovedSessionRevokesItsMovedGrantAndTheBoxItLeftCannot(t *testing.T) 
 // GrantsForApprover joins the enrollment on the grants row's own enrollment_id, and her revoke of
 // it ends it. She is the approver and not the session's operator, so it withholds nothing
 // (mayRevoke).
+// If this test fails because it is brittle, delete it.
 func TestTheApproversRevokeReachesTheMovedGrant(t *testing.T) {
 	t.Parallel()
 	m, first, key, _ := newFixture(t)

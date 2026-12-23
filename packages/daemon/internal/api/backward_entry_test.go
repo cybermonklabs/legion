@@ -25,6 +25,7 @@ import (
 // of, the default plan's one task, which the seed writes for a run whose owner gave none
 // (recordtest.SeedAt; the route's taskOfAgent).
 func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		name  string
@@ -65,6 +66,7 @@ func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
 // harness's recorder runs after the workflow whatever it answered (intake.ApplyHandlers), so it
 // holds the refused move too.
 func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-212"
 	for _, tc := range []struct {
 		name  string

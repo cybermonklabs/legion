@@ -44,6 +44,8 @@ func projectsDownDispatch(t *testing.T) *projectaccesstest.Server {
 // same fixed sentence, which names neither project; what Dispatch answered goes to the broker's
 // log.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 	tagged := func(name, project string) memory.Secret {

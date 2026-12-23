@@ -45,14 +45,10 @@ import type {
 } from "./types";
 
 const POST = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
-/** Another comment or message: a reply quoting the post, or the root of a thread the post replies
- *  in. */
 const OTHER = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
 const OLD_WORDS = "Hold the deploy until Friday.";
-/** The post's words as the tree a read gives beside them. */
 const WORDS_TREE = { content: [{ text: OLD_WORDS, type: "text" }], type: "doc" };
 
-/** The post as a comment, or a message, as a read answers it before its correction. */
 function commentOf(id = POST, more: Partial<CommentWithTrees> = {}): CommentWithTrees {
   return {
     anchor: null,
@@ -87,9 +83,6 @@ function messageOf(id = POST): MessageWithTrees {
   };
 }
 
-/** The post's anchor as a pending insert suggestion holds it: its quote is the text the insert put
- *  in the document, the post's own words, which the post's delete empties (`clearDeletedPostBody`
- *  in `api/post_history.go`). */
 const INSERT_ANCHOR = {
   artifact_id: "doc-1",
   block_id: null,
@@ -99,8 +92,6 @@ const INSERT_ANCHOR = {
   version: 1,
 };
 
-/** The post as a comment with its words in every field a read gives them in: a pending insert
- *  suggestion's body and its tree, its replacement text and its anchor quote. */
 const insertComment = () => ({
   ...commentOf(),
   anchor: INSERT_ANCHOR,
@@ -108,11 +99,8 @@ const insertComment = () => ({
   suggestion: { accepted: null, replace_with: OLD_WORDS },
 });
 
-/** The post as a message, with its words in its body and its tree. */
 const wordyMessage = () => ({ ...messageOf(), body_tree: WORDS_TREE });
 
-/** A reply of `kind` quoting block b1 of the post, with the block's text and tree as a read of the
- *  reply gives them (`reply_block`). */
 function quotingReply(kind: "comment" | "message") {
   const reply_block = {
     block_id: "b1",
@@ -126,15 +114,11 @@ function quotingReply(kind: "comment" | "message") {
     : { ...messageOf(OTHER), body: "Agreed.", in_reply_to: POST, reply_block };
 }
 
-/** An ask's thread, as its read and an ask row carry it: the post as a reply in it, and a reply
- *  quoting a block of the post. */
 const askThread = () => ({
   ask: { id: "ask-1" },
   replies: [insertComment(), quotingReply("comment")],
 });
 
-/** doc-1 as a read lists its versions: version 2, which an accept of the post's suggestion named
- *  after the post's body. */
 const DOCUMENT = {
   id: "doc-1",
   name: "spec.md",
@@ -144,13 +128,8 @@ const DOCUMENT = {
   ],
 };
 
-/** A read of version 2 of doc-1 alone, with its name. */
 const VERSION_TWO = { markdown: "Hold the deploy until Monday.\n", number: 2, summary: OLD_WORDS };
 
-/** Two Inbox thread rows of `kind` (`GET /api/v1/me/replies`): one whose root is the post, with its
- *  words as the row's subject and, for a comment, the root's anchor, whose quote the card prints
- *  (`ThreadQuote`); and one whose latest reply is the post, with its words as that reply's first
- *  line. */
 function threadRows(kind: "comment" | "message") {
   return [
     replyRow(POST, {
@@ -162,8 +141,6 @@ function threadRows(kind: "comment" | "message") {
   ];
 }
 
-/** `threads` as a Threads read (`features/issue-page/threads/thread-reads.ts`) holds them: its
- *  first page, `{ threads, before, remaining }`, each thread with its last activity. */
 const threadsReadPages = (threads: readonly object[]) => ({
   pageParams: [null],
   pages: [
@@ -175,24 +152,18 @@ const threadsReadPages = (threads: readonly object[]) => ({
   ],
 });
 
-/** What a row reads of the post's copy an answer holds. */
 interface CopyMarks {
   readonly deleted_at?: string | null;
   readonly edited_at?: string | null;
 }
 
-/** One written family's cached answer holding a copy of the post, and where in it the copy is. */
 interface WriteRow {
   readonly family: string;
   readonly kind: "comment" | "message";
   readonly key: QueryKey;
   readonly answer: unknown;
-  /** Each copy of the post the answer holds that an edit and a delete both mark. */
   readonly copies: (answer: unknown) => readonly CopyMarks[];
-  /** Each copy a delete marks and an edit does not: a thread row's latest reply. */
   readonly deletedCopies?: (answer: unknown) => readonly CopyMarks[];
-  /** The delete the answer is written: the post's own (`POST_DELETES`), unless the family holds
-   *  a copy only another delete writes. */
   readonly deleted?: DispatchEvent;
 }
 
@@ -204,7 +175,6 @@ const at = (value: unknown, ...path: (string | number)[]): unknown =>
   );
 const marksAt = (value: unknown, ...path: (string | number)[]): CopyMarks =>
   (at(value, ...path) ?? {}) as CopyMarks;
-/** Where the copies are in `askThread` held at `path`: the post, and the quote of a block of it. */
 const threadCopies = (answer: unknown, ...path: (string | number)[]): CopyMarks[] => [
   marksAt(answer, ...path, "replies", 0),
   marksAt(answer, ...path, "replies", 1, "reply_block"),
@@ -224,8 +194,6 @@ const commentEvent: DispatchEvent = {
   type: "comment.created",
 } as unknown as DispatchEvent;
 
-/** The post's `created` event of `kind` as the log holds it, with the post's words in every field:
- *  its body and its tree, and a comment's suggestion and anchor quote. */
 const postEvent = (kind: "comment" | "message") => ({
   ...commentEvent,
   payload:
@@ -241,16 +209,11 @@ const postEvent = (kind: "comment" | "message") => ({
   type: `${kind}.created`,
 });
 
-/** The post's delete of each kind: a comment's is the delete of the pending insert suggestion
- *  `insertComment` is, whose event carries the anchor with the quote the delete emptied. */
 const POST_DELETES = {
   comment: correction("comment", POST, false, { anchor: { ...INSERT_ANCHOR, quote: "" } }),
   message: correction("message", POST, false),
 };
 
-/** The delete of the post once an accept made its suggestion document text, so the anchor keeps
- *  its quote, and named version 2 of doc-1 after the post's body: the delete gives that version a
- *  name of none of it (`renamed_version`). */
 const ACCEPTED_DELETE = correction("comment", POST, false, {
   anchor: { ...INSERT_ANCHOR, quote: "Friday" },
   renamed_version: {
@@ -260,8 +223,6 @@ const ACCEPTED_DELETE = correction("comment", POST, false, {
   },
 });
 
-/** A row of `issue`'s references read (`["issue", key, "references"]`) whose node is `node`, named
- *  as the read names a post or a block of it: by the head of its words. */
 const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WORDS) => ({
   kinds: ["mentions"],
   name,
@@ -269,8 +230,6 @@ const referenceRow = (issue: string, node: ReferenceLink["node"], name = OLD_WOR
   via: { id: issue, kind: "issue" },
 });
 
-/** CORE-1's references read: in `linked_from`, the post as a comment on OPS-1 that links to
- *  CORE-1, and another comment, named by words of its own. */
 const commentReferences = (): IssueReferences => ({
   linked_from: [
     referenceRow(
@@ -300,8 +259,6 @@ const commentReferences = (): IssueReferences => ({
   truncated: false,
 });
 
-/** CORE-2's references read: in `links`, block b1 of the post as a message on OPS-1, which
- *  CORE-2's own content links to, and another message, named by words of its own. */
 const messageBlockReferences = (): IssueReferences => ({
   linked_from: [],
   links: [
@@ -355,7 +312,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["asks", "CORE-1", "thread"],
     kind: "comment",
   },
-  // Threads' ask pages: an ask row with its thread.
   {
     answer: threadsReadPages([{ id: "ask-1", thread: askThread() }]),
     copies: (answer) => threadCopies(answer, "pages", 0, "threads", 0, "thread"),
@@ -384,7 +340,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["artifact", "doc-1", "asks"],
     kind: "comment",
   },
-  // The reads that hold a version's name, which the accept took from the post's body.
   {
     answer: DOCUMENT,
     copies: () => [],
@@ -439,8 +394,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["comments", "CORE-1"],
     kind: "comment",
   },
-  // Threads' comment pages: a thread whose root is the post, with a reply quoting a block of it,
-  // and a thread whose reply is the post.
   {
     answer: threadsReadPages([
       { comment: insertComment(), replies: [quotingReply("comment")] },
@@ -499,8 +452,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["issue-messages", "CORE-1"],
     kind: "message",
   },
-  // Threads' message pages: a thread whose root is the post, with a reply quoting a block of it,
-  // and a thread whose reply is the post.
   {
     answer: threadsReadPages([
       { message: wordyMessage(), replies: [quotingReply("message")] },
@@ -543,7 +494,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["me", "answers"],
     kind: "comment",
   },
-  // What the reader dismissed (pages), and one owner's unread set (one page).
   {
     answer: {
       pageParams: [0],
@@ -563,8 +513,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["me", "replies", "unread", "CORE-1"],
     kind: "message",
   },
-  // A person's page (`PersonPage`, pages): the post's row, named by the first line of its words,
-  // beside another comment's.
   {
     answer: {
       pageParams: [0],
@@ -601,7 +549,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["people", "alice", "nodes"],
     kind: "comment",
   },
-  // A names read naming the post, and a block of it, with each member's words.
   {
     answer: {
       targets: [
@@ -623,8 +570,6 @@ const ROWS: readonly WriteRow[] = [
     ]).queryKey,
     kind: "comment",
   },
-  // The Referenced by panel's list (`ReferencedBy.tsx`), which it draws beside "Referenced by
-  // unavailable" when its read fails: an edge from the comment, and one from a block of it.
   {
     answer: {
       edges: [
@@ -657,8 +602,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["references", "to", "dispatch://CORE-1"],
     kind: "comment",
   },
-  // A read of a block of the post pinned to its first revision: its text, its tree and the text at
-  // the pin.
   {
     answer: {
       edges: [],
@@ -683,9 +626,6 @@ const ROWS: readonly WriteRow[] = [
     key: ["references", "to", `dispatch://CORE-1/comment/${POST}#b-b2@v1`],
     kind: "comment",
   },
-  // The Artifacts tab's references read (`ReferenceLinkRow`), which names each row's post, or the
-  // post of its block, by the head of its words: a comment that links to the issue, and a block
-  // of a message the issue links to.
   {
     answer: commentReferences(),
     copies: (answer) => [marksAt(answer, "linked_from", 0, "node")],
@@ -752,9 +692,6 @@ for (const row of ROWS) {
   });
 }
 
-// The issue's references read names the row of the post, or of a block of it, by the head of the
-// post's words: a delete empties that name beside the node's mark, and leaves the row of another
-// post as the read gave it.
 test("a delete empties the name of an issue's references row whose node is the post or a block of it, and leaves another post's row as it was", () => {
   const reads = [
     {
@@ -784,16 +721,8 @@ test("a delete empties the name of an issue's references row whose node is the p
   }
 });
 
-// The architect's ruling of 2026-11-21 03:47Z on census rows 7.13 and 8.54: Dispatch refuses the
-// graph read of an id written short that names several items (`ID_AMBIGUOUS`), listing each with
-// its first line, and the page holds that refusal as the query's error, not as its answer. The
-// family's writer writes a correction into it as into an answer (`REFUSAL_FAMILIES`): the post's
-// item carries the edit's time, or loses its first line beside the delete's mark, and the refusal
-// stays a refusal, its other items as they were, so the list the reader chooses from stays drawn.
 const PREFIX_READ = ["references", "to", "dispatch://CORE-1/comment/5e6f7a8b"];
 
-/** Dispatch's refusal of the prefix read: the post and another comment, each with its first line,
- *  as the prefix layer lists them (`refs.Candidate`). */
 function prefixRefusal(): ApiError {
   const item = (id: string, first_line: string): IDCandidate => ({
     first_line,
@@ -809,7 +738,6 @@ function prefixRefusal(): ApiError {
   });
 }
 
-/** The items of the refusal the prefix read holds as its error, where it holds one. */
 function refusedItems(client: QueryClient): readonly IDCandidate[] | undefined {
   return ambiguousItems(client.getQueryState(PREFIX_READ)?.error);
 }
@@ -851,9 +779,6 @@ test("references to: an edit writes its time, and a delete its mark, into a refu
   client.clear();
 });
 
-// A read of the prefix out as the delete arrives, with no refusal before it, was asked before the
-// delete: the refusal it lands can list the post as it stood, so the delete is kept for that read
-// and written into the refusal as it lands, as into an answer such a read lands.
 test("references to: a refusal a read out at the delete lands takes the delete's mark", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const held = Promise.withResolvers<never>();
@@ -868,15 +793,8 @@ test("references to: a refusal a read out at the delete lands takes the delete's
   client.clear();
 });
 
-// TanStack empties a query's error while a read of it that holds no answer is out (`fetchState`),
-// so while a refused prefix is read again the cache holds no refusal, and the outline draws the
-// list it last drew (census row 8.54). A delete that arrives then gives that read up, which puts
-// the refusal back, writes its mark there, and reads the prefix again, holding the written refusal
-// beside the read asked again: the cache holds the list as the delete left it while that read is
-// out.
 test("references to: a delete that arrives while a refused prefix is read again marks the refusal, which the cache holds while the read it asks again is out", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // How each read of the prefix asked so far is refused, in the order they were asked.
   const refusals: ((reason: unknown) => void)[] = [];
   const observer = new QueryObserver(client, {
     queryFn: () => {
@@ -906,14 +824,6 @@ test("references to: a delete that arrives while a refused prefix is read again 
   }
 });
 
-// A prefix read can hold an answer beside a refusal: the id written short named the post once,
-// and a later read was refused (`ID_AMBIGUOUS`), listing the post among others; TanStack keeps the
-// answer and holds the refusal as the read's error, so the page lists the matches. The post's
-// delete writes its mark into both, as a read out at it is given up and the prefix asked again:
-// the refusal stays the read's error and its status, so the page still lists the matches, with the
-// post's line marked deleted, and does not take the prefix as resolved to the post, as writing the
-// answer by `setQueryData` would (it clears the error). Giving up the read asked again puts back
-// the written state, not the one from before the delete.
 test("references to: a delete writes its mark into an answer a refused prefix read holds beside its refusal, which stays the read's error", async () => {
   const answer = { edges: [], node: graphNode({ id: POST, kind: "comment", text: OLD_WORDS }) };
   const later = Promise.withResolvers<never>();
@@ -928,7 +838,6 @@ test("references to: a delete writes its mark into an answer a refused prefix re
     queryKey: PREFIX_READ,
   });
   const unsubscribe = page.subscribe(() => {});
-  /** What the read holds and how the page reads it. */
   const held = () => {
     const state = client.getQueryState(PREFIX_READ);
     const node = (state?.data as GraphReferences | undefined)?.node;
@@ -952,7 +861,6 @@ test("references to: a delete writes its mark into an answer a refused prefix re
   };
   try {
     await waitFor(() => expect(client.getQueryState(PREFIX_READ)?.status).toBe("error"));
-    // A read of the prefix is out beside the answer and the refusal as the delete arrives.
     void page.refetch();
     await waitFor(() => expect(asked).toBe(2));
     markCorrectedPost(client, correction("comment", POST, false));
@@ -968,11 +876,6 @@ test("references to: a delete writes its mark into an answer a refused prefix re
   }
 });
 
-// The architect's ruling of 2026-11-20 07:52Z: an answer composed before a correction cannot take
-// the correction's mark out. A read already out when the delete arrives was asked before it, so
-// the feed puts the delete's mark over it (`replaceQueryData`): the read is given up in the same
-// step and the list read again, so the answer the held read composed lands nowhere, and the
-// refetch, which fails here, leaves the mark where it is.
 test("an answer a read out at a delete lands with the post's words keeps the delete's mark, and no body, when the refetch after it fails", async () => {
   const list = ["issue-messages", "CORE-1"];
   const read: MessageRead = { message: messageOf(), replies: [] };
@@ -1004,8 +907,6 @@ test("an answer a read out at a delete lands with the post's words keeps the del
     feed.start();
     void hook.result.current.refetch();
     await waitFor(() => expect(reads).toBe(2));
-    // The answer the held read composed before the delete lands once the feed has written the
-    // delete's mark.
     const landAfterTheMark = client.getQueryCache().subscribe(() => {
       if (message()?.deleted_at !== DELETION.deleted_at) return;
       landAfterTheMark();
@@ -1025,14 +926,6 @@ test("an answer a read out at a delete lands with the post's words keeps the del
   }
 });
 
-// The issue's references read (`["issue", key,
-// "references"]`, the Artifacts tab's) names a comment on another issue that links to it by the
-// head of the comment's words. The comment's delete is that other issue's event, which names the
-// issue among those whose references it changed (`references_changed`), so the feed sends the
-// issue's references read again, and here that read fails. The tab then draws "References
-// unavailable" (`ArtifactsTab.tsx`, `QueryError`), not the rows; the answer the cache keeps, which
-// the tab draws while the read is retried and once a later read answers, holds the delete's mark
-// and an empty name, and none of the comment's words.
 test("an issue's references read whose refetch fails after a linking comment's delete keeps the delete's mark, an empty name and none of its words", async () => {
   const deleted = {
     ...correction("comment", POST, false, {
@@ -1060,11 +953,6 @@ test("an issue's references read whose refetch fails after a linking comment's d
   expect(read.kept).not.toContain(OLD_WORDS);
 });
 
-// The bound: a correction is kept for the reads out at its arrival of a query whose answer it
-// wrote nothing, and no longer. Here the list has no answer yet, so the delete writes nothing and
-// no write gives the read up: the answer it lands was composed before the delete, and is written
-// the delete's facts. Once the one read out has landed, an answer the cache is handed is left as
-// it is handed.
 test("a correction is kept only while a read out at its arrival is out", async () => {
   const list = ["issue-messages", "CORE-1"];
   const read: MessageRead = { message: messageOf(), replies: [] };
@@ -1082,11 +970,6 @@ test("a correction is kept only while a read out at its arrival is out", async (
   client.clear();
 });
 
-// The architect's ruling of 2026-11-20 13:35Z (W3): a kept correction is written into the answer
-// of a read it was kept for, and into no other. Here the delete is kept for the read of CORE-1's
-// list, out with no answer yet. CORE-2's list, of the same family, is read and answered while
-// that read is still out: the delete was not kept for it, and its answer is left as it lands.
-// The held read then lands, and takes the delete's facts.
 test("a kept correction is written into the answer of a read it was kept for, and not into another query's", async () => {
   const list = ["issue-messages", "CORE-1"];
   const other = ["issue-messages", "CORE-2"];
@@ -1106,7 +989,6 @@ test("a kept correction is written into the answer of a read it was kept for, an
   client.clear();
 });
 
-/** The document a margin shows on CORE-1: its spec. */
 const SPEC: Artifact = {
   created_at: "2026-11-19T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
@@ -1122,16 +1004,6 @@ const SPEC: Artifact = {
   versions: [],
 };
 
-// The architect's ruling of 2026-11-20 13:35Z, item 2: a write made after a correction's event
-// from an answer read before it. A margin action on a comment (`useMarginItems`) writes its value
-// over the issue's comments as it starts, and puts back the comments it read then where Dispatch
-// refuses it. Here the comment's author deletes it while an accept of its suggestion is out: the
-// delete's event is heard as the feed hears it (`hearLiveEvent`, then `markCorrectedPost`),
-// Dispatch refuses the accept, which has no replacement text left to move (`409 POST_DELETED`,
-// `commentAction` in `api/comment_actions.go`), and the rollback puts back the comments as they
-// stood before the delete. No read is out at the delete, so it is kept for the accept alone, which
-// is still pending then. The read of the comments after the rollback fails, and the margin's
-// comments read as deleted.
 test("a margin action refused after its comment's delete puts back no word of the comment", async () => {
   const client = new DispatchQueryClient({
     defaultOptions: {
@@ -1193,11 +1065,6 @@ test("a margin action refused after its comment's delete puts back no word of th
   }
 });
 
-// A kept edit is written into the answer the read it was kept for lands, and an answer composed
-// after a later edit, whose event has not arrived yet, carries that edit's time: the kept edit's
-// older time never moves it back. The list holds no copy of the post at the edit, so the edit
-// writes nothing there and is kept for the read out. Its delete's facts would apply whatever the
-// answer said.
 test("an answer that lands carrying a later edit than a kept one keeps its own edit's time", async () => {
   const list = ["issue-messages", "CORE-1"];
   const later = "2026-11-20T00:45:00.5Z";
@@ -1213,16 +1080,8 @@ test("an answer that lands carrying a later edit than a kept one keeps its own e
   client.clear();
 });
 
-/** The words the post's edit saves, as its own read of the post answers them. */
 const NEW_WORDS = "Hold the deploy until Monday.";
 
-// The margin's save of an edit reads the issue's comments again once Dispatch has answered it
-// (`useMarginItems`'s `editComment`), so that read answers the edit, and the edit's own event can
-// arrive while it is out. The event is heard as the feed hears it, with the viewer the feed reads
-// (`markCorrectedPost`): it writes the edit's mark into the comments without giving that read up
-// or asking it again, and the mark stays in what the read lands, which here carries the new words
-// without it. The margin's other reads are seeded and fresh, so the comments read is the only one
-// out.
 test("the margin's read after its own save of an edit is neither given up nor asked again by the viewer's edit event, and lands with the edit's mark", async () => {
   const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1269,29 +1128,16 @@ test("the margin's read after its own save of an edit is neither given up nor as
 
 const ISSUE_COMMENTS = ["comments", "CORE-1"];
 
-/** CORE-1's comments as a page that runs the event feed reads them (`commentsPage`). */
 interface CommentsPage {
-  /** Each read after the first, out until the row answers it, in the order they went out. */
   readonly asked: readonly ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[];
   readonly client: QueryClient;
   readonly feed: CorrectionFeed;
-  /** Unmounts the page and puts back its feed, its stub of the save and its cache. */
   close(): void;
-  /** The post as the cache holds it. */
   post(): CommentWithTrees | undefined;
-  /** Whether a read of the list is out (`fetching`), and how many reads of it have gone out. */
   reading(): { readonly fetchStatus: FetchStatus | undefined; readonly reads: number };
-  /** Reads the list again, for a reason of the page's own. */
   refetch(): void;
 }
 
-/**
- * CORE-1's comments as a page that runs the event feed reads them (`useEventFeed`, on
- * `correctionFeed`), on the page's own client, signed in as alice, who makes each correction
- * (`correction`): the post and another comment, before any edit. The first read answers at once,
- * and each later one stays out until the row answers it (`asked`), so the row reads how many
- * reads went out (`reading`) and what each lands. A save of a comment's body is answered at once.
- */
 async function commentsPage(): Promise<CommentsPage> {
   const asked: ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[] = [];
   let reads = 0;
@@ -1346,9 +1192,6 @@ async function commentsPage(): Promise<CommentsPage> {
   };
 }
 
-/** Saves the post's edit through the held-send store, as an editor whose host gave it no save of
- *  its own does (`saveCommentEdit`), and waits until the read of the comments its landing starts
- *  (`refreshAfter`) is out: the list's second read. */
 async function saveTheEdit(page: CommentsPage): Promise<void> {
   const edit = {
     base: OLD_WORDS,
@@ -1366,12 +1209,6 @@ async function saveTheEdit(page: CommentsPage): Promise<void> {
   await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 2 }));
 }
 
-// A save of a comment's body by this page reads the comments again once Dispatch has answered it
-// (`refreshAfter`), so that read answers the edit, and the edit's own event can arrive while it is
-// out. The event writes the edit's mark into the comments without giving that read up or asking
-// it again, so the edit sends no read but that one, and the mark stays in what the read lands,
-// which here carries the new words without it. A read the event gave up would have been asked
-// again in the same step, so the count of reads right after the event says whether it was.
 test("the viewer's edit event that arrives while the read their save's landing started is out sends no other read, and that read lands with the edit's mark", async () => {
   const page = await commentsPage();
   try {
@@ -1390,11 +1227,6 @@ test("the viewer's edit event that arrives while the read their save's landing s
   }
 });
 
-// Only the viewer's own edit of the comment whose save started the read is an edit that read
-// already answers. An edit of another comment, or of the same comment by someone else, gives the
-// read up and asks it again in the same step, as any correction does to a read out of a query it
-// writes (`replaceQueryData`): the page never has two reads of one query out, so a third read
-// right after the event is the second given up and asked again.
 for (const [whose, edited] of [
   ["of another comment", correction("comment", OTHER, true)],
   [
@@ -1414,9 +1246,6 @@ for (const [whose, edited] of [
   });
 }
 
-// A save's read answers the edit only while it is out. Once it has landed, a read the page asks
-// later for a reason of its own is out at the edit's event as any read can be, and the event gives
-// it up and asks it again.
 test("the viewer's edit event that arrives once the read their save started has landed gives a later read up and asks it again", async () => {
   const page = await commentsPage();
   try {
@@ -1433,11 +1262,6 @@ test("the viewer's edit event that arrives once the read their save started has 
   }
 });
 
-// A delete empties the anchor quote of the post's own cached events where it emptied the
-// comment's (`markedEvent`), as the server's read of the log does (`attachPostMarks`): an insert
-// suggestion's quote is the text it put in the document, the comment's own words, which the delete
-// clears (`clearDeletedPostBody`), and the delete's own event carries the anchor with that quote
-// empty. A replace suggestion's quote is the document's own text, which its delete leaves.
 test("a delete empties a cached event's anchor quote where its own event's is empty, and keeps a replace suggestion's", () => {
   const anchor = {
     artifact_id: "doc-1",
@@ -1471,14 +1295,6 @@ test("a delete empties a cached event's anchor quote where its own event's is em
   });
 });
 
-// A delete empties the anchor quote of a cached Inbox thread row whose root is the post, where it
-// emptied the comment's. The row carries its root comment's anchor (`readMyReplyRows` in
-// `api/replies.go`), and the card prints that anchor's quote above the thread (`ThreadQuote`).
-// Where the root is a pending insert suggestion, the quote is the text the insert put in the
-// document, the comment's own words: its delete empties the row's quote, as it does the comment's
-// own copies and its events', so no word of the suggestion stays in the row. The control: a
-// delete that leaves the quote, a replace suggestion's or a plain comment's, which is the
-// document's own text, leaves the row's.
 test("a delete empties a cached Inbox thread row's anchor quote where its own event's is empty, and keeps a quote of the document's text", () => {
   const rows = ["me", "replies", "inbox"];
   const rowAfter = (cached: string, deleted: string) => {

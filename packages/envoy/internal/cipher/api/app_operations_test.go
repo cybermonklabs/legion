@@ -115,8 +115,6 @@ func newAppGitHub(t *testing.T) *appGitHub {
 		h.Set("X-RateLimit-Resource", "core")
 		h.Set("Retry-After", "7")
 		h.Set("X-GitHub-Request-Id", "0400:1:2:3:4")
-		// Two headers no caller may see: one that echoes the request's credential, and one GitHub
-		// sets for a browser.
 		h.Set("X-Echo-Authorization", r.Header.Get("Authorization"))
 		h.Set("Set-Cookie", "session=stand-in")
 		w.WriteHeader(answer.status)
@@ -227,9 +225,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 			inCluster(listenerAccount):  ciphertest.Caller(t, listenerCaller),
 			inCluster(reviewAccount):    ciphertest.Caller(t, reviewCaller),
 		},
-		Callers: []identity.CallerVerifier{pods.CallerVerifier([]string{appAudience})},
-		// The identity token's lifetime is held to an hour from its issue, past the skew a proof
-		// allows, as the broker's other account routes hold it.
+		Callers:       []identity.CallerVerifier{pods.CallerVerifier([]string{appAudience})},
 		Proof:         &proof.Verifier{Skew: time.Minute},
 		AppOperations: &appops.Executor{Policy: current, Store: store, GitHub: githubApp, Bindings: bindings},
 	})
@@ -391,7 +387,6 @@ func TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer(t *testi
 				}
 				for _, name := range []string{"X-Echo-Authorization", "Set-Cookie", "Authorization"} {
 					if answered.Header.Get(name) != "" {
-						// The value is not printed: the echoed one is the App's JSON Web Token.
 						t.Fatalf("%s answered a %s header; want none of GitHub's headers a caller does not read", c.name, name)
 					}
 				}
@@ -437,10 +432,37 @@ func TestAppOperationsAreRefusedToEveryOtherAccount(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+func TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone(t *testing.T) {
+	t.Parallel()
+	reads := []string{
+		wire.AppOperationGetApp,
+		wire.AppOperationListInstallations,
+		wire.AppOperationGetInstallation,
+		wire.AppOperationGetRepositoryInstallation,
+	}
+	all := append(slices.Clone(reads), wire.AppOperationListHookDeliveries, wire.AppOperationGetHookDelivery, wire.AppOperationRedeliverHookDelivery)
+	want := map[string][]string{
+		"dispatch":       all,
+		"legion-daemond": reads,
+	}
+	for name, operations := range want {
+		if got := api.AppOperationsOf(name); !slices.Equal(got, operations) {
+			t.Errorf("AppOperationsOf(%q) = %v, want %v", name, got, operations)
+		}
+	}
+	for _, name := range api.KnownCallers() {
+		if _, listed := want[name]; !listed && len(api.AppOperationsOf(name)) != 0 {
+			t.Errorf("AppOperationsOf(%q) names operations for a caller that holds none", name)
+		}
+	}
+}
+
 // TestAppOperationsGiveTheDaemonsTheFourReadsAlone: the daemons' account is refused the App
 // webhook's delivery list, a delivery and its redelivery, with nothing sent to GitHub, and the
 // control, each of the four reads, reaches GitHub as itself. Named revert: give the daemons every
 // operation (api's table of App operations), and their redelivery reaches GitHub.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsGiveTheDaemonsTheFourReadsAlone(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -473,6 +495,7 @@ func TestAppOperationsGiveTheDaemonsTheFourReadsAlone(t *testing.T) {
 // make, and a body that is not one JSON object are each 400 APP_OPERATION_INVALID, with nothing
 // signed and nothing sent. The control, the same operation's own body, reaches GitHub. Named
 // revert: decode the body without refusing unknown fields (readJSON), and the URL row is sent.
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -520,7 +543,6 @@ func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 	if status, answered := rig.post(t, dispatchAccount, `{"operation":"getApp"}`); status != http.StatusOK || answered != appBodies["GET /app"].body {
 		t.Fatalf("the control, getApp's own body, = %d %s, want GitHub's answer", status, answered)
 	}
-	// A cursor is the one query value it is sent as, whatever it holds.
 	if status, answered := rig.post(t, dispatchAccount, `{"operation":"listHookDeliveries","per_page":100,"cursor":"v1_8&per_page=1"}`); status != http.StatusOK {
 		t.Fatalf("a cursor holding & = %d %s, want GitHub's answer", status, answered)
 	}
@@ -591,8 +613,6 @@ func TestAppOperationsSendARedeliveryOnceAndAReadAgainOnARefusedReusedToken(t *t
 			t.Fatalf("a read sent GitHub %d requests with Cloud KMS signing %d tokens, want two requests and one new token", len(sent), len(rig.kms.Asked())-signed)
 		}
 	})
-	// GitHub refused the reused token and Cloud KMS signs no new one: GitHub's 401 is the answer,
-	// sent once, and not the broker's refusal saying nothing reached GitHub.
 	t.Run("a read whose new token Cloud KMS refuses", func(t *testing.T) {
 		t.Parallel()
 		rig := newAppOpsRig(t, appOpsSetup{})

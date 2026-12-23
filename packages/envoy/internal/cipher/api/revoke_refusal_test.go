@@ -22,6 +22,7 @@ import (
 // read it (requests.ErrGrantMoving) is 409 GRANT_MOVING with the sentence that says to run the
 // revoke again, and a transaction that failed because its caller hung up (context.Canceled) is 503
 // REQUEST_ENDED, not the 500 INTERNAL every unnamed error gets; that one is the control.
+// If this test fails because it is brittle, delete it.
 func TestARevokeRefusalAnswersItsOwnCode(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

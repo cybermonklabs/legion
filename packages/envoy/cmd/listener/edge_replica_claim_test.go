@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// edgeProcessCall sends a /v1 request to the listener process edge under token, signed by caller
-// as an agent's client signs one, and returns the status and body it answered.
 func edgeProcessCall(t *testing.T, caller *ciphertokentest.Caller, edge *listenerProcess, token, method, path, body string) (int, string) {
 	t.Helper()
 	origin := "http://127.0.0.1:" + strconv.Itoa(edge.port)
@@ -41,14 +39,6 @@ func edgeProcessCall(t *testing.T, caller *ciphertokentest.Caller, edge *listene
 	return response.StatusCode, string(answer)
 }
 
-// Two edge replicas, A and B, serve PRIV beside a shared listener, which takes the role lane. An
-// edge session registers through A, and A relays its agent messages. The session then claims a
-// role of PRIV through B: the claim renews the session's record with B's machine, which moves the
-// session's relay from A to B, and B relays the session on the projects of the claim's own token,
-// so its next agent message and a message to its role, which the shared listener forwards to its
-// agent subject, both reach it before it registers again. The controls: the session's agent
-// message reaches it through A before the claim, and a claim through B of a role of another
-// project is refused and moves nothing.
 func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -87,14 +77,6 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	publish(t, publisher, before)
 	frames := standIn.collect(t, 1, 20*time.Second)
 	requireFrames(t, frames, before)
-	// The claim below moves the relay to B, which restarts the session's consumer at its ack
-	// floor. Until the server has taken A's ack of this frame, the move can send it again: A gives
-	// back the frames it holds unacknowledged, and B's restart, finding the frame still awaiting
-	// its ack, deletes the consumer and creates it again at the floor. A delete that soon after
-	// the delivery can also meet the consumer's state write still under way, which fails the
-	// create (awaitSessionConsumerStored). So the row waits for the server to take A's ack, and
-	// then for the consumer's stored state: A then holds nothing, and B's restart keeps the
-	// consumer and starts past this frame.
 	awaitAcked(t, consumers, sessionID, frames[0].seq)
 	awaitSessionConsumerStored(t, publisher.Conn, sessionID)
 
@@ -106,15 +88,10 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	if status, body := edgeProcessCall(t, caller, b, token, http.MethodPost, "/v1/roles/set", claim); status != http.StatusOK {
 		t.Fatalf("the session's claim of %s through B: status %d %s", role, status, body)
 	}
-	// A gives the session up once its copy of the record names B, so a message stored from here
-	// on is B's to relay or nobody's.
 	a.WaitForOutput(t, `"reason":"session_not_ours"`)
 
 	after := newEnvelope("agent", agentSubject, "after the claim")
 	publish(t, publisher, after)
-	// The claim moved the relay from A to B, and B's restart kept the consumer past the "before"
-	// frame the session acknowledged, so the "after" frame is the next one to reach the session:
-	// no frame is lost across the relay handoff, and none the session already wrote comes again.
 	requireEventuallyDelivered(t, standIn, after, 20*time.Second)
 
 	const summary = "to the role claimed through B"
@@ -126,15 +103,6 @@ func TestARoleClaimOnAnotherEdgeReplicaKeepsDelivery(t *testing.T) {
 	}
 }
 
-// M4: a role claim through a replica whose relay run for the session had ended for want of an
-// admission. The claim records the admission and renews the entry, but the entry's change is a
-// relayCheck, which starts no ended run (sessionRelays.apply), so without a resume the session's
-// messages wait until its next registration. The run is made to end as a replica's restart ends
-// it: the admission is forgotten and the relays lose and regain the durable binding, so the run
-// started again finds no admission. The refresh then sends the resume a registration sends
-// (api.go, the roleSetHandler write), which starts the ended run. Controls: the relay delivers the
-// session's first message before the admission is lost, and, when the resume is missing, a
-// registration after the probe's window delivers the message the probe waited for.
 func TestAnEdgeRoleClaimResumesARelayRunThatEndedForWantOfAnAdmission(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})

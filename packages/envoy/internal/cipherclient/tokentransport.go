@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/tokentransport.go
-
 package cipherclient
 
 import (
@@ -12,19 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// refusalReadLimit bounds what tokenTransport reads of a 401's body to find its code: a refusal is
-// one small JSON object, and whatever a longer body holds past this is handed on unread.
 const refusalReadLimit = 64 << 10
 
 // TokenTransportOptions adds service-specific behavior without changing the
 // default refusal contract used by Dispatch and the Envoy listener.
 type TokenTransportOptions struct {
-	// AdditionalInactiveRefusal checks the buffered body of a 401 that did not
-	// have the native inactive-token code. The transport still returns the body unchanged.
 	AdditionalInactiveRefusal func([]byte) bool
 
-	// MarkAcquisitionErrors distinguishes errors obtaining a token from errors
-	// sending the signed request to a service.
 	MarkAcquisitionErrors bool
 }
 
@@ -34,12 +26,8 @@ type TokenAcquisitionError struct{ err error }
 func (e *TokenAcquisitionError) Error() string { return e.err.Error() }
 func (e *TokenAcquisitionError) Unwrap() error { return e.err }
 
-// tokenTransport presents a Client's token, beside a proof of the key it is bound to, on every
-// request it carries.
 type tokenTransport struct {
-	client *Client
-	// signed is NewDPoPTransport over the client's key, one for the transport's life, so the
-	// nonce a server sends is carried in every later proof.
+	client  *Client
 	signed  http.RoundTripper
 	options TokenTransportOptions
 }
@@ -79,7 +67,6 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if token == nil {
 		var err error
 		if token, err = t.client.Token(r.Context()); err != nil {
-			// A RoundTripper closes the body it is given, whether it sends the request or not.
 			if r.Body != nil {
 				r.Body.Close()
 			}

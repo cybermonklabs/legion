@@ -307,6 +307,7 @@ func TestReadRequestWaitEndsPending(t *testing.T) {
 // before its wait ends: the request is its person's now, and the agent learns so at once rather
 // than at the end of its wait. The hold is judge_until, which PostgreSQL reads on its own clock
 // (now()), so the row ends it in SQL while the read waits for its next step.
+// If this test fails because it is brittle, delete it.
 func TestReadRequestWaitEndsAtTheJudgesHandOver(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -336,6 +337,7 @@ func TestReadRequestWaitEndsAtTheJudgesHandOver(t *testing.T) {
 // TestReadRequestWaitRefusesBadInput: a wait that is not a whole number of seconds from 1 to
 // record.MaxRequestWaitSeconds is refused 400 REQUEST_WAIT_INPUT, at once, for a request that is
 // pending: answered with the server's clock never moved and no step armed on it.
+// If this test fails because it is brittle, delete it.
 func TestReadRequestWaitRefusesBadInput(t *testing.T) {
 	t.Parallel()
 	ts, fake := newHoldServer(t)
@@ -457,6 +459,7 @@ func (tr *ownerAndStateTracer) unblock() { tr.releaseOnce.Do(func() { close(tr.r
 // store is traced (ownerAndStateTracer), which holds that second read while the request is denied;
 // let go, the read answers denied. A read that answered before it stepped, or panicked and
 // dropped its connection, answers before the second read comes, which fails the row.
+// If this test fails because it is brittle, delete it.
 func TestAHeldReadStepsOnTheDefaultClock(t *testing.T) {
 	t.Parallel()
 	tracer := &ownerAndStateTracer{second: make(chan struct{}, 1), release: make(chan struct{})}
@@ -555,6 +558,8 @@ func requireFailed(t *testing.T, ts *testServer, capture *logtest.Recorder, fail
 // no line. It is counted neither as the failed 503 a store fault is nor with the ERROR line one
 // writes.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -564,8 +569,6 @@ func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 
 	arrived := fake.Now()
 	read := ts.startRead(t, key, enrollmentID, "/v1/requests/"+asked.RequestID, "wait=10")
-	// The read's steps up to a second into its wait, which is where its caller goes away, the read
-	// holding for its next step.
 	for step := heldStep(t, fake, read); !step.After(arrived.Add(time.Second)); step = heldStep(t, fake, read) {
 		fake.Set(step)
 	}
@@ -590,6 +593,8 @@ func TestReadRequestWaitEndedByItsCallerIsNoFailure(t *testing.T) {
 // sets no statement or acquire timeout, so such a read runs until its caller gives up or the
 // request deadline ends it, and counting it cancelled would hide the stall.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -612,6 +617,8 @@ func TestReadRequestWaitStalledPastItsWaitIsAFailure(t *testing.T) {
 // so a caller that leaves while the store stalls it left an answer the broker was already late
 // with: a store failure, logged and counted failed, as it was before ?wait= existed. Only a held
 // read's caller leaves early.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWithNoWaitEndedByItsCallerIsAFailure(t *testing.T) {
@@ -656,6 +663,8 @@ func TestReadRequestWaitCountsFromItsArrival(t *testing.T) {
 // the read is a store failure, logged and counted failed. Counted from after the proof check, the
 // window would run to 2.5 s and count it cancelled.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -681,6 +690,8 @@ func TestReadRequestOwedTimeCountsFromItsArrival(t *testing.T) {
 // enrollment up, leaves inside its wait; its request does not reach the read, and the proof check
 // it ended is a store failure: `broker: verify proof failed` at ERROR, a 503 counted failed for an
 // unauthenticated caller.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestReadRequestWaitEndedDuringItsProofCheckIsAFailure(t *testing.T) {

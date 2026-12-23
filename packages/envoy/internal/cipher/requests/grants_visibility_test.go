@@ -50,21 +50,19 @@ func TestAServicePodsAutomaticGrantIsOnNoPersonsGrantList(t *testing.T) {
 // TestAGrantUnderNoServicesLoginStaysOffEveryoneElsesList: a pod no service's launcher enrolled
 // holds an automatic grant with no approver and no operator. It is on nobody's list, just as a
 // service pod's is. A grant on a person's own session stays that person's alone.
+// If this test fails because it is brittle, delete it.
 func TestAGrantUnderNoServicesLoginStaysOffEveryoneElsesList(t *testing.T) {
 	t.Parallel()
 	m, _, _, operator := newFixture(t)
 	withSharedToken(t, m)
 	ctx := context.Background()
 
-	// A pod no service's launcher enrolled: no operator on the enrollment, no service on the
-	// credential, and the policy gives it the shared agent-tier secret without asking.
 	plain, plainKey := insertEnrollment(t, m.Store, "pod", "plain-pod-"+t.Name(), nil, nil, new(handLaunchedAccount))
 	orphan, err := m.Create(ctx, plain, signRequest(t, m, plainKey, "need it", sharedToken), "")
 	if err != nil || orphan.GrantID == nil {
 		t.Fatalf("Create(a pod no service's launcher enrolled) = %+v, %v; want an automatic grant", orphan, err)
 	}
 
-	// A box session of the operator's own machine: its credential names no service either.
 	box, key := newEnrollment(t, m.Store, "session", "box-c-"+t.Name(), new(fixtureOperator), nil)
 	auto, err := m.Create(ctx, box, signRequest(t, m, key, "need it", sharedToken), "")
 	if err != nil || auto.GrantID == nil {

@@ -78,6 +78,7 @@ func TestWithNoBoundEveryP0IssueStarts(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A bound of 2 that legion.yaml gives is used from the first pass: with two P0 holders the third
 // P0 issue starts no slot, waits first in the line, ahead of the P1 root, and the pass logs its
 // refusal with the bound.

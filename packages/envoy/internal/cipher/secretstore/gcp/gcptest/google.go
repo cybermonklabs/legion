@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// The stand-ins in this file are what Google's own loaders read, for a test that arms those
-// loaders by name (UseCredentialsFileLoading, UseMetadataServer, UsePathGcloud) rather than the
-// seams the Use helpers of use.go fill: a token endpoint and the service-account key files that
-// name it, a metadata server GCE_METADATA_HOST points at, and a gcloud configuration directory
-// with a stub gcloud alone on PATH.
-
 // StartGoogleTokenServer answers Google's JWT-bearer grant, as oauth2.googleapis.com/token does
 // for a service-account key, with the token not-a-secret-for-<the assertion's iss>, so a call read
 // back names the key that signed it. It answers its URL, which WriteServiceAccountFile writes as

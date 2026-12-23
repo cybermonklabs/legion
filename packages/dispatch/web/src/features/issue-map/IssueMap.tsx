@@ -46,29 +46,10 @@ import {
   tooManyToDrawLine,
 } from "./issue-map-words";
 
-/**
- * The map of one issue tree, above the list of children of its Children tab: the
- * issue's children and grandchildren as cards in lanes, with an arrow from each card to each card
- * that waits on it. One request draws it (`issueMapQuery`), and a write, claim or release of an
- * issue of the tree refreshes that read, so an open map follows the work with no reload.
- *
- * The server fixes the lanes and the columns, so the page lays the cards out in a CSS grid and
- * routes the arrows through the free space between them (`routeArrows`): no layout library, which
- * would add a large dependency to this chunk to recompute what the answer already carries.
- *
- * Below `lg` the map draws no arrow and lists the lanes one under another, the cards of each in
- * column order. The words on each card say the same as the arrows at every width
- * (`issue-map-words.ts`), so nothing a reader needs is in the arrows alone.
- */
-
-/** Tailwind's `lg`, in `rem` as the stylesheet declares it, so the map and the classes switch at
- *  one width whatever the reader's default font size (`features/shell/useDialog.ts`). */
 const ARROWS_QUERY = "(min-width: 64rem)";
 
 type CardState = "bright" | "dim" | "done";
 
-/** A card is bright in the statuses of work that moves, the app's one
- *  typed set of them (`MOVING_STATUSES`): `retro` is dim, because its work has merged. */
 function cardState(status: string): CardState {
   if (status === "done") return "done";
   return MOVING_STATUSES.has(status) ? "bright" : "dim";
@@ -96,10 +77,6 @@ function placeCards(cards: readonly IssueMapCard[]): readonly Placed[] {
   });
 }
 
-/** The box of each drawn card in the map's own coordinates, and the size of the map, or
- *  undefined where the map is not laid out: a card the answer names that the page has not drawn
- *  yet, or a box of no size, which is every box in happy-dom, where nothing is laid out. The
- *  router is then never handed a layout its arrows have no boxes for. */
 interface Measured {
   readonly cards: ReadonlyMap<string, Box>;
   readonly channel: number;
@@ -126,8 +103,6 @@ function measureCards(host: HTMLElement, keys: readonly string[]): Measured | un
   for (const key of keys) {
     if (!cards.has(key)) return undefined;
   }
-  // The lane's Tailwind gaps and padding are 3rem across and 1rem down. Read the root font
-  // with the boxes so the router receives those same spaces in pixels at any font size.
   const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
   if (!Number.isFinite(rem) || rem <= 0) return undefined;
   return { cards, channel: rem, gutter: 3 * rem, height: origin.height, width: origin.width };
@@ -180,7 +155,6 @@ function useMeasuredCards(
     };
     read();
     window.addEventListener("resize", schedule);
-    // happy-dom lays nothing out and has no `ResizeObserver`; there every box reads 0×0 anyway.
     const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(schedule);
     sizes?.observe(box);
     for (const drawn of box.querySelectorAll("[data-map-card]")) sizes?.observe(drawn);
@@ -318,9 +292,6 @@ function MeasuredArrows({
 
 const CARD_CLASS = "block w-64 rounded-lg border p-3 text-sm";
 
-/** One ground and one border colour, never two of either: two utilities of one property leave
- *  the stylesheet's own order to decide which colour a card wears. A card the reader marks keeps
- *  its colours and takes a shadow, so the mark is no colour a reader must tell from another. */
 function cardClassName(state: CardState, marked: boolean): string {
   const ground = state === "bright" ? surfaceBg : surfaceMutedBg;
   const edge = state === "bright" ? borderStrong : borderDefault;
@@ -399,8 +370,6 @@ function MapCard({
   );
 }
 
-/** One lane: the child at its head, where it has one, and the cards of its children standing in
- *  their columns. Its padding and its gaps are the free space the arrows are routed through. */
 function Lane({
   lane,
   first,
@@ -457,7 +426,6 @@ function Lane({
   );
 }
 
-/** Shared controls inherit the enclosing page's tooltips and words. */
 function MapRegion({ children }: { children: ReactNode }): ReactNode {
   return (
     <section aria-label="Map" className="mb-3" data-testid="issue-map">
@@ -546,7 +514,6 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
       <div
         className={`overflow-x-auto rounded-xl border ${borderDefault}`}
         data-layout-scroll="map"
-        // Card links remain in Tab order; Firefox must not add a stop on their scroll box.
         tabIndex={keys.length > 0 ? -1 : undefined}
       >
         <div className={`relative ${wide ? "w-max min-w-full" : "w-full"}`} ref={host}>

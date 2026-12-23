@@ -1,9 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// A stub gcloud whose child holds its output open, and the reads of /proc that see that child
-// running while a gcloud call runs and gone once the call has ended. They build where /proc's stat
-// file has the shape procState reads: Linux on amd64 or arm64.
-
 package gcptest
 
 import (
@@ -205,8 +201,6 @@ func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, re
 		}
 		release()
 		c.CleanUp(t)
-		// Past the give-up moment Received would wait no time at all, so the released call is
-		// given a share of the margin kept for this cleanup to end, and kill its stub, instead.
 		select {
 		case <-finished:
 		case <-time.After(testwait.CleanupShare):

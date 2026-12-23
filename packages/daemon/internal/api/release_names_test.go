@@ -29,6 +29,7 @@ import (
 // The controls (the pull request records each run): the 502 and the 503 writing no log line fail
 // the log rows.
 func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T) {
+	t.Parallel()
 	h, broker := sessionHoldHarness(t)
 	owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 	h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
@@ -136,6 +137,7 @@ func (s releaseOnlyStore) ReleaseHolds(context.Context, supervise.Claim, []super
 // embedded store's is promoted and nothing is recorded: the token is unknown after a release the
 // store took.
 func TestAReleaseRecordsTheBootTokenItsClaimCarries(t *testing.T) {
+	t.Parallel()
 	const boot = "a-release-boot-token"
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-903-implementer"), Generation: 3, BootTokenHash: supervise.HashBootToken(boot)}
 	ctx := context.Background()

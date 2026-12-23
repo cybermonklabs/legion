@@ -7,8 +7,6 @@ import type { ReactNode } from "react";
 import { pressHeld } from "../__tests__/held-press";
 import { QueryError } from "./QueryError";
 
-/** A read drawn as the Artifacts tab draws its references: its answer, or, once a read of it
- *  failed, the line that says so, with Retry held while a read is out. */
 function Read({ read }: { read: () => Promise<string> }): ReactNode {
   const query = useQuery({ queryFn: read, queryKey: ["read"] });
   return query.isError ? (
@@ -22,10 +20,6 @@ function Read({ read }: { read: () => Promise<string> }): ReactNode {
   );
 }
 
-// A read that answered and then failed draws the line over the answer it still holds, so the line
-// stands while the read Retry sends is out. Retry is held then, never disabled: the browser takes
-// the focus off a control that turns disabled, which would leave the keyboard reader who pressed it
-// on the page's body. Held, it keeps the focus, and a second press sends no second read.
 test("Retry keeps the focus while the read it sent is out, and a press then sends nothing", async () => {
   const held = Promise.withResolvers<string>();
   let reads = 0;

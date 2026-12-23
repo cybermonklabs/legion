@@ -205,6 +205,7 @@ exec sleep 5
 // to the person as the time it had, not as the signal that killed op. exec.Cmd.Wait answers the
 // kill as an *exec.ExitError ("signal: killed"), with no context error of its own, so a client
 // that answered Wait's error alone would leave failureWords with no deadline to name.
+// If this test fails because it is brittle, delete it.
 func TestAnOpThatOutlivesItsDeadlineTellsThePersonTheTimeItHad(t *testing.T) {
 	bin := t.TempDir()
 	if err := testexec.WriteFile(filepath.Join(bin, "op"), []byte(slowOp), 0o755); err != nil {
@@ -268,6 +269,7 @@ func firstOpItem(t *testing.T) []byte {
 // cipher field on its standard input, as an item template, and none of them among its
 // arguments, which other processes of the machine can read; and each command is the one the
 // client documents.
+// If this test fails because it is brittle, delete it.
 func TestOpCommandsCarryNoValue(t *testing.T) {
 	putFakeOpOnPath(t, os.DevNull)
 	var calls []opCall
@@ -281,7 +283,6 @@ func TestOpCommandsCarryNoValue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	// A Put writes onto the item as op read it, here the one the create answered.
 	made.Credential, made.Cipher = item.Credential, item.Cipher
 	if _, err := client.Put(ctx, made); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -356,6 +357,7 @@ func TestOpPutTagsWritesTheTagsAloneAsFieldAssignments(t *testing.T) {
 // back with the credential and the cipher fields changed - a tag's field set, a removed tag's
 // field dropped, a new tag's field added in the cipher section - and every other key and field as
 // op answered it.
+// If this test fails because it is brittle, delete it.
 func TestOpPutKeepsTheFieldsCipherDoesNotOwn(t *testing.T) {
 	putFakeOpOnPath(t, os.DevNull)
 	var calls []opCall

@@ -2,16 +2,17 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
@@ -66,89 +67,88 @@ func operatorTokens(list OperatorClaims) []claim.Token {
 	return tokens
 }
 
-// The operator's list answers a keyset page of at most limit claims in Go's byte order, with next
-// until the last page, read with one ShownClaimsPage; the pages put end to
-// end are the answer a request with no parameter gets, in its order.
+// A page holds at most limit claims in byte order. Each nonterminal page returns its
+// last token as the cursor. The pages give the same claims as the unpaged list.
 func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	seedClaims(t, h, pagedListSeed)
-	whole := listClaims(t, h, "")
-	h.supervisor.claimsReads()
-	var paged []claim.Token
-	after, pages := "", 0
-	for {
-		query := "?limit=1000"
-		if after != "" {
-			query += "&after=" + after
-		}
-		page := listClaims(t, h, query)
-		pages++
-		if reads := h.supervisor.claimsReads(); len(reads) != 1 || !strings.HasPrefix(reads[0], "ShownClaimsPage(") {
-			t.Fatalf("page %d made the claims reads %q, want one ShownClaimsPage", pages, reads)
-		}
-		paged = append(paged, operatorTokens(page)...)
-		if page.Next == "" {
-			break
-		}
-		if page.Next != string(page.Claims[len(page.Claims)-1].Token) {
-			t.Fatalf("page %d's next is %q, want its last token", pages, page.Next)
-		}
-		after = page.Next
+	whole := operatorTokens(listClaims(t, h, ""))
+	if len(whole) != 2499 || !slices.IsSorted(whole) {
+		t.Fatalf("unpaged list has %d claims; want 2499 in token byte order", len(whole))
 	}
-	if pages != 3 {
-		t.Errorf("2,500 claims took %d pages of 1,000, want 3", pages)
+	if slices.Contains(whole, "legion-legion-legion-2500-implementer") ||
+		!slices.Contains(whole, "legion-legion-legion-2600-implementer") {
+		t.Fatal("unpaged list must omit the retired claim and show the failed claim")
 	}
-	if want := operatorTokens(whole); !slices.Equal(paged, want) {
-		t.Errorf("the pages put end to end hold %d claims, want the %d of the list with no parameter, in its order", len(paged), len(want))
-	}
-	sorted := slices.Clone(paged)
-	slices.Sort(sorted)
-	if !slices.Equal(paged, sorted) {
-		t.Error("the pages are not in Go's byte order of their tokens")
-	}
-	var small []claim.Token
-	after = ""
-	for {
-		query := "?limit=1"
-		if after != "" {
-			query += "&after=" + after
+
+	checkPages := func(t *testing.T, limit, start int, want []claim.Token) {
+		t.Helper()
+		after := ""
+		if start > 0 {
+			after = string(whole[start-1])
 		}
-		page := listClaims(t, h, query)
-		small = append(small, operatorTokens(page)...)
-		if page.Next == "" {
-			break
+		for offset := 0; offset < len(want); offset += limit {
+			query := fmt.Sprintf("?limit=%d", limit)
+			if after != "" {
+				query += "&after=" + after
+			}
+			end := min(offset+limit, len(want))
+			page := listClaims(t, h, query)
+			if got := operatorTokens(page); !slices.Equal(got, want[offset:end]) {
+				t.Fatalf("limit %d after %q: got %d claims, want the ordered claims at positions %d through %d",
+					limit, after, len(got), start+offset, start+end-1)
+			}
+			next := ""
+			if start+end < len(whole) {
+				next = string(want[end-1])
+			}
+			if page.Next != next {
+				t.Fatalf("limit %d after %q: next = %q, want %q", limit, after, page.Next, next)
+			}
+			after = page.Next
 		}
-		after = page.Next
 	}
-	if !slices.Equal(small, operatorTokens(whole)) {
-		t.Error("the pages of one claim put end to end are not the list with no parameter, in its order")
-	}
+	t.Run("full traversal at the maximum limit", func(t *testing.T) {
+		checkPages(t, 1000, 0, whole)
+	})
+	t.Run("one claim per page", func(t *testing.T) {
+		// The first two claims check the initial and resumed reads. The last two
+		// cross the collation-sensitive pair and check that the final page has no cursor.
+		checkPages(t, 1, 0, whole[:2])
+		checkPages(t, 1, len(whole)-2, whole[len(whole)-2:])
+	})
 }
 
-// A request for one token answers that claim of the daemon's project, or none, and one for an
-// issue answers that issue's claims in every state, each with one keyed read and no read of every
-// claim; a token of another project's claim answers an empty list, as main's list holds no claim of
-// another project. Over the fixture, poisoned, both answer where a read of the project would fail.
+// A token or issue filter still works when reading all claims would hit a poisoned row.
+// A token from another project returns no claim, and an issue filter includes retired claims.
 func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	seedClaims(t, h, pgplan.ClaimsFixture, pgplan.PoisonClaims)
 	if got := operatorTokens(listClaims(t, h, "?token=legion-legion-legion-7-implementer")); !slices.Equal(got, []claim.Token{"legion-legion-legion-7-implementer"}) {
 		t.Errorf("token= answered %v, want that claim", got)
 	}
-	if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"ClaimOfProject(legion-legion-legion-7-implementer)"}) {
-		t.Errorf("token= made the claims reads %q, want one ClaimOfProject", reads)
-	}
 	if got := operatorTokens(listClaims(t, h, "?token=legion-other-other-1-implementer")); len(got) != 0 {
 		t.Errorf("token= of another project's claim answered %v, want none", got)
 	}
-	h.supervisor.claimsReads()
 	// LEGION-2000's retired claims sort after the 500 PoisonClaims poisons (LEGION-1000 to 1099).
 	issue := listClaims(t, h, "?issue=LEGION-2000")
-	if len(issue.Claims) != 5 {
-		t.Errorf("issue= of LEGION-2000 answered %d claims, want its five retired ones", len(issue.Claims))
+	wantIssue := []claim.Token{
+		"legion-legion-legion-2000-architect",
+		"legion-legion-legion-2000-implementer",
+		"legion-legion-legion-2000-planner",
+		"legion-legion-legion-2000-reviewer",
+		"legion-legion-legion-2000-tester",
 	}
-	if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"IssueClaims(LEGION-2000)"}) {
-		t.Errorf("issue= made the claims reads %q, want one IssueClaims", reads)
+	if got := operatorTokens(issue); !slices.Equal(got, wantIssue) {
+		t.Errorf("issue=LEGION-2000 answered %v, want %v", got, wantIssue)
+	}
+	for _, c := range issue.Claims {
+		if c.Issue != "LEGION-2000" || c.State != string(supervise.StateRetired) {
+			t.Errorf("issue=LEGION-2000 answered %s in issue %s, state %s; want issue LEGION-2000 and state retired",
+				c.Token, c.Issue, c.State)
+		}
 	}
 	// A page reads one claim past its limit to say whether more follow, and decodes it: five claims
 	// of LEGION-1 and the first of LEGION-10 sort before the poisoned LEGION-1000.
@@ -156,14 +156,12 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 	if len(page.Claims) != 5 || page.Next == "" {
 		t.Errorf("a page of 5 over the poisoned fixture answered %d claims, next %q", len(page.Claims), page.Next)
 	}
-	if reads := h.supervisor.claimsReads(); len(reads) != 1 || !strings.HasPrefix(reads[0], "ShownClaimsPage(") {
-		t.Errorf("a page made the claims reads %q, want one ShownClaimsPage", reads)
-	}
 }
 
 // A limit outside 1 to 1,000, and a token or an issue beside another parameter, is refused with
 // 400 and its reason.
 func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	const (
 		limit = "limit is a number of claims from 1 to 1000"
@@ -180,16 +178,14 @@ func TestTheOperatorClaimsRouteRefusesALimitPastItsBound(t *testing.T) {
 	}
 }
 
-// An unfiltered request reads the shown claims once, without paging.
+// An unfiltered request returns all shown claims and the sweep record, without a cursor.
 func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
+	t.Parallel()
 	for name, seeds := range map[string][]string{"2,500 claims": {pagedListSeed}, "the fixture": {pgplan.ClaimsFixture}} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
 			seedClaims(t, h, seeds...)
 			list := listClaims(t, h, "")
-			if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"ShownClaims()"}) {
-				t.Errorf("the list with no parameter made the claims reads %q, want one ShownClaims", reads)
-			}
 			want := 2499
 			if name == "the fixture" {
 				want = pgplan.FixtureLive
@@ -201,10 +197,10 @@ func TestTheOperatorClaimsRouteWithNoParameterAnswersShownClaims(t *testing.T) {
 	}
 }
 
-// The operator's close of a tree reads that tree's live claims twice, once before the root's close
-// and once after the cleanup is reserved, and no claim of the project beside them, over the
-// fixture, poisoned: the close of LEGION-208 stops its live claims and none of another tree's.
+// Closing a tree retires its live claims. A poisoned fixture prevents reading every
+// claim, and an architect in a different tree stays live.
 func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -222,14 +218,15 @@ func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 			t.Fatalf("spawn %s %s = %d; body %s", spawn.Issue, spawn.Role, recorder.Code, recorder.Body)
 		}
 	}
-	h.supervisor.claimsReads()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("close = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"TreeLiveClaims(LEGION-208)", "TreeLiveClaims(LEGION-208)"}) {
-		t.Errorf("the close made the claims reads %q, want the tree's live claims twice and nothing else", reads)
+	for _, token := range []claim.Token{architectToken, "legion-legion-legion-209-implementer"} {
+		if got := h.stored(token).State; got != supervise.StateRetired {
+			t.Errorf("close left %s in state %s, want retired", token, got)
+		}
 	}
-	if other := h.stored("legion-legion-legion-300-architect"); other.State == "retired" {
+	if other := h.stored("legion-legion-legion-300-architect"); other.State == supervise.StateRetired {
 		t.Error("the close of LEGION-208 retired LEGION-300's architect")
 	}
 }

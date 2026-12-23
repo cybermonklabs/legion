@@ -36,6 +36,7 @@ import (
 // step, the fail returns a to step 2 with its pass raised, and the pass moves a on; each is taken
 // and marked processed.
 func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		name    string

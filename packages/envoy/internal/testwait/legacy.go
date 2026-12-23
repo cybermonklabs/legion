@@ -7,14 +7,6 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// This file holds waits and constants for tests of other Envoy packages not yet moved to the
-// waits of testwait.go, and for internal/testnats, and HoldsOnChange, Holds for a condition whose
-// source signals its own changes, which the Legion intake rig's waits use. Its waits on a server's
-// own fact use Holds at Poll's pace and end 30 s before the test binary's deadline, or halfway to
-// it when less than a minute is left (testnats' testDeadline). That is later than the moment every
-// wait of testwait.go but Eventually gives up.
-// Callers not yet moved still use these; each goes with its last caller.
-
 // Poll is how often a condition is asked.
 // Callers not yet moved, internal/testnats's waits on a server's own fact among them, still use
 // this; it goes with its last caller.
@@ -95,10 +87,6 @@ func Holds(bound, poll time.Duration, condition func() bool) bool {
 	return waitUntil(time.Now().Add(bound), poll, condition)
 }
 
-// waitUntil asks condition every poll until it holds or deadline passes, reporting which. It
-// asks once more after the deadline, so a condition that came true during the last sleep is not
-// reported false.
-// Callers not yet moved still use this, through the two above; it goes with its last caller.
 func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bool {
 	for time.Now().Before(deadline) {
 		if condition() {

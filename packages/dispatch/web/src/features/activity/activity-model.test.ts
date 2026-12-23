@@ -9,8 +9,6 @@ import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { activityDescription, buildActivityItems, dateKey } from "./activity-model";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -40,8 +38,6 @@ function message(seq: number, at: string): DispatchEvent {
   };
 }
 
-// The day a line falls on is its local calendar day, so the fixtures are built from local
-// components rather than from UTC instants that could land on either side of midnight.
 test("day dividers name Today and Yesterday and spell an older day in full", () => {
   const today = new Date(2026, 8, 10, 12, 0, 0);
   const yesterday = new Date(2026, 8, 9, 12, 0, 0);
@@ -59,7 +55,6 @@ test("day dividers name Today and Yesterday and spell an older day in full", () 
   expect(items.flatMap((item) => (item.kind === "day-divider" ? [item.label] : []))).toEqual([
     "Today",
     "Yesterday",
-    // A day in another year carries that year; the two days above carry none.
     new Intl.DateTimeFormat(undefined, {
       day: "numeric",
       month: "long",
@@ -116,8 +111,6 @@ test("a project's default assignee names the person it moved to; a retained clea
       type: "settings.project_default_assignee.updated",
     })
   ).toEqual(["set the default assignee of CORE to bob"]);
-  // Written before every project named a default: the stored row of a clear, and no
-  // `thread_logins`.
   expect(
     activityDescription({
       ...projectEvent,
@@ -127,8 +120,6 @@ test("a project's default assignee names the person it moved to; a retained clea
   ).toEqual(["cleared the default assignee of CORE"]);
 });
 
-// A comment written on the issue itself, on a document with no words of it chosen, or on a
-// document's words. An issue comment's payload names no document: `artifact_name` is "".
 function commented(document?: { name: string; quote?: string }): DispatchEvent {
   const author = { id: "alice", kind: "user" } as const;
   return {
@@ -169,13 +160,10 @@ function commented(document?: { name: string; quote?: string }): DispatchEvent {
   };
 }
 
-// A comment on the issue names no document and quotes nothing.
 test("a comment on the issue says it commented, naming no document", () => {
   expect(activityDescription(commented())).toEqual(["commented"]);
 });
 
-// A comment on a document that chose none of its words names the document and draws no empty
-// quote marks.
 test("a comment on a document with no quote names the document alone", () => {
   expect(activityDescription(commented({ name: "Spec" }))).toEqual(["commented on Spec"]);
 });
@@ -221,27 +209,17 @@ test("a mention receipt says whether the mention reached its target", () => {
   expect(activityDescription(commentDelivery({ state: "failed" }))).toEqual([
     "could not deliver a comment mention to session:planner",
   ]);
-  // INFRA-626: the listener holds a queued mention for a session that is not running, which is
-  // neither a delivery nor a refusal, and the line says so as every queued attempt does.
   expect(activityDescription(commentDelivery({ state: "queued" }))).toEqual([
     "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
   ]);
-  // A repeat the stream already held reached nobody new, which the line says rather than
-  // counting it as a second delivery.
   expect(activityDescription(commentDelivery({ duplicate: true, state: "sent" }))).toEqual([
     "already delivered a comment mention to session:planner",
   ]);
-  // A queued repeat still waits for a session that is not running, so it reads as queued rather
-  // than as delivered.
   expect(activityDescription(commentDelivery({ duplicate: true, state: "queued" }))).toEqual([
     "queued a comment mention for session:planner, which is stopped; it gets the message if it runs again within 72 hours",
   ]);
 });
 
-// A mention whose publish for its role the listener kept for the role's first holder - its 202 to
-// publishForRole - waits for the role's next session, so the line says it was kept for the role and
-// who gets it within the keep window rather than calling the role a stopped session. A role's
-// holder whose session stopped is still a session the message was stored for.
 test("a mention receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(commentDelivery({ state: "queued", target: role }))).toEqual([
@@ -254,9 +232,6 @@ test("a mention receipt kept for a role says the role's next session gets it", (
   ]);
 });
 
-// A delete appends one failed receipt per send of its post it ended, with its own words. That
-// receipt is no failure to deliver: the line says the post's delete ended the mention, while any
-// other failure still says the mention could not be delivered.
 test("a mention receipt the post's delete appended says the delete ended the mention", () => {
   expect(
     activityDescription(commentDelivery({ error: DELETED_POST_DELIVERY_ERROR, state: "failed" }))
@@ -291,7 +266,6 @@ function messageDelivery(
   };
 }
 
-// A message the listener holds for a session that is not running has not reached that session.
 test("a message receipt says a queued message waits for the stopped session", () => {
   expect(activityDescription(messageDelivery("sent"))).toEqual(["delivered a message"]);
   expect(activityDescription(messageDelivery("queued"))).toEqual([
@@ -299,8 +273,6 @@ test("a message receipt says a queued message waits for the stopped session", ()
   ]);
 });
 
-// A role-routed message whose publish the listener kept for the role's first holder - its 202 to
-// publishForRole - names no session.
 test("a message receipt kept for a role says the role's next session gets it", () => {
   const role = "role:legion-infra-infra-204-planner";
   expect(activityDescription(messageDelivery("queued", { session_id: "", target: role }))).toEqual([
@@ -308,8 +280,6 @@ test("a message receipt kept for a role says the role's next session gets it", (
   ]);
 });
 
-// A failed message receipt is no delivery: it reads as a mention's failure does, naming the
-// target, and the one a delete appended for a send it ended says the delete ended it.
 test("a failed message receipt says it was not delivered, or that the post's delete ended it", () => {
   expect(
     activityDescription(messageDelivery("failed", { error: "no live session planner" }))
@@ -377,9 +347,6 @@ test("a check's state at a head, and a head's set of checks, say what Dispatch r
   ).toEqual([`reported that head ${head} of acme/widgets#70 has the checks k1, k2`]);
 });
 
-// A result's role is the one the recording session holds on the issue it recorded on, and empty
-// where it holds none there: the line ends by naming that issue in place of a role named "", and
-// a person, who holds no role, reads as a person.
 test("a recorded result of a session or a person with no role says it was recorded with no role of the issue", () => {
   const commit = "1".repeat(40);
   const recorded = (role: string, actor: DispatchEvent["actor"]): DispatchEvent => ({
@@ -415,8 +382,6 @@ test("a recorded result of a session or a person with no role says it was record
   ]);
 });
 
-// A session's own follow or leave of a comment thread reads as its act; one another writer made
-// names the session it added or removed, for `AgentName` to name by its title.
 test("a thread follower change says who followed or left the thread", () => {
   const follower = (
     type: "thread.follower_added" | "thread.follower_removed",
@@ -453,9 +418,6 @@ test("a thread follower change says who followed or left the thread", () => {
   ]);
 });
 
-// The Activity tab reads the issue's events with no check of the type, so an event a later build
-// of Dispatch added reaches its list too. It reads as its type, as the server wrote it, and the
-// list holds its line beside every other.
 test("an event of a type this build does not know reads as its type", () => {
   const event = {
     ...projectEvent,

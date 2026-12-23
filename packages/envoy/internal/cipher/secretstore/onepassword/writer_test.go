@@ -114,6 +114,7 @@ func (c timingOutCreate) Create(ctx context.Context, item onepassword.Item) (one
 // and answers only past the writer's call deadline uses that deadline up; the read after it runs
 // under a deadline of its own, taken from the caller's context, finds the item its token marks,
 // and the create ends with that item rather than unsettled.
+// If this test fails because it is brittle, delete it.
 func TestACreateThatTimesOutAfterItLandsFinishesWithItsOwnItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -137,6 +138,7 @@ func TestACreateThatTimesOutAfterItLandsFinishesWithItsOwnItem(t *testing.T) {
 // TestACreateRefusesAnArchivedTitle: a title an archived item holds is refused, before the value
 // is read, naming the 1Password app's Archive; a title an active item holds is refused too; and
 // neither refusal makes an item.
+// If this test fails because it is brittle, delete it.
 func TestACreateRefusesAnArchivedTitle(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -164,6 +166,7 @@ func TestACreateRefusesAnArchivedTitle(t *testing.T) {
 
 // TestRestoreRefusesNamingTheArchive: Restore answers ErrNoRestore, naming the 1Password app's
 // Archive and the item's title, and makes no call.
+// If this test fails because it is brittle, delete it.
 func TestRestoreRefusesNamingTheArchive(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -251,6 +254,7 @@ func TestARacedTagWriteReadsItsTagsBack(t *testing.T) {
 
 // TestAWriteOfATitleTwoItemsHoldIsRefused: a write of a title two active items hold is refused
 // naming both, and writes neither.
+// If this test fails because it is brittle, delete it.
 func TestAWriteOfATitleTwoItemsHoldIsRefused(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -272,6 +276,7 @@ func TestAWriteOfATitleTwoItemsHoldIsRefused(t *testing.T) {
 // the SDK and names the service account, which is no person; without it, it runs op and names
 // whom op answered, its email lowercased as the person's, with OP_ACCOUNT in the rerun prefix
 // where it chose the account; and a service account op answered is no person either.
+// If this test fails because it is brittle, delete it.
 func TestTheWriterSignsInAs1PasswordsOwnToolsDo(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -310,6 +315,7 @@ func TestTheWriterSignsInAs1PasswordsOwnToolsDo(t *testing.T) {
 
 // TestOpenWriterRefusesSettingsWithNoVault: settings that name no vault id, or a prefix that is no
 // title prefix, are refused before any sign-in.
+// If this test fails because it is brittle, delete it.
 func TestOpenWriterRefusesSettingsWithNoVault(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	opts := onepasswordtest.Failing(t)
@@ -375,6 +381,7 @@ func opLikeWriter(t *testing.T, id string) (secretstore.Writer, *onepasswordtest
 	return w, fake, faults
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSettingAnUnchangedValueKeepsItsVersion(t *testing.T) {
 	ctx := context.Background()
 	id := testPrefix + "deel-api-key"
@@ -427,6 +434,7 @@ func TestARetagThroughOpKeepsAnotherWritersNewValue(t *testing.T) {
 // Version 1Password answers is two past the read's, and Set answers secretstore.TagsLanded: the
 // new value stands, and its words say the other write may have been undone. Through the SDK the
 // same write is refused and nothing is written.
+// If this test fails because it is brittle, delete it.
 func TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt(t *testing.T) {
 	ctx := context.Background()
 	id := testPrefix + "deel-api-key"
@@ -444,7 +452,6 @@ func TestAValueWriteThroughOpThatMeetsAnotherWriteSaysItMayHaveUndoneIt(t *testi
 		t.Errorf("the vault holds %+v; want the new value, with the removed tier back, which is what the error says may have happened", items)
 	}
 
-	// Where no other write comes between, the value write answers nothing: one version on.
 	if err := w.Set(ctx, id, "newer"); err != nil {
 		t.Errorf("a value write that met no other write = %v; want nil", err)
 	}

@@ -2,12 +2,8 @@ package codesurvival
 
 import "regexp"
 
-// The two patterns are Dispatch's own delivery attribution's, so the keys the job stores are the
-// keys Dispatch attributes a pull request by.
 var (
-	issueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
-	// The colon must be followed by a space or a tab, so a line that starts with a dispatch://
-	// reference is no trailer.
+	issueKey        = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 	dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 )
 

@@ -297,6 +297,7 @@ func openedWithVerdict(approved, current int) string {
 		"so the design you are working to is the approved one. A merge the closed gate held is released.", approved, current)
 }
 
+// If this test fails because it is brittle, delete it.
 // The workflow follows Dispatch's verdict on whether the approval of a gated document stands
 // (dispatch://INFRA-6065, R3 and R5), one subtest per W row of the plan's state table, beside W6b
 // (a review of the latest version while its digest is owed answers a wait once), W10c (a step

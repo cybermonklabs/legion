@@ -183,10 +183,6 @@ var writerCases = []writerCase{
 			t.Errorf("the store holds %d secrets named %s, want the 1 scheduled for deletion", n, id)
 		}
 	}},
-	// A create whose answer is lost never leaves two secrets of its name. It may leave one - then
-	// either it answered nil and its value reads back, or it answered an error naming what is left
-	// (Unsettled) - or none, where a store that makes the secret before its value read its own
-	// empty secret back and removed it, which it answers as an error: there is no create to finish.
 	{"a create whose answer is lost makes no second secret", func(t *testing.T, r WriterRig) {
 		ctx := context.Background()
 		id := r.Prefix + "deel-api-key"

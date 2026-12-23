@@ -946,6 +946,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAStartQueuedPastTheBoundThat
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A re-admitted root starts its own bound, and is told again. The mark is keyed by the tree's
 // generation, so the run that was told says nothing about the run after it; the bound the gate
 // arm reads runs from the re-admission's own slot and entry, so a root admitted again is quiet

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/testbinary"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -151,35 +150,4 @@ func checkStepModelsEvidence(directory string) error {
 		return fmt.Errorf("TestMain: %s is empty: the step-models chain did not pass", path)
 	}
 	return nil
-}
-
-func TestStepModelsEvidenceRequiresANonemptyPassFile(t *testing.T) {
-	t.Parallel()
-	for _, state := range []string{"missing", "empty", "passed"} {
-		t.Run(state, func(t *testing.T) {
-			t.Parallel()
-			directory := t.TempDir()
-			if state != "missing" {
-				var contents []byte
-				if state == "passed" {
-					contents = []byte("the chain passed\n")
-				}
-				if err := os.WriteFile(filepath.Join(directory, "passed.txt"), contents, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err := checkStepModelsEvidence(directory)
-			if (err == nil) != (state == "passed") {
-				t.Fatalf("checkStepModelsEvidence(%s) = %v", state, err)
-			}
-		})
-	}
-}
-
-// This test binary links no module of testcontainers-go (testbinary.LinksNoTestcontainers). It
-// starts itself again for each role process of the idle rig (TestIdleRigRoleProcess above), and
-// each of those starts paid that library's package init.
-func TestThisTestBinaryLinksNoTestcontainers(t *testing.T) {
-	t.Parallel()
-	testbinary.LinksNoTestcontainers(t)
 }

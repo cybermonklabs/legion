@@ -67,8 +67,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 		scope.Repositories = block.Repositories
 		return scope, nil
 	}
-	// The profile's repositories of the target's account, or nil for a profile that names none
-	// and so reaches every repository its installations do.
 	var reached []string
 	for _, repository := range block.Repositories {
 		if owner, _, _ := githubname.SplitEntry(repository); owner == target.Account {
@@ -78,9 +76,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	outside := func() error {
 		return fmt.Errorf("%w: %s: the target %s is outside the profile, which names %s", ErrTargetRefused, name, target.String(), profileWords(block))
 	}
-	// An account the profile names no repository of is refused too. ParseProfiles refuses such a
-	// profile, so this guards only one built some other way, and it must: an empty reached is the
-	// nil Repositories of a scope of every repository, so without it such a target would widen.
 	if !slices.Contains(block.Accounts, target.Account) || block.Repositories != nil && len(reached) == 0 {
 		return nil, outside()
 	}
@@ -92,9 +87,6 @@ func gitHubScope(name string, served policy.Secret, target record.Target) (*secr
 	if minted {
 		return nil, fmt.Errorf("%w: %s: name the account alone, --target %s", ErrTargetRepositoriesRefused, name, target.Account)
 	}
-	// The target's repositories as account/name entries, each the profile's own entry for it
-	// where the profile names repositories. Two names of the target that differ only in case give
-	// the profile's one entry, so the entries are sorted again and each kept once.
 	scope.Repositories = make([]string, 0, len(target.Repositories))
 	for _, entry := range target.Entries() {
 		if block.Repositories != nil {

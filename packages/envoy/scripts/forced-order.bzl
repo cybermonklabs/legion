@@ -9,7 +9,8 @@ tree=$PWD/$5
 out=$PWD/$6
 proxy=$PWD/$7
 module=$8
-shift 8
+server=$9
+shift 9
 
 work=$(mktemp -d "$PWD/forced-order.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -20,7 +21,7 @@ export HOME="$work/home" TMPDIR="$work/tmp" TEST_TMPDIR="$work"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
 export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=1
 cd "$work/src"
-bash packages/envoy/scripts/forced-order.sh -C "$module" -compile "$out" "$@"
+bash packages/envoy/scripts/forced-order.sh -C "$module" ${server:+-server "$server"} -compile "$out" "$@"
 """
 
 def _build_resources(_os, _inputs):
@@ -40,6 +41,7 @@ def _binaries(ctx):
             out.path,
             ctx.file._proxy.path,
             ctx.attr.module,
+            ctx.attr.server,
         ] + ctx.attr.packages,
         inputs = depset(
             [sdk.go, sdk.root_file, sdk.package_list, ctx.file.tree, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig] + ctx.files._zig_lib,
@@ -60,6 +62,7 @@ forced_order_binaries = rule(
         "tree": attr.label(allow_single_file = True, mandatory = True),
         "module": attr.string(mandatory = True),
         "packages": attr.string_list(mandatory = True),
+        "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),

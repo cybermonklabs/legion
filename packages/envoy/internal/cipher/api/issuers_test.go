@@ -252,9 +252,6 @@ func TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 					}
 				})
 				t.Run("the daemon on the service route with a token of the "+issuer.name+" issuer", func(t *testing.T) {
-					// A caller the route takes reaches the registration, which this server refuses
-					// 403 POD_ACCOUNT_NOT_LISTED, since no exchange entry lists the pod's account.
-					// A caller the route refuses is 403 ACCOUNT_NOT_LISTED.
 					wantCode := "ACCOUNT_NOT_LISTED"
 					if issuer.listed {
 						wantCode = "POD_ACCOUNT_NOT_LISTED"
@@ -308,6 +305,7 @@ func TestAListedAccountIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 // operator's token only from an issuer its entry names: with the operator entry naming the first
 // issuer, its token of the first is admitted, and its token of the second is 403 not_operator, as
 // another account's token is.
+// If this test fails because it is brittle, delete it.
 func TestTheOperatorIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	hold := newHoldRig(t)

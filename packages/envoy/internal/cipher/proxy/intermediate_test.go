@@ -149,6 +149,7 @@ func (r *poolRig) certificateRequests() []proxyrulestest.Request {
 // bound hosts; it signs every bound host's leaf under the answer, which chains to the stand's
 // root; it logs one line naming the serial, the names and the end; the release carries the root;
 // and it is not ready until the answer arrives.
+// If this test fails because it is brittle, delete it.
 func TestAPoolAuthorityAsksForAnIntermediateAndSignsWithIt(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test", "*.googleapis.com"}, nil)
 	if err := r.authority.Ready(); err == nil || !strings.Contains(err.Error(), "no intermediate") {
@@ -196,7 +197,6 @@ func TestAPoolAuthorityAsksForAnIntermediateAndSignsWithIt(t *testing.T) {
 	if !csr.PublicKey.(*ecdsa.PublicKey).Equal(intermediate.PublicKey) || csr.PublicKeyAlgorithm != x509.ECDSA {
 		t.Error("the CSR is not for the key the answer certified")
 	}
-	// The stand issued the request's names, since its policy names none: what the pod asked for.
 	if !slices.Equal(intermediate.PermittedDNSDomains, []string{"googleapis.com", "s.airlock.test"}) {
 		t.Errorf("the pod asked for %v; want each bound host, *.googleapis.com as googleapis.com", intermediate.PermittedDNSDomains)
 	}
@@ -229,6 +229,7 @@ func TestAPoolAuthorityAsksForAnIntermediateAndSignsWithIt(t *testing.T) {
 // for 10.0.0.5, 169.254.169.254 or 2001:db8::5 fails verification against the root. Controls: a
 // leaf for a bound host verifies, and one for another DNS name is refused by the permitted names.
 // A URI or email name is no TLS server identity: a leaf carrying one is valid for no host.
+// If this test fails because it is brittle, delete it.
 func TestNoLeafForAnAddressVerifiesUnderThePodsIntermediate(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test"}, nil)
 	r.run(t, IntermediateRenewBefore)
@@ -275,6 +276,7 @@ func TestNoLeafForAnAddressVerifiesUnderThePodsIntermediate(t *testing.T) {
 // the intermediate's one extended key usage, the stand issues it as a pool's policy does, and a
 // certificate the pod's own intermediate key signs for e-mail protection or client authentication
 // fails verification against the root for that use. Control: a leaf for a bound host verifies.
+// If this test fails because it is brittle, delete it.
 func TestUnderThePodsIntermediateNoEmailOrClientCertificateVerifies(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test"}, nil)
 	r.run(t, IntermediateRenewBefore)
@@ -338,7 +340,6 @@ func TestAClientHalfAMinuteBehindStillVerifiesRightAfterARenewal(t *testing.T) {
 		t.Errorf("the leaf right after the renewal is not the previous intermediate's: %v", err)
 	}
 
-	// Control: what the pod would answer without the hold, the new intermediate's own leaf.
 	r.authority.mu.Lock()
 	newest := r.authority.signer
 	r.authority.mu.Unlock()
@@ -371,7 +372,6 @@ func TestAClientHalfAMinuteBehindStillVerifiesRightAfterARenewal(t *testing.T) {
 func TestAfterAnEndedIntermediateTheNewOneSignsAtOnce(t *testing.T) {
 	hosts := []string{"s.airlock.test"}
 	r, root := newBoundedPoolRig(t, hosts, boundsAnswer{lifetime: 7 * 24 * time.Hour, names: hosts})
-	// No renewal margin: the pod asks for the next intermediate only once the first has ended.
 	r.run(t, 0)
 	testwait.Until(t, "the first intermediate", func() (string, bool) { return r.log.String(), r.authority.Certificate() != nil })
 	first := r.authority.Certificate()
@@ -520,7 +520,6 @@ func TestAThreeDayIntermediateIsRenewedWithTwoDaysLeft(t *testing.T) {
 	if want := first.NotBefore.Add(24 * time.Hour); !target.Equal(want) {
 		t.Fatalf("the loop sleeps until %v after the intermediate's start; want %v, when 2 of its 3 days remain", target.Sub(first.NotBefore), want.Sub(first.NotBefore))
 	}
-	// The line is written before the sleep the clock saw, so it is in the log by now.
 	renewals := r.log.lines("proxy intermediate renewal")
 	if len(renewals) != 1 || renewals[0]["level"] != "INFO" || renewals[0]["serial"] != fmt.Sprintf("%x", first.SerialNumber) ||
 		renewals[0]["at"] != target.UTC().Format(time.RFC3339Nano) {
@@ -540,6 +539,7 @@ func TestAThreeDayIntermediateIsRenewedWithTwoDaysLeft(t *testing.T) {
 // than intermediateRetryMax after it took the one it holds: a pool that answers short
 // intermediates is asked at most twelve times an hour, as a pool that fails is, and never in a
 // loop.
+// If this test fails because it is brittle, delete it.
 func TestAOneDayIntermediateIsRenewedNoSoonerThanTheFloor(t *testing.T) {
 	hosts := []string{"s.airlock.test"}
 	r, _ := newBoundedPoolRig(t, hosts, boundsAnswer{lifetime: 24 * time.Hour, names: hosts})
@@ -591,7 +591,6 @@ func TestThePodRetriesWithBackoffUntilItGetsOne(t *testing.T) {
 	first := r.awaitIssued(t, 1)
 	r.awaitSleeps(t, 1)
 	r.stand.Fail(true)
-	// Past the renewal's start: each failure sleeps, and each sleep is let out at once.
 	r.clock.set(first.NotBefore.Add(6*24*time.Hour + 12*time.Hour))
 	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second,
 		64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute}
@@ -602,8 +601,6 @@ func TestThePodRetriesWithBackoffUntilItGetsOne(t *testing.T) {
 		}
 		r.clock.set(at.Add(wait))
 	}
-	// The failure after the last wait above, and the loop asleep again behind it, before the
-	// stand answers: a clock moved while that request was still out would be moved under it.
 	next := r.awaitSleeps(t, 2+len(want))
 	if got := len(r.stand.Issued()); got != 1 {
 		t.Fatalf("the stand issued %d intermediates while failing; want none past the first", got)
@@ -625,6 +622,7 @@ func TestThePodRetriesWithBackoffUntilItGetsOne(t *testing.T) {
 // and logs which host; once the policy names it the next attempt is taken. An answer under
 // another root than the first one's is refused too, since every release the pod has made names
 // that root.
+// If this test fails because it is brittle, delete it.
 func TestThePodRefusesAnAnswerItCannotSignWith(t *testing.T) {
 	r := newPoolRig(t, []string{"s.airlock.test", "u.airlock.test"}, []string{"s.airlock.test"})
 	r.run(t, IntermediateRenewBefore)
@@ -639,12 +637,10 @@ func TestThePodRefusesAnAnswerItCannotSignWith(t *testing.T) {
 		t.Fatal("Ready after a refused answer = nil; want not ready")
 	}
 	r.stand.SetNames([]string{"s.airlock.test", "u.airlock.test"})
-	// The retry's own moment, once the loop is asleep until it.
 	r.clock.set(r.awaitSleeps(t, 1))
 	first := r.awaitIssued(t, 2)
 	verifyLeaf(t, r.authority, "u.airlock.test", r.stand.Root().Certificate(), r.clock.Now())
 
-	// Another root: a new stand on the same address, its own root.
 	other, err := proxyrulestest.NewCAStand(proxyrulestest.CAOptions{Names: []string{"s.airlock.test", "u.airlock.test"}, Now: r.clock.Now})
 	if err != nil {
 		t.Fatal(err)

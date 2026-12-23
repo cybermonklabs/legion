@@ -52,6 +52,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 // selection. The first implementer run is impl-a's, so an unclaimed invalid request reaches it
 // instead of being refused, and a named request is judged against that wrong selection.
 func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-209"
 	for _, tc := range []struct {
 		name     string
@@ -110,6 +111,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 }
 
 func TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims(t *testing.T) {
+	t.Parallel()
 	for _, action := range agentDoorActions {
 		t.Run(action.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -131,6 +133,7 @@ func TestAgentActionsRefuseAnAmbiguousRoleAndNameTheClaims(t *testing.T) {
 }
 
 func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
+	t.Parallel()
 	for _, multiple := range []bool{false, true} {
 		name := "one claim by role"
 		if multiple {
@@ -159,6 +162,7 @@ func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
 }
 
 func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	implementersOfTwoTasks(t, h, false)
 	first := readyPlanAgent(t, h, "implementer")
@@ -186,6 +190,7 @@ func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
 }
 
 func TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
+	t.Parallel()
 	implB, err := claim.AgentToken(testProject, "LEGION-209", "impl-b")
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +214,7 @@ func TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
 }
 
 func TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	implementersOfTwoTasks(t, h, true)
 	a := readyPlanAgent(t, h, "impl-a")

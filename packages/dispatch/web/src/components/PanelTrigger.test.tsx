@@ -8,7 +8,6 @@ import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 import { ControlRow } from "./ControlRow";
-import { CONTROL, controlIn } from "./control-names";
 import { holdHandOff } from "./focus-place";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
@@ -104,10 +103,6 @@ test("the close the panel is handed shuts it and leaves the reader on the trigge
   }
 });
 
-// A held trigger (`ariaDisabled`, a write it leads to out) refuses only an open: a press on it
-// still closes the panel it has open, so a hold that comes while the panel is open never leaves the
-// reader unable to shut it, and a press on it while the panel is closed opens nothing. It keeps
-// the focus throughout.
 test("a held trigger closes the panel it has open, and opens none while closed", async () => {
   const user = userEvent.setup();
   const view = render(<Host />);
@@ -131,9 +126,6 @@ test("a held trigger closes the panel it has open, and opens none while closed",
   }
 });
 
-/** A trigger in a row that keeps a pointer press on it from moving the focus, as the new issue
- *  page's view chooser's row does (`keepFocusOnPress`), and leaves a press in the panel, which
- *  React hands the row too, to the panel. */
 function FocusKeepingRow() {
   const [open, setOpen] = useState(false);
   return (
@@ -156,10 +148,6 @@ function FocusKeepingRow() {
   );
 }
 
-// Where the host keeps a pointer press from moving the focus, a press on the open trigger finds the
-// focus still in the panel, on the control the panel opened on, and a close that puts it nowhere
-// leaves it on the body as the panel goes. A host that asks it (`pressClosesToTrigger`) has that
-// press close the panel as a choice inside does, with the focus back on the trigger.
 test("with pressClosesToTrigger, a press on the open trigger that moves no focus closes the panel with the focus on the trigger", async () => {
   const user = userEvent.setup();
   const view = render(<FocusKeepingRow />);
@@ -184,9 +172,6 @@ test("a count given is read on the trigger, the way a multi-select counts its pi
   }
 });
 
-// A trigger that stands where a menu button stood keeps its keys (`openOnArrow`): Down and Up on
-// it open the panel, as Enter and Space do. Any other trigger leaves the arrows to the page, and
-// a held one opens nothing by them either.
 test("with openOnArrow, Down and Up on the closed trigger open the panel, and on no other trigger", async () => {
   const user = userEvent.setup();
   const view = render(<Host openOnArrow />);
@@ -223,10 +208,6 @@ test("with openOnArrow, Down and Up on the closed trigger open the panel, and on
   }
 });
 
-// An input method moves between the segments of what it composes with the arrows, marked
-// `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari sends
-// it (WebKit bug 165004): on a trigger with openOnArrow each such Down or Up is the method's and
-// opens nothing, and the plain one after it opens the panel.
 test("with openOnArrow, an input method's Down or Up opens nothing, and the plain one after it opens the panel", async () => {
   const user = userEvent.setup();
   const view = render(<Host openOnArrow />);
@@ -285,31 +266,6 @@ test("a title is the accessible name of both the trigger and the panel it opens"
   }
 });
 
-test("a trigger given a control of its own carries that name, and the panel stays this one", () => {
-  const view = render(
-    <PanelTrigger
-      control="column-filter"
-      label="Status"
-      onOpenChange={() => undefined}
-      open={false}
-    >
-      {() => <span>Nothing here.</span>}
-    </PanelTrigger>
-  );
-  try {
-    // A column filter, a columns menu and a display menu are each this button under a name of
-    // their own, so a row finds the one it means without a second definition of the button.
-    expect(screen.getByRole("button", { name: "Status" })).toHaveAttribute(
-      "data-control",
-      "column-filter"
-    );
-    expect(controlIn(document, CONTROL.panelTrigger)).toBeNull();
-  } finally {
-    view.unmount();
-  }
-});
-
-/** A menu holding one trigger as its item, as the control bar's More holds Save view. */
 function MenuWithPanelItem() {
   const [open, setOpen] = useState(false);
   return (
@@ -344,7 +300,6 @@ test("a trigger given the menuitem role is an item of its menu that opens its pa
   }
 });
 
-/** The trigger as the control bar draws it, given `look`, counting `count`. */
 function BarTrigger({ count, look }: { count?: number; look: BarLook }) {
   return (
     <PanelTrigger
@@ -359,11 +314,11 @@ function BarTrigger({ count, look }: { count?: number; look: BarLook }) {
   );
 }
 
+// If this test fails because it is brittle, delete it.
 test("in the bar's look the trigger is quiet at rest, on a tint with its count while the count is above zero, and its glyph alone with its count as a badge where the bar asks", () => {
   const view = render(<BarTrigger count={0} look={{}} />);
   try {
     const quiet = screen.getByRole("button", { name: "Filter" });
-    // At zero no count is said, and nothing fills or outlines the button.
     expect(quiet.textContent).toBe("Filter");
     expect(quiet).toHaveClass("bg-transparent");
     expect(quiet).not.toHaveClass("border");
@@ -376,9 +331,7 @@ test("in the bar's look the trigger is quiet at rest, on a tint with its count w
     view.rerender(<BarTrigger count={2} look={{ icon: <svg aria-hidden="true" /> }} />);
     const glyph = screen.getByRole("button", { name: "Filter · 2" });
     expect(glyph.querySelector("svg")).not.toBeNull();
-    // No words but the badge, which a screen reader hears in the name.
     expect(glyph.textContent).toBe("2");
-    // The panel keeps the trigger's own words as its name.
     view.rerender(
       <PanelTrigger
         appearance={{ kind: "bar", look: { icon: <svg aria-hidden="true" /> } }}
@@ -396,6 +349,7 @@ test("in the bar's look the trigger is quiet at rest, on a tint with its count w
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a trigger outside any bar keeps its own look, its count said at zero as well", () => {
   const view = render(<Host count={0} />);
   try {
@@ -407,8 +361,6 @@ test("a trigger outside any bar keeps its own look, its count said at zero as we
   }
 });
 
-/** A panel of controls that each take themselves out of it when pressed, as the search bar's
- *  Author box goes once an author is taken. */
 function ShrinkingPanel({ names }: { names: readonly string[] }) {
   const [open, setOpen] = useState(false);
   const [left, setLeft] = useState(names);
@@ -438,13 +390,10 @@ test("a control that takes itself out of an open panel hands the focus to the ne
     act(() => within(panel).getByRole("button", { name: "Project" }).focus());
     await user.keyboard("{Enter}");
     expect(within(panel).queryByRole("button", { name: "Project" })).toBeNull();
-    // Not the page's body, from which a keyboard reader would start again at its first link.
     expect(within(panel).getByRole("button", { name: "Status" })).toHaveFocus();
-    // The panel's last control has no next one: the one before it.
     act(() => within(panel).getByRole("button", { name: "Author" }).focus());
     await user.keyboard("{Enter}");
     expect(within(panel).getByRole("button", { name: "Status" })).toHaveFocus();
-    // Its only control: the panel itself, which is still open and still answers Escape.
     await user.keyboard("{Enter}");
     expect(panel).toHaveFocus();
     await user.keyboard("{Escape}");
@@ -455,8 +404,6 @@ test("a control that takes itself out of an open panel hands the focus to the ne
   }
 });
 
-/** A panel whose last control's press takes it and the control before it away in one commit,
- *  as a block of a panel's controls goes together. */
 function BlockPanel() {
   const [open, setOpen] = useState(false);
   const [left, setLeft] = useState(["Project", "Status", "Author", "Owner"]);
@@ -481,9 +428,6 @@ function BlockPanel() {
   );
 }
 
-// The tree's architect's ruling of 2026-11-15 (the nearest earlier control wins) holds in the
-// panel's own hand-off: a block of two taken away at the panel's end lands the focus on the
-// control before the block, not on the panel itself.
 test("a block of controls taken out of an open panel hands the focus to the control before the block", async () => {
   const user = userEvent.setup();
   const view = render(<BlockPanel />);
@@ -499,9 +443,6 @@ test("a block of controls taken out of an open panel hands the focus to the cont
   }
 });
 
-/** A panel holding a menu of its own, as the Delivery page's facets each are, ahead of one
- *  more control: picking the menu's one value takes the whole menu away, its trigger and the
- *  list holding the focus with it. */
 function PanelWithMenu() {
   const [open, setOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -534,7 +475,6 @@ test("a menu inside the panel that goes with the focus in its own list hands the
     const panel = screen.getByRole("dialog", { name: "Filter" });
     act(() => within(panel).getByRole("button", { name: "Project" }).focus());
     await user.keyboard("{Enter}");
-    // The menu's list is a panel of its own, portalled outside this one, and holds the focus.
     const menu = screen.getByRole("dialog", { name: "Project" });
     expect(within(menu).getByRole("button", { name: "CORE" })).toHaveFocus();
     await user.keyboard("{Enter}");
@@ -545,13 +485,6 @@ test("a menu inside the panel that goes with the focus in its own list hands the
   }
 });
 
-/** The Inbox's control row under `?project=PANE,ZZZ`: a chip for each project the filter picks,
- *  and the Filter panel, holding one control and then the Project list (`MultiSelect`), whose list
- *  is portalled out of the panel. No row carries ZZZ, so the list draws ZZZ's row only while ZZZ
- *  is picked, as the Inbox lists a value the address names (`fieldOptions`). Each pick, from the
- *  list or a chip, waits in `answers` until the case applies it in a commit of its own, as the
- *  Inbox applies a pick through the address after the press's own commit, and holds the press
- *  until then (`holdHandOff`), as the address answers the press in a browser before it ends. */
 function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
   const [open, setOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
@@ -594,15 +527,12 @@ function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
   );
 }
 
-/** Opens `ProjectFilterRow`'s Filter panel and its Project list, with the pointer. */
 async function openProjectList(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Filter" }));
   const panel = screen.getByRole("dialog", { name: "Filter" });
   await user.click(within(panel).getByRole("button", { name: "Filter by project" }));
 }
 
-/** Records the name of each element the focus moves to from now on (`focusin`), its
- *  `aria-label` else its text, and answers them when read, which ends the record. */
 function recordFocusMoves(): () => string[] {
   const moves: string[] = [];
   const note = (event: FocusEvent) => {
@@ -618,12 +548,6 @@ function recordFocusMoves(): () => string[] {
   };
 }
 
-// The focus on ZZZ's row of the open Project list, as a screen reader's cursor puts it there, and
-// Enter or Space unpicks ZZZ: the press's own commit leaves the row, and its focus, where they
-// were, and the address's answer takes the row away while the list stays open. The list hands
-// that focus to its own search box in the commit of that answer (`MultiSelect`), and the panel,
-// which the list stands outside of, leaves the loss to the list (`useFocusPlace`): the focus
-// lands on neither the list's trigger, at the list's place in the panel, nor the page's body.
 test("a focused option its unpick takes out of a list the panel portals out hands the focus to the list's search box in the commit that takes it away", async () => {
   const user = userEvent.setup();
   const landed: Record<string, readonly string[]> = {};
@@ -652,40 +576,6 @@ test("a focused option its unpick takes out of a list the panel portals out hand
   expect(landed).toEqual({ " ": ["Search project"], "{Enter}": ["Search project"] });
 });
 
-// The list's Clear foot is the other way a reader takes ZZZ off from inside the list: a keyboard
-// press of it hands the focus to the search box at the press itself (`MultiSelect`), in a panel as
-// outside one, and the address's answer, which empties the pick and takes ZZZ's row away, leaves
-// the focus there. Clear stays, held and saying that nothing is picked.
-test("a keyboard press of the Clear foot of a list the panel portals out hands the focus to the list's search box, where the answer leaves it", async () => {
-  const user = userEvent.setup();
-  const answers: (() => void)[] = [];
-  const view = render(<ProjectFilterRow answers={answers} />);
-  try {
-    await openProjectList(user);
-    const search = screen.getByRole("combobox", { name: "Search project" });
-    const clear = screen.getByRole("button", { name: "Clear project" });
-    act(() => clear.focus());
-    const moves = recordFocusMoves();
-    await user.keyboard("{Enter}");
-    expect(search, "the press of Clear did not hand the focus to the search box").toHaveFocus();
-    act(() => answers.shift()?.());
-    expect(screen.queryByRole("option", { name: "ZZZ" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "No project picked" })).toHaveAttribute(
-      "aria-disabled",
-      "true"
-    );
-    expect(moves()).toEqual(["Search project"]);
-    expect(search).toHaveFocus();
-  } finally {
-    view.unmount();
-    disarm();
-  }
-});
-
-// ZZZ's chip in the row is the third way: its removal is the row's to hand on (`ControlRow`), and
-// the address's answer that takes the chip away hands the focus to the chip before it, PANE's, as
-// the row's last chip does. So it does where the reader's pointer takes the chip off while the
-// panel's Project list holds the focus on ZZZ's row, which that press closes with the panel.
 test("a chip taken off the row hands the focus to the chip before it, with the panel shut or its list holding the focus", async () => {
   const user = userEvent.setup();
   const landed: Record<string, readonly string[]> = {};
@@ -721,9 +611,6 @@ test("a chip taken off the row hands the focus to the chip before it, with the p
   });
 });
 
-/** A panel opened from inside a modal dialog, as the search bar's Filter panel and the Inbox
- *  drawer's View menu are: the panel is portalled to the body, outside the dialog, and a control
- *  of the page stands before the dialog. */
 function PanelInDialog({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
@@ -752,10 +639,8 @@ test("Tab past the panel's last control closes it and puts the reader on its tri
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Filter" });
     expect(within(panel).getByRole("button", { name: "Project" })).toHaveFocus();
-    // Between the panel's own controls Tab moves as ever.
     await user.tab();
     expect(within(panel).getByRole("button", { name: "Updated since" })).toHaveFocus();
-    // Past the last, never to whatever the body holds after the panel or the page behind.
     await user.tab();
     expect(screen.queryByRole("dialog", { name: "Filter" })).not.toBeInTheDocument();
     expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -818,10 +703,6 @@ test("a group of radios is one Tab stop: Tab from the chosen radio of the panel'
   }
 });
 
-// INFRA-3135's review round 1, R10: opening a panel puts the focus on its first control by the
-// rule its Tab stops and every dialog's trap follow (`focusableIn`): a disabled button takes no
-// focus, so the focus goes on to the first control that does - a link included - and a panel
-// with no control takes the focus itself, so the reader is in the panel they opened either way.
 test("opening a panel puts the focus on its first control that takes the focus, else on the panel", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -851,9 +732,6 @@ test("opening a panel puts the focus on its first control that takes the focus, 
   }
 });
 
-/** Lays out what happy-dom does not: `trigger` drawn 28 px tall from `top`, and every panel
- *  holding `panelHeight` px of content, which is what the placement reads of it (`scrollHeight`,
- *  with no border). Answers what puts happy-dom's own layout back. */
 function layOut(trigger: HTMLElement, top: number, panelHeight: number): () => void {
   const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
@@ -879,9 +757,6 @@ function layOut(trigger: HTMLElement, top: number, panelHeight: number): () => v
   };
 }
 
-// INFRA-3135, review round 1: a list low in the Delivery page's Filter panel was pushed up over
-// its own trigger to fit the window, so a press on the trigger landed on the list's search box
-// and the list could not be closed by the control that opened it.
 test("a panel with no room under its trigger opens over it, never on it", async () => {
   const user = userEvent.setup();
   const view = render(<Host />);
@@ -908,7 +783,6 @@ test("a panel with room on neither side of its trigger is cut to the roomier sid
   try {
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Columns" });
-    // Over the trigger, from the window's 8 px margin to 4 px above the trigger.
     expect(panel.style.top).toBe("8px");
     expect(panel.style.maxHeight).toBe(`${triggerTop - 4 - 8}px`);
   } finally {

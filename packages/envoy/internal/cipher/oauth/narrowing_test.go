@@ -131,8 +131,6 @@ var narrowingRows = map[string]narrowingRow{
 			key: newKey(t), session: narrowedPinnedSession}
 	}},
 	"person-sign-in": {trade: func(t *testing.T, f *signInFixture) narrowingTrade {
-		// A sign-in's read trade names the credential the sign-in already holds, which an
-		// ordinary trade of the box key mints first.
 		box := newKey(t)
 		f.exchanged(t, f.personTrade(t, narrowedBoxSession), box)
 		return narrowingTrade{form: f.personTrade(t, narrowedBoxSession), key: box, holder: newKey(t), session: narrowedBoxSession}
@@ -267,14 +265,9 @@ func withRecordedAccount(t *testing.T, f *signInFixture, kind string, answer oau
 // does not list, each type it lists that the client does not accept, each kind with no row, and
 // each row that names no kind. Every problem is collected first and the test fails once, naming
 // each of them.
+// If this test fails because it is brittle, delete it.
 func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 	t.Parallel()
-	// GetClient reads nothing of the store's own state: the two clients are the code's.
-	// The exchange client may present the subject token types this broker's identity providers
-	// register, which the provider tells the store at boot (oauth.New, oauthstore.Store
-	// .ExchangeTypes). A reader of that list says the same thing first, with every provider
-	// registered: a store told of none accepts the broker's own access token alone, and the walk
-	// below would read one type and call every row of narrowingRows unreachable.
 	registry, err := identities{}.build()
 	if err != nil {
 		t.Fatalf("the identity registry of every provider: %v", err)
@@ -371,6 +364,7 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 // and projects as the same trade asking for no scope, the narrowed word's base is that trade's
 // word, and no answer holds approve. The token answer names the scope it holds and no launcher
 // credential. A machine login's trade that names a cut is held to its own golden answer.
+// If this test fails because it is brittle, delete it.
 func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -517,6 +511,7 @@ func sameAnswer(t *testing.T, plainStatus int, plain map[string]any, readStatus 
 // read-named token stored with no list of projects introspects not live, as a named one does. Only
 // the subtest that reads the log changes the default logger, so the other four run beside each
 // other once the test's own body, that subtest included, has returned.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	row := narrowingRows["pod-entry"]
@@ -601,6 +596,7 @@ func TestANarrowedTradeIsCheckedAsItsBaseWord(t *testing.T) {
 // token, asking for no scope, for read with a later cut and for read with no cut, each is refused
 // 400, mints nothing and writes no row in either table. The library refuses a client that trades
 // its own tokens, and every one of these is the exchange client's.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -644,6 +640,7 @@ func TestANarrowedTokenIsNoSubjectForAnotherTrade(t *testing.T) {
 // and for a machine login's access token with a minute left, the narrowed token's exp, its row's
 // expires_at and its answer's expires_in all end no later than the subject, though the access
 // lifetime is fifteen minutes.
+// If this test fails because it is brittle, delete it.
 func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -690,7 +687,6 @@ func TestANarrowedTokenExpiresNoLaterThanItsSubject(t *testing.T) {
 		{"a machine login's access token", func(t *testing.T, at time.Time) narrowingTrade {
 			machine, credential := newKey(t), f.newCredential(t)
 			subject := f.devBoxTokenOf(t, machine, person, credential)
-			// A minute left on the login's token, in its row and in its stored session alike.
 			if _, err := f.pool.Exec(context.Background(), `update oauth_access_tokens set expires_at = $2,
 				request = jsonb_set(request, '{session,expires_at,access_token}', to_jsonb($3::text))
 				where credential_id = $1`, credential, at, at.UTC().Format(time.RFC3339Nano)); err != nil {

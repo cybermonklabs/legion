@@ -92,6 +92,7 @@ func setStatusOfChild(h *harness, grant, status string, sequence int64) *httptes
 // for release_children and rerun_child. The fact the route applies once the write landed, at the
 // write's sequence, is the issue's first fact past that reading, and takes the row.
 func TestARoutesOwnStatusWriteRecordsWhoAskedBeforeItsWrite(t *testing.T) {
+	t.Parallel()
 	asked := map[string]string{
 		"set_status under a controller session's grant": `controller,""`,
 		"set_status under the operator's grant":         "person,operator",
@@ -127,6 +128,7 @@ func TestARoutesOwnStatusWriteRecordsWhoAskedBeforeItsWrite(t *testing.T) {
 // next fact past the reading, a todo the daemon's own session wrote, takes no asker from the
 // refused write: it asks as a person that names nobody (workflow.RequestOf).
 func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
+	t.Parallel()
 	reading := dispatch.Issue{Key: statusChild, LastSeq: 4}
 	for _, tc := range []struct {
 		name   string
@@ -177,6 +179,7 @@ func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
 // daemon's own write, which no caller asked for, holds its reading the same way, and its event
 // takes no asker.
 func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
+	t.Parallel()
 	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
 		Operation: "legion:rerun_child:" + statusChild + ":standing"}
 
@@ -243,6 +246,7 @@ func TestAnAskerStandingAtTheReadingHoldsASecondRoutesWrite(t *testing.T) {
 // that reading, is refused 409 ISSUE_CHANGED with no write and touches nothing of the row. The
 // write's event, delivered late, takes the controller's request and its move.
 func TestADelayedEchoAfterALostAnswerKeepsItsAsker(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	controller := h.controllerSession()
 	statuses.lostStatusAnswer = errors.New("read the answer of PATCH /api/v1/issues/" + statusChild + ": unexpected EOF")
@@ -280,6 +284,7 @@ func TestADelayedEchoAfterALostAnswerKeepsItsAsker(t *testing.T) {
 // tried in the same outage and fails, so the reading stays where the same-key retries find it and
 // the held row stands; a fence that landed would move the reading and refuse those retries.
 func TestAnUnsettledWriteIsSentAgainUnderItsOwnKey(t *testing.T) {
+	t.Parallel()
 	remote := &retryingWriteFence{}
 	h, _, statuses := statusHarnessOver(t, func(fake *statusRecorder) dispatch.Client {
 		remote.Client = fake
@@ -344,6 +349,7 @@ func TestAnUnsettledWriteIsSentAgainUnderItsOwnKey(t *testing.T) {
 // answers what that one statement read answers no row, and the route refuses the second call 409
 // ISSUE_CHANGED and sends nothing.
 func TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		waits bool
@@ -417,6 +423,7 @@ func TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey(t *
 // request), and KEY_REUSED proves nothing of the key's own request: both keep the row and its
 // asker.
 func TestOnlyARefusalThatSettlesTheWriteDropsItsRow(t *testing.T) {
+	t.Parallel()
 	earlier := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
 		Operation: "legion:set_status:" + statusChild + ":earlier"}
 
@@ -477,6 +484,7 @@ func TestOnlyARefusalThatSettlesTheWriteDropsItsRow(t *testing.T) {
 // under the request's own key, stands before the request goes, so the acceptance's event takes no
 // route's asker and takes the row. Dispatch's refusal of the request drops its row.
 func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	var during []string
@@ -514,6 +522,7 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 // landed sequence is known yet. The refused call sends no status request, posts no message and
 // records no new intent or request.
 func TestARefusedRouteLeavesAnInFlightWriteUnfenced(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
 		Operation: "legion:rerun_child:" + statusChild}
@@ -559,6 +568,7 @@ func (d *retryingWriteFence) PostMessage(ctx context.Context, key, body, idempot
 // The failure is logged. Another call at that reading tries the same held write's fence again;
 // neither call discards or reassigns the earlier asker.
 func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T) {
+	t.Parallel()
 	remote := &retryingWriteFence{err: errors.New("the fence message failed")}
 	h, _, statuses := statusHarnessOver(t, func(fake *statusRecorder) dispatch.Client {
 		remote.Client = fake
@@ -612,6 +622,7 @@ func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T)
 // landed does, to read the issue again before deciding again. It keeps the row and its asker, for
 // the write's event or the issue's event log to settle.
 func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	earlier := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
 		Operation: "legion:set_status:" + statusChild + ":earlier"}
@@ -637,6 +648,7 @@ func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
 // retried later (intake.RetryLater) is answered 409 STATUS_APPLY_BACKOFF. Either way the route
 // applies no fact, so the write's row stays for its event to take.
 func TestALandedWriteWhoseRecordCannotBePreparedIsADispatchFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		err    error

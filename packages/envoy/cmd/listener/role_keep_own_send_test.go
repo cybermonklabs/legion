@@ -17,18 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A keep whose first send went unanswered and whose resend the stream refused as in process may
-// have stored its copy (publishPastInProcess), so the 503 a kept role-route send answers says
-// maybe_stored however the keep then ends: at the end of its window with the stream still answering
-// "in process", or with the next send refused by a full stream. The control is a keep whose every
-// send is answered as the first was, which ends with the unacknowledged error last.
-//
-// The keep's window (300 ms) and the pause it waits after each refusal as in process
-// (inProcessPause, 50 ms) both run on a clock the row moves (cfg.clock), one pause at a time and
-// each once the keep has armed it: the window ends at the keep's sixth pause, as it does on the
-// machine's clock, and the full stream's refusal meets a window that is still open, however slow
-// the machine is. The stand-in counts the keep's sends, and a keep that sends again with no pause
-// armed after a refusal as in process fails its row at that send.
 func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.T) {
 	t.Parallel()
 	unanswered := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))
@@ -59,10 +47,6 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish, bus.Keep{})
 				ended <- err
 			}()
-			// The keep answers each send before it pauses, and no pause ends until the row moves the
-			// clock past it, so a keep that pauses or ends has made one send more than the pauses the
-			// row passed. A send past that count came with no pause before it: the row fails there at
-			// once, naming it, rather than waiting for a pause that does not come.
 			type keepStep struct {
 				paused, ended bool
 				err           error

@@ -64,6 +64,7 @@ func keepProject(t *testing.T, st *store.Store, person, project, visibility stri
 //
 // Control: the person rule's read on the request's context, and the revoke fails at the bound,
 // its transaction begun on an ended context.
+// If this test fails because it is brittle, delete it.
 func TestARevokeByALoginTheGrantDoesNotNameEndsItWhileDispatchHangs(t *testing.T) {
 	t.Parallel()
 	m, _, _ := newJudgeFixture(t)
@@ -147,6 +148,7 @@ func (a *answeredOnce) States(ctx context.Context, projects []string) (map[strin
 //
 // Control: channelLimit's reads on the release's context, and the release fails at the deadline
 // with no grant.used row.
+// If this test fails because it is brittle, delete it.
 func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
@@ -188,6 +190,7 @@ func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
 //
 // Control: the session rule's reads on the request's context, and the release fails at the
 // deadline rather than answer its refusal.
+// If this test fails because it is brittle, delete it.
 func TestANonHoldersReleaseIsRefusedNotYoursWhileDispatchHangs(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)

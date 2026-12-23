@@ -1,8 +1,5 @@
 package main
 
-// relay_socket_notice_test.go holds the relay socket's judgment of a frame that claims to be a
-// too-large notice (relay_socket_notice.go), on a real in-process bus.
-
 import (
 	"strconv"
 	"strings"
@@ -20,22 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A relay socket judges a frame that claims to be a too-large notice by the message the stream
-// holds, bound by the frame's own headers (relaySocket.noticeVerdict), on a real in-process bus
-// whose connection is held to a max payload of 4 KiB (bus.WithMaxPayloadCap), past which the
-// message's frame is too large to relay. The notice the relay sends of the message at those headers
-// passes. A frame whose headers do not bind one message is held, answered nak and counted nowhere:
-// a header missing, named twice or in another case beside its own, sequence 0, a subject the stream
-// holds nothing on at that sequence or a wildcard matching the message's, another stream's
-// identity, and a sequence the stream holds nothing at. So is a notice of that message whose bytes
-// are not the relay's; the relay's notice with its dedupe key spelt twice, or beside a spelling of
-// it in another case, which some reader may still read as a notice's; and the relay's notice of a
-// message whose frame the max payload takes, which the relay relays as itself and never replaces. A
-// message stored to look like a notice and relayed as itself, byte for byte what the stream holds,
-// is judged as every frame is and passes on the session's own subject, never held for good; and a
-// frame whose source readers disagree on claims no notice and is withheld as every such frame is.
-// The holds a socket answers are logged once for the run, which a verified notice ends with a line
-// of its own.
 func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	const limit = 4 << 10
@@ -65,9 +46,6 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	headerOf := func(seq uint64) natsgo.Header {
 		return bus.RelayFrameHeader(agent, seq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
 	}
-	// noticeOf is the notice the relay sends of the message of data stored at seq, framed under
-	// header, on a connection held to limit (relayTooLargeNotice), whether or not its frame is past
-	// limit.
 	noticeOf := func(seq uint64, data []byte, header natsgo.Header) []byte {
 		t.Helper()
 		headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
@@ -98,8 +76,6 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	}
 	altered := notice(honest)
 	altered = []byte(strings.Replace(string(altered), "a message too large to deliver:", "a message too large to deliver;", 1))
-	// respelt is the relay's notice of the message with spelling, a dedupe key of an ordinary
-	// message, written before its own dedupe key: a key readers disagree on.
 	respelt := func(spelling string) []byte {
 		t.Helper()
 		own := string(notice(honest))
@@ -153,7 +129,6 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	}
 
 	t.Run("a run of holds is logged once and ended by a verified notice", func(t *testing.T) {
-		// A socket that passed the altered notice fails here, not in enqueue, which panics on a socket with no caller.
 		msg := &natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: relayFrameReceipt(session), Header: honest, Data: altered}
 		if verdict, cause := socket.frameVerdict(agent, msg); verdict != uncanonical {
 			t.Fatalf("the socket's verdict on the altered notice = {action %d, reason %q} (%v), want {action %d, reason %q}", verdict.action, verdict.reason, cause, uncanonical.action, uncanonical.reason)

@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-// A data frame's JSON reaches gorilla/websocket in pieces of at most relaySocketWriteFragment
-// bytes, in order and whole, whatever its length, and the first piece the writer refuses ends the
-// write with the bytes written before it; the upgrader's write buffer is that size, so gorilla
-// copies each piece into its buffer and sends it as fragments of that size, never as one fragment
-// of its own (gorilla writes a piece past twice its buffer whole). Control: fragments handing p
-// whole; the write of one fragment and a byte reaches the writer as one piece past the fragment,
-// and the row names it.
 func TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment(t *testing.T) {
 	t.Parallel()
 	if got := newRelaySockets(nil, nil, nil).upgrader.WriteBufferSize; got != relaySocketWriteFragment {
@@ -49,9 +42,6 @@ func TestFragmentsHandsItsWriterPiecesOfAtMostOneFragment(t *testing.T) {
 
 var errPieceRefused = errors.New("the writer refused the piece")
 
-// pieceRecorder is a writer that records each piece it is handed, and refuses the refuse-th piece
-// when refuse is set, as gorilla's message writer does once its connection fails: 0 bytes and the
-// error.
 type pieceRecorder struct {
 	sizes  []int
 	data   []byte

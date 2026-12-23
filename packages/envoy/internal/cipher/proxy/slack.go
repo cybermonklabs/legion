@@ -121,7 +121,6 @@ func jsonPostChannel(body []byte) (string, string) {
 		if err != nil {
 			return "", "the JSON body cannot be read"
 		}
-		// An object's key is always a string token; a body that is no JSON fails above.
 		key, _ := token.(string)
 		switch {
 		case !slackPostKeys[key]:

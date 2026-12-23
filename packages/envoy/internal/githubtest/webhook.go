@@ -21,10 +21,6 @@ import (
 	"time"
 )
 
-// appKey is the one App key Key answers every caller, generated once per test binary on first
-// use: generating a 2048-bit key costs 70-200 ms, more on a loaded runner, and no caller needs a
-// key of its own. A test only reads the key once it is made, and rsa.PrivateKey signs safely from
-// many goroutines, so parallel tests share it.
 var appKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
 // Key returns the test binary's RSA key and its PEM, the credential an App client under test signs with.
@@ -72,14 +68,14 @@ type Webhook struct {
 	clientID  string
 
 	mu        sync.Mutex
-	log       []Delivery // in the order GitHub recorded them
+	log       []Delivery
 	positions map[int64]int
 	payloads  map[int64]Attempt
 	nextID    int64
 	redeliver func(Attempt) int
 	refusals  map[int64]int
-	answers   map[int64]int    // a redelivery request carried out, then answered with this status
-	limits    map[string]limit // by method: the listing is GET, a redelivery request POST
+	answers   map[int64]int
+	limits    map[string]limit
 	requests  []int64
 	listings  int
 	cursors   []string
@@ -111,8 +107,6 @@ func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliv
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /app/hook/deliveries", w.list)
 	mux.HandleFunc("POST /app/hook/deliveries/{id}/attempts", w.attempt)
-	// The list handler reads w.server on the server's goroutines, so it is set before the server
-	// serves: built unstarted, assigned, then started.
 	w.server = httptest.NewUnstartedServer(mux)
 	w.server.Start()
 	t.Cleanup(w.server.Close)
@@ -179,9 +173,6 @@ func (w *Webhook) ListingCursors() []string {
 	return slices.Clone(w.cursors)
 }
 
-// statusText is the attempt's status: OK for a 2xx answer, and for any other the failure GitHub
-// names. A status code of 0 is an attempt that got no HTTP answer (GitHub's own listing filter,
-// status=failure, covers only 400-599, so it leaves such an attempt out).
 func statusText(code int) string {
 	switch {
 	case code >= 200 && code < 300:
@@ -230,7 +221,6 @@ func (w *Webhook) Limit(method string, status int, header http.Header) {
 	w.limits[method] = limit{status: status, header: header}
 }
 
-// limited answers r with its method's limit and reports whether it did.
 func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	w.mu.Lock()
 	current, found := w.limits[r.Method]
@@ -242,7 +232,7 @@ func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	secondary := current.status == http.StatusForbidden && !primary
 	for name, values := range current.header {
 		if secondary && strings.EqualFold(name, "Retry-After") {
-			continue // WriteSecondaryLimit writes this header.
+			continue
 		}
 		rw.Header()[name] = values
 	}
@@ -294,7 +284,6 @@ func (w *Webhook) SetRateBudget(limit int) {
 	w.budget, w.spent = limit, 0
 }
 
-// charge counts r against the budget SetRateBudget set and names what is left in rw's headers.
 func (w *Webhook) charge(rw http.ResponseWriter) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -317,10 +306,6 @@ func (w *Webhook) Listings() int {
 	return w.listings
 }
 
-// list pages the log newest first, as GitHub does: per_page (default 30, at most 100), an
-// opaque cursor carried in the Link header's rel="next" URL, and the optional status filter
-// (success is 200-399, failure 400-599). It reads only the rows of the page it serves and the one
-// after, so a log of a hundred thousand attempts costs a request no more than a short one.
 func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 	w.verifyAppJWT(r)
 	w.charge(rw)
@@ -405,8 +390,6 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// attempt answers a redelivery request: 202, then the fake re-sends the original attempt through
-// redeliver and records the outcome as a new attempt under the same GUID, with redelivery set.
 func (w *Webhook) attempt(rw http.ResponseWriter, r *http.Request) {
 	w.verifyAppJWT(r)
 	w.charge(rw)
@@ -461,9 +444,6 @@ func (w *Webhook) attempt(rw http.ResponseWriter, r *http.Request) {
 	_, _ = rw.Write([]byte("{}"))
 }
 
-// describableSchemes are the authentication schemes DescribeAuthorization names. The list is the
-// whole of what a failure's text may quote, and each entry is written out here, so the text is
-// this package's own words and never the caller's bytes.
 var describableSchemes = []string{"Bearer", "Basic", "Digest", "DPoP", "Negotiate", "token"}
 
 // DescribeAuthorization says what an Authorization header carried, for a test fake whose check of
@@ -495,8 +475,6 @@ func DescribeAuthorization(header string) string {
 	return fmt.Sprintf("a header of %d bytes whose first word is no scheme this fake knows", len(header))
 }
 
-// verifyAppJWT checks the bearer is an RS256 JWT that verifies against the fake's public key and
-// carries the claims GitHub requires of an App JWT.
 func (w *Webhook) verifyAppJWT(r *http.Request) {
 	w.t.Helper()
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -525,13 +503,11 @@ func JWTIssuer(token string, key *rsa.PublicKey) (iss string, ok bool) {
 	return claims.Iss, err == nil
 }
 
-// appJWT is the claims of an App JWT a fake reads.
 type appJWT struct {
 	Iss string `json:"iss"`
 	Exp int64  `json:"exp"`
 }
 
-// appJWTClaims is the claims of token after its RS256 signature verifies against key.
 func appJWTClaims(token string, key *rsa.PublicKey) (appJWT, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {

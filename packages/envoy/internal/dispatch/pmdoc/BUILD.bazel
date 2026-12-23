@@ -601,3 +601,35 @@ go_srcs(
     testonly = True,
     deps = [":pmdoc_test"],
 )
+
+# The sources of pmdoc's test binary and of every package of the envoy module it imports, from
+# which //packages/envoy/internal/dispatch/pmdoc/gen:differential's head is built
+# (gen/differential.bzl), so a change to any of them reruns it.
+# keep
+go_srcs(
+    name = "differential_go_srcs",
+    testonly = True,
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+    deps = [":pmdoc_test"],
+)
+
+# What gen/differential.sh reads of this package in
+# //packages/envoy/internal/dispatch/pmdoc/gen:differential: the in-repo corpus and the block
+# schema gen/engine.ts reads.
+# keep
+filegroup(
+    name = "differential_corpus",
+    srcs = glob([
+        "testdata/corpus/*.md",
+        "testdata/corpus-display/*.md",
+    ]) + ["schema/blocks.json"],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)
+
+# The head's reading, which //packages/envoy/internal/dispatch/pmdoc/gen:differential builds into
+# the base's test binary in place of the base's own (gen/differential.bzl).
+# keep
+exports_files(
+    ["differential_test.go"],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)

@@ -15,8 +15,6 @@ import {
 } from "../../theme/shell-classes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
-/** What the buttons read of an approval, and the press that makes one: `MachineLoginPage` builds
- *  the press, so it carries what the page showed when Approve was pressed. */
 export interface ApprovalButton {
   readonly error: Error | null;
   readonly isError: boolean;
@@ -24,13 +22,6 @@ export interface ApprovalButton {
   readonly mutate: () => void;
 }
 
-/**
- * The Approve/Deny button pair `MachineLoginPage` renders for a pending machine login: that page
- * builds its own `approve`/`deny` mutations, whose POST bodies carry the code the operator typed,
- * then hands them here for the shared disabled-guard, click-wiring, and verbatim broker-error
- * rendering. With no `approve`, only Deny shows: a record nobody may approve any more, such as a
- * service's machine login from before services logged in with their tokens.
- */
 export function CredentialDecisionButtons({
   approve,
   deny,
@@ -63,8 +54,7 @@ export function CredentialDecisionButtons({
           Deny
         </button>
       </div>
-      {/* A decision the reader stopped may have been made, and each button is a press of its own,
-          under a key of its own: none makes the stopped decision again. */}
+      {}
       {approve?.isError ? (
         <p className={dangerText}>
           {approve.error instanceof SendStoppedError

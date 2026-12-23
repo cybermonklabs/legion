@@ -34,9 +34,7 @@ import (
 // URL form rides it too (PluginSourceOf), losing its userinfo, query and fragment; and
 // `runtime.kubernetes.agent_secrets.url` rides as written, since the loader refuses userinfo, a
 // path, a query and a fragment on it. Every other string is a name, a path, a quantity or a
-// version, never a URL. SettingsOf is an allowlist: it names each field it emits, and a
-// `config.Config` field added without a place in settings_test.go's emitted or excluded table
-// fails TestSettingsOfClassifiesEveryConfigField.
+// version, never a URL. SettingsOf is an allowlist: it names each field it emits.
 type Settings struct {
 	Project string `json:"project"`
 	Port    int    `json:"port"`

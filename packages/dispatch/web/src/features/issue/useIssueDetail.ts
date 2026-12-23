@@ -14,9 +14,6 @@ export function useIssueDetail(route: IssueRoute) {
   const queryItem = itemFromSearch(search);
   const commentId = queryItem?.kind === "comment" ? queryItem.id : undefined;
   const askId = queryItem?.kind === "ask" ? queryItem.id : undefined;
-  // On the Artifacts list `?q=` is that tab's own filter, not a search term to mark: the spec
-  // panel is hidden there, and marking every match of each typed letter in it is work no reader
-  // sees. Every route a search result opens - a spec, a document - keeps its term.
   const highlightTerm =
     route.kind === "artifacts" ? undefined : firstHighlightTerm(query.get("q") ?? "");
   const issue = useQuery(issueQuery(route.key));
@@ -26,7 +23,6 @@ export function useIssueDetail(route: IssueRoute) {
     route.kind === "ask" || route.kind === "comment" || route.kind === "message"
       ? route.id
       : undefined;
-  // The handoff a handoff's page address names: the Conversation tab opens at its card.
   const conversationHandoffId = route.kind === "handoff" ? route.handoffId : undefined;
 
   return {

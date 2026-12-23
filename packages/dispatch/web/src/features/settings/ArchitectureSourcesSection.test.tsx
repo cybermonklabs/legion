@@ -16,8 +16,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -44,9 +42,6 @@ const core: Project = {
   proven_sessions: false,
 };
 
-/** The architecture source routes' server state as the Settings page reaches it: one row per
- *  project and repository, listed in the order they were added; a save of a repository the
- *  project already has changes its branch and resets its bookkeeping, as the server does. */
 function sourceServer(initial: ArchitectureSource[]) {
   let rows = initial.map((row) => ({ ...row }));
   const same = (row: ArchitectureSource, project: string, repo: string) =>
@@ -234,8 +229,6 @@ test("each architecture source of a project is its own row, refreshed and delete
     await section.findByRole("cell", { name: "legion/arch" });
     const rowOf = (repo: string) => section.getByRole("cell", { name: repo }).closest("tr");
     expect(section.getAllByRole("cell", { name: "CORE" })).toHaveLength(2);
-    // Each row shows its own import: the healthy one its commit and component count, the
-    // failed one its error and the commit and count it still supplies.
     expect(rowOf("legion/arch")?.textContent).toContain("Synced 3be61df5aa00 · 36 components");
     const failed = rowOf("acme/infra")?.textContent;
     expect(failed).toContain('component id "dispatch" is already a component of CORE');
@@ -265,7 +258,6 @@ test("each architecture source of a project is its own row, refreshed and delete
     expect(deleteArchitectureSource).toHaveBeenCalledWith("CORE", "legion/arch", keyedAttempt);
     expect(section.getByRole("cell", { name: "acme/infra" })).toBeDefined();
 
-    // Saving a repository the project already has changes that source's branch: still one row.
     await pickFromLabelled(user, "Source project", "CORE · Core");
     await user.click(section.getByLabelText("Source repository"));
     await user.paste("acme/infra");
@@ -293,9 +285,6 @@ test("each architecture source of a project is its own row, refreshed and delete
   }
 });
 
-// A source's Refresh and Delete, and the form's Add source, repository and branch, are each held
-// while their write is out, by `aria-disabled`, never `disabled` (`pressHeld`): the control the
-// reader pressed or submitted from keeps the focus, and a second press sends nothing.
 test.each([
   { label: "Refresh architecture source legion/arch for CORE", role: "button" },
   { label: "Delete architecture source legion/arch for CORE", role: "button" },
@@ -310,7 +299,6 @@ test.each([
       architectureSource,
     ]);
     const listProjects = spyOn(api, "listProjects").mockResolvedValue([core]);
-    // The writes' answer, held until the case refuses it inside `act`.
     const answer = Promise.withResolvers<never>();
     const writes = [
       spyOn(api, "syncArchitectureSource").mockReturnValue(answer.promise),
@@ -345,8 +333,6 @@ test.each([
   }
 );
 
-/** The section over CORE and OPS, with no source yet and every save answered as the server would
- *  answer it. */
 function renderSourceForm() {
   const server = sourceServer([]);
   const stubs = {
@@ -373,11 +359,6 @@ function renderSourceForm() {
   };
 }
 
-// INFRA-3135, R3: "Every list of options a reader picks from holds a text box that narrows the
-// options." The Source project list's options are every project, which grow with the deployment:
-// opened from its trigger it holds a text box of its own, a word typed there leaves only the
-// projects it matches, Escape closes it with nothing picked, and a pick puts the focus back on
-// the trigger and is the project the source is saved for.
 test("the Source project list holds a text box that narrows the projects, and a pick saves the source there", async () => {
   const user = userEvent.setup();
   const view = renderSourceForm();
@@ -425,9 +406,6 @@ test("the Source project list holds a text box that narrows the projects, and a 
   }
 });
 
-// The Source project list is a button, which no `required` holds as the select it replaced held
-// the form: with no project picked the form files nothing and says to choose one, as the browser
-// said for the select, until a project is picked.
 test("with no project picked, Add source files nothing and says to choose a project", async () => {
   const user = userEvent.setup();
   const view = renderSourceForm();
@@ -459,8 +437,6 @@ test("with no project picked, Add source files nothing and says to choose a proj
   }
 });
 
-/** The section over the sources `list` answers, its save and its removal answered by `put` and
- *  `remove`. Answers the section once it has drawn. */
 async function sourcesOf(
   list: () => Promise<ArchitectureSource[]>,
   put: typeof api.putArchitectureSource,
@@ -490,14 +466,9 @@ async function sourcesOf(
   };
 }
 
-/** A fetch that failed, which the write is tried again after: it goes late, for the reader to
- *  stop. */
 const dropped = () =>
   Promise.reject(new NetworkError("/api/v1/projects/CORE", new TypeError("Failed to fetch")));
 
-// A save or a removal the reader stopped may have been made: the section says so, and that its
-// Retry sends the same change again - a `PUT` or a `DELETE` sends no key - rather than that it
-// failed.
 test("a source save the reader stopped says Retry sends it again, not that it failed", async () => {
   const server = sourceServer([]);
   const page = await sourcesOf(server.list, dropped, server.remove);
@@ -509,7 +480,6 @@ test("a source save the reader stopped says Retry sends it again, not that it fa
     await user.paste("legion/arch");
     await user.click(page.section.getByRole("button", { name: "Add source" }));
     await stopTheLateWrite(page.queryClient);
-    // The alert's paragraph, without its Retry button's name.
     expect(page.section.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the architecture source", "saved", {
         method: "PUT",
@@ -544,9 +514,6 @@ test("a source removal the reader stopped says Retry sends it again, not that it
   }
 });
 
-// Each source's row draws its Refresh and Delete, so the sources' table box takes no Tab stop of
-// its own (`TableShell`'s `holdsControls`); with no source it draws no control, and its box keeps
-// the browser's default.
 test("the sources' box takes tabindex -1 while a source is listed, and none while there is none", async () => {
   const listed = sourceServer([architectureSource]);
   let page = await sourcesOf(listed.list, listed.put, listed.remove);
@@ -571,8 +538,6 @@ test("the sources' box takes tabindex -1 while a source is listed, and none whil
   }
 });
 
-// A refresh the reader stopped may have been made: the section says so, and that its Retry asks
-// again under the refresh's key - a `POST` sends one - rather than that it failed.
 test("a source refresh the reader stopped says Retry asks again under its key", async () => {
   const server = sourceServer([architectureSource]);
   const sync = spyOn(api, "syncArchitectureSource").mockImplementation(dropped);
@@ -597,9 +562,6 @@ test("a source refresh the reader stopped says Retry asks again under its key", 
   }
 });
 
-// A `DELETE` sends no key, so one made again after a removal that landed finds no source and is
-// answered `404 SOURCE_NOT_FOUND`: the removal done, which the section takes as it takes a
-// `204`, reading its sources again, not as a refusal.
 test("a source removal answered SOURCE_NOT_FOUND is the removal done, not a refusal", async () => {
   const server = sourceServer([architectureSource]);
   const page = await sourcesOf(server.list, server.put, async (project, repo) => {
@@ -621,9 +583,6 @@ test("a source removal answered SOURCE_NOT_FOUND is the removal done, not a refu
   }
 });
 
-// A removal's and a refresh's refusals each sit under the table, one line for every row: each
-// names the source it was about, and goes once that source leaves the list - removed in another
-// tab, or by another person - rather than stand under sources it was never about.
 test("a refused removal or refresh names its source, and goes once that source leaves", async () => {
   const server = sourceServer([architectureSource, { ...architectureSource, repo: "acme/infra" }]);
   const sync = spyOn(api, "syncArchitectureSource").mockRejectedValue(

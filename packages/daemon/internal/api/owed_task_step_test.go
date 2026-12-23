@@ -27,6 +27,7 @@ import (
 // The fault it catches is a position read for another task: the critic's stored run names b,
 // so only b's pull request may hold that claim's completion.
 func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	ctx, records := context.Background(), record.NewStore()
 	st := testStore(t)

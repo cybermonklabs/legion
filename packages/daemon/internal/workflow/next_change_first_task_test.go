@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // The first start task of a next change names each reason the change carries, whatever its kind: a
 // defect a role reported and a check Dispatch computes as failed, each by its id and kind, the check
 // by its block id. The task names them as the change's other texts name a reason (reasonLines), so

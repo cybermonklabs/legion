@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A loses a role to B, so a takeover record of A is written and its pass moves the record's
-// sequence on. A takes the role back and reads three role messages while it holds it, and leaves a
-// fourth unread. C then takes the role from A. A pass of the first record, which waited while A held
-// the role, starts again from A's floor when A loses the role, as C's own record does, so C receives
-// the fourth message and none of the three A read, before a marker on its own subject once no
-// handover runs (crashRig.throughHandover). The fourth is the control: it shows the watch sees the
-// copies the passes make.
 func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
@@ -37,8 +30,6 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 
 	rig.gone(b)
 	rig.claim(rig.away, b, role)
-	// The claim's handover runs in a goroutine of its own, so the control waits for its pass's
-	// write rather than for the role's guard, which that goroutine may not hold yet.
 	testwait.Until(t, "a takeover record of "+a+" that moved its sequence after "+b+" took the role", func() ([]crashRecord, bool) {
 		records := rig.records(role, a)
 		for _, record := range records {
@@ -51,8 +42,6 @@ func TestATakeoverRecordWhoseHolderTookTheRoleBackCopiesOnlyWhatItDidNotRead(t *
 	rig.idle(rig.cfg(), role)
 
 	rig.claim(rig.mux, a, role)
-	// The handover of A's claim runs a pass of the record while A holds the role, which sets the
-	// record back to reading A's floor anew.
 	testwait.Until(t, "the takeover record of "+a+" set back while "+a+" holds the role", func() ([]crashRecord, bool) {
 		records := rig.records(role, a)
 		for _, record := range records {

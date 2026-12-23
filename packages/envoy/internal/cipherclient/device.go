@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/device.go
-
 package cipherclient
 
 import (
@@ -27,10 +25,6 @@ import (
 // drive and no calendar of theirs.
 var SignInScopes = []string{"openid", "email"}
 
-// idTokenAlgorithms are the signature algorithms a person's ID token may be signed with, which
-// go-jose requires a parser to name. Nothing here verifies a signature — the broker is the
-// verifier, and this reads the address claim alone to say whose sign-in a record is — so the
-// list is Google's own asymmetric set rather than a judgement of its own.
 var idTokenAlgorithms = []jose.SignatureAlgorithm{jose.RS256, jose.RS384, jose.RS512, jose.ES256, jose.ES384, jose.ES512, jose.PS256, jose.PS384, jose.PS512}
 
 // DeviceFlow is Google's device authorization grant (RFC 8628) as `agent-secrets login` runs it:
@@ -39,16 +33,9 @@ var idTokenAlgorithms = []jose.SignatureAlgorithm{jose.RS256, jose.RS384, jose.R
 // DeviceAuth and DeviceAccessToken against the endpoints the issuer's OpenID discovery document
 // names, so the same code runs against Google and against a dev stack's issuer.
 type DeviceFlow struct {
-	// Issuer is the OpenID provider: https://accounts.google.com, or a dev stack's own.
-	Issuer string
-	// ClientID and ClientSecret are the device-flow client registered at that issuer. Google
-	// registers a limited-input device client as confidential, so the secret is sent; it is no
-	// secret of the person's, and the broker checks the audience of the token it mints rather
-	// than trusting this client.
+	Issuer                 string
 	ClientID, ClientSecret string
-	// HTTP is the client every call goes through; nil is the client the context carries
-	// (oauth2.HTTPClient), else http.DefaultClient.
-	HTTP *http.Client
+	HTTP                   *http.Client
 
 	mu     sync.Mutex
 	config *oauth2.Config
@@ -58,28 +45,11 @@ type DeviceFlow struct {
 // token of that moment, and the refresh token that mints the next one. `agent-secrets login`
 // keeps the refresh token beside the box key, readable by that person's own user alone.
 type SignIn struct {
-	// Person is the `email` claim of the ID token, the address the broker records the sign-in
-	// under.
-	Person string
-	// IDToken is the person's Google identity token, the subject of the broker's exchange.
-	IDToken string
-	// RefreshToken mints the next ID token with no step by the person.
+	Person       string
+	IDToken      string
 	RefreshToken string
 }
 
-// discover reads the issuer's discovery document once per DeviceFlow and builds the x/oauth2
-// client from it. An issuer that names no device authorization endpoint serves no device grant,
-// which is a refusal of its own: a person cannot sign in there with no browser.
-//
-// go-oidc's own error quotes the issuer, the issuer the document names and the body of an answer
-// that is not a success, so none of its text prints. An answer whose body the client could not
-// read whole - a connection cut, a deadline passing in the middle of it - prints as that read
-// failure's class (redact.Class), whatever its status; go-oidc quotes that failure without
-// wrapping it, so it is joined to go-oidc's error and both stay in the chain. A document the
-// issuer did not serve prints as the status of the last request (redact.Answered, through
-// redact.Masked, so the error still unwraps to go-oidc's), a 2xx answer read whole that does not
-// read as this issuer's document as fixed text, and a request that failed as its class. A
-// redirect whose target fails is that failure.
 func (d *DeviceFlow) discover(ctx context.Context) (*oauth2.Config, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -108,14 +78,10 @@ func (d *DeviceFlow) discover(ctx context.Context) (*oauth2.Config, error) {
 	return d.config, nil
 }
 
-// issuer is the issuer as a message names it: by its variable, and by its URL only as
-// internal/redact's allow-list prints it, whole when it is a plain URL and not at all when it
-// carries a user name, a password, a query or anything else a credential can sit in.
 func (d *DeviceFlow) issuer() string {
 	return "the sign-in issuer (" + SignInIssuerVar + " names " + redact.URL(d.Issuer) + ")"
 }
 
-// context is ctx carrying the HTTP client x/oauth2 and go-oidc send their requests with.
 func (d *DeviceFlow) context(ctx context.Context) context.Context {
 	if d.HTTP == nil {
 		return ctx
@@ -243,12 +209,9 @@ func (d *DeviceFlow) Refresh(ctx context.Context, refreshToken string) (*SignIn,
 		}
 		return nil, fmt.Errorf("renew the sign-in at %s: %w", d.issuer(), redact.Class(err))
 	}
-	// A refresh answers no new refresh token, so the kept one stays the one to keep.
 	return d.signIn(token, false)
 }
 
-// signIn reads the ID token out of an answer and names the person it was minted for. needRefresh
-// is the first grant's rule: a sign-in a machine cannot renew is no sign-in to keep.
 func (d *DeviceFlow) signIn(token *oauth2.Token, needRefresh bool) (*SignIn, error) {
 	idToken, _ := token.Extra("id_token").(string)
 	if idToken == "" {
@@ -291,12 +254,9 @@ func PersonOf(idToken string) (string, error) {
 // that a person or Google has ended stops the machine at the next renewal rather than at the
 // next hour.
 type PersonIdentity struct {
-	// Flow is the device-flow client the sign-in was made with, which mints the next ID token.
-	Flow *DeviceFlow
-	// RefreshToken is what `agent-secrets login` kept beside the box key.
+	Flow         *DeviceFlow
 	RefreshToken string
-	// Person is whose sign-in it is, for a refusal to name.
-	Person string
+	Person       string
 }
 
 func (p *PersonIdentity) Token(ctx context.Context) (string, string, error) {

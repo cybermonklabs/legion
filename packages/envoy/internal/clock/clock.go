@@ -35,39 +35,21 @@ import (
 // Clock is what time it is, and every way to wait for a later one.
 type Clock interface {
 	Now() time.Time
-	// After is a channel that receives the time once d has passed.
 	After(d time.Duration) <-chan time.Time
-	// NewTimer is a Timer whose channel receives the time once d has passed.
 	NewTimer(d time.Duration) Timer
-	// NewTimerAt is a Timer whose channel receives the time once the clock reaches at, armed
-	// for that instant in one step, as Timer.ResetAt arms one again. An at the clock has already
-	// reached fires the timer at once, as a NewTimer of zero or less does.
 	NewTimerAt(at time.Time) Timer
-	// AfterFunc calls f on a goroutine of its own once d has passed. Its Timer's C is nil.
 	AfterFunc(d time.Duration, f func()) Timer
-	// Sleep waits d, or returns ctx's error once ctx ends first.
 	Sleep(ctx context.Context, d time.Duration) error
-	// WithTimeout is a context that ends with context.DeadlineExceeded once d has passed.
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
-	// WithTimeoutCause is WithTimeout whose end at d carries cause (context.Cause), as
-	// context.WithTimeoutCause's does: its Err is context.DeadlineExceeded at d, with cause as its
-	// cause, or context.DeadlineExceeded when cause is nil, and context.Canceled, as error and
-	// cause both, once its cancel runs first. A d of zero or less ends it before it is returned.
 	WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc)
-	// WithDeadline is a context that ends with context.DeadlineExceeded at at.
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
 // Timer is one armed wait, as time.Timer is.
 type Timer interface {
-	// C is the channel a timer from NewTimer sends on; nil for one from AfterFunc.
 	C() <-chan time.Time
-	// Stop disarms the timer, and reports whether this call stopped it before it fired.
 	Stop() bool
-	// Reset arms the timer again for d from now, and reports whether it was armed.
 	Reset(d time.Duration) bool
-	// ResetAt arms the timer again for the instant at, and reports whether it was armed. An at the
-	// clock has already reached fires the timer at once, as a Reset of zero or less does.
 	ResetAt(at time.Time) bool
 }
 
@@ -109,7 +91,6 @@ func (realClock) WithDeadline(ctx context.Context, at time.Time) (context.Contex
 	return context.WithDeadline(ctx, at)
 }
 
-// realTimer is a time.Timer as a Timer.
 type realTimer struct{ timer *time.Timer }
 
 func (t realTimer) C() <-chan time.Time { return t.timer.C }
@@ -120,8 +101,6 @@ func (t realTimer) Reset(d time.Duration) bool { return t.timer.Reset(d) }
 
 func (t realTimer) ResetAt(at time.Time) bool { return t.timer.Reset(time.Until(at)) }
 
-// unreported is how far off WithShownDeadline shows a deadline that ctx does not report: the
-// farthest a time.Duration reaches, which no call meets.
 const unreported = time.Duration(math.MaxInt64)
 
 // WithShownDeadline is ctx as a call that refuses a context with no deadline is to see it: ctx
@@ -148,8 +127,6 @@ func WithShownDeadline(ctx context.Context) (context.Context, context.CancelFunc
 	return shownContext{Context: ctx, deadline: time.Now().Add(unreported)}, func() {}
 }
 
-// shownContext is WithShownDeadline's view of a context that reports no deadline: it reports
-// deadline, and is otherwise its embedded context.
 type shownContext struct {
 	context.Context
 	deadline time.Time
@@ -170,6 +147,6 @@ type Timeouts interface {
 // that move.
 func WithShownTimeout(c Timeouts, ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	clocked, cancel := c.WithTimeout(ctx, d)
-	shown, _ := WithShownDeadline(clocked) // the view arms nothing, so its function releases nothing
+	shown, _ := WithShownDeadline(clocked)
 	return shown, cancel
 }

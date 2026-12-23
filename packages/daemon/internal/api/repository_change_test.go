@@ -22,6 +22,7 @@ var repositoryCorrectionKeys = []string{"repoBefore", "repoCorrectedAt", "repoCh
 // is what the record shows, and the issue's next task names that pull request
 // (dispatch://INFRA-5910/comment/234a0d3e-de71-4456-bafe-c042a6191e4d).
 func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing.T) {
+	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 	issues := issueViews(t, body)
 
@@ -93,6 +94,7 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 // that added the four keys, and a pod whose claims record one below shapedAnswersContract. This
 // daemon's own contract is never below that number: a caller at this contract is served them.
 func TestACallerBelowTheRepositoryCorrectionEntryIsServedNoneOfItsKeys(t *testing.T) {
+	t.Parallel()
 	added := entryNumber(repositoryCorrectionContract)
 	if added > DaemonAPIVersion() {
 		t.Fatalf("the repository correction's entry is numbered %d, above DaemonAPIVersion %d: no caller could be served the four keys",

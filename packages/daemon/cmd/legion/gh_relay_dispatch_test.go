@@ -505,6 +505,7 @@ func TestARetriedDispatchLooksAgainBeforeItAnswers(t *testing.T) {
 		`"url":"https://api.github.com/repos/acme/widgets/actions/runs/901","html_url":"https://github.com/acme/widgets/actions/runs/901"}]}`, id)
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242/runs?*",
 		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`}, ghRelayReply{Status: 200, Body: named})
+	env[testSteppedClockEnv] = "1"
 	rerun := ghRelayRun(t, env, args...)
 
 	seen := proxy.relayTake()

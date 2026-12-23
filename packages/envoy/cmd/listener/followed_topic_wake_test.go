@@ -21,7 +21,6 @@ const (
 	followedTeamTopic  = "notifications.team.wake-control"
 )
 
-// followedWakeOnWire holds the fields a daemon reads, plus the envelope's dedupe key.
 type followedWakeOnWire struct {
 	Kind    string `json:"kind"`
 	Session string `json:"session"`
@@ -29,8 +28,6 @@ type followedWakeOnWire struct {
 	Key     string `json:"-"`
 }
 
-// heardFollowedWakes reads every followed-topic publish up to the flush. The tests hand each
-// message to the handler synchronously, so all its publishes precede this barrier.
 func heardFollowedWakes(t *testing.T, conn *natsgo.Conn, reports *natsgo.Subscription) []followedWakeOnWire {
 	t.Helper()
 	if err := conn.Flush(); err != nil {
@@ -96,11 +93,6 @@ func releaseFollowedSession(t *testing.T, rig *sessionConsumerRig, sessionID str
 	})
 }
 
-// reapFollowedSession runs a second listener's reaper past the grace allowance and waits for
-// the serving listener to see its writes. Stopped and deleted rows both end the wait, so the
-// test can reach its own assertions on a listener predating stops. The reaper's read of each
-// session's entry is bounded on the rig's routes' clock (listenerDeps.clk): the real clock, or the
-// clock a rig that holds its routes' bounds holds (holdRouteBounds).
 func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 	t.Helper()
 	reapAt := time.Now().Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Minute)
@@ -127,8 +119,6 @@ func reapFollowedSession(t *testing.T, rig *sessionConsumerRig, ids ...string) {
 	}
 }
 
-// TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt checks that the durable
-// reports each kept topic and that the resumed process gets both messages from its own consumer.
 func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -195,8 +185,6 @@ func TestAReleasedSessionIsWokenByAMessageOnEachTopicItKeptAndReceivesIt(t *test
 	}
 }
 
-// TestAReleasedSessionIsWokenByAFollowedTopicBeforeItsRowIsStopped covers a gone session whose
-// row still belongs to this listener.
 func TestAReleasedSessionIsWokenByAFollowedTopicBeforeItsRowIsStopped(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -210,8 +198,6 @@ func TestAReleasedSessionIsWokenByAFollowedTopicBeforeItsRowIsStopped(t *testing
 	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, sessionID)
 }
 
-// TestAMessageOnATopicTheSessionNeverFollowedWakesNothing then sends a followed topic as a
-// positive control for both the stopped follower and the one still owned by this listener.
 func TestAMessageOnATopicTheSessionNeverFollowedWakesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -229,8 +215,6 @@ func TestAMessageOnATopicTheSessionNeverFollowedWakesNothing(t *testing.T) {
 	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, stopped, owned)
 }
 
-// TestAPrivateSubjectNeverWakesAnotherSession covers both agent subject forms, two exception
-// lanes, a controller notice and the wake subject itself under an earlier build's wildcard.
 func TestAPrivateSubjectNeverWakesAnotherSession(t *testing.T) {
 	t.Parallel()
 	oldAgent := contracts.LegacyAgentSubject("ses_somebody_else")
@@ -266,7 +250,6 @@ func assertOnlyPublicTopicWakesFollowers(t *testing.T, private []string) {
 	requireFollowedWakes(t, heardFollowedWakes(t, conn, reports), followedTeamTopic, stopped, owned)
 }
 
-// putWakeFollower writes the row in its wire shape so the same test can run over older listeners.
 func putWakeFollower(t *testing.T, harness listenerDeliveryHarness, sessionID, topic string, stopped bool) {
 	t.Helper()
 	interests, err := harness.client.JS().KeyValue(bus.InterestBucket)
@@ -303,8 +286,6 @@ func requireFollowedWakes(t *testing.T, heard []followedWakeOnWire, subject stri
 	}
 }
 
-// TestAMessageTheSessionPublishedItselfWakesNothing checks that a stopped follower does not wake
-// itself, while another stopped follower still wakes on the message.
 func TestAMessageTheSessionPublishedItselfWakesNothing(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

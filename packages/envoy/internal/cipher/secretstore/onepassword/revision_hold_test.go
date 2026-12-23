@@ -86,8 +86,6 @@ func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 					t.Errorf("held reads committed %d revisions and %d policy.changed rows; want none", n-revisions, m-rows)
 				}
 				r.serving(t, brokers, name, policy.TierHuman, "ada@example.com")
-				// A's rereads of the name, a peer's notification's and the miss path's, are held as
-				// well, and change nothing either.
 				for _, reread := range []func(context.Context, string) (policy.Lookup, error){a.RefreshOne, a.RefreshUnserved} {
 					if _, err := reread(ctx, name); err != nil {
 						t.Fatalf("A's held reread of %s: %v", name, err)
@@ -121,6 +119,8 @@ func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 //     policy.changed row for each, and validates it.
 //   - owner_changed: the first item's owner changes beside the nine others, and the load commits
 //     the List's entry for it, owner bob.
+//
+// If this test fails because it is brittle, delete it.
 func TestAListThatReadTheVaultStandsOverAHeldDescribe(t *testing.T) {
 	for _, row := range []string{"every_item_archived", "owner_changed"} {
 		t.Run(row, func(t *testing.T) {

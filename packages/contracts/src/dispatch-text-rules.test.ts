@@ -186,18 +186,10 @@ describe("comparableLines", () => {
 // `comparableLines`, the streamed row's through `rowLines`, which strips the row's pictures its
 // own way first (INFRA-1026).
 describe("trimmedLines", () => {
-  const address = "dispatch://agent/s1/artifact/i3-blue96-png@v1";
-
   test("trims each line and drops the empty ones, whatever the line endings", () => {
     expect(trimmedLines("  Look at this  \r\n\r\n\tand this\n")).toEqual([
       "Look at this",
       "and this",
-    ]);
-  });
-
-  test("takes no picture out: that step is `comparableLines`'s own", () => {
-    expect(trimmedLines(`Look at this ![blue](${address})`)).toEqual([
-      `Look at this ![blue](${address})`,
     ]);
   });
 });

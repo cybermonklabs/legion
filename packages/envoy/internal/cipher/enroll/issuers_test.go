@@ -161,6 +161,7 @@ func TestAPodsEnrollmentRecordsTheIssuerOfItsToken(t *testing.T) {
 // TestCreateRefusesAPodWhoseIssuerNameIsNotInIssuers: a pod token whose issuer name svc.Issuers
 // does not hold (including when svc.Issuers is nil) is refused by Create with an error and writes
 // no enrollment row, rather than storing NULL for enrollments.issuer.
+// If this test fails because it is brittle, delete it.
 func TestCreateRefusesAPodWhoseIssuerNameIsNotInIssuers(t *testing.T) {
 	const account = "system:serviceaccount:legion:worker"
 	ctx := context.Background()

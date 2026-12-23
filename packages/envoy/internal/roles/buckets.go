@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// readTimeout bounds one read of Buckets, the bucket's open included, within the caller's own
-// context: nats.go's KV calls take no context and wait out the JetStream MaxWait (10 s), so a read
-// that has not answered by then is left to finish on its own.
 const readTimeout = 2 * time.Second
 
 // Buckets is a ClaimStore and a SessionLookup that read the role bucket and the session bucket
@@ -37,10 +34,7 @@ type Buckets struct {
 	Windows
 
 	client *bus.Client
-	// clock is the clock each read's bound (readTimeout, within) is armed on: nil, which every
-	// caller leaves it, is clock.Real(), and a test of this package sets a clocktest.Fake that it
-	// moves to the bound of a read it holds.
-	clock clock.Clock
+	clock  clock.Clock
 
 	mu       sync.Mutex
 	js       nats.JetStreamContext
@@ -60,20 +54,8 @@ func NewBuckets(client *bus.Client, windows Windows) *Buckets {
 	return &Buckets{Windows: windows, client: client}
 }
 
-// openBucketHook, when set, runs before each bucket open (bucket). It is nil outside tests.
 var openBucketHook atomic.Pointer[func()]
 
-// bucket returns the handle of bucket on the client's current connection, opening it within ctx
-// when it is not open on that connection yet.
-//
-// b.mu guards the handles alone, and the open is made with it released: the open sends a
-// STREAM.INFO, which waits for nats.go's connection lock, and nats.go holds that lock through a
-// reconnect's dial and handshake. Held across the open, b.mu kept every other read of Buckets
-// waiting behind that handshake. The read that makes the open answers its caller at its own bound
-// (within); an open still waiting then goes on to ctx's end or the JetStream MaxWait, holding
-// nothing. Two reads that both find a handle missing each open one, and the first to finish keeps
-// its handle; an open reads the bucket's stream (two STREAM.INFO requests, the legacy handle's and
-// the jetstream handle's) and leaves nothing behind.
 func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error) {
 	js := b.client.JS()
 	b.mu.Lock()
@@ -106,29 +88,6 @@ func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error)
 	return kv, nil
 }
 
-// within runs read, waiting for it no longer than ctx and at most readTimeout on b's clock
-// (timeouts), and no longer than the client's connection it reads through stays the one it was
-// (bus.BoundedOnConnection: read opens its bucket's handle on that connection itself, bucket). A
-// read that did not answer in time is named by what. It is a function and not a method only because
-// a method cannot take a type parameter.
-//
-// read starts only once the client's connection can take it: bus.BoundedOnConnection waits for that
-// connection within ctx first, so a read made while nats.go reconnects sends nothing and begins no
-// bucket's open, and answers at its bound as bus.ErrReconnecting with ctx's error when the
-// connection is not back by then. Its wait reads the connection's state within ctx and holds no
-// lock of Buckets. A read that has started begins its bucket's open with b.mu released (bucket), so
-// an open whose request waits for nats.go's connection lock keeps no other read of Buckets waiting,
-// and the read answers at its bound
-// (TestABucketsReadMadeDuringAHeldHandshakeSendsNothingAndItsOpenHoldsNoLock).
-//
-// A read whose connection was lost while it was in flight (bus.ErrRequestLostWithConnection) - the
-// bucket's open or the key's read - is read again once the client is connected again, inside the
-// same bound (bus.Reconnected): the loss says nothing of the record, so answering it would cost
-// the caller a read the outbox holds as unresolved until its next batch (roles.ResolveHolder). No
-// read holds b.mu across a request, so none waits for the reconnect with it held; the read made
-// again opens its bucket's handle on the new connection where the client dialled a replacement
-// (bucket). A read the bound ends first, in flight or in that wait, is named by what as one that
-// did not answer, the loss among its causes.
 func within[T any](ctx context.Context, b *Buckets, what string, read func() (T, error)) (T, error) {
 	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()
@@ -144,7 +103,6 @@ func within[T any](ctx context.Context, b *Buckets, what string, read func() (T,
 	}
 }
 
-// timeouts is the clock each read's bound runs on: clock, or clock.Real() where that is nil.
 func (b *Buckets) timeouts() clock.Clock {
 	if b.clock == nil {
 		return clock.Real()

@@ -11,10 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// rowWrite is what a statement form does to the rows of the table it names, as firstLockNames
-// reads it: 0 for a form that locks the table itself, writesRows for an insert, an update or a
-// delete, which take ROW EXCLUSIVE alone, and dropsTable for a drop table, whose foreign keys'
-// referenced tables the first lock takes too.
 type rowWrite int
 
 const (
@@ -22,8 +18,6 @@ const (
 	dropsTable
 )
 
-// touchedTablePatterns are the statement forms the repository's migrations lock a table above
-// ACCESS SHARE with, each with what it does to that table's rows.
 var touchedTablePatterns = []struct {
 	pattern   *regexp.Regexp
 	writes    rowWrite
@@ -32,30 +26,16 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([\w."]+)`), 0, nil},
 	{regexp.MustCompile(`(?is)\bcreate\s+(?:unique\s+)?index\s+(?:concurrently\s+)?(?:(?:if\s+not\s+exists\s+)?[\w."]+\s+)?on\s+(?:only\s+)?([\w."]+)`), 0, nil},
 	{regexp.MustCompile(`(?is)\bdrop\s+table\s+(?:if\s+exists\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), dropsTable, nil},
-	// A first name of on or or marks a truncate event in CREATE TRIGGER rather than a
-	// TRUNCATE statement. The trigger form finds its table. Quoted "on" and "or" are table names,
-	// so this check runs before stripping quotes.
 	{regexp.MustCompile(`(?is)\btruncate\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, []string{"on", "or"}},
 	{regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`), 0, nil},
-	// drop trigger names its table where create trigger does, and both are counted as touches:
-	// drop trigger takes ACCESS EXCLUSIVE on that table, create trigger SHARE ROW EXCLUSIVE.
 	{regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), 0, nil},
-	// The table may carry an alias (update comments c set …), as 0043 and 0044 write it.
 	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
-	// A foreign key takes SHARE ROW EXCLUSIVE on the table it references, which holds that
-	// table's writes for as long as the migration runs.
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
 
-// touchedIndexPatterns name the index a drop index drops or an alter index alters, whose table
-// firstLockNames first-locks. DROP INDEX locks the index's table ACCESS
-// EXCLUSIVE, and DROP INDEX CONCURRENTLY locks it SHARE UPDATE EXCLUSIVE. ALTER INDEX locks the
-// index alone, in a mode that depends on its form: SHARE UPDATE EXCLUSIVE for a RENAME or a SET
-// (fillfactor = …), and ACCESS EXCLUSIVE for a SET (fastupdate = …) on a GIN index, which conflicts
-// with the ROW EXCLUSIVE a vacuum holds on each index of its table for the whole run.
 var touchedIndexPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?is)\bdrop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?([\w."]+)`),
 	regexp.MustCompile(`(?is)\balter\s+index\s+(?:if\s+exists\s+)?([\w."]+)`),
@@ -80,7 +60,6 @@ func TouchedTables(sql string) []string {
 	return slices.Compact(names)
 }
 
-// touch is one table a statement of a migration names, with what the statement does to its rows.
 type touch struct {
 	name   string
 	writes rowWrite
@@ -96,7 +75,6 @@ func matchedTouches(code string) []touch {
 	return out
 }
 
-// indexMatches names the indexes a migration's code drops or alters.
 func indexMatches(code string) []string {
 	var out []string
 	for _, pattern := range touchedIndexPatterns {
@@ -105,8 +83,6 @@ func indexMatches(code string) []string {
 	return out
 }
 
-// matchedNames names the tables pattern's first group names in code, passing over a match whose
-// first name, trimmed and lower-cased with its quotes kept, is one of skipFirst.
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
 	var names []string
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
@@ -131,9 +107,6 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// indexTable names the table of the index named index, as its regclass prints it under q's
-// search_path with a public. qualifier stripped, or "" where the database holds no index of that
-// name: the migration that creates it names its table. firstLockNames resolves indexes through it.
 func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	var table string
 	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index).Scan(&table)
@@ -146,14 +119,10 @@ func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	return strings.TrimPrefix(table, "public."), nil
 }
 
-// dropsTables reports whether a touch of matches drops its table, which drops the table's own
-// foreign keys too and locks each table they reference ACCESS EXCLUSIVE (firstLockNames).
 func dropsTables(matches []touch) bool {
 	return slices.ContainsFunc(matches, func(match touch) bool { return match.writes == dropsTable })
 }
 
-// foreignKey is one foreign key of the database: the table that holds it and the table it
-// references.
 type foreignKey struct {
 	from, to string
 }
@@ -178,11 +147,9 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	return keys, nil
 }
 
-// readMigration is the text of the statements a migration runs, a DO block's body among them, with
-// each comment a space and each literal empty.
 func readMigration(sql string) string {
 	var code strings.Builder
-	statement := "" // the first word of the statement being read
+	statement := ""
 	scanSQL(sql, func(token sqlToken) error {
 		text := sql[token.start:token.end]
 		switch {
@@ -220,30 +187,6 @@ type FirstLockTable struct {
 	Qualified string
 }
 
-// firstLockNames names, sorted and once each, the tables whose autovacuum can hold up a
-// migration's statements, given code, the text of the statements it runs (readMigration), matches,
-// their touches (matchedTouches), and keys, the foreign keys the database holds by the time it
-// applies. Those are the tables its statements lock in a mode that conflicts with an autovacuum's
-// SHARE UPDATE EXCLUSIVE, and the tables of the indexes it drops or alters:
-//
-//   - every touch (touchedTablePatterns) but an insert, an update or a delete. Those three take
-//     ROW EXCLUSIVE, which an autovacuum never blocks, so a table the migration only writes rows
-//     of needs no first lock, and taking one would only hold up a concurrent ANALYZE or index
-//     build of it;
-//   - the table of each index the migration drops or alters (touchedIndexPatterns), resolved
-//     through indexTable; an index the database does not hold is skipped.
-//     DROP INDEX locks that table ACCESS EXCLUSIVE. ALTER INDEX locks the index alone, and a
-//     SET (fastupdate = …) locks it ACCESS EXCLUSIVE, which waits for the ROW EXCLUSIVE a vacuum
-//     of the table holds on the index; the first lock on the table keeps every autovacuum off its
-//     indexes. It is taken for every form of ALTER INDEX: on one no vacuum blocks, it costs what
-//     any first lock costs (FirstLockTimeout): an ANALYZE or a DDL of the table waits for it;
-//   - each table that a foreign key of a table the migration drops references, which DROP TABLE
-//     locks ACCESS EXCLUSIVE as it drops the key.
-//
-// A table a foreign key reaches from rows the migration writes is locked ROW SHARE or ROW
-// EXCLUSIVE, which an autovacuum never blocks, so it adds none. Nor does a table whose foreign key
-// references a table that a truncate … cascade empties or a drop table … cascade drops, though
-// Postgres locks it ACCESS EXCLUSIVE. It leaves matches as it found them.
 func firstLockNames(ctx context.Context, q Querier, code string, matches []touch, keys []foreignKey) ([]string, error) {
 	var names []string
 	dropped := map[string]bool{}

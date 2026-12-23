@@ -58,6 +58,7 @@ func resultsStart(rules proxyrules.Rules, upstreams []PrivateUpstream, resultWor
 // TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile drives), so it reaches no rule here.
 // The profile whole, and the one with the default header (Authorization), are taken with the
 // private destination of its host.
+// If this test fails because it is brittle, delete it.
 func TestAResultEntryNeedsTheDPoPEntryAtStart(t *testing.T) {
 	e := withResultsAirlock(validEnv())
 	e["BROKER_EXCHANGE_GITHUB_ISSUER"] = "https://token.actions.githubusercontent.com"
@@ -118,6 +119,7 @@ func TestAResultEntryNeedsTheDPoPEntryAtStart(t *testing.T) {
 // refused, naming BROKER_PROFILES_FILE and the setting or the profile at fault, and never
 // BROKER_EXCHANGE_RESULT_WORKFLOWS, which is unset. Control: the profile with the destination of
 // its host passes, and so do profiles with no dpop block and no destination.
+// If this test fails because it is brittle, delete it.
 func TestTheResultsEntryIsCheckedOnABrokerWithNoResultEntries(t *testing.T) {
 	secretOnly := proxyrules.Rules{Kinds: []proxyrules.Kind{{Name: "github", Hosts: []string{"api.github.com"}, Ways: []string{proxyrules.WaySwap}}}}
 	if err := resultsStart(secretOnly, nil, false); err != nil {

@@ -102,8 +102,6 @@ func decodeProfiles(data []byte) (*profilesFile, error) {
 	if file == nil {
 		return nil, errors.New("the file is null: it holds no JSON object")
 	}
-	// The decoder stops at the end of the object, before the white space after it, so whatever
-	// follows that white space is a second value, a stray bracket or a word alike.
 	if rest := bytes.TrimLeft(data[dec.InputOffset():], " \t\r\n"); len(rest) > 0 {
 		return nil, fmt.Errorf("the file goes on after its one JSON object, at %s", position(data, int64(len(data)-len(rest))))
 	}

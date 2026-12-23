@@ -80,6 +80,7 @@ func implementerView(t *testing.T, pool *pgxpool.Pool, key string) api.PhaseView
 	return state.Issues[key].Workers[claim.RoleImplementer]
 }
 
+// If this test fails because it is brittle, delete it.
 // An issue with plan rows counts each return on its task: the pass, the rounds, the cap
 // told and each move back under its pair live on the task's plan_tasks row, where the walk keeps
 // where the task stands, and the implementer's phases row counts nothing. Three reviews that

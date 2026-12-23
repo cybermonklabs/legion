@@ -20,17 +20,10 @@ import { ReplayWrites } from "./replay-writes";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
-/** The replay's Dispatch parser's build in these tests: dispatch-blocks.go built once, from this
- *  repository's packages/envoy at its commit (dispatch-fixtures.ts repositoryParser). */
 const parser = repositoryParser();
-/** The read of Dispatch's schema route a run of a case that stages no schema of its own holds:
- *  the schema the build embeds, as runStagedCase adds it (rebuild.ts). */
 const embeddedSchema = blockSchemaRead(parser.embeddedSchema());
-/** The answered writes of a run of a case whose capture is `reads`, answered by `parser`. */
 const replay = (reads: readonly CapturedRead[], world: AnsweredWorld) =>
   new ReplayWrites(reads, world, parser);
-/** The stand-in's `onFault` for a test that plants no fault: it fails the request the stand-in
- *  faulted on, so the test fails on that request's answer, naming the fault. */
 const unexpectedFault = (fault: StandInFault) => {
   throw new Error(`the stand-in faulted on ${fault.method} ${fault.path}: ${fault.fault}`);
 };
@@ -40,8 +33,6 @@ const actor = { kind: "session", id: "ses-owner" };
 const specToken = `sha256:${"a".repeat(64)}`;
 const encoder = new TextEncoder();
 
-/** The least issue read Dispatch's OpenAPI document declares, as DEMO-21 at the case's cut: an
- *  open issue holding one spec document, art-21. */
 function capturedIssue() {
   const schema = answersOf("GET /api/v1/issues/{key}")[0]?.schema;
   if (schema === undefined) throw new Error("Dispatch's document declares no issue read");
@@ -72,7 +63,6 @@ const specArtifact = {
   ref_key: "DEMO-21/spec-md",
   session_id: null,
   slug: "spec-md",
-  // A document token belongs to the live text read, not to a model.Version row.
   versions: [
     {
       authors: [actor],
@@ -98,8 +88,6 @@ const capture: CapturedRead[] = [
   embeddedSchema,
 ];
 
-/** An upload's answer: its artifact, and its version, which for a document carries no token, as
- *  Dispatch gives none (model.StateFileTokens); the document's token is its text read's. */
 const Uploaded = z.looseObject({
   artifact: z.looseObject({ id: z.string() }),
   version: z.looseObject({ created_at: z.string() }),
@@ -116,24 +104,14 @@ function served(writes: ReplayWrites, path: string) {
 
 const uploadRoute = "/api/v1/issues/DEMO-21/artifacts";
 
-/** Uploads a plan and reads its id from the stand-in's 201 answer. */
 async function uploaded(writes: ReplayWrites, content: string) {
   const sent = await send(writes, "POST", uploadRoute, { name: "plan.md", content, actor });
   expect(sent.status).toBe(201);
   return { ...sent, id: Uploaded.parse(sent.body).artifact.id };
 }
 
-// Catches: a read of what the run wrote answered as though a query its route reads were absent: a
-// version read with `?blocks=true` answered without its blocks (which the daemon stand-in's
-// register_plan answers 502 PLAN_UNREADABLE), or with a rendering, a sha256, a size or blocks
-// other than the case's parser program gives that version's text; a read the run's memory cannot
-// answer as Dispatch does (a download, a comment filter, a page of threads, an asks list's
-// threads) answered rather than falling to the capture, and to not captured; an asks list not
-// filtered by its `state`, or a `state` Dispatch's own parseAskListState refuses answered as not
-// captured, or as any list; or an events query Dispatch's route refuses answered as an empty page.
 test("a read of what the run wrote answers each query as Dispatch's route reads it, or falls to not captured", async () => {
   const writes = replay(capture, { at, filed: ["DEMO-30"] });
-  // The intro holds characters of two and three bytes, so a range counted by character is off.
   const plan = await uploaded(
     writes,
     '# Plan\n\nIntro — é.\n\n:::plan_task{#build steps="implementer reviewer"}\nBuild it.\n:::\n'
@@ -144,8 +122,6 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   const program = writes.memory.parser().versionBlocks(stored);
   if (program === undefined || isRefusal(program))
     throw new Error("the tests' parser lists no blocks of the plan's version");
-  // A later write leaves no typed block; reading version 1 still reads its own task, not the live
-  // document's now-empty typed-block list.
   const later = await uploaded(writes, "# Plan\n\nNo tasks now.\n");
   expect(later.id).toBe(plan.id);
   expect(served(writes, `${version}?blocks=true`)).toEqual({
@@ -163,8 +139,6 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     markdown: "# Plan\n\nNo tasks now.\n",
     blocks: [],
   });
-  // The version's blocks are its typed blocks as the parser's read of the stored text lists them,
-  // each range indexing the bytes of the rendering the answer carries.
   const parsed = writes.memory.parser().blocks(stored);
   if (isRefusal(parsed)) throw new Error("the tests' parser refuses the plan's version");
   const typed = parsed.blocks.filter((block) => block.type === "plan_task");
@@ -181,7 +155,6 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     typed.map(({ attributes }) => attributes)
   );
   expect(typed.map(({ id }) => id)).toEqual(["build"]);
-  // Any value of `blocks` but `true` answers as without it, and without it no blocks are listed.
   expect(served(writes, `${version}?blocks=1`)).toEqual(plain);
   expect(plain.body).not.toHaveProperty("blocks");
 
@@ -213,8 +186,6 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     asks("?state="),
     asks("?state=answered"),
   ]).toEqual([all, all, all, []]);
-  // A filed issue's events list holds nothing, under each query its route reads; the route's own
-  // read refuses a position below 0, and `after` beside `before`.
   expect(served(writes, `${child}/events?after=0&limit=10`)).toEqual({ status: 200, body: [] });
   for (const query of ["after=-1", "after=1&before=2"])
     expect(served(writes, `${child}/events?${query}`)).toMatchObject({
@@ -276,8 +247,6 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   ]);
 });
 
-// The log is the scoring boundary: decoded steps and actual bodies survive JSON serialization, and
-// a stored text with no task records its empty list.
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
@@ -338,8 +307,6 @@ test("stored upload lines keep each document's canonical plan tasks for scoring"
   }
 });
 
-/** A case for block pointers: DEMO-21 under DEMO-1, its spec holding the requirement `r-held`,
- *  and its sibling DEMO-22, whose spec holds `r-sibling`; DEMO-1 lists no document. */
 const held21 = "# Spec of DEMO-21\n\n:::requirement{#r-held}\nThe held rule.\n:::\n";
 const sibling22 = "# Spec of DEMO-22\n\n:::requirement{#r-sibling}\nThe sibling's rule.\n:::\n";
 const spec22 = { ...specArtifact, id: "art-22", issue_key: "DEMO-22", ref_key: "DEMO-22/spec-md" };
@@ -374,7 +341,6 @@ const pointerCapture: CapturedRead[] = [
   capturedAnswer("/api/v1/artifacts/art-22/text", liveText(sibling22)),
   embeddedSchema,
 ];
-/** A plan for DEMO-21 whose task serves `serves`, and a paragraph after it. */
 const planServing = (serves: string) =>
   [
     "# Plan",
@@ -388,10 +354,8 @@ const planServing = (serves: string) =>
   ].join("\n");
 const specEdits = "/api/v1/artifacts/art-21/edits";
 const staleToken = `sha256:${"b".repeat(64)}`;
-/** An edit of DEMO-21's spec that Dispatch applies, which changes it. */
 const reword = { op: "replace", find: "first rule", with: "only rule" };
 
-/** The capture with DEMO-21's spec holding `markdown` as its live text. */
 function captureOf(markdown: string): CapturedRead[] {
   return [
     ...capture.filter((read) => read.path !== "/api/v1/artifacts/art-21/text"),
@@ -399,7 +363,6 @@ function captureOf(markdown: string): CapturedRead[] {
   ];
 }
 
-/** The blocks a read of a captured document's blocks lists (capturedBlocks), as JSON. */
 function capturedList(writes: ReplayWrites, path: string): z.infer<typeof ListedBlocks> {
   const url = new URL(path, "http://127.0.0.1");
   const answer = writes.memory.capturedBlocks(url.pathname, url.searchParams);
@@ -416,10 +379,6 @@ const ListedBlocks = z.array(
   })
 );
 
-// Catches: a read of a captured document's blocks answered where the case's parser refuses the
-// captured text, with blocks the stand-in made up, rather than left 404 REBUILD_NOT_CAPTURED as a
-// read the capture holds no answer of (dispatch-replay.ts). The parser reads the text as Dispatch
-// reads a stored version (pmdoc.ParseRendering), which refuses a malformed `:::` line.
 test("a read of a captured document's blocks whose text the case's parser refuses is not answered", () => {
   const url = "/api/v1/artifacts/art-21/blocks";
   const refused = replay(captureOf("# Plan\n\n::: note\nA Pandoc div.\n:::\n"), { at });
@@ -427,10 +386,6 @@ test("a read of a captured document's blocks whose text the case's parser refuse
   expect(capturedList(replay(capture, { at }), url).length).toBeGreaterThan(0);
 });
 
-// Catches: an edit's precondition checked before its body is read, so a replace that names no
-// `with` under a stale precondition is answered 409 where Dispatch answers 400. Dispatch's
-// answer: api/artifacts.go applyEdits refuses the replace 400 REPLACE_FIELDS
-// (replaceFieldsRefusal) before ApplyOps checks the precondition.
 test("an edit's body is refused before its precondition is checked, as Dispatch orders them", async () => {
   const sent = await send(replay(capture, { at }), "POST", specEdits, {
     ops: [{ op: "replace", find: "first rule" }],
@@ -446,12 +401,7 @@ test("an edit's body is refused before its precondition is checked, as Dispatch 
   );
 });
 
-// Catches: a captured text the case's parser refuses read otherwise than Dispatch's
-// pmdoc.CheckBlockPointers reads a prior tree outside the schema, which holds no pointer ("A nil
-// prior (a new document, or one outside the schema) holds none", pointers.go): a write over such a
-// text that keeps a pointer its lines held, read by hand, left unnamed, so the run counts fewer
-// pointers than Dispatch would refuse; or a pointer into such a text named by blocks read from it
-// by hand, where the stand-in cannot tell what Dispatch holds there, as for an uncaptured text.
+// If this test fails because it is brittle, delete it.
 test("a write over a captured text the parser refuses counts each of its pointers introduced, and a pointer into such a text tells nothing", async () => {
   const gone = "dispatch://DEMO-21/spec#b-r-gone";
   const refusedSpec = [
@@ -486,15 +436,11 @@ test("a write over a captured text the parser refuses counts each of its pointer
   expect([into.status, into.brokenPointers]).toEqual([201, undefined]);
 });
 
-/** The body of the stand-in's answer to a request whose answer stands on a read the capture does
- *  not hold: 404 REBUILD_NOT_CAPTURED, naming what (stand-in-answers.ts notCapturedAnswer). */
 const notCaptured = (missing: string) => ({
   error: `no captured dispatch read ${missing}`,
   code: "REBUILD_NOT_CAPTURED",
 });
 
-/** A write's `[status, body, dispatchRefusal]` where Dispatch's own code refused it at `status` with
- *  `code` and `error`: that answer, which the write's outcome names as its refusal. */
 const refusedWith = (status: number, code: string, error: string) => [
   status,
   { code, error },
@@ -503,14 +449,12 @@ const refusedWith = (status: number, code: string, error: string) => [
 
 const Filed = z.looseObject({ key: z.string(), created_at: z.string() });
 
-/** A capture of DEMO-21 that lists its spec and holds no read of the spec's text. */
 const textless: CapturedRead[] = [
   capturedAnswer("/api/v1/issues/DEMO-21", { ...capturedIssue(), artifacts: [specArtifact] }),
   capturedAnswer("/api/v1/issues/DEMO-21/comments", []),
   capturedAnswer("/api/v1/issues/DEMO-21/artifacts", [specArtifact]),
   embeddedSchema,
 ];
-/** An upload over DEMO-21's spec that names the token of the version it replaces. */
 const forcedSpec = {
   name: "spec.md",
   content: "# Spec of DEMO-21\n\nThe only rule.\n",
@@ -518,15 +462,7 @@ const forcedSpec = {
   actor,
 };
 
-// Catches: a write on a document no captured read holds, or on the text or the token of a captured
-// document the capture holds no read of, answered as a refusal of the stand-in's (403
-// REBUILD_WRITE_RECORDED) rather than as a read the capture holds no answer of (404
-// REBUILD_NOT_CAPTURED, naming what no captured read holds), or without its Idempotency-Key named
-// back; or such a write stored: a version written, an approval asked. And a write the stand-in
-// does not answer for another reason (a route outside the set, a table edit, an anchor by browser
-// mark, an edit of a captured text the case's parser refuses) answered as not captured, where it
-// stays 403 REBUILD_WRITE_RECORDED. The controls: the same edit, upload and approval request on a
-// document whose text and token the capture holds are answered as Dispatch answers them.
+// If this test fails because it is brittle, delete it.
 test("a write on a document no captured read holds, or on its uncaptured text or token, is answered as not captured and stores nothing, and other unanswered writes stay 403", async () => {
   const edit = { ops: [reword], actor };
   const approve = { summary: "First version.", actor };
@@ -581,9 +517,6 @@ test("a write on a document no captured read holds, or on its uncaptured text or
       ),
     ],
   ]);
-  // Nothing of them is stored or left behind: no document art-99, and neither the spec nor DEMO-21
-  // held in the run's memory, so their reads are the capture's; and the next filing takes the
-  // case's first key.
   for (const path of [
     "/api/v1/artifacts/art-99",
     "/api/v1/artifacts/art-21",
@@ -598,7 +531,6 @@ test("a write on a document no captured read holds, or on its uncaptured text or
   });
   expect([filed.status, Filed.parse(filed.body).key]).toEqual([201, "DEMO-30"]);
 
-  // The controls: the same writes on the spec whose text and token the capture holds.
   const held = replay(capture, { at });
   const edited = await send(held, "POST", specEdits, edit);
   const uploaded = await send(held, "POST", uploadRoute, {
@@ -612,7 +544,6 @@ test("a write on a document no captured read holds, or on its uncaptured text or
     [201, true],
   ]);
 
-  // A write the stand-in does not answer for another reason stays 403 REBUILD_WRITE_RECORDED.
   const refusedAs = (sent: Sent) => [
     sent.status,
     sent.body,
@@ -659,17 +590,7 @@ test("a write on a document no captured read holds, or on its uncaptured text or
   );
 });
 
-// Catches: a write the stand-in answers as not captured, or refuses, that leaves behind what it took
-// into memory on its way though it stored nothing: a captured document it stored before a refusal
-// that came after its lookup of the document (each write stores the document it wrote only at its
-// storing step, after every refusal it makes, `#store`), or a state of its issue, so a later read
-// of the document or of the issue is served from the run's memory, in other bytes than the
-// capture's, or answered where the capture holds no answer. Dispatch stores nothing of a write it
-// refuses or holds no object of, so no later read differs for it. The comparison: the same reads
-// of a stand-in that got none of the writes, byte for byte.
 test("a write refused or answered as not captured leaves each later read as a stand-in that never got it answers it", async () => {
-  /** The status each of `writes` got from a stand-in of `reads`, each a POST of a JSON body, and
-   *  then what that stand-in answered each read of `paths`: its status, content type and body. */
   const afterWrites = async (
     reads: readonly CapturedRead[],
     writes: readonly (readonly [string, unknown])[],
@@ -718,8 +639,6 @@ test("a write refused or answered as not captured leaves each later read as a st
     "/api/v1/artifacts/art-21/text",
     "/api/v1/artifacts/art-21/blocks",
   ];
-  // An edit of the spec whose text the capture lacks, and an upload over it naming a token the
-  // capture lacks: each answered as not captured.
   const uncaptured = await afterWrites(
     textless,
     [
@@ -730,10 +649,6 @@ test("a write refused or answered as not captured leaves each later read as a st
   );
   expect(uncaptured.statuses).toEqual([404, 404]);
   expect(uncaptured.answers).toEqual((await afterWrites(textless, [], documentReads)).answers);
-  // An edit Dispatch's own code refuses and a table edit, each after the stand-in took the
-  // captured spec in, and an upload refused after it made DEMO-21's state. A read of the blocks of
-  // a captured text is left out: the parser gives a block the capture names no id of a new id in
-  // each stand-in.
   const capturedReads = documentReads.filter((path) => !path.endsWith("/blocks"));
   const refused = await afterWrites(
     capture,

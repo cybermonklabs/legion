@@ -92,8 +92,6 @@ func (c *ServingClock) Run(ctx context.Context) {
 			return
 		case <-tick.C():
 		}
-		// The next tick is the first moment of the grid, Interval apart from Run's start, past the
-		// moment this one is received.
 		received := timers.Now()
 		next := due.Add(c.Interval)
 		for !next.After(received) {
@@ -186,9 +184,6 @@ func (c *ServingClock) Beat(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, servingLock); err != nil {
 			return err
 		}
-		// Read the clock and the rule only now the lock is held, so a beat that waited on another
-		// reads the row that one wrote: broker_outage_since answers when a broker last served
-		// while the gap since is still an outage, and null once the other beat closed it.
 		var at time.Time
 		var outageSince *time.Time
 		if err := tx.QueryRow(ctx, `select beat.at, broker_outage_since(beat.at)
@@ -220,11 +215,6 @@ func (c *ServingClock) Beat(ctx context.Context) error {
 		return err
 	}
 	var replicas int
-	// The complement of the comparison inside broker_outage_since (migration 0024): that
-	// function asks whether the latest row's gap has run PAST its threshold, and this asks, of
-	// every row, whether its gap is still WITHIN its own. One rule, so the two comparisons move
-	// together - an edit of either > or <= that leaves the other alone makes a pod count itself
-	// as serving at an instant the outage rule reads as an outage, or the reverse.
 	if err := tx.QueryRow(ctx, `select count(*) from broker_serving where clock_timestamp() - last_serving_at <= not_serving_after`).Scan(&replicas); err != nil {
 		return err
 	}

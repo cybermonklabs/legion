@@ -32,15 +32,8 @@ import (
 // every channel of the process, and a long enough wait holds off the ping that finds a half-open
 // connection. A handler with slow work queues it for a goroutine of its own.
 type Hub struct {
-	// Dial opens the connection the hub listens on. The caller names it - the connection is the
-	// process's membership, read by the other processes on the database - and owns its pool.
-	Dial func(ctx context.Context) (*pgx.Conn, error)
-	// Owner names the process's subsystem in the listener's one log line (Listener.Owner); empty
-	// is "dispatch".
+	Dial  func(ctx context.Context) (*pgx.Conn, error)
 	Owner string
-	// Clock is the Listener's Clock, the clock each of its waits runs on, the backoff before a
-	// redial among them. Nil, as every serving process leaves it, is clock.Real(). It is set
-	// before Run.
 	Clock clock.Clock
 
 	mu           sync.Mutex
@@ -50,12 +43,8 @@ type Hub struct {
 	wakes        map[string][]chan struct{}
 	connected    []func()
 	disconnected []func()
-	// established is whether a LISTEN stands on the current connection. Only Run's goroutine
-	// touches it.
-	established bool
+	established  bool
 
-	// listenIdle, pingTimeout and backoff are the Listener's; zero or nil is its default. A test
-	// of this package sets them before Run.
 	listenIdle, pingTimeout time.Duration
 	backoff                 func(attempt int) time.Duration
 }
@@ -114,7 +103,6 @@ func (h *Hub) OnDisconnected(callback func()) {
 	h.disconnected = append(h.disconnected, callback)
 }
 
-// register adds channel to the channels the hub LISTENs on, once; h.mu is held.
 func (h *Hub) register(method, channel string) {
 	h.refuseStarted(method)
 	if slices.Contains(h.channels, channel) {
@@ -123,7 +111,6 @@ func (h *Hub) register(method, channel string) {
 	h.channels = append(h.channels, channel)
 }
 
-// refuseStarted panics once Run has started; h.mu is held.
 func (h *Hub) refuseStarted(method string) {
 	if h.started {
 		panic("pglisten: Hub." + method + " called after Run started; register before Run")
@@ -155,9 +142,6 @@ func (h *Hub) Run(ctx context.Context) {
 		Clock:       h.Clock,
 		OnConnected: h.onConnected,
 		OnNotify:    h.onNotify,
-		// Listener asks for the backoff once per failure, on this goroutine, right after it has
-		// closed the connection that failed and before it waits to redial - which is the moment
-		// an established connection is lost.
 		Backoff: func(attempt int) time.Duration {
 			h.lost()
 			if h.backoff != nil {
@@ -191,7 +175,6 @@ func (h *Hub) onNotify(channel, payload string) {
 	}
 }
 
-// lost runs the OnDisconnected callbacks if a LISTEN stood on the connection just closed.
 func (h *Hub) lost() {
 	if !h.established {
 		return

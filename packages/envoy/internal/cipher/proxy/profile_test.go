@@ -201,10 +201,8 @@ func (pr *profileRig) machine(t *testing.T, file string) *requests.Machine {
 	m := &requests.Machine{
 		Store: pr.st, Policy: policytest.BoundProfiled(t, pr.local, pr.st, file, profileServices...), Secrets: pr.local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
-		Replay:  (&enroll.Service{Store: pr.st}).Replay,
-		Minters: map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: pr.minting.URL()}.Mint},
-		// Two strings the release carries to the session unread: the session in these rows is
-		// the rig's own client, which is pointed at the rig's proxy and trusts its authority.
+		Replay:          (&enroll.Service{Store: pr.st}).Replay,
+		Minters:         map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: pr.minting.URL()}.Mint},
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nprofile-rig\n-----END CERTIFICATE-----\n" },
 	}
 	m.Chain = requests.NewChainVerifier(pr.st, profileAudience, time.Minute, m.Policy)
@@ -418,8 +416,6 @@ func TestTheProxySwapsAProfileTokenOnlyIntoAllowedRequests(t *testing.T) {
 		}
 	}
 
-	// The placeholder in a header the block does not name: refused, nothing reaches the service,
-	// and the line names the grant the broker minted the placeholder for.
 	sent := len(pr.requests())
 	refusals := len(pr.logs.refusals())
 	if answer, body := pr.get(client, "https://"+boundHost+profileRepository, "X-Api-Token", placeholder); answer.StatusCode != http.StatusForbidden {
@@ -488,8 +484,6 @@ func TestAGitBasicAuthPlaceholderIsSwappedForAProfileToken(t *testing.T) {
 	client := pr.client(released.ProxyPassword)
 
 	credential := gitBasic(held)
-	// The stand-in serves no git route, and answers it 404: what this row reads is what the
-	// service was sent, which the proxy carried.
 	if answer, body := pr.get(client, "https://"+boundHost+"/ada/proofs.git/info/refs?service=git-upload-pack", "Authorization", credential); answer.StatusCode != http.StatusNotFound {
 		t.Fatalf("git's GET = %d %s; want the stand-in's 404 for a route it does not serve, carried by the proxy", answer.StatusCode, body)
 	}
@@ -592,6 +586,7 @@ func appClaims(t *testing.T, key *rsa.PublicKey, authorization string) (issuer s
 //
 // The negative control: drop the /app rule from serveBound, and POST
 // /app/installations/1/access_tokens reaches the stand-in with the App's token, so this fails.
+// If this test fails because it is brittle, delete it.
 func TestAWordGetsNoAppToken(t *testing.T) {
 	alice := policytest.Proxied(policytest.TypeSecret("github.alice", appPerson, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), profileKind)
 	world := appWorld(t, alice)

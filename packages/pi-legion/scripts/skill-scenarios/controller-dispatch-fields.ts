@@ -20,8 +20,6 @@ const under = (prefix: string, members: string) =>
     .map((field) => `${prefix}.${field}`)
     .join(" ");
 
-// OpenAPI string fields that the scorer and T40 leave out. Match whole field paths; a known
-// object name does not exempt new members of that object.
 const BODY = exclusions(
   [
     "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
@@ -353,8 +351,6 @@ const SCOPED_BODY = [
     ),
   },
   {
-    // The project daemon's outage write: its `last_error` is the start error the outage issue's
-    // comment quotes, a text field of the route (dispatch-routes.ts).
     match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
@@ -362,7 +358,6 @@ const SCOPED_BODY = [
     ),
   },
   {
-    // A command-bar run: its `words` is a text field of the route (dispatch-routes.ts).
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [

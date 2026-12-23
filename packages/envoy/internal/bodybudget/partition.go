@@ -17,8 +17,8 @@ type Partition struct {
 	mu    sync.Mutex
 	limit int64
 	held  int64
-	most  int64         // the most held at once
-	room  chan struct{} // closed and replaced whenever held falls
+	most  int64
+	room  chan struct{}
 }
 
 // NewPartitioned splits one hard total bound of limit bytes into an ordinary partition and a
@@ -61,11 +61,10 @@ func (p *Partition) Read(ctx context.Context, body io.Reader, declared, limit in
 	return data, read.release, err
 }
 
-// partitionRead is one request's read against a partition.
 type partitionRead struct {
 	partition *Partition
 	charged   int64
-	wait      time.Duration // what is left of the most this read waits for room, in all
+	wait      time.Duration
 }
 
 func (r *partitionRead) readAll(ctx context.Context, body io.Reader, declared, limit int64) ([]byte, error) {
@@ -100,8 +99,6 @@ func (r *partitionRead) readAll(ctx context.Context, body io.Reader, declared, l
 		}
 		n, err := body.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
-		// An undeclared body whose buffer grew past limit gets here once the byte that says so
-		// arrives, with or without the end of the body.
 		if int64(len(buf)) > limit {
 			return nil, &http.MaxBytesError{Limit: limit}
 		}
@@ -117,9 +114,6 @@ func (r *partitionRead) readAll(ctx context.Context, body io.Reader, declared, l
 	}
 }
 
-// readPastLimit reads what follows an undeclared body that has filled limit bytes: its end, which
-// returns buf, or a byte more, which refuses it. That byte goes into a charged byte of its own, so
-// a body that fills its cap exactly never needs a second cap-sized buffer beside the first.
 func (r *partitionRead) readPastLimit(ctx context.Context, body io.Reader, buf []byte, limit int64) ([]byte, error) {
 	if err := r.charge(ctx, 1); err != nil {
 		return nil, err
@@ -142,7 +136,6 @@ func (r *partitionRead) readPastLimit(ctx context.Context, body io.Reader, buf [
 	}
 }
 
-// charge waits until n more bytes fit the partition, then holds them.
 func (r *partitionRead) charge(ctx context.Context, n int64) error {
 	p := r.partition
 	for {
@@ -162,8 +155,6 @@ func (r *partitionRead) charge(ctx context.Context, n int64) error {
 	}
 }
 
-// grow charges size bytes and only then allocates a buffer of that size holding buf, and gives
-// back buf's capacity: a read waiting for room holds no buffer the partition has not charged.
 func (r *partitionRead) grow(ctx context.Context, buf []byte, size int64) ([]byte, error) {
 	if err := r.charge(ctx, size); err != nil {
 		return nil, err
@@ -174,7 +165,6 @@ func (r *partitionRead) grow(ctx context.Context, buf []byte, size int64) ([]byt
 	return grown, nil
 }
 
-// refund gives back n of the bytes this read holds.
 func (r *partitionRead) refund(n int64) {
 	p := r.partition
 	p.mu.Lock()
@@ -185,7 +175,6 @@ func (r *partitionRead) refund(n int64) {
 	p.room = make(chan struct{})
 }
 
-// release gives back everything the read holds.
 func (r *partitionRead) release() {
 	if r.charged != 0 {
 		r.refund(r.charged)

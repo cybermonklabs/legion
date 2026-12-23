@@ -459,6 +459,7 @@ func deniedNaming(name, reason string) func(t *testing.T, s *coverScene, got Req
 // default. Each case first shows its grant answers the covering ask, writing no request; then
 // moves the one check; then requires, for the same covering ask, the refusal or the new request
 // today's code answers, the grant handed back to nobody.
+// If this test fails because it is brittle, delete it.
 func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 	t.Parallel()
 	nine, day := new(nineHours), new(oneDay)
@@ -583,8 +584,6 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			want: anew("pending"),
 		},
 		{
-			// The listed secret carries no max-grant, which would refuse the 12-hour default of
-			// the covering ask before any grant is looked for.
 			name: "requesters_list",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key, _ := newFixture(t)
@@ -654,8 +653,6 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			want: deniedNaming("TEAM_TOKEN", policy.ReasonProjectNotNamed),
 		},
 		{
-			// The operator withholds AUTO_TOKEN by revoking an older automatic grant of it, and
-			// the withhold ends the covering grant too.
 			name: "withheld_name",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key, operator := newFixture(t)
@@ -694,9 +691,6 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			want: anew("granted"),
 		},
 		{
-			// DEEL_API_KEY's fifteen-minute default fits under the new max-grant of an hour, so
-			// Create's own max-grant check, which reads the asked lifetime, passes it; the
-			// nine-hour grant does not fit, and today's answer to the default is a new request.
 			name: "max_grant_under_the_grants_lifetime",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				s := deelGrant(t, nine, false)
@@ -715,9 +709,6 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			},
 		},
 		{
-			// The judge gave the grant 900 seconds, which Create's default for the judge key
-			// equals while its judge tag gives the judge 900. The tag then drops to 600, under the
-			// grant's lifetime: the default becomes 600, which the grant covers.
 			name: "judge_tag_under_the_grants_lifetime",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key := newJudgeFixture(t)

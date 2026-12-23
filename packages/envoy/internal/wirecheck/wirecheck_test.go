@@ -10,13 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/wirecheck"
 )
 
-// The fixtures below are one throwaway module each, named fixture: its package fixture is the
-// client under check and its package fixture/wire is the wire package, so a finding names its
-// type as the client package spells it (fixture.sendBody).
 const fixtureWire = "fixture/wire"
 
-// wireSource is the wire package every fixture's client may use: a request body, an answer row,
-// and an error answer.
 const wireSource = `package wire
 
 type Body struct {
@@ -34,8 +29,6 @@ type Failure struct {
 }
 `
 
-// fixtureModule writes a module holding the wire package and client, the source of package
-// fixture, and returns its directory. The run is out of any workspace, so the module stands alone.
 func fixtureModule(t *testing.T, client string) string {
 	t.Helper()
 	t.Setenv("GOWORK", "off")
@@ -56,14 +49,11 @@ func fixtureModule(t *testing.T, client string) string {
 	return dir
 }
 
-// check runs wirecheck.Check over the fixture's client package.
 func check(t *testing.T, client string, transport ...string) []wirecheck.Finding {
 	t.Helper()
 	return wirecheck.Check(t, fixtureModule(t, client), []string{"./fixture"}, fixtureWire, transport)
 }
 
-// failures is a testing.TB that records what Check fails with instead of failing the test, so a
-// test can assert that Check fails and on what.
 type failures struct {
 	testing.TB
 	messages []string
@@ -83,7 +73,6 @@ func (f *failures) Fatal(args ...any) { f.messages = append(f.messages, fmt.Spri
 
 func (f *failures) Error(args ...any) { f.messages = append(f.messages, fmt.Sprint(args...)) }
 
-// want asserts findings are exactly the types named, in order, each passed to call.
 func want(t *testing.T, findings []wirecheck.Finding, call string, types ...string) {
 	t.Helper()
 	if len(findings) != len(types) {
@@ -143,8 +132,6 @@ func post(ctx context.Context, url string, body []byte) error {
 }
 `
 
-// A body the client declares itself, though it has the wire body's one field and its JSON name,
-// is the one finding: the same send of the wire package's own type is none.
 func TestCheckFindsACopiedBody(t *testing.T) {
 	want(t, check(t, sendFixture, "fixture/fixture.post"), "encoding/json.Marshal", "fixture.sendBody")
 }
@@ -164,8 +151,6 @@ func TestCheckFindsAMap(t *testing.T) {
 	want(t, check(t, source, "fixture/fixture.post"), "encoding/json.Marshal", "map[string]string")
 }
 
-// A JSON document carried as a string inside a wire body is the body's payload, not a body of
-// its own, so its marshal is no finding; the same marshal sent as the body itself is one.
 func TestCheckIgnoresAPayloadString(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`payload, err := json.Marshal(sendBody{Message: "hello"})
@@ -193,8 +178,6 @@ func TestCheckFindsAMarshalIndentBody(t *testing.T) {
 	want(t, check(t, source, "fixture/fixture.post"), "encoding/json.MarshalIndent", "fixture.sendBody")
 }
 
-// A marshal converted to a string is a payload only where the string goes into a body's field: the
-// same string sent as the request body itself is the body, and is judged.
 func TestCheckFindsABodySentAsAString(t *testing.T) {
 	source := strings.Replace(sendFixture, `return post(ctx, url, body)
 }
@@ -206,9 +189,6 @@ func SendWire`, 1)
 	want(t, check(t, source, "fixture/fixture.post"), "encoding/json.Marshal", "fixture.sendBody")
 }
 
-// A payload string may reach its body's field through a variable, by value or by its address, as
-// the daemon's publisher and the broker's wake carry theirs, and by an assignment to the field of a
-// body that is then sent; it is a payload all the same.
 func TestCheckIgnoresAPayloadCarriedThroughAVariable(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`payload, err := json.Marshal(sendBody{Message: "hello"})
@@ -226,9 +206,6 @@ func TestCheckIgnoresAPayloadCarriedThroughAVariable(t *testing.T) {
 	}
 }
 
-// The variable a marshal or a conversion is given to may be declared beforehand and assigned with
-// a plain =, which go/types records as a use of it: that assignment is the variable's own write,
-// not a use of what it holds.
 func TestCheckIgnoresAPayloadAssignedToADeclaredVariable(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`var payload []byte
@@ -245,8 +222,6 @@ func TestCheckIgnoresAPayloadAssignedToADeclaredVariable(t *testing.T) {
 	}
 }
 
-// A conversion given to one variable of several, by an assignment or a declaration of several
-// values, is held by that variable alone.
 func TestCheckIgnoresAPayloadHeldByOneOfSeveralVariables(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`payload, err := json.Marshal(sendBody{Message: "hello"})
@@ -262,7 +237,6 @@ func TestCheckIgnoresAPayloadHeldByOneOfSeveralVariables(t *testing.T) {
 	}
 }
 
-// MarshalIndent's result carried as a payload is exempt as Marshal's is.
 func TestCheckIgnoresAMarshalIndentPayload(t *testing.T) {
 	source := strings.Replace(sendFixture, `body, err := json.Marshal(sendBody{Message: "hello"})`,
 		`payload, err := json.MarshalIndent(sendBody{Message: "hello"}, "", "  ")
@@ -275,9 +249,6 @@ func TestCheckIgnoresAMarshalIndentPayload(t *testing.T) {
 	}
 }
 
-// A string goes into a body's field only where that field is one of a wire type's: a map, a struct
-// of the client's own, or an anonymous struct the string is put in and read back out of before it
-// is sent carries the body past nothing.
 func TestCheckFindsABodySentThroughAValueOfItsOwn(t *testing.T) {
 	for name, carrier := range map[string]string{
 		"a map": `held := map[string]string{"body": string(body)}
@@ -303,12 +274,6 @@ func SendWire`, 1)
 	}
 }
 
-// The exemption reads where a marshalled string goes, not where it ends up: once it goes into a
-// field of a wire type's value it is taken as a payload, whatever is done with that field
-// afterwards. So a body put into a listenerwire field and read back out to be sent whole is no
-// finding. Following each field to the request would mean tracing every value a wire body's field
-// flows to; the check does not, and this pins that it does not, so a change to it is a decision
-// rather than a surprise.
 func TestCheckTakesAStringInAWireFieldAsAPayloadWhateverFollows(t *testing.T) {
 	source := strings.Replace(sendFixture, `return post(ctx, url, body)
 }
@@ -392,9 +357,6 @@ func Format(r row) string {
 }
 `
 
-// An answer read by a function that called a helper returning the response, and an error answer
-// read by a function handed the response, are both read from the listener; a marshal in a
-// function that touches no request or answer is not.
 func TestCheckFindsACopiedAnswer(t *testing.T) {
 	findings := check(t, answerFixture)
 	if len(findings) != 2 {
@@ -463,9 +425,6 @@ func Load(path string) (refusal, error) {
 }
 `
 
-// A function that decodes the bytes of an answer a party call read and handed it is read as part
-// of that call, so moving a decode into a helper does not hide it; the same decode reached from
-// no party call is none of the check's business.
 func TestCheckReadsABodyAPartyCallHandsAHelper(t *testing.T) {
 	want(t, check(t, bodyReaderFixture), "encoding/json.Unmarshal", "fixture.refusal")
 }
@@ -482,8 +441,6 @@ func Format(r row) string {
 }
 `
 
-// A package with nothing that sends a request or reads an answer is a check that could see
-// nothing, so it fails as UNKNOWN, naming the package, rather than passing clean.
 func TestCheckWithNoTransportIsUnknown(t *testing.T) {
 	recorded := &failures{TB: t}
 	findings := wirecheck.Check(recorded, fixtureModule(t, noPartyFixture), []string{"./fixture"}, fixtureWire, nil)
@@ -496,8 +453,6 @@ func TestCheckWithNoTransportIsUnknown(t *testing.T) {
 	}
 }
 
-// A transport named that is no function of the checked packages would leave its callers unread,
-// so it fails the check, naming it, rather than narrowing what the check sees.
 func TestCheckRefusesATransportThatNamesNoFunction(t *testing.T) {
 	recorded := &failures{TB: t}
 	wirecheck.Check(recorded, fixtureModule(t, sendFixture), []string{"./fixture"}, fixtureWire, []string{"fixture/fixture.psot"})
@@ -567,9 +522,6 @@ func (b *B) WireRow(ctx context.Context) (wire.Row, error) {
 }
 `
 
-// A helper that hands its own any to a JSON call is a transport helper, and each caller's
-// argument for it is judged where the caller passes it: a copy there is the finding, at the
-// call site, and a wire type is none.
 func TestCheckFollowsAnyThroughATransportHelper(t *testing.T) {
 	want(t, check(t, helperFixture), "(*fixture/fixture.B).do", "fixture.reply")
 }
@@ -591,8 +543,6 @@ func (b *B) Nested(ctx context.Context) (string, error) {
 	}
 }
 
-// A value whose static type is an interface names no type the check could hold to the wire
-// package, so it is a finding of its own.
 func TestCheckFindsAnUntypedArgument(t *testing.T) {
 	source := strings.Replace(helperFixture, `	var out wire.Row
 	err = b.do(req, &out)`, `	var out wire.Row

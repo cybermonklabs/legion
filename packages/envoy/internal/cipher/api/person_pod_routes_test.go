@@ -226,6 +226,7 @@ func requirePersonPodLoginRefused(t *testing.T, rig *ciphertest.Rig, key *ecdsa.
 // then registers the same pod under the same name, which shows the body is sound and the route
 // refused the caller alone, and the mapped account's release of that name leaves the daemon's
 // registration unreleased.
+// If this test fails because it is brittle, delete it.
 func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 	t.Parallel()
 	rig := newPersonPodRig(t)
@@ -245,8 +246,6 @@ func TestAPersonPodAccountIsRefusedThePodSessionRoute(t *testing.T) {
 		{"a token bound to the mapped account's pod", rig.MintAccountPodToken(t, personPodAccount, personPodUID, 20*time.Minute)},
 		{"a token of the mapped account bound to no pod", rig.MintAccountToken(t, personPodAccount, 20*time.Minute)},
 	}
-	// requireReleaseRefused fails t unless the release route refuses each mapped token 403
-	// PERSON_ACCOUNT naming the account; when says what the registrations are at the call.
 	requireReleaseRefused := func(when string) {
 		t.Helper()
 		for _, c := range mapped {

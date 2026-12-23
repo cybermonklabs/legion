@@ -13,15 +13,12 @@ import { invalidateGitHubSnippets } from "../refs/github-snippets";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { settingsSubmitButton } from "./classes";
 
-/** The sign-in address that returns the person to Settings once they have signed in again. */
 function signInAgainAddress(): string {
   const query = copyAddress();
   query.set("next", "/settings");
   return addressPath("/auth/start", query);
 }
 
-/** GitHub account, in one column: heading, linked login or sign-in, then account actions.
- * Connect navigates an ordinary same-origin form. Tokens never enter this page. */
 export function GitHubAccountSection(): ReactNode {
   const queryClient = useQueryClient();
   const user = useQuery(whoAmIQuery());

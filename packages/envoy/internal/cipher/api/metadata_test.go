@@ -39,11 +39,19 @@ type wireMetadata struct {
 // metadata reads the document with no credential at all, as a client that holds none does.
 func (ts *testServer) metadata(t *testing.T) wireMetadata {
 	t.Helper()
-	status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
-	if status != http.StatusOK {
-		t.Fatalf("GET /.well-known/oauth-authorization-server = %d: %s", status, body)
+	resp, err := http.Get(ts.URL + "/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return decode[wireMetadata](t, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("GET the metadata with no Authorization header = %d %q, want 200 application/json", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	var document wireMetadata
+	if err := json.NewDecoder(resp.Body).Decode(&document); err != nil {
+		t.Fatalf("decode the document: %v", err)
+	}
+	return document
 }
 
 // TestTheMetadataDocumentNamesTheBrokersOwnEndpoints: the document is public, its issuer is the
@@ -79,7 +87,6 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	if !slices.Contains(document.DPoPSigningAlgValuesSupported, "ES256") {
 		t.Errorf("dpop_signing_alg_values_supported = %v, want the algorithms a DPoP proof may be signed with, ES256 among them: every token this broker issues is bound to one", document.DPoPSigningAlgValuesSupported)
 	}
-	// Registered-session subjects use retained evidence, independently of external issuers.
 	wantSubjects := []string{
 		oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeAccessToken,
 		oauthwire.SubjectTokenTypeRegisteredSession,
@@ -87,25 +94,6 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	slices.Sort(wantSubjects)
 	if !slices.Equal(document.SubjectTokenTypesSupported, wantSubjects) {
 		t.Errorf("subject_token_types_supported = %v, want %v: the types this deployment registered, and not one it would refuse", document.SubjectTokenTypesSupported, wantSubjects)
-	}
-}
-
-// TestTheMetadataDocumentIsJSONForAnyCaller pins that the route takes no credential and answers
-// JSON: it is what a client reads before it holds anything to present.
-func TestTheMetadataDocumentIsJSONForAnyCaller(t *testing.T) {
-	t.Parallel()
-	ts := newTestServer(t)
-	resp, err := http.Get(ts.URL + "/.well-known/oauth-authorization-server")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("GET the metadata with no Authorization header = %d %q, want 200 application/json", resp.StatusCode, resp.Header.Get("Content-Type"))
-	}
-	var fields map[string]json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&fields); err != nil {
-		t.Fatalf("decode the document: %v", err)
 	}
 }
 

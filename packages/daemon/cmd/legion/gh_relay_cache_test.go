@@ -252,6 +252,7 @@ func TestTheCacheHoldsNoToken(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRealGhRevalidatesARepeatedReadAndServesTheStoredAnswer(t *testing.T) {
 	t.Parallel()
 	candidates, _ := realGHCandidates()
