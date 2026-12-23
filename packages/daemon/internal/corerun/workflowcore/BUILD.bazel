@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "workflowcore",
@@ -48,6 +49,14 @@ filegroup(
     visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )
 
+# The workflow core's own sources, which TestTheSerialTableNamesEveryTesterRefusal reads for each
+# refusal code its step can give.
+# keep
+go_srcs(
+    name = "core_workflow_srcs",
+    deps = ["//packages/daemon/internal/core/workflow"],
+)
+
 go_test(
     name = "workflowcore_test",
     timeout = "eternal",  # keep
@@ -95,6 +104,7 @@ go_test(
         "runner_contract_test.go",
         "save_paths_test.go",
         "scope_test.go",
+        "serial_judgment_test.go",
         "settle_fixpoint_test.go",
         "settle_subject_test.go",
         "sign_off_rows_test.go",
@@ -110,6 +120,9 @@ go_test(
         "wait_end_test.go",
         "workflowcore_test.go",
         "write_move_test.go",
+    ],
+    data = [
+        ":core_workflow_srcs",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workflowcore"],
