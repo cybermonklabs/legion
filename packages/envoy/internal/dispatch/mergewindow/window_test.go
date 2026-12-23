@@ -435,7 +435,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 				t.Errorf("#1 = kind %d, %s %q; want Free and a passing check", v.Kind, h.Conclusion, h.Title)
 			}
 
-			s.RequiredChecks = append(s.RequiredChecks, mergewindow.CheckRunName)
+			s.RequiredChecks = append(s.RequiredChecks, "merge-window")
 			s.QueueCap = 2
 			s.Queue = []mergewindow.QueueEntry{{Number: 1, Position: 1, Head: "h0"}}
 			s.Published = []string{headOf(1)}

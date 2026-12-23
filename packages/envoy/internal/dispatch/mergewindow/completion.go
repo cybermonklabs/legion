@@ -268,6 +268,11 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers) ([]r
 			if q.noHead || w.prs[q.q].Draft || staleStack(answer) {
 				continue
 			}
+			if !w.mayLandOnDefault(q.q) {
+				// A read off-default trunk rules out a rank hold, but it does not
+				// settle an unread queue place. Keep the ordinary unread verdict.
+				continue
+			}
 			addQueue(q.q)
 			if !answered(answer) {
 				name := fmt.Sprintf("the conflict of #%d with #%d", w.prs[q.x].Number, w.prs[q.q].Number)
@@ -790,6 +795,11 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue // Keep read holder, wait and admission details.
 			}
 			h.judged[m] = first
+			if _, exists := byNumber[n]; first.kind == NotJudged && !exists {
+				// A hypothetical admission does not make an unread subject a
+				// candidate for the merge bot.
+				continue
+			}
 			for _, c := range worlds[0].admissions {
 				if c.Number == n {
 					byNumber[n] = w.admission(i, h.head, first.kind, c.Reason)
