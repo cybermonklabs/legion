@@ -50,7 +50,6 @@ func HoldPort(t testing.TB) *net.TCPListener {
 			if err != nil {
 				return
 			}
-			// A send that fails reaches the asking process as no descriptor, which it reports.
 			_ = raw.Control(func(fd uintptr) {
 				_, _, _ = conn.WriteMsgUnix([]byte{0}, syscall.UnixRights(int(fd)), nil)
 			})
