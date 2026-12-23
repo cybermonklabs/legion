@@ -19,8 +19,10 @@
 --                 (delivery.UpsertPullRequestHead), so a head an event moved is unread for CI
 --                 again with no writer having to say so. Null on every row
 --                 this migration finds, so the first passes take up every open head once, at most
---                 cireconcile.UnreadPerPass (500) a pass, and read each from GitHub: no CI record
---                 written before this release carries the webhook mark (cistore.State.Webhook).
+--                 cireconcile.UnreadPerPass (500) a pass, and read from GitHub each head its
+--                 records do not carry: no CI record written before this release carries the
+--                 webhook mark (cistore.State.Webhook), so only an overflowed one carries its
+--                 head (cistore's carries).
 --
 -- pull_request_heads_ci_unread holds every row cireconcile's unreadHeadsQuery can return, and that
 -- query filters further (below). The index holds the open rows whose head no pass has stamped,

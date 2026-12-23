@@ -66,9 +66,9 @@
 -- with the row. A run the release before this one answers records no row, so its stream is not
 -- ended at a delete; it is gone an hour after it was asked (contracts.GoingRequestTTL).
 --
--- messages_item_blocks_owed (0144) fires on an insert alone, because a message was never edited
--- when it was written. It becomes the comment twin of 0143, `after insert or update of body`,
--- so an edited message is owed a block index as an edited comment is. The replacement needs no
+-- `create or replace trigger` makes messages_item_blocks_owed, which 0144 creates `after insert`,
+-- the twin of 0143's comment trigger, `after insert or update of body`, so an edited message is
+-- owed a block index as an edited comment is. The replacement needs no
 -- seed: every message stored carries a state row already (0144's own seed and its trigger), and
 -- no release before this one updates a message's body. The migration runs in one transaction,
 -- so each lock it takes is held from its statement to the commit. The column adds take ACCESS

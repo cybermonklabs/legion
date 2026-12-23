@@ -61,7 +61,8 @@
 --
 -- This is one of the four migrations that replace both coverage window indexes: both replacements
 -- are built before the old indexes are dropped in the same release.
--- Building or dropping an index refuses and rewrites no row.
+-- Neither replacement is unique, so building them refuses no row, and neither the builds nor the
+-- drops rewrite one.
 -- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:b543ff3e8a1fecb31eb6d139068eba69d3c8ba7657c4187044fd3f69f05e1ef4
 -- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:eef12a4fe5c74a958bf57a37310a84624aeb2c589a6221c1e9e48db4cd577a1f
 -- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:a7af595ce0e952db2103b4b298f23b20b98c8fa64a324c21ca10f1ed3df34354
