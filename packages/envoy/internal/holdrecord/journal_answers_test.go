@@ -16,11 +16,14 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// canary is a record's value as an answer might carry it, and overflow a number no field of the
+// client holds: neither may reach an error.
 const (
 	canary   = "RECORD_VALUE_CANARY"
 	overflow = "1844674407370955161600123456789"
 )
 
+// answer answers a request itself with status and body, as a broker or a proxy before it might.
 func answer(status int, body string) func(http.ResponseWriter, *http.Request) bool {
 	return func(w http.ResponseWriter, _ *http.Request) bool {
 		w.Header().Set("Content-Type", "application/json")
@@ -44,8 +47,7 @@ func rowRead(req *http.Request) bool {
 // the error's class. An error is printed and logged, and a body the client cannot read may hold
 // anything, a record's value among it. Each fails while an error copies the body, the code it
 // does not know, json's decoder error or the row's signed_at into its text.
-func TestHoldJournalAnswerErrors(t *testing.T) {
-	t.Parallel()
+func answerRows(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("a refusal names its method, route, status and a known code, and quotes nothing of its body", func(t *testing.T) {
@@ -55,7 +57,7 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 			name   string
 			status int
 			body   string
-			code   string
+			code   string // the RouteError's code, or "" for an unrecognized body
 		}{
 			{"a body holding a record value", http.StatusInternalServerError, `{"records":[{"value":"` + canary + `"}]}`, ""},
 			{"a body that is not JSON", http.StatusBadGateway, canary, ""},
@@ -86,6 +88,11 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 	})
 
 	t.Run("the broker's answer through an unreadable key set is issuer_unavailable carrying its Retry-After", func(t *testing.T) {
+		// The hold routes' own answer while the key set of the operator token's issuer cannot be
+		// read, captured from the broker's server (unreadablekeysettest): the client answers it as
+		// a RouteError with the wait it names, and sends no call again by itself, so the one
+		// answer replayed is the call's whole answer. Fails while the client does not know the
+		// code (an unrecognized body), reads no Retry-After, or tries again.
 		hold := unreadablekeysettest.Read(t).HoldRoute
 		var body struct{ Message string }
 		if err := json.Unmarshal(hold.Body, &body); err != nil || body.Message == "" {
@@ -131,6 +138,8 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 	})
 
 	t.Run("a signed journal whose hold_gen overflows does not decode, and no error quotes the number", func(t *testing.T) {
+		// The record is the operator's own, signed and stored through the routes: it verifies, and
+		// only its decoding refuses it.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-overflow", holdrecord.WorkflowCutover, nil)
@@ -151,6 +160,8 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 	})
 
 	t.Run("a DELETE that fails in transport answers an error with neither its URL nor its signature", func(t *testing.T) {
+		// net/http's *url.Error quotes the URL whole, and the cohort delete's query holds the
+		// operator's signature. Fails while exchange wraps that error as it is.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-delete-url"
@@ -179,6 +190,7 @@ func TestHoldJournalAnswerErrors(t *testing.T) {
 	})
 }
 
+// roundTripFunc is an http.RoundTripper made of a function.
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

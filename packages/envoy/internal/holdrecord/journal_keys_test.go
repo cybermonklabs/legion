@@ -21,8 +21,7 @@ import (
 // stays in it, verify-only, while a record it signed is stored. Every signature names its key by
 // id (signedrecord.KeyID), so a record whose key has left the list is refused naming that id, and
 // a write signed by a key not in the list is refused naming it too, never the key's bytes.
-func TestHoldJournalRetiredSigningKey(t *testing.T) {
-	t.Parallel()
+func keyRotationRows(t *testing.T) {
 	ctx := context.Background()
 	exec := func(t *testing.T, r rig, sql string, args ...any) {
 		t.Helper()
@@ -38,6 +37,8 @@ func TestHoldJournalRetiredSigningKey(t *testing.T) {
 		}
 		return public, private
 	}
+	// signedBefore re-signs holdID's done record, and every log entry at or below upTo, with key:
+	// the records a key retired since signed, as the routes read them once the list is rotated.
 	signedBefore := func(t *testing.T, r rig, key ed25519.PrivateKey, holdID string, upTo uint64) {
 		t.Helper()
 		rows, err := r.Pool.Query(ctx, `select gen, phase, hold_id, signed_at from nats_hold_log where gen <= $1`, int64(upTo))
@@ -89,14 +90,17 @@ func TestHoldJournalRetiredSigningKey(t *testing.T) {
 	}
 
 	t.Run("a journal signed by a key no longer listed is refused naming its hold and key id; listed verify-only, the released restore stores", func(t *testing.T) {
+		// Claude's round-8 probe A: h-old ran under a key since retired, h-new under the rig's,
+		// then the row is lost. Fails while the refusal names neither the hold nor the key id
+		// (c23c8c1b87 names no key id, and its client keeps no refusal text).
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-old", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-old", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-old", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-old")
 		oldEnd := row(t, c).Gen
-		hold(t, c, "h-new", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-new", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-new", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-new", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-new")
 		retired, retiredKey := newKey(t)
 		signedBefore(t, r, retiredKey, "h-old", oldEnd)
@@ -120,6 +124,8 @@ func TestHoldJournalRetiredSigningKey(t *testing.T) {
 	})
 
 	t.Run("a write signed by a key not listed is refused bad_signature naming its key id", func(t *testing.T) {
+		// The operator's client signs with a key the broker does not list (a rotation done in the
+		// wrong order). Fails while the refusal names no key id, as at c23c8c1b87.
 		r := newRig(t)
 		unlisted, unlistedKey := newKey(t)
 		cfg := r.Config()

@@ -17,8 +17,7 @@ import (
 // historyRows are TestTheHoldJournal's rows of rows a database writer brings from elsewhere: a
 // signed row of an earlier history of the tables, a restore at a gen the writer chose, a released
 // restore of a hold its journal shows held, and a row the store answers changed.
-func TestHoldJournalRowHistory(t *testing.T) {
-	t.Parallel()
+func historyRows(t *testing.T) {
 	ctx := context.Background()
 	storedRow := func(t *testing.T, r rig) (int64, string) {
 		t.Helper()
@@ -31,6 +30,10 @@ func TestHoldJournalRowHistory(t *testing.T) {
 	}
 
 	t.Run("a signed row of an earlier history, at a higher gen, put back after a reset reads as unknown", func(t *testing.T) {
+		// History A reached released at gen 4 an hour ago; the tables were reset, and history B
+		// reached held at gen 3. A writer puts A's gen-4 row back: it verifies, and its gen is above
+		// the floor, but it was signed an hour before B's gen 3. Fails while the floor reads no
+		// signing time: the row and the view read released.
 		r := newRig(t)
 		c := r.client(t)
 		current := row(t, c)
@@ -64,6 +67,9 @@ func TestHoldJournalRowHistory(t *testing.T) {
 	})
 
 	t.Run("a client that has seen gen N sends no restore at another gen than N+1, Bootstrap's gen 1 included", func(t *testing.T) {
+		// The client read held at gen 3. A writer deletes the row and every log entry, and the
+		// broker starts again, so its floor is empty. Fails while only a held restore's followed gen
+		// is bounded: Bootstrap stores released at gen 1, mid-hold.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-seen", holdrecord.WorkflowCutover, nil)
@@ -92,6 +98,12 @@ func TestHoldJournalRowHistory(t *testing.T) {
 	})
 
 	t.Run("a released restore naming a hold whose journal shows hold set done and no end is refused, whatever the log shows", func(t *testing.T) {
+		// The reviewer's case: a writer deletes the row and the log entries above the hold's own
+		// prepare entry, and the broker starts again; a client that has seen no row restores
+		// released with the hold's id. The hold's journal names the held row it was written under,
+		// which the cut log no longer holds, so it reads as unknown: 409 below_floor naming that
+		// entry and the hand repair. Fails while the route judges by the log alone: it stores
+		// released at gen 3 with a command pending.
 		r := newRig(t)
 		c := r.client(t)
 		held := hold(t, c, "h-cut-log", holdrecord.WorkflowCutover, nil)
@@ -115,6 +127,10 @@ func TestHoldJournalRowHistory(t *testing.T) {
 	})
 
 	t.Run("a row the store answers changed raises no floor, and the genuine row put back still reads", func(t *testing.T) {
+		// A database trigger raises the gen of every row written, so the row the move's RETURNING
+		// answers does not verify. Fails while the route puts that row through the floor unverified:
+		// the floor stands at the raised gen, and the genuine row put back reads as unknown until
+		// the process starts again.
 		r := newRig(t)
 		c := r.client(t)
 		current := row(t, c)
@@ -140,8 +156,7 @@ func TestHoldJournalRowHistory(t *testing.T) {
 // journal: refused while any journal that verifies shows hold set done and no end, refused while
 // the named hold's journal does not verify, and admitted for a hold whose release or abort moved
 // the row to released before its done entry was written.
-func TestHoldJournalRestoreChecksOtherJournals(t *testing.T) {
-	t.Parallel()
+func restoreJournalRows(t *testing.T) {
 	ctx := context.Background()
 	stored := func(t *testing.T, r rig) (int64, string, string) {
 		t.Helper()
@@ -162,6 +177,11 @@ func TestHoldJournalRestoreChecksOtherJournals(t *testing.T) {
 	}
 
 	t.Run("a released restore with no hold id is refused while any held hold's journal shows hold set done and no end", func(t *testing.T) {
+		// Claude's round-6 case: a replica restarted, a writer cut the log back to its first entry and
+		// deleted the row, and a fresh client restores released with no hold id while a command is
+		// pending. The held hold's journal names rows the cut log no longer holds, so it reads as
+		// unknown: 409 below_floor naming that entry. Fails while the route reads only the named
+		// hold's journal: released is stored at gen 2.
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-cut-to-1", holdrecord.WorkflowCutover, nil)
@@ -186,6 +206,8 @@ func TestHoldJournalRestoreChecksOtherJournals(t *testing.T) {
 	})
 
 	t.Run("a released restore naming a hold whose done record does not verify is refused", func(t *testing.T) {
+		// The named hold is in prepare, so the log alone would admit released with its id. Fails
+		// while the route passes a journal that does not verify: released is stored.
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-forged-named"
@@ -214,11 +236,15 @@ func TestHoldJournalRestoreChecksOtherJournals(t *testing.T) {
 	})
 
 	t.Run("a release cut between its row move and its done entry restores released with the hold's id", func(t *testing.T) {
+		// Legion F5: hold set done, the release's intent written, the row moved to released, then
+		// the row lost. The log's latest entry is released for the hold, so its row was released
+		// already. Fails while the route refuses that hold's released row ("restore the row held",
+		// which the log also refuses).
 		r := newRig(t)
 		c := r.client(t)
 		const holdID = "h-cut-release"
-		held := hold(t, c, holdID, holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, holdID, cmd("buckets create"), nil, nil)
+		held := hold(t, c, holdID, holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, holdID, cmd("buckets restore"), nil, nil)
 		if _, err := c.Admit(ctx, holdID, cmd(holdrecord.CommandRelease), nil); err != nil {
 			t.Fatal(err)
 		}

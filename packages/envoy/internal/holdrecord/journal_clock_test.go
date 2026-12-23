@@ -14,6 +14,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// signedMove sends PUT /v1/nats-hold as an operator process whose clock reads signedAt would: the
+// move from expectedGen to phase and holdID, signed at signedAt with the rig's key. It answers the
+// status and the refusal's code and message ("" on a 200).
 func signedMove(t *testing.T, r rig, expectedGen uint64, phase natsgrant.OperatorPhase, holdID string, signedAt time.Time) (int, string, string) {
 	t.Helper()
 	signedAt = signedAt.UTC().Truncate(time.Microsecond)
@@ -50,8 +53,7 @@ func signedMove(t *testing.T, r rig, expectedGen uint64, phase natsgrant.Operato
 // a row signed further than it from the broker's clock, or further than it before the latest row
 // the broker took, is refused 409 clock_skew before it is written, so the table is unchanged and
 // no client is refused; a row within it is stored.
-func TestHoldJournalClockSkew(t *testing.T) {
-	t.Parallel()
+func clockRows(t *testing.T) {
 	ctx := context.Background()
 	table := func(t *testing.T, r rig) (int64, string) {
 		t.Helper()
@@ -64,6 +66,8 @@ func TestHoldJournalClockSkew(t *testing.T) {
 	}
 
 	t.Run("a move signed 10 minutes fast is refused before it is written, and no client is refused", func(t *testing.T) {
+		// Fails while the route judges the new row's signed_at only after the commit: the move is
+		// stored, the next correct-clock move is refused 409, and the view reads unknown.
 		r := newRig(t)
 		c := r.client(t)
 		current := row(t, c)
@@ -83,6 +87,10 @@ func TestHoldJournalClockSkew(t *testing.T) {
 	})
 
 	t.Run("a move signed 6 minutes before the latest row the broker took is refused before it is written", func(t *testing.T) {
+		// The floor's row is signed 4 minutes fast, inside the allowance of the broker's clock; the
+		// next is signed 2 minutes slow, inside it too, but 6 minutes before the floor's row. Fails
+		// while the route judges that only after the commit: held is stored at gen 3, and the move
+		// is answered 409 below_floor.
 		r := newRig(t)
 		current := row(t, r.client(t))
 		fast := time.Now().Add(4 * time.Minute)
@@ -116,6 +124,11 @@ func TestHoldJournalClockSkew(t *testing.T) {
 	})
 
 	t.Run("three clocks across two replicas: a row the other replica would read as unknown is refused before it is written", func(t *testing.T) {
+		// Legion N-A, Claude P3-1: through the second replica, machine A (4m30s fast) writes gen 2
+		// and machine B (correct) gen 3, so the second replica's floor holds A's time; the first
+		// replica restarts, and machine C (4m54s slow) moves through it. Fails while the route judges
+		// C's row against the serving replica's floor alone: it is stored, and the second replica's
+		// view then reads it as unknown.
 		r := newRig(t)
 		current := row(t, r.client(t))
 		r.UseReplica(true)
@@ -144,6 +157,10 @@ func TestHoldJournalClockSkew(t *testing.T) {
 	})
 
 	t.Run("a row signed 20 minutes ahead, stored before the routes judged signing times, holds no correct clock back", func(t *testing.T) {
+		// Claude P3-2: a row and its log entry signed far ahead (a row stored before this check, or
+		// after the broker's clock jumped back) are read, so the floor and the log hold that time.
+		// Fails while a correct-clock move is judged against it as it is: 409 clock_skew, on every
+		// move, and no restart clears it, since the log keeps the time.
 		r := newRig(t)
 		c := r.client(t)
 		current := row(t, c)
