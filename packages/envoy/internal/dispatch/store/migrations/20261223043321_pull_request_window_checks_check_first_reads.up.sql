@@ -1,0 +1,20 @@
+-- 20261223043321_pull_request_window_checks_check_first_reads.up.sql
+--
+-- The time of Dispatch's own first read, at each pull request head, of each of the head's check
+-- facts that can start its running-holder limit (INFRA-7964's R12, "The limit";
+-- mergewindow.CheckReads): each check run of a name by an App, each commit status of a context,
+-- and each queued or in-progress check run by an App, which shows that a required check's CI
+-- runs. A checks settlement the intake records and a read of the listener's CI record the
+-- reconcile makes add each fact the column lacks, at the time of the process that read
+-- (delivery's recordWindowObservation); no write moves a fact's first read. The window judges the
+-- head's first required-check start from them by the rules a pass reads
+-- (mergewindow.RunningHolderLimits.Apply), so a read made before the repository's first rules
+-- were recorded counts at its own time. A new head has a row of its own, so it starts a new limit.
+-- The merge window's running holder holds lower pull requests until the first pass after the
+-- repository's running-holder limit from that start.
+--
+-- No default, backfill or constraint: the ALTER rewrites and refuses no rows. A head whose row
+-- predates the column has no first reads until the next read of its checks adds them, at that
+-- read's time. The release before this one neither reads nor writes the column, and a rollback
+-- leaves it in place.
+alter table pull_request_window_checks add column check_first_reads jsonb;

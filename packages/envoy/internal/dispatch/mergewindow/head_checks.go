@@ -2,7 +2,9 @@ package mergewindow
 
 import (
 	"cmp"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
@@ -235,13 +237,71 @@ func evidenceRun(runs []CheckRun, from func(CheckRun) bool) string {
 	return ""
 }
 
-// RequiredCheckStarted is whether runs and statuses, a head's check runs and commit statuses, hold
-// the head's first required-check start (spec R12, "The limit"): a run or a status of a check of
-// required that counts by R1's producer rules with apps (requiredCheckStanding), or a check run that
-// counts as evidence for one (evidenceRun). The window's checks, the bot's own merge-bot and
-// merge-bot pinned to no App are no required check here (IsMergeOutputCheck, otherAppsMergeBot);
-// merge-bot the rules take from another App is, by that App's runs.
-func RequiredCheckStarted(runs []CheckRun, statuses []CommitStatus, required []string, apps map[string][]int64) bool {
+// CheckReads is the moment of Dispatch's own first read of each of a head's check facts that can
+// start its running-holder limit (spec R12, "The limit"): each check run of a name by an App (Runs,
+// by name and then App, 0 for none), each commit status of a context (Statuses), and each queued or
+// in-progress check run by an App, the evidence that a required check's CI runs (Running). The
+// head's checks keep it from their first read on, whatever rules were known then, so the head's
+// first required-check start is judged by the rules a pass reads (RequiredCheckStartedAt), and a
+// read before the repository's first rules were recorded still counts at its own moment.
+type CheckReads struct {
+	Runs     map[string]map[int64]time.Time `json:"runs,omitempty"`
+	Statuses map[string]time.Time           `json:"statuses,omitempty"`
+	Running  map[int64]time.Time            `json:"running,omitempty"`
+}
+
+// Add is reads with each fact of runs and statuses, a head's check runs and commit statuses, that
+// reads lacks, read at at; a fact reads holds keeps its first moment. reads itself is not changed.
+func (reads CheckReads) Add(runs []CheckRun, statuses []CommitStatus, at time.Time) CheckReads {
+	added := CheckReads{Runs: make(map[string]map[int64]time.Time, len(reads.Runs)), Statuses: maps.Clone(reads.Statuses), Running: maps.Clone(reads.Running)}
+	for name, byApp := range reads.Runs {
+		added.Runs[name] = maps.Clone(byApp)
+	}
+	first := func(m map[int64]time.Time, app int64) map[int64]time.Time {
+		if m == nil {
+			m = map[int64]time.Time{}
+		}
+		if _, read := m[app]; !read {
+			m[app] = at
+		}
+		return m
+	}
+	for _, run := range runs {
+		added.Runs[run.Name] = first(added.Runs[run.Name], run.App)
+		if run.Running {
+			added.Running = first(added.Running, run.App)
+		}
+	}
+	for _, status := range statuses {
+		if added.Statuses == nil {
+			added.Statuses = map[string]time.Time{}
+		}
+		if _, read := added.Statuses[status.Context]; !read {
+			added.Statuses[status.Context] = at
+		}
+	}
+	if len(added.Runs) == 0 {
+		added.Runs = nil
+	}
+	return added
+}
+
+// RequiredCheckStartedAt is a head's first required-check start by reads, its first reads of its
+// check facts (spec R12, "The limit"): the earliest read of a run or a status of a check of required
+// that counts by R1's producer rules with apps (requiredCheckStanding), or of a check run that counts
+// as evidence for one (evidenceRun), and false where reads holds none. A check the rules pin to Apps
+// counts by those Apps' runs and running runs alone; another counts by its runs of every App, its
+// statuses and every running run. The window's checks, the bot's own merge-bot and merge-bot pinned
+// to no App are no required check here (IsMergeOutputCheck, otherAppsMergeBot); merge-bot the rules
+// take from another App is, by that App's runs.
+func RequiredCheckStartedAt(reads CheckReads, required []string, apps map[string][]int64) (time.Time, bool) {
+	var start time.Time
+	found := false
+	take := func(at time.Time, read bool) {
+		if read && (!found || at.Before(start)) {
+			start, found = at, true
+		}
+	}
 	for _, name := range required {
 		pins := apps[name]
 		switch {
@@ -252,21 +312,23 @@ func RequiredCheckStarted(runs []CheckRun, statuses []CommitStatus, required []s
 		case IsMergeOutputCheck(name):
 			continue
 		}
-		from := func(CheckRun) bool { return true }
 		if len(pins) == 0 {
-			if slices.ContainsFunc(runs, func(r CheckRun) bool { return r.Name == name }) ||
-				slices.ContainsFunc(statuses, func(s CommitStatus) bool { return s.Context == name }) {
-				return true
+			for _, at := range reads.Runs[name] {
+				take(at, true)
 			}
-		} else {
-			from = func(r CheckRun) bool { return slices.Contains(pins, r.App) }
-			if slices.ContainsFunc(runs, func(r CheckRun) bool { return r.Name == name && from(r) }) {
-				return true
+			at, read := reads.Statuses[name]
+			take(at, read)
+			for _, at := range reads.Running {
+				take(at, true)
 			}
+			continue
 		}
-		if evidenceRun(runs, from) != "" {
-			return true
+		for _, app := range pins {
+			at, read := reads.Runs[name][app]
+			take(at, read)
+			at, read = reads.Running[app]
+			take(at, read)
 		}
 	}
-	return false
+	return start, found
 }

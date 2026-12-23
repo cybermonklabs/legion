@@ -1878,11 +1878,31 @@ func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 	}
 }
 
+// windowTestStartOf is #7's first required-check start at head-7 as a pass judges it: the window's
+// snapshot of acme/widgets loaded at r's now, with a running-holder limit applied
+// (mergewindow.RunningHolderLimits.Apply), zero where none is.
+func windowTestStartOf(t *testing.T, r *WindowReconcile) time.Time {
+	t.Helper()
+	now := r.clock.Now()
+	s, err := NewAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", now)
+	if err != nil {
+		t.Fatalf("load the window's snapshot of acme/widgets: %v", err)
+	}
+	s = mergewindow.RunningHolderLimits{"acme/widgets": time.Hour}.Apply(s, now)
+	for _, p := range s.PullRequests {
+		if p.Number == 7 && p.Head == "head-7" {
+			return p.RequiredCheckStart
+		}
+	}
+	t.Fatalf("#7 at head-7 is not in the window's snapshot: %+v", s.PullRequests)
+	return time.Time{}
+}
+
 // A repository's first reconcile records its read in merge_window_repositories only once every
 // step of it has succeeded, after it has read the checks of its pull requests: no row holds the
-// rules it read while it reads them. Its read of #7's checks, ci-ok queued there, judges the head's
-// first required-check start by the rules the pass has just read, and stores that start at the
-// read's own time (spec R12, "The limit"). The repository has no row before the pass.
+// rules it read while it reads them. Its read of #7's checks, ci-ok queued there, is the head's
+// first required-check start, at the read's own time, once a pass judges it by the rules (spec
+// R12, "The limit"). The repository has no row before the pass.
 func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
 	ci := &windowTestCI{}
@@ -1896,12 +1916,34 @@ func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the first reconcile: %v", err)
 	}
-	var start *time.Time
-	if err := r.pool.QueryRow(t.Context(), `select required_check_started_at from pull_request_window_checks
-		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`).Scan(&start); err != nil {
-		t.Fatalf("the checks row of #7 at head-7: %v", err)
-	}
-	if start == nil || start.Before(windowTestStart) || start.After(r.clock.Now()) {
+	if start := windowTestStartOf(t, r); start.Before(windowTestStart) || start.After(r.clock.Now()) {
 		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the first reconcile's read, from %s to %s", start, windowTestStart, r.clock.Now())
+	}
+}
+
+// The intake can read a head's checks before the repository has its first rules row: the deep
+// review's case of #12545, a checks settlement with ci-ok queued at head-7 recorded ten minutes
+// before the repository's first reconcile. That read is the head's first required-check start,
+// not the reconcile's later read of the same run (spec R12, "The limit": the first time Dispatch
+// reads, at that head, a run of a required check).
+func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(t *testing.T) {
+	t.Parallel()
+	state := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	ci := &windowTestCI{}
+	ci.set(state, true, nil)
+	r, _ := newWindowTestReconcile(t, ci)
+	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	if _, err := recordWindowObservation(t.Context(), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(state), intakeRead, nil); err != nil {
+		t.Fatalf("the intake's record of #7's checks settlement: %v", err)
+	}
+	var rows int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("the repositories at the intake's read: %d (%v); want none, so no rules were known", rows, err)
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first reconcile: %v", err)
+	}
+	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
+		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the intake's read at %s, before the repository's first rules", start, intakeRead)
 	}
 }

@@ -290,7 +290,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks, pr.CheckRuns = f.FailedChecks, f.PassedChecks, f.RunningChecks, f.CheckRuns
 	pr.Mergeable, pr.SuccessfulChecks, pr.ReviewDecision, pr.Statuses = f.Mergeable, f.SuccessfulChecks, f.ReviewDecision, f.Statuses
-	pr.RequiredCheckStart = f.RequiredCheckStart
+	pr.CheckReads = f.CheckReads
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

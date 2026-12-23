@@ -202,16 +202,22 @@ func (r *holderRig) at(start time.Time, d time.Duration) {
 	r.h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`, mergewindowtest.Repo, r.h.Clock.Now())
 }
 
-// started is the first required-check start Dispatch stored with head, as the last pass's snapshot
-// loaded it: the case reads it, and sets it nowhere.
+// started is the first required-check start of #1 at head: the earliest of the first reads
+// Dispatch stored with head's checks (check_first_reads) that counts by the rules the last pass's
+// snapshot loaded (mergewindow.RequiredCheckStartedAt). The case reads it, and sets it nowhere.
 func (r *holderRig) started(head string) time.Time {
 	r.t.Helper()
-	var start *time.Time
-	if err := r.h.Store.Pool.QueryRow(r.t.Context(), `select required_check_started_at from pull_request_window_checks where repo = $1 and number = 1 and head_sha = $2`,
-		mergewindowtest.Repo, head).Scan(&start); err != nil || start == nil {
-		r.t.Fatalf("the first required-check start of #1 at %s: %v, %v; want one stored", head, start, err)
+	var reads mergewindow.CheckReads
+	if err := r.h.Store.Pool.QueryRow(r.t.Context(), `select coalesce(check_first_reads, '{}'::jsonb) from pull_request_window_checks where repo = $1 and number = 1 and head_sha = $2`,
+		mergewindowtest.Repo, head).Scan(&reads); err != nil {
+		r.t.Fatalf("the first reads of #1's checks at %s: %v", head, err)
 	}
-	return *start
+	_, s := r.last(r.t)
+	start, started := mergewindow.RequiredCheckStartedAt(reads, s.RequiredChecks, s.Rules.CheckApps)
+	if !started {
+		r.t.Fatalf("the first reads of #1's checks at %s, %+v, hold no required-check start by the rules %v (%v)", head, reads, s.RequiredChecks, s.Rules.CheckApps)
+	}
+	return start
 }
 
 // requireHolds fails the test unless B is held by A and B's verdict, and the summary of the check
@@ -667,12 +673,13 @@ func TestMergeWindowRunningHolderNamesTheCheckOfAResultScopedToItsOwnRepository(
 }
 
 // A run of merge-bot that the rules take from an App other than the bot's own is a run of a
-// required check, so it starts a head's limit (spec R12, "The limit"; RequiredCheckStarted); a run
-// of the bot's own merge-bot, the bot's output, starts none. ci-ok, the head's other required
-// check, has no run and no evidence there.
+// required check, so it starts a head's limit (spec R12, "The limit"; RequiredCheckStartedAt), at
+// its first read; a run of the bot's own merge-bot, the bot's output, starts none. ci-ok, the head's
+// other required check, has no run and no evidence there.
 func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	required := []string{"ci-ok", checknames.MergeBotCheck}
+	read := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
 		name    string
 		app     int64
@@ -683,8 +690,39 @@ func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
 	} {
 		runs := []mergewindow.CheckRun{{Name: checknames.MergeBotCheck, App: row.app, Conclusion: "failure", Failed: true}}
 		apps := map[string][]int64{"ci-ok": {holderActions}, checknames.MergeBotCheck: {row.app}}
-		if got := mergewindow.RequiredCheckStarted(runs, nil, required, apps); got != row.started {
-			t.Errorf("%s: RequiredCheckStarted = %t, want %t", row.name, got, row.started)
+		start, started := mergewindow.RequiredCheckStartedAt(mergewindow.CheckReads{}.Add(runs, nil, read), required, apps)
+		if started != row.started || started && !start.Equal(read) {
+			t.Errorf("%s: RequiredCheckStartedAt = %s, %t; want %t, at the run's read %s", row.name, start, started, row.started, read)
+		}
+	}
+}
+
+// A head's first required-check start is the earliest first read of a fact that counts by the
+// rules a pass reads, whatever was read before it or after (spec R12, "The limit"): a read of a
+// check no rule requires starts nothing, and a later read of a required check's run keeps the
+// earlier read of that check's status, or of a running run that shows its CI runs.
+func TestRequiredCheckStartedAtIsTheEarliestReadThatCounts(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	reads := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: "lint", App: holderActions, Conclusion: "success"}}, nil, t0)
+	reads = reads.Add(nil, []mergewindow.CommitStatus{{Context: "pr-title", State: "pending"}}, t0.Add(time.Minute))
+	reads = reads.Add([]mergewindow.CheckRun{{Name: "pr-title", App: holderActions}, {Name: "go-checks", App: holderActions, Running: true}}, nil, t0.Add(2*time.Minute))
+	reads = reads.Add([]mergewindow.CheckRun{{Name: "pr-title", App: holderActions, Conclusion: "success"}}, nil, t0.Add(3*time.Minute))
+	for _, row := range []struct {
+		name     string
+		required []string
+		apps     map[string][]int64
+		want     time.Time
+		started  bool
+	}{
+		{"pr-title unpinned: its status's read", []string{"pr-title"}, nil, t0.Add(time.Minute), true},
+		{"pr-title pinned to GitHub Actions: its run's read, or the running go-checks", []string{"pr-title"}, map[string][]int64{"pr-title": {holderActions}}, t0.Add(2 * time.Minute), true},
+		{"ci-ok unpinned, no run of it: the running go-checks shows its CI runs", []string{"ci-ok"}, nil, t0.Add(2 * time.Minute), true},
+		{"ci-ok pinned to another App: nothing of that App was read", []string{"ci-ok"}, map[string][]int64{"ci-ok": {holderActions + 1}}, time.Time{}, false},
+		{"control: only lint, which no rule requires, was read first", nil, nil, time.Time{}, false},
+	} {
+		if start, started := mergewindow.RequiredCheckStartedAt(reads, row.required, row.apps); started != row.started || !start.Equal(row.want) {
+			t.Errorf("%s: RequiredCheckStartedAt = %s, %t; want %s, %t", row.name, start, started, row.want, row.started)
 		}
 	}
 }

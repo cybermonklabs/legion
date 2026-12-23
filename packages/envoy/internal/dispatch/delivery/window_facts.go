@@ -76,9 +76,9 @@ type PullRequestReview struct {
 // which can also include neutral and skipped runs. Statuses are the commit statuses of that view,
 // each with its context and state, in context order, nil where it holds none. CheckRuns are the
 // view's newest run of each check name by each App, each with its App, failed by its own
-// conclusion and running while it has none (windowPullRequestCheckRuns). RequiredCheckStart is the
-// head's first required-check start its checks row stores (required_check_started_at), zero where
-// none is stored.
+// conclusion and running while it has none (windowPullRequestCheckRuns). CheckReads is the first
+// read of each of the head's check facts its checks row stores (check_first_reads), from which the
+// window judges the head's first required-check start by its rules (mergewindow.RunningHolderLimits.Apply).
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -95,7 +95,7 @@ type WindowFacts struct {
 	RunningChecks         []string
 	SuccessfulChecks      []string
 	Statuses              []mergewindow.CommitStatus
-	RequiredCheckStart    time.Time
+	CheckReads            mergewindow.CheckReads
 	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
 	StackHead, StackBase  string
@@ -1071,13 +1071,14 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var checkHead, checkName, checkConclusion *string
 		var checkRun, checkApp *int64
 		var checkCompleted *time.Time
-		var mergeableReadAt, requiredCheckStart *time.Time
+		var mergeableReadAt *time.Time
+		var checkReads []byte
 		if err := row.Scan(&p.Head.Repo, &p.Head.Number, &p.Head.HeadSHA, &p.Head.HeadRef, &p.Head.BaseRef, &p.Head.State,
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &checkReads, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
 			return p, err
 		}
@@ -1109,8 +1110,10 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
 			f.ChecksHead = *checksHead
-			if requiredCheckStart != nil {
-				f.RequiredCheckStart = *requiredCheckStart
+			if len(checkReads) > 0 {
+				if err := json.Unmarshal(checkReads, &f.CheckReads); err != nil {
+					return p, fmt.Errorf("read the first check reads of #%d at %s: %w", p.Head.Number, *checksHead, err)
+				}
 			}
 			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
 			f.Statuses, f.CheckRuns = windowStatuses(view), windowPullRequestCheckRuns(view)
@@ -1214,7 +1217,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				when f.mergeable_head = h.head_sha and f.mergeable_base_ref = h.base_ref then $4::text
 				else $5::text
 			end, f.mergeable_read_at,
-			c.head_sha, c.settlement, coalesce(c.unread, true), c.required_check_started_at,
+			c.head_sha, c.settlement, coalesce(c.unread, true), c.check_first_reads,
 			` + linkedFrom + `, ` + claim + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
