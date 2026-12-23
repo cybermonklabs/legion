@@ -1,37 +1,37 @@
 package model
 
-import "github.com/sjawhar/envoy/internal/contracts"
+import "github.com/sjawhar/envoy/engineevent"
 
 const (
-	EngineEventIssueStatusChanged                = contracts.EngineEventIssueStatusChanged
-	EngineEventIssueParentChanged                = contracts.EngineEventIssueParentChanged
-	EngineEventIssueLabelsChanged                = contracts.EngineEventIssueLabelsChanged
-	EngineEventIssueEligibilityChanged           = contracts.EngineEventIssueEligibilityChanged
-	EngineEventIssueApprovalChanged              = contracts.EngineEventIssueApprovalChanged
-	EngineEventIssueModeChanged                  = contracts.EngineEventIssueModeChanged
-	EngineEventIssueCloseBasis                   = contracts.EngineEventIssueCloseBasis
-	EngineEventRankCommitted                     = contracts.EngineEventRankCommitted
-	EngineEventAskAnswered                       = contracts.EngineEventAskAnswered
-	EngineEventCheckStateChanged                 = contracts.EngineEventCheckStateChanged
-	EngineEventWorkRoundOutcome                  = contracts.EngineEventWorkRoundOutcome
-	EngineEventIssueGoalOpened                   = contracts.EngineEventIssueGoalOpened
-	EngineEventIssueGoalClosed                   = contracts.EngineEventIssueGoalClosed
-	EngineEventWorkCIFailure                     = contracts.EngineEventWorkCIFailure
-	EngineEventPullRequestIndependentPassChanged = contracts.EngineEventPullRequestIndependentPassChanged
-	EngineEventReviewReadyChanged                = contracts.EngineEventReviewReadyChanged
-	EngineEventEvidenceStandingChanged           = contracts.EngineEventEvidenceStandingChanged
-	EngineEventMergeQueueEntryChanged            = contracts.EngineEventMergeQueueEntryChanged
-	EngineEventPullRequestFinalized              = contracts.EngineEventPullRequestFinalized
-	EngineEventDefectRecorded                    = contracts.EngineEventDefectRecorded
-	EngineEventDefectWithdrawn                   = contracts.EngineEventDefectWithdrawn
-	EngineEventWorkTaskTerminal                  = contracts.EngineEventWorkTaskTerminal
-	EngineEventSessionFactRecorded               = contracts.EngineEventSessionFactRecorded
-	EngineEventWorkSessionRequested              = contracts.EngineEventWorkSessionRequested
-	EngineEventWorkSessionCancelled              = contracts.EngineEventWorkSessionCancelled
-	EngineEventWorkPlanSelected                  = contracts.EngineEventWorkPlanSelected
-	EngineEventWorkReportRecorded                = contracts.EngineEventWorkReportRecorded
-	EngineEventWorkObligationOpened              = contracts.EngineEventWorkObligationOpened
-	EngineEventWorkObligationDecided             = contracts.EngineEventWorkObligationDecided
-	EngineEventWorkObligationCancelled           = contracts.EngineEventWorkObligationCancelled
-	EngineEventRequestAnswered                   = contracts.EngineEventRequestAnswered
+	EngineEventIssueStatusChanged                = engineevent.EngineEventIssueStatusChanged
+	EngineEventIssueParentChanged                = engineevent.EngineEventIssueParentChanged
+	EngineEventIssueLabelsChanged                = engineevent.EngineEventIssueLabelsChanged
+	EngineEventIssueEligibilityChanged           = engineevent.EngineEventIssueEligibilityChanged
+	EngineEventIssueApprovalChanged              = engineevent.EngineEventIssueApprovalChanged
+	EngineEventIssueModeChanged                  = engineevent.EngineEventIssueModeChanged
+	EngineEventIssueCloseBasis                   = engineevent.EngineEventIssueCloseBasis
+	EngineEventRankCommitted                     = engineevent.EngineEventRankCommitted
+	EngineEventAskAnswered                       = engineevent.EngineEventAskAnswered
+	EngineEventCheckStateChanged                 = engineevent.EngineEventCheckStateChanged
+	EngineEventWorkRoundOutcome                  = engineevent.EngineEventWorkRoundOutcome
+	EngineEventIssueGoalOpened                   = engineevent.EngineEventIssueGoalOpened
+	EngineEventIssueGoalClosed                   = engineevent.EngineEventIssueGoalClosed
+	EngineEventWorkCIFailure                     = engineevent.EngineEventWorkCIFailure
+	EngineEventPullRequestIndependentPassChanged = engineevent.EngineEventPullRequestIndependentPassChanged
+	EngineEventReviewReadyChanged                = engineevent.EngineEventReviewReadyChanged
+	EngineEventEvidenceStandingChanged           = engineevent.EngineEventEvidenceStandingChanged
+	EngineEventMergeQueueEntryChanged            = engineevent.EngineEventMergeQueueEntryChanged
+	EngineEventPullRequestFinalized              = engineevent.EngineEventPullRequestFinalized
+	EngineEventDefectRecorded                    = engineevent.EngineEventDefectRecorded
+	EngineEventDefectWithdrawn                   = engineevent.EngineEventDefectWithdrawn
+	EngineEventWorkTaskTerminal                  = engineevent.EngineEventWorkTaskTerminal
+	EngineEventSessionFactRecorded               = engineevent.EngineEventSessionFactRecorded
+	EngineEventWorkSessionRequested              = engineevent.EngineEventWorkSessionRequested
+	EngineEventWorkSessionCancelled              = engineevent.EngineEventWorkSessionCancelled
+	EngineEventWorkPlanSelected                  = engineevent.EngineEventWorkPlanSelected
+	EngineEventWorkReportRecorded                = engineevent.EngineEventWorkReportRecorded
+	EngineEventWorkObligationOpened              = engineevent.EngineEventWorkObligationOpened
+	EngineEventWorkObligationDecided             = engineevent.EngineEventWorkObligationDecided
+	EngineEventWorkObligationCancelled           = engineevent.EngineEventWorkObligationCancelled
+	EngineEventRequestAnswered                   = engineevent.EngineEventRequestAnswered
 )

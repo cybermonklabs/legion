@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -633,10 +634,10 @@ func IsIssueEvent(typ string) bool {
 // type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
-	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
+	"ask.opened", engineevent.EngineEventAskAnswered, "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
-	"check.state_changed",
+	engineevent.EngineEventCheckStateChanged,
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
 
@@ -830,7 +831,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			session = ask.Author.ID
 		}
 		return DispatchAskOpened{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), AuthorSession: session, Mark: event.mark()}, nil
-	case "ask.answered", "ask.resolved":
+	case engineevent.EngineEventAskAnswered, "ask.resolved":
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {
 			return nil, err
@@ -962,7 +963,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
-	case "check.state_changed":
+	case engineevent.EngineEventCheckStateChanged:
 		return decodeCheckState(event)
 	case "result.recorded", "result.retracted":
 		// A result's events are appended on the issue whose Verification document holds the check

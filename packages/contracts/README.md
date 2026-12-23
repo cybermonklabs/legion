@@ -42,9 +42,9 @@ Change the source and regenerate; never edit these by hand.
 
 - `schemas/engine-events.schema.json` defines two forms of each event. Use the `.engine` form
   for payloads on `notifications.dispatch.engine.*.>` and the `.architect` form for full issue
-  payloads. `gen-go.ts` writes each `schemas/engine-*.schema.json` into both
-  `packages/envoy/internal/contracts` and `packages/daemon/internal/engineevent`.
-  Both packages round-trip the examples in `fixtures/engine-events/`.
+  payloads. `gen-go.ts` writes one file per `schemas/engine-*.schema.json` into the public
+  `packages/envoy/engineevent` package, which both Dispatch and the daemon import. The package
+  and the daemon's intake tests round-trip the examples in `fixtures/engine-events/`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.

@@ -1,4 +1,4 @@
-package contracts
+package intake
 
 import (
 	"bytes"
@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/engineevent"
 )
 
 func TestEngineEventRoundTrip(t *testing.T) {
@@ -29,7 +31,7 @@ func TestEngineEventRoundTrip(t *testing.T) {
 			}
 			for i, wire := range rows {
 				t.Run(strconv.Itoa(i), func(t *testing.T) {
-					event := NewEngineEvent(definition)
+					event := engineevent.NewEngineEvent(definition)
 					if event == nil {
 						t.Fatalf("no Go type for %s", definition)
 					}

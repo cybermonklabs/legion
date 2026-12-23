@@ -11,7 +11,7 @@ import (
 
 func TestEngineEventRoundTrip(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../../../contracts/fixtures/engine-events/events.json")
+	raw, err := os.ReadFile("../../contracts/fixtures/engine-events/events.json")
 	if err != nil {
 		t.Fatal(err)
 	}

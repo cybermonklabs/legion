@@ -1,5 +1,5 @@
 kind: Added
-body: The daemon has Go types generated from Dispatch's engine event schema. This does not change which events the daemon reads.
+body: The daemon shares Dispatch's generated engine event package. This does not change which events the daemon reads.
 time: 2026-12-23T03:23:07Z
 custom:
     Issue: INFRA-3570

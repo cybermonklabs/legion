@@ -2173,7 +2173,7 @@ type CheckResultRetractedEventPayload struct {
 // CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
 // of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
 // changes.
-const CheckStateChangedEventType = "check.state_changed"
+const CheckStateChangedEventType = EngineEventCheckStateChanged
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
 // Dispatch computed from the results, not something a person or a session wrote. Broker.Notify is

@@ -3,8 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "engineevent",
     srcs = ["engine_events_generated.go"],
-    importpath = "github.com/sjawhar/legion/daemon/internal/engineevent",
-    visibility = ["//packages/daemon:__subpackages__"],
+    importpath = "github.com/sjawhar/envoy/engineevent",
+    visibility = ["//visibility:public"],
 )
 
 go_test(
@@ -16,6 +16,6 @@ go_test(
 
 filegroup(
     name = "reads_contracts",
-    srcs = ["engine_events_generated.go"],
+    srcs = glob(["engine_*_generated.go"]),
     visibility = ["//packages/contracts:__pkg__"],
 )

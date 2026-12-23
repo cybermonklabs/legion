@@ -30,6 +30,10 @@ const historicalTreeShapesOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
 );
+const engineOutputDir = resolve(import.meta.dir, "../../envoy/engineevent");
+const engineOutputs = [...new Bun.Glob("engine_*_generated.go").scanSync(engineOutputDir)]
+  .sort()
+  .map((name) => resolve(engineOutputDir, name));
 // Every file the generator writes, so a copy of the whole set is checked and only the hand-edit
 // below is stale.
 const generated = [
@@ -43,8 +47,7 @@ const generated = [
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   historicalTreeShapesOutput,
-  resolve(import.meta.dir, "../../envoy/internal/contracts/engine_events_generated.go"),
-  resolve(import.meta.dir, "../../daemon/internal/engineevent/engine_events_generated.go"),
+  ...engineOutputs,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
@@ -128,12 +131,18 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
       expect(await fresh.exists()).toBe(true);
       expect(fresh.size).toBeGreaterThan(0);
     }
+    expect(
+      await Bun.file(join(root, "packages/envoy/engineevent/engine_events_generated.go")).exists()
+    ).toBe(true);
+    const probe = await Bun.file(
+      join(root, "packages/envoy/engineevent/engine_probe_generated.go")
+    ).text();
+    expect(probe).toContain("type EngineProbe struct");
+    expect(probe).toContain('Revision int64 `json:"revision"`');
     for (const dir of ["envoy/internal/contracts", "daemon/internal/engineevent"]) {
-      const generatedProbe = await Bun.file(
-        join(root, "packages", dir, "engine_probe_generated.go")
-      ).text();
-      expect(generatedProbe).toContain("type EngineProbe struct");
-      expect(generatedProbe).toContain('Revision int64 `json:"revision"`');
+      expect(
+        await Bun.file(join(root, "packages", dir, "engine_events_generated.go")).exists()
+      ).toBe(false);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

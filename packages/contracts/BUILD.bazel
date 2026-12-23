@@ -5,8 +5,8 @@ load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 # outputs and the Go side's tables, each read by relative path.
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
-    "//packages/daemon/internal/engineevent:reads_contracts",
     "//packages/daemon/internal/intake:reads_contracts",
+    "//packages/envoy/engineevent:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",
     "//packages/envoy/internal/dispatch/api:reads_contracts",
     "//packages/envoy/internal/dispatch/delivery:reads_contracts",
@@ -929,7 +929,7 @@ exports_files(
 exports_files(
     ["fixtures/engine-events/events.json"],
     visibility = [
-        "//packages/daemon/internal/engineevent:__pkg__",
-        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/engineevent:__pkg__",
     ],
 )
