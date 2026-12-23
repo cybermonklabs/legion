@@ -182,6 +182,8 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 # environment, never through a process's arguments (start_with_only, below).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
+. "$REPO_ROOT/scripts/e2e/lib/host-tools.sh"
 
 # The stop's grace and a readiness request's bound when the caller sets neither
 # DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below).
@@ -192,7 +194,7 @@ usage() {
   cat <<'EOF'
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
                     [--project-access] [--approve [--approve-allow-all]]
-                    [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+                    [--no-private-projects-bucket] [--broker-bin <file>] [--dispatch-bin <file>] [--help]
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -210,6 +212,9 @@ passes it at the first start, then -a and -p at each restart.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential.
+
+With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
+cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
 
 With --project-access, the broker asks this run's Dispatch whether a project is private and who
 may see it (BROKER_PROJECT_ACCESS_URL, with a token of its own account for Dispatch's audience),
@@ -243,6 +248,7 @@ EOF
 }
 
 CALLOUT=false
+PRIVATE_PROJECTS_BUCKET=true
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
 PROJECT_ACCESS=false
@@ -266,6 +272,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --callout)
       CALLOUT=true
+      shift
+      ;;
+    --no-private-projects-bucket)
+      PRIVATE_PROJECTS_BUCKET=false
       shift
       ;;
     --binaries)
@@ -425,6 +435,9 @@ for tool in "${required_tools[@]}"; do
     exit 1
   }
 done
+# The listener and Dispatch start under held-port.py with their settings alone, which give them a
+# HOME of their own or none, so it runs on python3 by its own path (host_tool).
+PYTHON3_BIN="$(host_tool python3)" || exit 1
 
 # --- This run's own directory: every binary, log, token and socket lives under it, so a walk
 # through the stack leaves nothing in the caller's directory. TMPDIR, where a pod keeps the disk
@@ -913,10 +926,12 @@ start_natsd() {
   NATS_HOST="${awaited%:*}"
   NATS_PORT="${awaited##*:}"
 }
-# provision_buckets URL gives the natsd at URL every bucket a listener copies, which no listener
-# creates (fixturebuckets), or stops the run naming fixturebuckets' log.
+# provision_buckets gives this run's NATS the copied buckets and, unless skipped, the
+# private-projects topology row; fixturebuckets reports a failure in its log.
 provision_buckets() {
-  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+  local -a private_args=()
+  [ "$PRIVATE_PROJECTS_BUCKET" != true ] || private_args=(-private-projects)
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" "${private_args[@]}" >"$FIXTUREBUCKETS_LOG" 2>&1; then
     echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
     exit 1
   fi
@@ -1117,7 +1132,7 @@ start_listener() {
     listener_passed+=(--pass "${setting%%=*}")
   done
   start_with_only "$LISTENER_LOG" "${listener_settings[@]}" -- \
-    python3 "$HELD_PORT" exec --from "$LISTENER_KEEPER_SOCKET" --fd-env ENVOY_LISTEN_FD \
+    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$LISTENER_KEEPER_SOCKET" --fd-env ENVOY_LISTEN_FD \
     --env 'ENVOY_PUBLIC_URL=http://127.0.0.1:{port}' "${listener_passed[@]}" -- "$BIN_DIR/listener"
   LISTENER_PID=$started_pid
   await listener "$LISTENER_PID" "$LISTENER_LOG" "$LISTENER_LOG" 'its address' listener_addr_in
@@ -1170,7 +1185,7 @@ for setting in "${dispatch_settings[@]}"; do
   dispatch_passed+=(--pass "${setting%%=*}")
 done
 start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
-  python3 "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
+  "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
 DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"

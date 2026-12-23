@@ -11,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +38,8 @@ import (
 // myRepliesDismissed, with that route's parameters $1 login, $2 issue, $3 document) whose mark -
 // the column that state is ordered by, named by mark - is at or before $4, of the priorities ($5,
 // null for every one, with $6 for a thread whose issue resolves none), the projects ($7, null
-// for every one) and the thread types ($8, null for every one) the request names: only the routes
+// for every one), the thread types ($8, null for every one), and the credential ($9) whose
+// visibility is resolved in this statement after the marks lock. Only the routes
 // by type name any (parseInboxTypedScope). A thread's type is its row's kind for a comment or a
 // message thread and its ask's type for an ask's (askThreadTypeOf, api/replies.go), the type the
 // list draws the row as. It answers each thread's id, the owner this transaction locks before it
@@ -71,7 +74,8 @@ import (
 // (`owned`), so the walk's `subjects` and the answer read them once.
 func inboxReplyMatchQuery(source, mark string) string {
 	return `
-	with recursive matched as materialized (
+	with recursive reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$9") + ` as arg),
+	matched as materialized (
 		select u.thread_id, u.` + mark + `
 		` + source + `
 	), owned as materialized (
@@ -84,9 +88,10 @@ func inboxReplyMatchQuery(source, mark string) string {
 			offset 0
 		) owner on true
 		where m.` + mark + ` <= least($4::text::timestamptz, now())
+		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
 		  and ($8::text[] is null or case owner.kind
-			when 'ask' then (select ` + askThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
+			when 'ask' then (select ` + inboxsql.AskThreadTypeOf("a") + ` from asks a where a.id = m.thread_id)
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key
@@ -102,9 +107,9 @@ func inboxReplyMatchQuery(source, mark string) string {
 }
 
 // inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
-// (myRepliesUnread, read through user_threads_unread) whose newest reply is at or before the read
-// mark.
-var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
+// whose newest reply is at or before the read mark. The selector uses user_threads_unread_covering
+// or the narrower user_threads_unread while both indexes are kept.
+var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "replied_at")
 
 // inboxAgentRootsQuery builds the Agent read both write routes make over one state's roots: each
 // root the request changes, its session - which one event names - the replies a write that
@@ -120,7 +125,7 @@ var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
 func inboxAgentRootsQuery(roots, replies, match string) string {
 	return roots + `
 	select r.root_id::text, agent.session_id, ` + replies + `, ` + inboxAgentNewestReply +
-		myAgentRootsWithFacts + `
+		inboxsql.MyAgentRootsWithFacts + `
 	where ` + match + `
 	order by r.root_id`
 }
@@ -144,7 +149,7 @@ const (
 // myAgentRootsWithFacts, the constants myAgentRowsQuery is built from (api/replies_agent.go), so a
 // change to either moves the list and this button together.
 var inboxReadAgentThreads = inboxAgentRootsQuery(
-	myAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+	inboxsql.MyAgentUnreadRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 // The lock statements of this transaction, which it takes in the order markInboxReadThreads
 // writes down: the owners of the threads it marks, in shared mode (lockInboxReadOwners,
@@ -158,7 +163,7 @@ var inboxReadAgentThreads = inboxAgentRootsQuery(
 // The owners are taken by their advisory lock rather than `for share` on their rows: a row lock
 // assigns the transaction a transaction id, which it would then hold across everything this
 // request does, and every writer of an owner now serialises on that advisory lock instead
-// (store.LockOwner, api/lock_level_test.go's TestNoForUpdateOnOwnerTables).
+// (store.LockOwner, and the code-rule analyzer ownerlocks, internal/lint/ownerlocks).
 const inboxReadLockThreads = `
 	select 1 from user_threads
 	where login = $1 and thread_id = any($2::uuid[])
@@ -332,7 +337,7 @@ func (s *server) markInboxReadUnder(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	marked, events, err := s.markInboxReadThreads(r.Context(), actor, *readThrough, scope)
+	marked, events, err := s.markInboxReadThreads(r, actor, *readThrough, scope)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -462,8 +467,8 @@ func (s *server) markInboxReadUnder(
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
 // and invariant 3 is about which rows exist, not about which are held. A writer owning no
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
-// lock at all, and invariant 1 says nothing about it. graphstore's
-// TestEveryStoreWriteTakesOneLockOrder reads this list and fails if these five are not in it.
+// lock at all, and invariant 1 says nothing about it. The code rule lockorderdoc
+// (internal/lint/lockorderdoc) reads this list and fails if these five are not in it.
 //
 // The pointer type rules (graphstore's pointerRules) add one row lock to a write's node step. A
 // write that asserts or retracts a lens's has_kind tuple without writing that lens's node itself
@@ -532,8 +537,16 @@ func (s *server) markInboxReadUnder(
 // the last node row its transaction takes, then its own event, and then what that node states with
 // its changed_by_run under that event (graphstore.QueueCaused).
 func (s *server) markInboxReadThreads(
-	ctx context.Context, actor model.Actor, readThrough string, scope inboxReadScope,
+	r *http.Request, actor model.Actor, readThrough string, scope inboxReadScope,
 ) (int, []model.Event, error) {
+	ctx := r.Context()
+	if scope.wantsReplyThreads() {
+		credential, err := s.requestCredentialArgument(r)
+		if err != nil {
+			return 0, nil, err
+		}
+		scope.replyCredential = credential
+	}
 	login := model.CanonicalLogin(actor.ID)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -629,7 +642,7 @@ func readInboxReadThreads(
 	if scope.wantsReplyThreads() {
 		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
 			login, scope.issue, scope.artifact, mark,
-			scope.priorities, scope.priorityNone, scope.projects, scope.types); err != nil {
+			scope.priorities, scope.priorityNone, scope.projects, scope.types, scope.replyCredential); err != nil {
 			return read, err
 		}
 	}

@@ -33,14 +33,23 @@ An issued token carries these claims and no others:
   No reader of this release reads it and introspection never answers it: it is there so an older broker replica answering introspection beside this one answers `"project":"<key>"`, which this release's readers refuse, rather than a named token naming no project.
   Every other token carries none.
 
-- `scope` — the OAuth scope the token holds, RFC 7662's `scope` member: `read` for a read entry's token and for a token whose trade asked for `read`, `read person` for such a token that carries `read-person` and names a person, `results` for a result entry's token, which holds no other scope, `legion-status` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry whose fixed session is `legion-daemon:<its own project>`, a Legion daemon's own entry, whose trade did not ask for `read`, `issue-create` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry that `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, a project controller's own entry naming one project and a person and fixing no session, whose trade did not ask for `read`, and for a `consented` token the scopes its person approved, sorted: `person`, `p0`, both or neither.
-  Dispatch reads `legion-status` as the proof of a Legion daemon's own token for its step records, its plans and its role-holder publications, and `issue-create` for issue creation (`DISPATCH_ISSUE_CREATE_SCOPE`).
+- `scope` — the OAuth scope the token holds, RFC 7662's `scope` member: `read` for a read entry's token and for a token whose trade asked for `read`, `read person` for such a token that carries `read-person` and names a person, `results` for a result entry's token, which holds no other scope, `legion-status` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry whose fixed session is `legion-daemon:<its own project>`, a Legion daemon's own entry, whose trade did not ask for `read`, `issue-create` for the token of the one pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names for a `BROKER_EXCHANGE_ACCOUNTS` entry naming one project and a person and fixing no session, such as a project's controller pod, whose trade did not ask for `read`, and for a `consented` token the scopes its person approved, sorted: `person`, `p0`, both or neither.
+  The broker grants the named pod `issue-create` only if the trade proves the key bound to its live registration.
+  Dispatch reads `legion-status` as the proof of a Legion daemon's own token for its step records, its plans, its role-holder publications and its project's one outage issue (`POST /api/v2/projects/{key}/legion-outages`), and `issue-create` for issue creation (`DISPATCH_ISSUE_CREATE_SCOPE`).
   Every other token carries none, whatever session it carries.
 
 - `ci` — the GitHub Actions run a result entry's token was minted for: its `repository`, `workflow_ref`, `ref`, `sha`, `event_name`, `run_id`, `run_attempt`, `runner_environment` and `check_run_id`, as the run's own GitHub token names them (`CIRun`, `packages/envoy/internal/cipher/oauthwire`).
 
 - `as_of` — the cut a token whose trade asked for `read` reads at, the trade's `as_of` form parameter, in UTC to the microsecond.
   Every other token, and such a token whose trade named no cut, carries none.
+
+- `introspectors` — the readers a token's entry is bound to (`BROKER_EXCHANGE_INTROSPECTORS`), each spelled `<kind>:<account>`: listed callers, such as `kubernetes:system:serviceaccount:example-ns:example-dispatch`, and `nats:auth`, the broker's NATS auth service, where the entry names `nats`.
+  Introspection and the NATS auth service answer the token live to them alone, and answer this claim to nobody.
+  The token of an entry that setting binds to no account carries none, and neither does a workflow run's token, a person's sign-in or a machine login's token.
+
+- `person_pod` — `true` on the token of a person's pod, which no exchange entry lists and which acts as the person its cluster says it acts for (the kubernetes provider's `personPod`), and introspection answers it as the member `person_pod`.
+  Dispatch carries it on the credential it builds, and refuses that token the answer, the approval, the decline and the hand-on to another person of its person's ask, and the close without an answer of an approval request another session asked for, `403 PERSON_POD_TOKEN`.
+  Every other token carries none.
 
 - `credential_id` — the launcher credential the exchange minted for a machine presenting its Google identity token, which that machine enrols its session under.
   That credential names the machine's fleet and no person, whatever the fleet's entry says, so the sessions it enrols read the secrets that service owns and no person's.
@@ -58,6 +67,11 @@ That token reads every read of Dispatch's read class that needs no OAuth scope, 
 each issue, closed and iceboxed ones included, with its documents, comments and asks.
 No setting holds a read entry to some projects.
 The broker refuses to start on an account that both settings list, because one account mints one kind of token.
+A pod no entry lists gets a person's token where the broker's decision of whom a person's pod acts for (`podperson.Persons`, `BROKER_PERSON_ROSTER_GROUPS`) calls its account a person's pod's and answers the person its cluster says the pod acts for (the kubernetes provider's `personPod`).
+That token acts as the person, as a token of the person's own machine login does: the `person` scope and the projects its trade names, each one Dispatch says the person sees, under the session its trade names; the broker refuses the trade of a person Dispatch calls a restricted member (`personPodKind`).
+The broker holds that session name for the person (`exchange.PersonPrincipal`), as it holds the names of the person's machine logins, so the pod needs no registration.
+Envoy reads the token as the person's own (`person:<email>`, `ciphertoken.Caller.Principal`), as it reads the person's dev box token, so a session that moves between the person's pods, or from the person's dev box into a pod, keeps its Dispatch name and its Envoy principal: the listener hands its messages over and Dispatch routes its replies, both of which compare that principal.
+The introspection of such a token marks it as a person's pod's (`person_pod`), which Dispatch carries on the credential it builds and reads on the routes that make a person's decision on an ask: it refuses that token the answer, the approval, the decline and the hand-on to another person of its person's ask, and the close without an answer of an approval request another session asked for, `403 PERSON_POD_TOKEN`, since each is the person's own decision, and takes its every other write.
 A `BROKER_EXCHANGE_ACCOUNTS` entry whose fixed session is `legion-daemon:<its own project>` mints a token that holds the scope `legion-status` as well (`isLegionDaemon`, `oauthwire.LegionDaemonSessionPrefix`), and no read entry does, whatever session it fixes.
 The broker reads the session the entry fixes, case included, and never a session the request names, so a pod of an entry that fixes no session gets no `legion-status` whatever session it names.
 The entry decides the scope of a trade that asks for none, and a request that names `legion-status` is refused `invalid_scope`, under every entry.
@@ -150,7 +164,7 @@ While Dispatch cannot say what kind of member a person is, every enrollment unde
 A session name belongs to one principal: a service account, workflow, result entry's workflow, Google account or person.
 A service account is that principal by its name alone, whichever cluster's issuer signed its token.
 A result entry's workflow keeps its principal across refs.
-Another principal naming that session gets `invalid_grant`, except for the transfers below (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
+Another principal naming that session gets `invalid_grant`, except for the transfers and the admission below (`claimSession`, `packages/envoy/internal/cipher/oauth/exchange.go`).
 
 An account that `BROKER_SESSION_ACCOUNT_PAIRS` pairs with the holding service account can take the name.
 The broker logs that paired-account take at WARN as `broker: the token exchange took a session name from the account paired with its own`.
@@ -167,16 +181,30 @@ It moves no grant, request, login or withheld secret, and an enrollment never ta
 A committed handover logs at INFO as `broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares`.
 The line names the session, the replaced principal and the new principal.
 
+A person's sign-in is admitted under a live name its machine's Google account holds, without taking it (`actingMachine`, the same file).
+The actor token of the trade must prove a machine of that account, and that machine's own trade under the name must be granted at that trade: its entry and the session its entry fixes, the Dispatch hold of the person its entry names, and that person's sight of its project.
+The account keeps holding the name, and the person's claim carries its hold forward.
+The admission is account-wide: every person whose sign-in proves a machine of that account is admitted the same way, and none of them can exclude another or the machine.
+What such a trade mints under the name, its token or its approve grant and the tokens minted for that grant, ends within five minutes of the check, and no later than the moment Dispatch serves the entry's person until, so a hold of that person reaches the session at its next trade.
+The person's own launcher credential is not bounded so; it enrols nothing under the machine's name.
+Where that hold or project cannot be decided, the trade is refused `temporarily_unavailable`; only a failed read of the name's holder is `server_error`.
+An enrollment is never admitted this way.
+
 A claim holds the name for `oauthstore.SessionRetention`, 90 days past the issued token's expiry.
 This also applies to a pair's take and a handover (`BindSession`, `BindExchangeSession`, `packages/envoy/internal/cipher/oauthstore/session_bindings.go`).
 A name an entry fixes is held for that entry with no expiry.
 The broker reserves it for the entry unless another principal holds it (`ReserveSessions`, the same file).
 The entry's own exchange takes it from any other holder.
-Neither a pair nor a handover takes a fixed or reserved name.
+Neither a pair, a handover nor an admission takes or reaches a fixed or reserved name.
 
 A resource server reads such a token back with `POST /v1/oauth/introspect` (`packages/envoy/internal/cipher/api/handlers_introspect.go`).
 It authenticates with its own Kubernetes service-account token, or, on a machine that holds no Kubernetes token, with that machine's own Google identity token, of an account the broker lists in `BROKER_API_ACCOUNTS` (`<caller>=system:serviceaccount:<namespace>:<name>`, or `<caller>=google:<service account email>`).
-The answer carries `active` and, for a live token, those claims, `exp`, `client_id` and `jkt` (`Introspection`, `packages/envoy/internal/cipher/oauth/introspect.go`).
+The answer carries `active` and, for a live token, those claims but `introspectors`, `exp`, `client_id` and `jkt` (`Introspection`, `packages/envoy/internal/cipher/oauth/introspect.go`).
+A token whose entry `BROKER_EXCHANGE_INTROSPECTORS` binds (`<account>=<API account>[,<API account>…]`, each account written as `BROKER_API_ACCOUNTS` writes one) is live to the accounts it names alone: to every other listed caller the answer is `{"active":false}`, as for a token the broker never issued, and the broker logs `broker: introspection answered a token bound to other accounts as not live` at WARN, naming the caller's account, the accounts the token is bound to and its session, never the token.
+So two Dispatches that share one broker each read back their own deployment's tokens alone, which nothing else in a token decides: a token names no Dispatch, and its holder signs the URL its DPoP proof names.
+List each resource server that reads the entry's tokens, since a Dispatch and the Envoy listener its sessions call each introspect them.
+The word `nats` among an entry's accounts names the broker's own NATS auth service, which reads a session's token as the reader `nats:auth` (`natsIntrospect`, `packages/envoy/cmd/cipherd/main.go`): a session whose token's entry leaves `nats` out is refused at the hub, and one whose entry names it, or whose entry is bound to nothing, is admitted.
+A token records its binding when it is minted, so a change reaches the tokens minted after it, and an earlier broker build neither records nor checks one.
 
 A broker that sets none of `BROKER_EXCHANGE_K8S_AUDIENCE`, `BROKER_EXCHANGE_GITHUB_ISSUER` and `BROKER_GOOGLE_OIDC_AUDIENCE` accepts no pod's token, no workflow run's token and no machine's identity token, and says so at boot with the log line `token exchange state=unconfigured`.
 With any one of them set it logs `token exchange state=on`, naming which issuers it accepts and how many entries it holds, read entries (`read_accounts`), result entries (`result_workflows`), machine entries (`machines`) and job entries (`job_accounts`, `job_workflows`, and `job_machines`, which `machines` counts too) included (`packages/envoy/cmd/cipherd/main.go`).
@@ -184,14 +212,14 @@ A machine login's access token is exchanged in both cases, because its subject t
 For the settings themselves, read the broker's generated configuration reference, which `docs/site/generators/broker-reference.sh` writes from the doc comments in `packages/envoy/internal/cipher/config/config.go`, and the walk-through in `docs/site/src/content/docs/broker/guides/run-locally.md`, its sections "Exchange a pod's token" and "Exchange a job's token".
 
 Of what Legion runs, the operator-launched controller can present such a token, and under `dispatch_token_broker: true` so can the daemon and each role it starts in a pod that carries the exchange identity ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
-Without that setting, issue pods and the daemon present the daemon's shared bearer that [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) describes, as does the daemon-launched controller unless `controller_only_exchange` gives it its own credential ([The controller's own Dispatch credential](the-controllers-own-dispatch-credential-controller_only_exchange.md#the-controllers-own-dispatch-credential-controller_only_exchange)).
-A tmux pane always presents the shared bearer because a tmux daemon is refused both settings.
+Without that setting the daemon's boot refuses a configured `dispatch_url` (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`), so no daemon, issue pod or controller it launches presents the shared bearer.
+A tmux pane presents the bearer `dispatch_token_file` names, because a pane has no identity to trade; a tmux daemon's own calls present the token it trades.
 An operator-launched controller presents the token its own file names, or, under `dispatch_token_broker: true`, a token it trades for at this exchange.
 Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/broker_token.go`).
 A `named` token whose entry names one project writes every project's objects that a token naming no project may write.
 The one exception is a private project that the token does not name.
 Such a write writes nothing, and the token gets the answer of a target that does not exist at the same check.
-Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `packages/envoy/cmd/dispatch/README.md`).
+Dispatch still refuses such a token a write to a target that resolves to no project or to nothing (`packages/envoy/internal/dispatch/api/project_scope.go`, `docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md`, "Project scope").
 A `person` token's list of projects limits no Dispatch write at this release, and neither do the private projects of a job's `public` token.
 Dispatch refuses every write of a token that names a service and no person `403 SIGN_IN_REQUIRED`, unless its project scope is `named` or `public`: a job's token writes under its session, for its service and under no person, and a machine's `person` token, which no person signed in for, writes nothing.
 Dispatch serves a read-only token, one that holds `read`, on the routes classed as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.

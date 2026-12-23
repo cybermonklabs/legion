@@ -150,6 +150,56 @@
       },
       "priority": null,
       "workers": {},
+      "claims": {
+        "legion-legion-legion-208-architect": {
+          "role": "architect",
+          "claim": {
+            "session": "ses_architect_208",
+            "state": "ready",
+            "locator": {
+              "runtime": "sandbox",
+              "claim": "legion-legion-legion-208-architect",
+              "incarnation": "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04/1",
+              "sandbox": {
+                "namespace": "legion",
+                "name": "legion-legion-legion-208",
+                "podUid": "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04",
+                "container": "roles",
+                "generation": 1
+              }
+            },
+            "capabilities": {
+              "measuredAt": "2126-10-06T18:02:56Z",
+              "incarnation": "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04/1",
+              "ok": [
+                "subagents",
+                "web-search",
+                "mcp",
+                "repository-extensions",
+                "dispatch-envoy-tools"
+              ],
+              "open": [
+                {
+                  "name": "github",
+                  "detail": "gh api user: HTTP 401: Bad credentials"
+                }
+              ]
+            },
+            "pluginContract": 46,
+            "updateState": "none",
+            "step": {
+              "at": "2126-10-06T18:03:01Z",
+              "turnStartedAt": "2126-10-06T18:02:51Z",
+              "tool": "dispatch",
+              "callId": "toolu_arch_7",
+              "argsBytes": 96,
+              "argsHash": "5a1c7e03b94d26f8",
+              "startedAt": "2126-10-06T18:03:01Z"
+            },
+            "launchProfile": "rebuilt"
+          }
+        }
+      },
       "gatedSteps": [
         {
           "step": "spec",
@@ -279,8 +329,7 @@
           "claim": "legion-legion-legion-211-implementer",
           "phaseEntryRole": "implementer",
           "counts": {
-            "pass": 0,
-            "rounds": 0
+            "pass": 0
           }
         }
       ]
@@ -478,6 +527,7 @@
           }
         },
         "session_store": "postgres",
+        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
@@ -634,10 +684,10 @@
     "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
-    "review_round_cap": 4,
     "controller": "daemon",
     "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
+    "consumer_names": "fresh",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

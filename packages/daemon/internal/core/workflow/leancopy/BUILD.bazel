@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags leancopy
+
+go_library(
+    name = "leancopy",
+    srcs = [
+        "codec.go",
+        "link.go",
+        "stub.go",
+    ],
+    cdeps = ["//packages/daemon/internal/core/lean:link"],
+    cgo = True,
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/workflow",
+    ],
+)
+
+go_test(
+    name = "leancopy_test",
+    srcs = [
+        "acceptance_lean_test.go",
+        "c5_helpers_lean_test.go",
+        "causal_moot_lean_test.go",
+        "codec_lean_test.go",
+        "core_fixes_lean_test.go",
+        "done_kept_lean_test.go",
+        "lean_test.go",
+        "progress_lean_test.go",
+        "r9_inputs_lean_test.go",
+        "read_answer_lean_test.go",
+        "rows_lean_test.go",
+        "rules_lean_test.go",
+        "s6_lean_test.go",
+        "s6bound_lean_test.go",
+        "settle_lean_test.go",
+        "step_lean_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":leancopy"],
+    visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun/workflowcore",
+        "//packages/daemon/internal/record",
+    ],
+)

@@ -15,7 +15,7 @@ import (
 
 // This file is the take of a wake under the issue's release mark: the take a workflow wake and a
 // test make (Store.TakePodWake, PodRecords.TakePodWake), the outbox's delivery wake
-// (Store.TakeDeliveryWake), the queued-start reads (StartQueued, SignOffStartQueued,
+// (Store.TakeDeliveryWake), the queued-start reads (StartQueued, StartQueuedTx, SignOffStartQueued,
 // wakeStartQueued), the mark's lock that orders them against a release's record and cancel
 // (lockReleaseMark), the rule of which pause holds a wake (PodRecords.PauseOfWake), and the close of
 // a resume whose pod went away (PodRecords.ClosePodGoneResume). The rest of a wake's records — the
@@ -204,7 +204,7 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 			return err
 		}
 		if !open {
-			if wake.StartQueued, err = startQueued(ctx, tx, issue, token, generation); err != nil || wake.StartQueued {
+			if wake.StartQueued, err = StartQueuedTx(ctx, tx, issue, token, generation); err != nil || wake.StartQueued {
 				return err
 			}
 		}
@@ -314,13 +314,17 @@ func startNamesClaimIn(tokens string) string {
 // startNewsOf). workflow's startsWork reads such a start as no start for the same reason. A row the
 // outbox has finished is deleted, so every row this reads is still to run.
 func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
-	return startQueued(ctx, tx, issue, token, generation)
+	return StartQueuedTx(ctx, tx, issue, token, generation)
 }
 
-// startQueued is StartQueued through tx, which the delivery wake reads in its own transaction too
-// (Store.TakeDeliveryWake). A start that names no claim stands for the own token of its own role
-// (startNamesClaim), so a no-claim start of another role names no claim of this one.
-func startQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
+// StartQueuedTx is StartQueued through tx, and the one read of it. PodRecords.StartQueued calls it
+// for the workflow's wakes (workflow's startAlreadyQueued, through Pods.StartQueued), and so do
+// three callers that read it in a transaction of their own: the delivery wake
+// (Store.TakeDeliveryWake), a release's cancel (Store.CancelIssueRelease), and the daemon's exit
+// wake of a delivery, read-only, before it resumes a claim (internal/daemon's exitWake). A start
+// that names no claim stands for the own token of its own role (startNamesClaim), so a no-claim
+// start of another role names no claim of this one.
+func StartQueuedTx(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+resumeStartRow+`
 		and coalesce(outbox.payload->>'checkLook', '') = '' and coalesce(outbox.payload->>'news', '') <> 'true'
@@ -446,8 +450,8 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // (PauseOfWake's LockOpenPauseByTokenTx) and before it writes a resume. The stop transaction of a
 // project's pause (internal/daemon's projectPause.stopTx), whose owed launch is a take, locks the
 // mark first (LockReleaseMark), before the issue's pause lock (LockIssueForPause), the pause's row
-// and its writes. The workflow's take and the cancel both take the global fact serializer first
-// (treelifecycle.Serialize), then the mark. The cancel takes the issue's pause lock and the pause's
+// and its writes. The workflow's take and the cancel both take the project barrier first
+// (TransactScoped), then the mark. The cancel takes the issue's pause lock and the pause's
 // row after the mark, and before it writes or deletes a start or a resume (CancelIssueRelease).
 // The outbox's delivery take holds no lock when it locks the mark. The record holds no lock when
 // it locks the mark. It locks the pause's row after the mark, and before it writes a resume or a
@@ -468,7 +472,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // words of a pod the pause kept, in a pod that is gone. Every writer of a hold takes the issue's
 // pause lock (LockIssueForPause) before it writes the hold's row, and no wake that locks the row
 // holds that lock. Of the other locks a writer holds by then, a wake asks only for the fact
-// serializer a tree's cleanup holds (treelifecycle.Serialize), and a workflow wake takes it before
+// barrier a tree's cleanup holds (the project barrier), and a workflow wake takes it before
 // the row, so a wait for the row closes no cycle.
 //
 // Every wake runs through here — the four the workflow applies inside a fact's transaction, the

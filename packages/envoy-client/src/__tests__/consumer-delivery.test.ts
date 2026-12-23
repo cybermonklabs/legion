@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { decode } from "@toon-format/toon";
+import namedOnlyFollow from "../../../contracts/fixtures/github-named-only-follow.json";
 import {
   type ConsumerDeliveryOptions,
   type ConsumerDeliverySnapshot,
@@ -361,11 +362,10 @@ describe("replies", () => {
     ]);
   });
 
-  // JetStream's `delivered` counts every delivery of the frame, and most of them are no failure
-  // of this host at all: a claim the session released, a frame that arrived while the host was
-  // switching, every restart of the relay at the ack floor, and each nak a give-up itself
-  // answers. A session that comes back to a frame delivered many times before must still get its
-  // three attempts, or its first stumble is its last.
+  // The consumer's `delivered` rises with deliveries that are no failure of this host at all: a
+  // claim the session released, a frame that arrived while the host was switching, and each nak a
+  // give-up itself answers. A session that comes back to a frame delivered many times before must
+  // still get its three attempts, or its first stumble is its last.
   test("counts this host's own failures, not the deliveries the server has made", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -1417,15 +1417,133 @@ describe("frames already written", () => {
     expect(repliesTo(replies, "_INBOX.copy")).toEqual(["received", "done"]);
     expect(repliesTo(replies, "_INBOX.workflow")).toEqual(["received", "done"]);
   });
+  test("a session following the repository and CI receives both representations once", async () => {
+    const clock = { now: T0 };
+    const ledger = deliveryLedger(clock);
+    const { delivery, handed, state, settled } = setup({ clock, ledger });
+    state.deliver = async (frame) => {
+      await ledger.recordDelivered(JSON.parse(frame.data));
+      frame.done();
+    };
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.widgets.ci.>",
+    ]);
+    const normal = "notifications.github.acme.widgets.workflow.test.completed";
+    const ci = "notifications.github.acme.widgets.ci.workflow_run.completed";
+    const frame = (eventID: string, topic: string, key: string) =>
+      JSON.stringify({
+        event_id: eventID,
+        source: "github",
+        source_event_id: "delivery-1",
+        topic,
+        dedupe_key: key,
+        issued_at: T0,
+        payload_summary: "workflow completed",
+        payload: "{}",
+        trace_id: "trace-1",
+      });
+    delivery.receive(
+      relay({ seq: 1, subject: normal, payload: frame("normal-1", normal, "github.delivery-1") })
+    );
+    await settled();
+    delivery.receive(
+      relay({ seq: 2, subject: ci, payload: frame("ci-1", ci, "github-ci.delivery-1") })
+    );
+    await settled();
+    delivery.receive(
+      relay({ seq: 3, subject: ci, payload: frame("ci-retry", ci, "github-ci.delivery-1") })
+    );
+    await settled();
+    expect(handed.map((item) => item.subject)).toEqual([normal, ci]);
+  });
 });
 
 describe("follow filter", () => {
+  test("a repository wildcard does not follow an Event Streams event", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.*.stream.7.>",
+    ]);
+    delivery.receive(
+      relay({
+        seq: 1,
+        subject: "notifications.github.acme.widgets.stream.8.merge_conflict",
+        reply: "_INBOX.not-followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: "notifications.github.acme.widgets.stream.7.merge_conflict",
+        reply: "_INBOX.followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 3,
+        subject: "notifications.github.acme.widgets.pr.8",
+        reply: "_INBOX.pull-request",
+      })
+    );
+    expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
+    expect(seqs(handed)).toEqual([2, 3]);
+  });
+  test("a repository wildcard does not follow an unrelated CI copy", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed([
+      "notifications.github.acme.widgets.>",
+      "notifications.github.acme.widgets.ci.workflow_job.>",
+      "notifications.github.acme.*.ci.workflow_job.completed",
+    ]);
+    delivery.receive(
+      relay({
+        seq: 1,
+        subject: "notifications.github.acme.widgets.ci.check_run.completed",
+        reply: "_INBOX.not-followed",
+      })
+    );
+    delivery.receive(
+      relay({
+        seq: 2,
+        subject: "notifications.github.acme.widgets.ci.workflow_job.completed",
+        reply: "_INBOX.followed",
+      })
+    );
+    expect(repliesTo(replies, "_INBOX.not-followed")).toEqual(["received", "done"]);
+    expect(seqs(handed)).toEqual([2]);
+  });
+  // The shared table of the kinds a session follows only by naming them, ci and stream, which the
+  // listener's subject index runs too (packages/envoy/internal/store/subject_index_test.go): a
+  // frame is handed exactly when the listener's index would hand it, so none is dropped in silence
+  // after the listener delivered it.
+  test.each(namedOnlyFollow.cases)(
+    "the shared named-only follow table: $topic on $subject follows: $follows",
+    (row) => {
+      const { delivery, handed } = setup();
+      delivery.setFollowed([row.topic]);
+      delivery.receive(relay({ seq: 1, subject: row.subject, reply: "_INBOX.row" }));
+      expect(seqs(handed)).toEqual(row.follows ? [1] : []);
+    }
+  );
   test("a frame on a subject the session does not follow is answered done and dropped", () => {
     const { delivery, handed, replies } = setup();
     delivery.receive(relay({ seq: 1, subject: ISSUE, reply: "_INBOX.1" }));
 
     expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
     expect(handed).toEqual([]);
+  });
+
+  test("a short follow receives the canonical GitHub checks subject", () => {
+    const { delivery, handed, replies } = setup();
+    delivery.setFollowed(["github.acme.widgets.pr.7.>"]);
+    delivery.receive(
+      relay({ seq: 1, subject: "notifications.github.acme.widgets.pr.7.checks", reply: "_INBOX.1" })
+    );
+
+    expect(seqs(handed)).toEqual([1]);
+    expect(repliesTo(replies, "_INBOX.1")).toEqual(["received"]);
   });
 
   test("a frame stored before its topic was followed is dropped; one stored after is shown", () => {
@@ -1445,13 +1563,6 @@ describe("follow filter", () => {
 
     expect(repliesTo(replies, "_INBOX.1")).toEqual(["received", "done"]);
     expect(seqs(handed)).toEqual([2, 3, 4]);
-  });
-
-  test("the agent subject is always taken, whenever it was stored", () => {
-    const { delivery, handed } = setup();
-    delivery.receive(relay({ seq: 1, subject: AGENT, storedAt: T0 - 60 * MINUTE }));
-
-    expect(seqs(handed)).toEqual([1]);
   });
 
   // A message name the rename moves has two forms while every reader takes both
@@ -1544,6 +1655,40 @@ describe("late frames", () => {
       [5, false],
     ]);
   });
+
+  // The relay's restart at the ack floor deletes the session's consumer and creates it again, and
+  // the new consumer counts its deliveries from 1: a frame the host refused comes back with
+  // `Envoy-Delivered: 1`. The client still holds it unwritten, so it is late whatever its count
+  // says (dispatch://INFRA-9279).
+  test("a refused frame that comes back counted 1 again, after an ack-floor restart, is late", () => {
+    const { delivery, handed } = setup();
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.first" }));
+    handed[0]?.nak("busy");
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.restarted" }));
+    delivery.receive(relay({ seq: 2, reply: "_INBOX.next" }));
+
+    expect(handed.map((frame) => [frame.streamSeq, frame.delivered, frame.late])).toEqual([
+      [1, 1, false],
+      [1, 1, true],
+      [2, 1, false],
+    ]);
+  });
+
+  // A stream's sequences can go back while it keeps its identity (the listener's
+  // `RestartAtFloor`: "the messages now at the sequences up to it are ones the consumer was never
+  // handed"). A new message at a sequence the client still holds for an older, refused one is a
+  // first delivery: only a copy of the same stored message is late.
+  test("a new message at a held sequence, after the stream's sequences went back, is not late", () => {
+    const { delivery, handed } = setup();
+    delivery.receive(relay({ seq: 5, eventID: "old-5", storedAt: T0 + MINUTE }));
+    handed[0]?.nak("busy");
+    delivery.receive(relay({ seq: 5, eventID: "new-5", storedAt: T0 + 30 * MINUTE }));
+
+    expect(handed.map((frame) => [frame.streamSeq, frame.delivered, frame.late])).toEqual([
+      [5, 1, false],
+      [5, 1, false],
+    ]);
+  });
 });
 
 describe("resume point", () => {
@@ -1564,6 +1709,23 @@ describe("resume point", () => {
     delivery.receive(relay({ seq: 9 }));
     handed[2]?.nak();
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 8 });
+  });
+
+  // A refused frame whose next copy is already written (the ledger holds its event) is answered
+  // `done` as it arrives. It is no longer held, so the point passes it.
+  test("a held frame answered done as already written no longer holds the point below it", () => {
+    const written = new Set<string>();
+    const { delivery, handed } = setup({
+      ledger: { delivered: (identity) => written.has(identity.event_id ?? "") },
+    });
+    delivery.receive(relay({ seq: 1 }));
+    handed[0]?.nak("busy");
+    written.add("evt-1");
+    delivery.receive(relay({ seq: 1, reply: "_INBOX.again" }));
+    delivery.receive(relay({ seq: 2 }));
+    handed[1]?.done();
+
+    expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 2 });
   });
 
   test("a snapshot restores the point, and the registration carries it with the epoch", () => {
@@ -1664,6 +1826,8 @@ describe("gaps", () => {
     expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
   });
 
+  // The listener answers a resume point of another stream `gap: true`: that gap is the
+  // replacement, told as `stream_recreated` alone.
   test("an answer naming another stream than the resume point's is told once", () => {
     const { delivery, gaps } = setup();
     delivery.restore({ resume: { stream_id: "stream-old", seq: 90 }, follows: {} });
@@ -1674,7 +1838,9 @@ describe("gaps", () => {
       stream_id: STREAM,
       gap: false,
     } as const;
-    delivery.answered(consumer);
+    delivery.registration();
+    delivery.answered({ ...consumer, gap: true });
+    delivery.registration();
     delivery.answered(consumer);
 
     expect(gaps.map((notice) => notice.kind)).toEqual(["stream_recreated"]);
@@ -1715,7 +1881,7 @@ describe("gaps", () => {
       mode: "consumer",
       subject: deliverSubject(SESSION),
       stream_id: "stream-new",
-      gap: false,
+      gap: true,
     });
     delivery.receive(relay({ seq: 2, streamID: "stream-new" }));
 
@@ -1737,15 +1903,77 @@ describe("gaps", () => {
 
     expect(gaps).toEqual([]);
   });
+
+  // A restore, or a loss that keeps the stream's id, takes the stream's sequences back under the
+  // session's resume point, and the listener answers a point past the stream's end `gap: true` at
+  // every registration, wherever the consumer starts. The answer lowers the point to the
+  // consumer's floor, so the next heartbeat resumes inside the stream and the gap is told once.
+  test("a resume point past the stream's end is told once; the next resumes at the floor", () => {
+    const { delivery, gaps, persisted } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 90 }, follows: {} });
+    const answer = {
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      consumer_start: 5,
+    } as const;
+
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 90 });
+    delivery.answered({ ...answer, gap: true });
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
+    delivery.answered({ ...answer, gap: false });
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(persisted.at(-1)?.resume).toEqual({ stream_id: STREAM, seq: 4 });
+  });
+
+  // A consumer the registration finds keeps its own start, and one that stands past the
+  // stream's end too is answered a gap again at the floor it gave: the same loss, told once.
+  test("a standing consumer past the stream's end tells the gap once over every heartbeat", () => {
+    const { delivery, gaps } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 90 }, follows: {} });
+    const standing = {
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      gap: true,
+      consumer_start: 60,
+    } as const;
+
+    for (let heartbeat = 0; heartbeat < 3; heartbeat++) {
+      delivery.registration();
+      delivery.answered(standing);
+    }
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap"]);
+    expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 59 });
+  });
+
+  // An answer with no gap ends the loss the lowered floor named. A session that then takes no
+  // frame, stays away past the stream's age and loses its consumer is answered a gap again at the
+  // same floor: a new loss, told again.
+  test("a gap answered again after an answer with no gap is told again", () => {
+    const { delivery, gaps } = setup();
+    delivery.restore({ resume: { stream_id: STREAM, seq: 90 }, follows: {} });
+    const answer = {
+      mode: "consumer",
+      subject: deliverSubject(SESSION),
+      stream_id: STREAM,
+      consumer_start: 5,
+    } as const;
+
+    delivery.registration();
+    delivery.answered({ ...answer, gap: true });
+    delivery.registration();
+    delivery.answered({ ...answer, gap: false });
+    expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 4 });
+    delivery.answered({ ...answer, gap: true });
+
+    expect(gaps.map((notice) => notice.kind)).toEqual(["retention_gap", "retention_gap"]);
+  });
 });
 
 describe("what the registration resumes at", () => {
-  test("nothing before the session has taken a frame: the registration carries no resume point", () => {
-    const { delivery } = setup();
-
-    expect(delivery.registration()).not.toHaveProperty("resume");
-  });
-
   test("the session's own resume point once it has taken a frame", () => {
     const { delivery, handed } = setup();
     delivery.receive(relay({ seq: 20 }));

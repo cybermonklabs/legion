@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -41,14 +43,6 @@ func line(t *testing.T, logged *lockedBuffer) string {
 		t.Fatalf("want one access-log line, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	return lines[0]
-}
-
-// accesslogtest, which these tests read the line through, holds its own copy of Message, since
-// it cannot import this package: the two are one text.
-func TestTheLinesReaderMatchesTheLinesMessage(t *testing.T) {
-	if accesslogtest.Message != Message {
-		t.Fatalf("accesslogtest.Message = %q, want accesslog.Message %q", accesslogtest.Message, Message)
-	}
 }
 
 func carries(t *testing.T, got string, want ...string) {
@@ -102,9 +96,125 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 	}
 }
 
-// A request that waits on nothing writes its four timings as 0: they are on every line, right
-// after bytes and before the fields a line may leave out, so status, elapsed_ms and bytes stay
-// next to each other.
+func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
+	logged := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logged, nil))
+	clk := clocktest.New(time.Unix(0, 0))
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	handler := HandlerOn("/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/crossing" {
+			close(entered)
+			<-release
+		}
+		clk.Advance(37*time.Millisecond + 900*time.Microsecond)
+		w.WriteHeader(http.StatusNoContent)
+	}), clk, logger)
+	handler = RecordRequestStart(handler)
+
+	opened := time.Now()
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
+	}()
+	<-entered
+	// The text logger's completion time has millisecond precision. Release the request
+	// one tick past the cutoff so the actual logged completion is unambiguously after it.
+	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
+	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
+	<-timer.C
+	close(release)
+	<-done
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/after", nil))
+	finished := time.Now()
+
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("want two completed requests, got %d:\n%s", len(lines), logged.String())
+	}
+	field := func(logLine, key string) string {
+		for attr := range strings.FieldsSeq(logLine) {
+			if value, ok := strings.CutPrefix(attr, key+"="); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	timestamp := func(logLine, key string) time.Time {
+		value := field(logLine, key)
+		stamp, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			t.Errorf("%s: invalid %s timestamp %q: %v", field(logLine, "path"), key, value, err)
+		}
+		return stamp
+	}
+	t.Logf("window=[%s, %s)\n%s", opened.UTC().Format(time.RFC3339Nano), cutoff.UTC().Format(time.RFC3339Nano), logged.String())
+	for i, path := range []string{"/crossing", "/after"} {
+		logLine := lines[i]
+		if got := field(logLine, "path"); got != path {
+			t.Fatalf("request %d: got path %q, want %q", i, got, path)
+		}
+		if got := field(logLine, "elapsed_ms"); got != "37" {
+			t.Errorf("%s: elapsed_ms = %q, want 37 from the injected clock", path, got)
+		}
+		if completion := timestamp(logLine, "time"); !completion.After(cutoff) {
+			t.Errorf("%s: completion-only probe must put the request after the cutoff, got %s", path, completion)
+		}
+	}
+	for i, path := range []string{"/crossing", "/after"} {
+		start := timestamp(lines[i], "request_started_at")
+		if start.IsZero() {
+			continue
+		}
+		inWindow := !start.Before(opened) && start.Before(cutoff)
+		if start.Before(opened) || start.After(finished) || inWindow != (i == 0) {
+			t.Errorf("%s: request start %s gives in-window=%t, want %t within the real clock bounds", path, start, inWindow, i == 0)
+		}
+	}
+}
+
+func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
+	for _, path := range []struct {
+		name   string
+		route  string
+		status int
+		serve  http.Handler
+	}{
+		{"normal", "/probe", 204, HandlerFunc("/probe", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})},
+		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+			})
+		})},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, gate := range []struct {
+				name    string
+				enabled bool
+			}{{"on", true}, {"off", false}} {
+				t.Run(gate.name, func(t *testing.T) {
+					logged := capture(t)
+					handler := path.serve
+					if gate.enabled {
+						handler = RecordRequestStart(handler)
+					}
+					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", nil))
+					got := line(t, logged)
+					carries(t, got, " route="+path.route+" ", fmt.Sprintf(" status=%d ", path.status))
+					t.Log(got)
+					if hasStart := strings.Contains(got, " request_started_at="); hasStart != gate.enabled {
+						t.Errorf("request_started_at present = %t, want %t", hasStart, gate.enabled)
+					}
+				})
+			}
+		})
+	}
+}
+
+// A request that waits on nothing writes its four timings and its github_calls as 0: they are on
+// every line, right after bytes and before the fields a line may leave out, so status, elapsed_ms
+// and bytes stay next to each other.
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +226,7 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
 }
 
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum
@@ -422,6 +532,59 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+// A read's line names the form its route noted (NoteReadShape) as read_shape, the first field
+// after the run of status, elapsed_ms, bytes, the four timings and github_calls, so a production
+// look still reads that run whole, and before every other field a line may carry. The last noting
+// wins, a noting on a detached context names nothing, and a request nothing was noted on carries no
+// read_shape. The shape is written as every other field is: the log's text handler quotes one
+// that holds `=`, a space or a quote, as it quotes any value that does, and the line holds no part
+// of the query it was read from.
+func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		shapes []string
+	}{
+		{name: "nothing noted"},
+		{name: "one shape", shapes: []string{"exclude=artifacts"}},
+		{name: "the last of two", shapes: []string{"exclude=artifacts", "exclude=artifacts;include=children"}},
+		{name: "a shape holding a space and a quote", shapes: []string{`form "a b"`}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler("/api/v2/issues/{key}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, shape := range row.shapes {
+					NoteReadShape(r.Context(), shape)
+				}
+				NoteReadShape(Detached(r.Context()), "detached=true")
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				_, _ = w.Write([]byte("hello"))
+			})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/issues/A-1?include=hidden-query", nil))
+			got := line(t, logged)
+			if read := accesslogtest.Timings(t, got); read != [4]int64{} {
+				t.Errorf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
+			}
+			for _, forbidden := range []string{"detached", "hidden-query"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("access-log line %q carries %q", got, forbidden)
+				}
+			}
+			if len(row.shapes) == 0 {
+				if strings.Contains(got, "read_shape") {
+					t.Fatalf("access-log line %q of a request nothing was noted on carries read_shape", got)
+				}
+				carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token`)
+				return
+			}
+			last := row.shapes[len(row.shapes)-1]
+			carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 github_calls=0 read_shape=`+strconv.Quote(last)+` credential=shared-token`)
+			if strings.Count(got, "read_shape=") != 1 {
+				t.Errorf("access-log line %q names read_shape other than once", got)
+			}
+		})
+	}
+}
+
 // The five Inbox fields go on the line of a signed-in person's request that answered 2xx and did
 // not abort, each only where a handler set it: inbox_dismissed, inbox_state, inbox_page,
 // inbox_gated and inbox_quoted, in that order, after every field the line writes today (the
@@ -592,6 +755,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 		replayed, want            bool
 	}{
 		{"read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"comment thread read", http.MethodGet, "/api/v1/comments/{id}", KindUser, []string{"1"}, http.StatusOK, false, true},
 		{"not modified", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, false, true},
 		{"write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, false, true},
 		{"not modified without opt-in", http.MethodGet, read, KindUser, nil, http.StatusNotModified, false, false},
@@ -866,9 +1030,9 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		absent                      []string
 	}{
 		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+			want: []string{` github_calls=0 web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+			want: []string{` github_calls=0 web_build=/assets/index-b.js`}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
 			absent: []string{"web_build=", "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",

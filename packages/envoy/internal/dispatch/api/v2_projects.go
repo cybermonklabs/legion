@@ -25,11 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -97,21 +96,18 @@ type projectV2 struct {
 	DefaultRepository *string `json:"default_repository,omitempty"`
 	// ProvenSessions is model.Project's ProvenSessions: the project's proven-sessions setting,
 	// which PATCH /api/v2/projects/{key} writes.
-	ProvenSessions bool `json:"proven_sessions"`
-	// RankOrder is model.Project's read-only delivery-rank setting.
-	RankOrder       string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
+	ProvenSessions  bool      `json:"proven_sessions"`
 	CreatedAt       time.Time `json:"created_at"`
 	DefaultAssignee *string   `json:"default_assignee,omitempty"`
 }
 
 // projectV2Query reads the projects GET /api/v2/projects pages through, by key, each with its open
 // asks counted as GET /api/v1/projects counts them (projectOpenAsksJoin), its default repository,
-// its proven-sessions and delivery-rank settings and its default assignee: every project, or
-// the one $1 names, $2 of them from $3.
+// its proven-sessions setting and its default assignee: every project, or the one $1 names, $2 of
+// them from $3.
 const projectV2Query = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, p.default_assignee, ` + deliveryrank.SettingColumn + `
-		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
+		from projects p` + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key
 		limit $2 offset $3`
@@ -126,8 +122,7 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
-		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
-			&project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee, &project.RankOrder); err != nil {
+		if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps, &project.DefaultRepository, &project.ProvenSessions, &project.CreatedAt, &assignee); err != nil {
 			return projectV2{}, err
 		}
 		// A stored list may hold the retired `decisions` step until the decisions step rewrites
@@ -174,7 +169,7 @@ func (s *server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, projectV2{
 		Key: created.Key, Name: created.Name, OpenAsks: created.OpenAsks, GatedSteps: created.GatedSteps,
 		DefaultRepository: created.DefaultRepo, ProvenSessions: created.ProvenSessions, CreatedAt: created.CreatedAt,
-		RankOrder: created.RankOrder, DefaultAssignee: &created.DefaultAssignee,
+		DefaultAssignee: &created.DefaultAssignee,
 	})
 }
 
@@ -533,7 +528,7 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := v2Body[relatedRequest](r)
-	if length := itemblocks.Units16(request.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -712,9 +707,11 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if query.Limit > 0 {
 		answer.page = pageOf(body.Priorities, query.pageQuery)
-		// Each description on the page carries its display tree for a caller that sent
-		// `Dispatch-Trees: 1`, as GET /api/v1/priorities answers every one (readPriorityTrees).
+		// Each description on the page carries its display tree and the references it cites for a
+		// caller that sent `Dispatch-Trees: 1`, as GET /api/v1/priorities answers every one
+		// (readPriorityTrees, readPriorityReferences).
 		s.readPriorityTrees(r, answer.Items)
+		s.readPriorityReferences(r, answer.Items)
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject
@@ -796,7 +793,11 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 	if !query.Sort.Descending {
 		slices.Reverse(acts)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(acts, query.pageQuery))
+	page := pageOf(acts, query.pageQuery)
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapePriorityActs(reader, page.Items)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, page)
 }
 
 // relatedCheckStatsV2Query is GET /api/v2/related-check-stats's query.

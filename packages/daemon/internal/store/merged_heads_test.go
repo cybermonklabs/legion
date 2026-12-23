@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -110,7 +109,7 @@ func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head stri
 	}
 	pending := supervise.Delivery{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: at(1)}
 	if head != "" {
-		pending.StartAt = supervise.StartAt{StartAt: runtime.StartAt{Bookmark: "legion/" + key, Base: "main", MergedHead: head}}
+		pending.StartAt = supervise.StartAt{Bookmark: "legion/" + key, Base: "main", MergedHead: head}
 	}
 	if err := r.st.PutDelivery(ctx, token, pending); err != nil {
 		r.t.Fatalf("put the delivery of %s: %v", token, err)

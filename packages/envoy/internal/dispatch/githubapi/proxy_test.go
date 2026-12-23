@@ -352,8 +352,7 @@ func TestProxyWithoutTheAppIsUnavailable(t *testing.T) {
 
 // A rate limit, met minting the installation token or answered to the read itself, is 503
 // GITHUB_RATE_LIMITED. Retry-After and the error message both give the wait in whole seconds
-// using ratelimit.RetryAfterSeconds, and the client's own reader holds a wait past an hour to
-// the hour (internal/serverwait). The proxy never answers with a 502 that reads as GitHub
+// using ratelimit.RetryAfterSeconds. The proxy never answers with a 502 that reads as GitHub
 // failing, or GitHub's own 403, which reads as a refusal.
 func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
@@ -373,8 +372,8 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		}}, nil, "75", "75s"},
 		{"the token mint reset is beyond the largest wait", &limitedAnswer{http.StatusForbidden, http.Header{
 			"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.AddDate(300, 0, 0).Unix(), 10)},
-		}}, nil, "3600", "3600s"},
-		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "3600", "3600s"},
+		}}, nil, "9223372036", "9223372036s"},
+		{"the read asked for more than the largest wait", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}}, "9223372036", "9223372036s"},
 		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45", "45s"},
 		// With no header GitHub asks for a minute.
@@ -440,8 +439,9 @@ func accessLine(t *testing.T, logged *logtest.Buffer) string {
 // no WARN, whether it left during the token mint or during the read. It is still answered as a
 // failure, which a client that only half-closed its side and still reads takes for what it is,
 // as the API's routes answer such a request (accesslog.ClosedByClient).
+//
+//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
 func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, stage := range []string{"token mint", "read"} {
 		t.Run(stage, func(t *testing.T) {
 			client, fake := newProxyRig(t)
@@ -491,8 +491,9 @@ func TestProxyLogsAReaderThatLeftAs499WithNoWarning(t *testing.T) {
 
 // A GitHub failure for a reader still connected is logged at WARN and answered 502, at the token
 // mint and at the read alike, and its access-log line says 502: only a reader that left is quiet.
+//
+//nolint:paralleltest // it swaps the default logger (captureProxyLog, logtest.SetDefault).
 func TestProxyWarnsOfAGitHubFailureForAConnectedReader(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureProxyLog, logtest.SetDefault).
 	for _, tc := range []struct {
 		stage, path, warning string
 		// cause is what the WARN line must say of why; answered, the words the reader is answered.

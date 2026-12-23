@@ -78,6 +78,10 @@ type controllerKeeper struct {
 	// and backoff the wait that set it.
 	retryAt time.Time
 	backoff time.Duration
+	// release is the daemon's project release mark: while it holds, the keeper does nothing, and
+	// the controller a release stopped is resumed by the keeper of the daemon's next boot. Nil
+	// holds nothing.
+	release *projectRelease
 	// heldLogged is the line keep last wrote for a retry the hold refused, and heldReason that
 	// refusal, for the episode the refused retry holds the claim in (keep, held): the line is
 	// written once per episode and cause, and the reason rides each later retry's Warn. Both are
@@ -155,20 +159,22 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 
 // keep is one look at the controller's claim, and the one request its state calls for.
 func (k *controllerKeeper) keep() error {
+	if k.release.held() {
+		return nil
+	}
 	// Each look is a fresh call on k.ctx, beside the ready route, so it takes a hold mark of its
 	// own, which its create and its request share as they run one after another.
 	ctx := pg.Worker(k.ctx, pg.ClassSupervise)
 	token := k.token()
-	m, ok := k.supervisor.Machine(token)
-	if !ok {
-		created, _, err := k.supervisor.Create(ctx, supervise.Claim{
-			Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
-		}, "")
-		if err != nil {
-			return fmt.Errorf("create the controller's claim: %w", err)
-		}
+	m, release, created, err := k.supervisor.Create(ctx, supervise.Claim{
+		Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
+	}, "")
+	if err != nil {
+		return fmt.Errorf("create the controller's claim: %w", err)
+	}
+	defer release()
+	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
-		m = created
 	}
 	var request supervise.Event
 	state := m.Claim().State
@@ -217,7 +223,7 @@ func (k *controllerKeeper) keep() error {
 		// machine and boot's reconciliation own those.
 		return nil
 	}
-	err := m.Handle(ctx, request)
+	err = m.Handle(ctx, request)
 	// A retry resumes the recorded session (R5 of dispatch://INFRA-4508): the run of refused turns
 	// no longer starts a new one, and the machine starts one only after the session's launches keep
 	// ending (supervise's SessionRun, dispatch://INFRA-2045 R1) or when the session is older than
@@ -235,20 +241,18 @@ func (k *controllerKeeper) keep() error {
 		request = supervise.RequestRetry{Claim: token, FreshSession: true}
 		err = m.Handle(ctx, request)
 	}
-	// A retry in a new session the hold refuses is no fault of the keeper's, and its own backoff
-	// asks again, so it returns nothing its loop logs at Error; the keeper says why once per
-	// episode, at the level the cause asks for. A role held under the recorded session by another
-	// claim's live process waits for an operator's suspend of that claim, which the reason names,
-	// with the bound: Warn (supervise.ErrForgetWaitsForRole). A lookup the listener refuses the
-	// same way every time is a fault no suspend fixes: Error, with the listener's status
-	// (notify.RoleLookupRefused). Each later retry's Warn carries the reason. Any other answer, an
-	// admitted request among them, ends the episode.
+	// The keeper's backoff asks again without returning anything its loop would log at Error.
+	// A held role or a lookup without an answer logs at Warn. An unreadable 404 or a lookup
+	// the listener refuses logs at Error with the status so an operator can see why the retry
+	// is held. Each later retry's Warn carries the reason until the episode ends.
 	var refusedLookup *notify.RoleLookupRefused
+	var unreadableLookup *notify.UnreadableRoleLookup
 	switch {
+	case errors.As(err, &unreadableLookup):
+		k.held(slog.LevelError, "controller: the retry of the daemon's controller waits for a readable Envoy role lookup answer", token, err,
+			"status", unreadableLookup.Status)
+		return nil
 	case err != nil && errors.Is(err, supervise.ErrForgetWaitsForRole):
-		// The wait covers both of forgetWait's causes, a role held under the recorded session and
-		// a lookup the listener did not answer; the reason says which (review round 16 of #4220,
-		// #63).
 		k.held(slog.LevelWarn, "controller: the retry of the daemon's controller waits for the Envoy listener to free its role, or to answer who holds it", token, err)
 		return nil
 	case err != nil && errors.As(err, &refusedLookup):
@@ -360,17 +364,28 @@ const startMessageRefusedLine = "controller: the start message is not sent: the 
 // boot, so a boot that fails partway leaves nothing the next one does not finish: a registration
 // ending that fails after the stop is retried, since the retired claim still names its session.
 // Either failure refuses the boot, naming the claim, rather than leave this daemon supervising a
-// controller it does not run. When it returns nil the controller's claim is absent or retired.
+// controller it does not run. When it returns nil the controller's claim is absent or retired. The
+// boot builds no machine for a retired claim, so the claim is read through Supervisor.MachineOf,
+// which builds its machine from the row for as long as this decision holds it.
 func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	token := claim.ControllerToken(s.plan.project)
-	m, ok := s.supervisor.Machine(token)
+	reading, endReading := s.plan.claimCall(ctx, readControllerClaimCall)
+	m, release, ok, err := s.supervisor.MachineOf(reading, token)
+	endReading()
+	if err != nil {
+		return fmt.Errorf("read %s, the controller an earlier boot under controller: daemon may have launched: %w", token, err)
+	}
 	if !ok {
 		return nil
 	}
+	defer release()
 	if state := m.Claim().State; state != supervise.StateRetired {
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+		stopping, endStopping := s.plan.claimCall(ctx, stopControllerCall(token))
+		err := m.Handle(stopping, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator})
+		endStopping()
+		if err != nil {
 			return fmt.Errorf("stop %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", token, err)
 		}
 	}
@@ -391,7 +406,9 @@ func (s *supervision) stopLaunchedController(ctx context.Context) error {
 // alone the comparison would let the two empty sessions through, which the guard refuses. It runs
 // at boot, before the API serves, so no registration can come between the read and the mint.
 func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.Claim) error {
-	record, found, err := s.supervisor.store.Controller(ctx, s.plan.project)
+	reading, endReading := s.plan.claimCall(ctx, readControllerRecordCall)
+	record, found, err := s.supervisor.store.Controller(reading, s.plan.project)
+	endReading()
 	if err != nil {
 		return fmt.Errorf("read the controller record to end the registration of %s, the controller an earlier boot under controller: daemon launched: %w", c.Token, err)
 	}
@@ -400,7 +417,10 @@ func (s *supervision) endLaunchedRegistration(ctx context.Context, c supervise.C
 	}
 	s.log.Warn("controller: ending the registration of the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 		"claim", c.Token, "session", c.Session)
-	if _, err := s.supervisor.store.MintController(ctx, s.plan.project, controller.UnheldCapability()); err != nil {
+	minting, endMinting := s.plan.claimCall(ctx, mintControllerCall)
+	_, err = s.supervisor.store.MintController(minting, s.plan.project, controller.UnheldCapability())
+	endMinting()
+	if err != nil {
 		return fmt.Errorf("end the registration of %s, the controller an earlier boot under controller: daemon launched, since this daemon leaves the controller to its operator (controller: operator): %w", c.Token, err)
 	}
 	return nil

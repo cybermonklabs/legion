@@ -1,0 +1,4 @@
+exit 1
+jobs	merge_group	2
+FAIL	ci.yaml:test-rig	{"rig":["one","two"],"shard":[1,2]}	the named rig job's matrix is no one rig axis whose values differ: it holds one leg for each rig
+FAIL	ci.yaml:test-rig/Run this rig's tests	//packages/rig/${{ matrix.rig }}/...	runs Bazel on a target that is no suite test of this leg's rig: //<path>/${{ matrix.<rig axis> }}/..., or that package's :all or :<name>_test

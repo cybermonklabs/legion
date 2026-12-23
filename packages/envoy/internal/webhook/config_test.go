@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
@@ -195,57 +196,68 @@ func TestLoadWebhookConfigReadsTheVerdictAppID(t *testing.T) {
 }
 
 // ENVOY_MERGE_WINDOW_APP_ID names the merge window's App, whose merge-window check run only the
-// listener may first mark as the window's own (cistore.WithMergeWindowApp), comparing the id as
-// written. Unset or blank names none, so the listener marks no run. Every writer preserves the
-// stored mark for the same CheckRunID, including an absent mark. A run first found by Dispatch
-// stays ordinary. The value is trimmed; a value that is no GitHub App id would match no App, so
-// the listener refuses to start and names the variable.
-func TestLoadWebhookConfigReadsTheMergeWindowAppID(t *testing.T) {
-	for _, tc := range []struct {
-		value, want, err string
-		unset            bool
+// listener may first mark as the window's own (cistore.WithMergeWindowApp), and
+// ENVOY_MERGE_BOT_APP_ID the merge bot's, whose merge-bot check run it marks the same way
+// (cistore.WithMergeBotApp), each comparing the id as written. Unset or blank names none, so the
+// listener marks no such run. Every writer preserves the stored mark for the same CheckRunID,
+// including an absent mark. A run first found by Dispatch stays ordinary. The value is trimmed; a
+// value that is no GitHub App id would match no App, so the listener refuses to start and names
+// the variable.
+func TestLoadWebhookConfigReadsTheWindowAndBotAppIDs(t *testing.T) {
+	for _, setting := range []struct {
+		variable string
+		read     func(*GitHubWebhook) string
 	}{
-		{unset: true, want: ""},
-		{value: "", want: ""},
-		{value: "  ", want: ""},
-		{value: " 5341305 ", want: "5341305"},
-		{value: "not-a-number", err: `ENVOY_MERGE_WINDOW_APP_ID "not-a-number" is not a GitHub App id`},
-		{value: "05341305", err: `ENVOY_MERGE_WINDOW_APP_ID "05341305" is not a GitHub App id`},
-		{value: "0", err: `ENVOY_MERGE_WINDOW_APP_ID "0" is not a GitHub App id`},
-		{value: "-5341305", err: `ENVOY_MERGE_WINDOW_APP_ID "-5341305" is not a GitHub App id`},
+		{MergeWindowAppEnvVar, func(github *GitHubWebhook) string { return github.MergeWindowAppID }},
+		{MergeBotAppEnvVar, func(github *GitHubWebhook) string { return github.MergeBotAppID }},
 	} {
-		name := fmt.Sprintf("%q", tc.value)
-		if tc.unset {
-			name = "unset"
-		}
-		t.Run(name, func(t *testing.T) {
-			clearEnvoyEnvironment(t)
-			t.Setenv("ENVOY_WEBHOOKS", "github")
-			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
-			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
-			if !tc.unset {
-				t.Setenv(MergeWindowAppEnvVar, tc.value)
+		for _, tc := range []struct {
+			value, want, err string
+			unset            bool
+		}{
+			{unset: true, want: ""},
+			{value: "", want: ""},
+			{value: "  ", want: ""},
+			{value: " 5341305 ", want: "5341305"},
+			{value: "not-a-number", err: setting.variable + ` "not-a-number" is not a GitHub App id`},
+			{value: "05341305", err: setting.variable + ` "05341305" is not a GitHub App id`},
+			{value: "0", err: setting.variable + ` "0" is not a GitHub App id`},
+			{value: "-5341305", err: setting.variable + ` "-5341305" is not a GitHub App id`},
+		} {
+			name := fmt.Sprintf("%s %q", setting.variable, tc.value)
+			if tc.unset {
+				name = setting.variable + " unset"
 			}
-			cfg, err := LoadWebhookConfig()
-			if tc.err != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.err) {
-					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
+			t.Run(name, func(t *testing.T) {
+				clearEnvoyEnvironment(t)
+				t.Setenv("ENVOY_WEBHOOKS", "github")
+				t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+				t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
+				if !tc.unset {
+					t.Setenv(setting.variable, tc.value)
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
-			}
-			if cfg.GitHub.MergeWindowAppID != tc.want {
-				t.Fatalf("GitHub.MergeWindowAppID = %q, want %q", cfg.GitHub.MergeWindowAppID, tc.want)
-			}
-		})
+				cfg, err := LoadWebhookConfig()
+				if tc.err != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.err) {
+						t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+				}
+				if got := setting.read(cfg.GitHub); got != tc.want {
+					t.Fatalf("the App id read from %s = %q, want %q", setting.variable, got, tc.want)
+				}
+			})
+		}
 	}
 }
 
-// ENVOY_CI_LANE turns the GitHub route's CI lane on: "on" stores each workflow_job delivery on the
-// lane, unset or blank leaves the route as it was, and any other value refuses the start naming
-// the variable and the value, since an operator who wrote one meant a setting.
+// ENVOY_CI_LANE turns the GitHub route's CI lane on: "on" stores each workflow_job and
+// workflow_run delivery on the lane, unset or blank leaves the route without it, and any other
+// value refuses the start naming the variable and the value, since an operator who wrote one meant
+// a setting.
 func TestLoadWebhookConfigReadsTheCILaneSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		value, err string
@@ -283,6 +295,47 @@ func TestLoadWebhookConfigReadsTheCILaneSwitch(t *testing.T) {
 			}
 			if cfg.GitHub.CILane != tc.on {
 				t.Fatalf("GitHub.CILane = %t, want %t", cfg.GitHub.CILane, tc.on)
+			}
+		})
+	}
+}
+
+// ENVOY_GITHUB_BODIES has the GitHub route publish GitHub's body on each non-CI envelope: "on"
+// does, unset or blank leaves the envelopes as they were, and any other value refuses the start.
+func TestLoadWebhookConfigReadsTheBodiesSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		value, err string
+		unset, on  bool
+	}{
+		{unset: true},
+		{value: ""},
+		{value: "on", on: true},
+		{value: "yes", err: `ENVOY_GITHUB_BODIES "yes" is neither on nor unset`},
+	} {
+		name := fmt.Sprintf("%q", tc.value)
+		if tc.unset {
+			name = "unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			clearEnvoyEnvironment(t)
+			t.Setenv("ENVOY_WEBHOOKS", "github")
+			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
+			if !tc.unset {
+				t.Setenv(BodiesEnvVar, tc.value)
+			}
+			cfg, err := LoadWebhookConfig()
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("LoadWebhookConfig() error = %v, want one holding %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+			}
+			if cfg.GitHub.Bodies != tc.on {
+				t.Fatalf("GitHub.Bodies = %t, want %t", cfg.GitHub.Bodies, tc.on)
 			}
 		})
 	}
@@ -412,8 +465,8 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 		want        int64
 		refused     bool
 	}{
-		{name: "unset", want: DefaultBodyBudget},
-		{name: "blank", value: " \t", set: true, want: DefaultBodyBudget},
+		{name: "unset", want: bodybudget.DefaultBodyBudget},
+		{name: "blank", value: " \t", set: true, want: bodybudget.DefaultBodyBudget},
 		{name: "a whole number of bytes", value: " 1048576 ", set: true, want: 1 << 20},
 		{name: "zero", value: "0", set: true, refused: true},
 		{name: "negative", value: "-1", set: true, refused: true},
@@ -445,7 +498,7 @@ func TestLoadWebhookConfigReadsTheBodyBudget(t *testing.T) {
 			})
 		}
 	}
-	if got, want := DescribeBodyBudget(DefaultBodyBudget), "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route"; got != want {
+	if got, want := DescribeBodyBudget(bodybudget.DefaultBodyBudget), "listener webhook body budget: 67108864 bytes (64.0 MiB) held at once across every webhook route"; got != want {
 		t.Fatalf("start line %q, want %q", got, want)
 	}
 }

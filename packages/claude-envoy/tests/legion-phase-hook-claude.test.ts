@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -109,7 +109,9 @@ function messageStream(blocks: readonly Block[], id: string): string {
  * same server is the Anthropic API, the Legion daemon and the Envoy listener: a worker's three
  * addresses, each a path of its own.
  */
-function serveStandin(answer: (url: URL, body: Record<string, unknown>) => Response): {
+function serveStandin(
+  answer: (url: URL, body: Record<string, unknown>) => Response | Promise<Response>,
+): {
   readonly requests: Request[]
   readonly base: string
 } {
@@ -176,8 +178,8 @@ const skipped = claude === undefined && process.env["GITHUB_ACTIONS"] !== "true"
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 
 /** The claim the stand-in daemon registers: the implementer of the issue the stand-in answers
- * owes `WORK` (`POST /legion/v1/claims/owed`), so the `Stop` earns its reminder, which names that
- * work. */
+ * owes `WORK` once the assignment is sent (`POST /legion/v1/claims/owed`), so the assignment's
+ * `Stop` earns its reminder, which names that work. */
 const ISSUE = "LEGION-208"
 const CLAIM_TOKEN = `legion-legion-${ISSUE.toLowerCase()}-implementer`
 const WORK = `the implementing phase of ${ISSUE}`
@@ -233,7 +235,6 @@ afterAll(async () => {
  * set here, each far longer than a case's run. */
 const QUIET_LIMITS: Record<string, string> = {
   LEGION_STALL_REMINDER_MS: "600000",
-  LEGION_STALL_WAITING_MS: "600000",
   LEGION_STALL_RESUME_MS: "600000",
   LEGION_STALL_ARCHITECT_AFTER: "9",
 }
@@ -242,6 +243,56 @@ const cleanup: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
+
+function backgroundCommand() {
+  const finished = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    async fetch(request, server) {
+      server.timeout(request, 0)
+      await finished.promise
+      return new Response("background-done")
+    },
+  })
+  cleanup.push(async () => {
+    finished.resolve()
+    await server.stop(true)
+  })
+  const script = `console.log(await (await fetch(${JSON.stringify(server.url.href)})).text())`
+  return {
+    tool: {
+      type: "tool_use",
+      name: "Bash",
+      input: {
+        command: `${shellQuote(process.execPath)} -e ${shellQuote(script)}`,
+        run_in_background: true,
+      },
+    } satisfies Block,
+    finish: finished.resolve,
+  }
+}
+
+/**
+ * Claude Code's whole `--debug` log of one run, read from every log file of `configDir`'s `debug`
+ * directory in the order they were written. The binary logs to a file named for a session id of
+ * its own until `--session-id` takes effect, then to `<session>.txt`, and where that switch falls
+ * in its startup varies from run to run: in 12 runs of scratch PR #10294 the first line of
+ * `<session>.txt` was any of four startup lines. In run 50173856003 the switch came just after
+ * "Read hooks.json for plugin legion", so that line was in the other file, and a read of
+ * `<session>.txt` alone did not find it. The directory is this run's own, so every file in it is
+ * this run's log. The `latest` link names one of those files again, and is not read.
+ */
+async function debugLog(configDir: string): Promise<string> {
+  const directory = join(configDir, "debug")
+  const files = (await readdir(directory, { withFileTypes: true })).filter(
+    (entry) => entry.isFile() && entry.name.endsWith(".txt"),
+  )
+  const texts = await Promise.all(files.map(({ name }) => readFile(join(directory, name), "utf8")))
+  // Each line starts with its ISO-8601 time, so the file whose first line sorts first was written
+  // first.
+  return texts.sort().join("")
+}
 
 /** One hook Claude Code ran, as its `--debug` log records it: the matcher it logs the hook under
  * (`PostToolUse:Bash`), the event, and the answer it parsed out of the hook's output. */
@@ -314,6 +365,8 @@ interface WorkerRun {
   /** Whether the real server read each settling turn as leaving background work of the worker's
    * own running (`${background_tasks}`), in order. */
   readonly backgroundWork: readonly boolean[]
+  /** What each activity report the stand-in daemon took said of background work, in order. */
+  readonly activity: readonly { readonly running: boolean; readonly kinds: readonly string[] }[]
   /** The phase-stall record the real server left on disk (`phaseStallFile`). */
   readonly record: unknown
   /** Claude Code's whole `--debug` log, for a failure's sake. */
@@ -332,7 +385,10 @@ interface WorkerRun {
  * `/rename`): Claude Code writes the session transcript only for a turn, and the transcript is
  * what the pane's claim boot waits for, so a worker's very first prompt always runs before any
  * claim exists. Every later prompt is sent once the daemon stand-in has been told the pane is
- * ready, as the daemon's own assignment is.
+ * ready, as the daemon's own assignment is. The stand-in daemon answers that the claim owes
+ * nothing until it sends the first of them, since no task of the claim has reached the session
+ * before it: so the seeding turn earns no reminder whether or not the claim boot has finished by
+ * the time its own hooks run.
  */
 async function runWorker(options: {
   readonly binary: string
@@ -344,10 +400,25 @@ async function runWorker(options: {
    * session — asks for more, so stdin stays open until that run has ended too.
    */
   readonly runs?: number
+  /** Called after Claude reports that a run (including its Stop hooks) has ended. */
+  readonly onResult?: (ended: number) => void
   /** The role whose generated plugins the worker loads; the claim stays the implementer's. */
   readonly role?: Role
   /** Run in the worker's empty workspace before Claude Code starts in it. */
   readonly prepare?: (workspace: string) => Promise<void>
+  /**
+   * Holds the model reply of index `reply` until `until` holds of the stream-json events Claude
+   * Code has written so far, so a case can let a background task end while that model call is
+   * still open.
+   */
+  readonly holdReply?: {
+    readonly reply: number
+    readonly until: (events: readonly Record<string, unknown>[]) => boolean
+    readonly onHold?: () => void
+  }
+  /** The one reply every request of a subagent gets: a request whose first user message holds
+   * `marker`. A subagent's requests take no scripted reply of the worker's own. */
+  readonly subagent?: { readonly marker: string; readonly blocks: readonly Block[] }
 }): Promise<WorkerRun> {
   const plugin = await builtPlugin()
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
@@ -371,11 +442,23 @@ async function runWorker(options: {
   const registered = await fixture("register.json")
   const ready = Promise.withResolvers<void>()
   let answered = 0
-  const { requests, base } = serveStandin((url, body) => {
+  const events: Record<string, unknown>[] = []
+  /** The held reply's wake-ups, each called once when the next stream event arrives. */
+  const eventWaiters: (() => void)[] = []
+  let assigned = false
+  const { requests, base } = serveStandin(async (url, body) => {
     // The stand-in Anthropic API: one scripted reply per model request, the last of them ending
     // the run, so every case ends on its own.
     if (url.pathname === "/v1/messages") {
-      const blocks = options.replies[answered]
+      const messages = Array.isArray(body["messages"]) ? body["messages"] : []
+      const subagent = options.subagent
+      if (subagent !== undefined && JSON.stringify(messages[0] ?? null).includes(subagent.marker)) {
+        return new Response(messageStream(subagent.blocks, `msg_sub_${requests.length}`), {
+          headers: { "content-type": "text/event-stream" },
+        })
+      }
+      const index = answered
+      const blocks = options.replies[index]
       answered += 1
       if (blocks === undefined) {
         return Response.json(
@@ -383,7 +466,17 @@ async function runWorker(options: {
           { status: 400 },
         )
       }
-      return new Response(messageStream(blocks, `msg_${answered}`), {
+      const hold = options.holdReply
+      if (hold !== undefined && hold.reply === index) {
+        hold.onHold?.()
+        // Each stream event Claude Code writes wakes the held reply to check again.
+        while (!hold.until(events)) {
+          const next = Promise.withResolvers<void>()
+          eventWaiters.push(next.resolve)
+          await next.promise
+        }
+      }
+      return new Response(messageStream(blocks, `msg_${index + 1}`), {
         headers: { "content-type": "text/event-stream" },
       })
     }
@@ -402,7 +495,9 @@ async function runWorker(options: {
       ready.resolve()
       return new Response(null, { status: 204 })
     }
-    if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: true, work: WORK })
+    if (url.pathname === "/legion/v1/claims/owed") {
+      return Response.json(assigned ? { owes: true, work: WORK } : { owes: false, work: "" })
+    }
     if (url.pathname === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 })
@@ -521,7 +616,6 @@ async function runWorker(options: {
   }
   prompt(options.prompts[0] ?? "")
 
-  const events: Record<string, unknown>[] = []
   const decoder = new TextDecoder()
   const reader = child.stdout.getReader()
   let buffered = ""
@@ -537,10 +631,12 @@ async function runWorker(options: {
       if (line.trim() === "") continue
       const event = JSON.parse(line) as Record<string, unknown>
       events.push(event)
+      for (const wake of eventWaiters.splice(0)) wake()
       // One `result` per run: a `Stop` that continued the turn carries on under the same run, so
       // the next prompt is sent, and stdin closes once every run the case expects has ended.
       if (event["type"] !== "result") continue
       ended += 1
+      options.onResult?.(ended)
       const next = options.prompts[sent]
       sent += 1
       if (next === undefined) {
@@ -548,19 +644,27 @@ async function runWorker(options: {
         continue
       }
       await ready.promise
+      assigned = true
       prompt(next)
     }
   }
   await child.exited
 
-  const debug = await readFile(join(configDir, "debug", `${SESSION}.txt`), "utf8")
+  const debug = await debugLog(configDir)
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
   const record = await readFile(phaseStallFile(configDir, SESSION), "utf8")
     .then((text): unknown => JSON.parse(text))
     .catch(() => undefined)
   return {
     events,
-    turns: requests.filter((request) => request.path === "/v1/messages"),
+    turns: requests.filter(
+      (request) =>
+        request.path === "/v1/messages" &&
+        (options.subagent === undefined ||
+          !JSON.stringify(
+            (Array.isArray(request.body["messages"]) ? request.body["messages"] : [])[0] ?? null,
+          ).includes(options.subagent.marker)),
+    ),
     daemonPaths: requests
       .map(({ path }) => path)
       .filter((path) => path.startsWith("/legion/") || path === "/healthz"),
@@ -570,6 +674,17 @@ async function runWorker(options: {
       return match === null ? [] : [match[1] ?? ""]
     }),
     ...settleLines(paneLog),
+    activity: requests
+      .filter((request) => request.path === "/legion/v1/claims/activity")
+      .map((request) => {
+        const activity = request.body["activity"] as
+          | { backgroundWork?: { running?: boolean; kinds?: string[] } }
+          | undefined
+        return {
+          running: activity?.backgroundWork?.running === true,
+          kinds: activity?.backgroundWork?.kinds ?? [],
+        }
+      }),
     record,
     debug,
   }
@@ -609,11 +724,10 @@ test.skipIf(skipped)(
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
       replies: [
-        // The seeding turn settles on a WAITING line, so it earns no reminder whether or not the
-        // claim boot has finished by the time its own hooks run: a settle with no claim yet
-        // answers `{}`, and one with a claim buys the quiet wait instead of a continuation. The
-        // assignment that follows puts the count back to 0, either way.
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        // The seeding turn earns no reminder whether or not the claim boot has finished by the
+        // time its own hooks run: a settle with no claim yet answers `{}`, and the stand-in daemon
+        // answers that the claim owes nothing until the assignment is sent (`runWorker`).
+        [{ type: "text", text: "Seeded." }],
         [{ type: "text", text: "I have started." }],
         [{ type: "text", text: "Still going." }],
       ],
@@ -684,7 +798,7 @@ test.skipIf(skipped)(
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
       replies: [
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        [{ type: "text", text: "Seeded." }],
         [{ type: "text", text: "I have started." }],
         // The continuation the block bought: the worker works, which is what puts the reminder
         // count back to 0.
@@ -723,61 +837,187 @@ test.skipIf(skipped)(
   180_000,
 )
 
-// A turn that ends while a background task of the worker's own is still running is a
-// worker waiting to be woken, not a stalled one: the `Stop` carries `${background_tasks}` with
-// that task `"status":"running"` (measured on 2.1.310), the endpoint buys the quiet wait instead
-// of a reminder, and the task's own result starts the next turn with nothing prompting it. Only
-// the real binary shows all three: that the substitution reaches an `mcp_tool` hook's input at
-// all, that the run then ends rather than continuing, and that Claude Code wakes itself.
+// A turn that ends while a background task of the worker's own is still running is a worker
+// waiting to be woken, not a stalled one: the `Stop` carries `${background_tasks}` with that task
+// `"status":"running"` (measured on 2.1.310), the endpoint buys the quiet wait instead of a
+// reminder, and the task's own result starts the next turn with nothing prompting it. That turn
+// is an inbound one, which ends the wait (`waiting` in `@legion/pi-shared/phase-stall`): no words
+// of a reply make a wait, so when it ends with the phase still owed and no wait declared, its
+// `Stop` earns the reminder as any other turn's does. Only the real binary shows all of it: that
+// the substitution reaches an `mcp_tool` hook's input at all, that the run then ends rather than
+// continuing, that Claude Code wakes itself with a `UserPromptSubmit`, and that the woken turn is
+// reminded.
 test.skipIf(skipped)(
-  "a turn that ends with a background task running earns no reminder, and the task's result starts the next turn",
+  "a turn that ends with a background task running earns no reminder, and the task's result starts the next turn, which is reminded",
   async () => {
     if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+    const background = backgroundCommand()
     const run = await runWorker({
       binary: claude,
       prompts: ["Seed the session.", `Implement ${ISSUE}.`],
       // The seed's run, the assignment's run, and the run the finished task wakes: stdin stays
       // open until that third one has ended.
       runs: 3,
+      onResult: (ended) => {
+        if (ended === 2) background.finish()
+      },
       replies: [
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
-        [
-          {
-            type: "tool_use",
-            name: "Bash",
-            input: { command: "sleep 5; echo background-done", run_in_background: true },
-          },
-        ],
+        [{ type: "text", text: "Seeded." }],
+        [background.tool],
         [{ type: "text", text: "I started the build; I will be woken when it is done." }],
-        [{ type: "text", text: "WAITING on nothing more." }],
+        [{ type: "text", text: "The build is done." }],
+        // The continuation the woken turn's reminder bought, inside the same run.
+        [{ type: "text", text: "I will complete the step." }],
       ],
     })
 
-    // 1. The real server read the assignment's settling turn as leaving background work running,
-    // and the woken turn's as leaving none. Only the last two are read: the seed's `Stop` races
-    // the claim boot and records nothing when it wins, as in the cases above.
-    expect(run.backgroundWork.slice(-2)).toEqual([true, false])
-    // 2. No reminder followed: every hook answered with nothing, and no `Stop hook feedback`
-    // message was ever written into the session.
-    expect(run.hooks.map(({ answer }) => answer)).toEqual(run.hooks.map(() => ({})))
-    expect(syntheticMessages(run)).toEqual([])
-    expect(run.stopHookActive.slice(-2)).toEqual(["false", "false"])
-    // 3. The task's result started the next turn: a fourth model request nothing prompted,
-    // carrying the task's own output, after a `system` `init` of its own.
-    expect(run.turns).toHaveLength(4)
-    expect(userText(run.turns[3] as Request)).toContain("background-done")
+    // 1. The task's result started a turn of its own: Claude Code ran `UserPromptSubmit` for it,
+    // with nothing on stdin prompting it.
+    expect(run.hooks.map(({ event }) => event)).toEqual([
+      "UserPromptSubmit",
+      "Stop",
+      "UserPromptSubmit",
+      "PostToolUse",
+      "Stop",
+      "UserPromptSubmit",
+      "Stop",
+      "Stop",
+    ])
+    // 2. The real server read the assignment's settling turn as leaving background work running,
+    // and the woken turn and its continuation as leaving none. Only the last three are read: the
+    // seed's `Stop` races the claim boot and records nothing when it wins, as in the cases above.
+    expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
+    // 3. The background work's `Stop` was answered with nothing, and so was every hook before the
+    // woken turn's `Stop`: that one carries the reminder, since the phase is still owed and the
+    // worker declared no wait, and the continuation's `Stop` is answered with nothing, so the run
+    // ends there rather than looping.
+    expect(run.hooks.map(({ answer }) => answer)).toEqual([
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      { decision: "block", reason: REMINDER },
+      {},
+    ])
+    expect(syntheticMessages(run)).toEqual([`Stop hook feedback:\n${REMINDER}`])
+    expect(run.stopHookActive.slice(-3)).toEqual(["false", "false", "true"])
+    // 4. The task's result started the next turn: a fourth model request nothing prompted,
+    // carrying the task's own output, after a `system` `init` of its own; the fifth carries the
+    // reminder.
+    expect(run.turns).toHaveLength(5)
+    const notification = run.events.find(
+      (event) => event["type"] === "system" && event["subtype"] === "task_notification",
+    )
+    const taskId = notification?.["task_id"]
+    const output = notification?.["output_file"]
+    if (typeof taskId !== "string" || typeof output !== "string") {
+      throw new Error("the background completion did not name its task and output file")
+    }
+    expect(notification?.["status"]).toBe("completed")
+    expect(userText(run.turns[3] as Request)).toContain(`<task-id>${taskId}</task-id>`)
+    expect((await readFile(output, "utf8")).split("\n")[0]).toBe("background-done")
+    expect(userText(run.turns[4] as Request)).toContain(REMINDER)
     expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
-    // 4. The rhythm is still waiting underneath: the quiet is a wait the host's waiting delay
-    // ends, never a reminder forgotten.
+    // 5. The rhythm is active again, with the one reminder counted: the next comes from the
+    // reminder's own interval (`LEGION_STALL_REMINDER_MS`).
     expect(run.record).toEqual({
-      state: "waiting",
-      count: 0,
+      state: "active",
+      count: 1,
       reported: false,
-      lastMessage: "WAITING on nothing more.",
+      lastMessage: "I will complete the step.",
     })
   },
   180_000,
 )
+
+// A background task that ends while the turn that started it is still waiting on its last model
+// call is gone from that turn's `${background_tasks}`, yet its result has still to reach the
+// worker: Claude Code hands it over after the `Stop`, as a prompt that starts a turn of its own
+// (measured on 2.1.311). Where one more model call of the turn follows, the result can instead go
+// into the running turn, its `UserPromptSubmit` firing before the turn's `Stop`; which of the two
+// a tool call gets depends on when the task ends against that call, so no real-binary case here
+// holds it, and the endpoint's unit test of a result handed over inside its turn covers that
+// path. So the worker may have a turn to come, and its turn end must report background work, as a
+// task still running does: the daemon reads no worker as silent while a report says so
+// (packages/daemon/internal/daemon/silence.go). The turn the result starts is the control: its
+// task has finished and been handed over, and it reports no background work, so, with the phase
+// still owed and no wait declared, its `Stop` earns the reminder, as the woken turn of the case
+// above does. Each case holds the turn's last model call until Claude Code has queued the task's
+// result, which it marks with a `system` `task_notification` event before the turn's `result`.
+const resultQueued = (events: readonly Record<string, unknown>[]): boolean =>
+  events.some((event) => event["type"] === "system" && event["subtype"] === "task_notification")
+
+for (const kind of ["a background subagent", "a backgrounded command"]) {
+  test.skipIf(skipped)(
+    `${kind} that finished inside its turn is reported as background work until its result starts the next turn`,
+    async () => {
+      if (claude === undefined) throw new Error("LEGION_TEST_CLAUDE is unset on GitHub Actions")
+      const background = kind === "a backgrounded command" ? backgroundCommand() : undefined
+      const run = await runWorker({
+        binary: claude,
+        prompts: ["Seed the session.", `Implement ${ISSUE}.`],
+        // The seed's run, the assignment's run, and the run the task's result starts, which holds
+        // the continuation its reminder buys.
+        runs: 3,
+        replies: [
+          [{ type: "text", text: "Seeded." }],
+          [
+            background?.tool ?? {
+              type: "tool_use",
+              name: "Agent",
+              input: {
+                subagent_type: "general-purpose",
+                description: "Scratch check",
+                prompt: "SUBAGENT-SCRATCH: run the scratch check.",
+              },
+            },
+          ],
+          [{ type: "text", text: "I will be woken when the task is done." }],
+          [{ type: "text", text: "The task is done." }],
+          // The continuation the woken turn's reminder bought, inside the same run.
+          [{ type: "text", text: "I will complete the step." }],
+        ],
+        holdReply: {
+          reply: 2,
+          until: resultQueued,
+          ...(background === undefined ? {} : { onHold: background.finish }),
+        },
+        subagent: {
+          marker: "SUBAGENT-SCRATCH",
+          blocks: [{ type: "text", text: "The scratch check printed nothing." }],
+        },
+      })
+
+      // 1. The assignment's turn end read background work, though the task had ended, and the
+      // woken turn and its continuation read none. Only the last three are read: the seed's `Stop`
+      // races the claim boot and records nothing when it wins. This is read first, since a turn
+      // end that reads no background work is also reminded, which changes every count below.
+      expect(run.backgroundWork.slice(-3)).toEqual([true, false, false])
+      // 2. The daemon was told so at each turn end.
+      expect(run.activity.slice(-3)).toEqual([
+        { running: true, kinds: ["claude-background-task"] },
+        { running: false, kinds: [] },
+        { running: false, kinds: [] },
+      ])
+      // 3. The task's result started the next turn, after the assignment's turn had ended with no
+      // reminder; that woken turn's `Stop` carried the reminder, and the continuation's ended the
+      // run.
+      expect(run.turns).toHaveLength(5)
+      expect(userText(run.turns[3] as Request)).toContain("task-notification")
+      expect(userText(run.turns[4] as Request)).toContain(REMINDER)
+      expect(run.events.filter((event) => event["subtype"] === "init")).toHaveLength(3)
+      expect(
+        run.hooks
+          .filter(({ event }) => event === "Stop")
+          .map(({ answer }) => answer)
+          .slice(-3),
+      ).toEqual([{}, { decision: "block", reason: REMINDER }, {}])
+    },
+    180_000,
+  )
+}
 
 // What each role's own generated plugins give that role on the real binary, read as Claude Code
 // states it in the run's `init` event and in the first model request: the skills of its row, each
@@ -802,7 +1042,7 @@ test.skipIf(skipped)(
         binary: claude,
         role,
         prompts: ["Seed the session."],
-        replies: [[{ type: "text", text: "WAITING on the daemon's assignment." }]],
+        replies: [[{ type: "text", text: "Seeded." }]],
       })
       const init = run.events.find((event) => event["subtype"] === "init")
       const first = run.turns[0]
@@ -901,7 +1141,7 @@ test.skipIf(skipped)(
         ],
         [{ type: "tool_use", name: "Skill", input: { skill: "superpowers:brainstorming" } }],
         [{ type: "tool_use", name: "Bash", input: { command: `${taskStart} plan.md 1` } }],
-        [{ type: "text", text: "WAITING on the daemon's assignment." }],
+        [{ type: "text", text: "Ran the task brief." }],
       ],
     })
 
@@ -942,7 +1182,7 @@ test.skipIf(skipped)(
               input: { skill: "compound-engineering:ce-dogfood" },
             },
           ],
-          [{ type: "text", text: "WAITING on the daemon's assignment." }],
+          [{ type: "text", text: "Done with the skill." }],
         ],
       })
       expect(run.turns, role).toHaveLength(2)

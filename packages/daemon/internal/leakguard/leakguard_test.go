@@ -386,8 +386,8 @@ func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
 }
 
 // Public answers remain for a role's pod life. Private and internal answers stay in the role's
-// own state volume for PrivateVisibilityBound, and a failed read leaves no answer behind for a
-// later call to mistake for a completed check.
+// own state volume for PrivateVisibilityBound. That a failed read leaves no answer is held by
+// visibility_cache_test.go:TestVisibilityKeepsAPrivateAnswerForItsBound/"no entry; the read fails".
 func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 	t.Parallel()
 	t.Run("public", func(t *testing.T) {
@@ -430,28 +430,6 @@ func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 					t.Errorf("the %s visibility was read %d times, want once", expected, reads)
 				}
 			})
-		}
-	})
-
-	t.Run("failed", func(t *testing.T) {
-		var reads int
-		roleState := t.TempDir()
-		env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir())
-		read := func(context.Context, string) (Visibility, error) {
-			reads++
-			if reads == 1 {
-				return "", errors.New("the read failed")
-			}
-			return Public, nil
-		}
-		if _, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err == nil {
-			t.Fatal("the first visibility read passed, want its failure")
-		}
-		if visibility, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err != nil || visibility != Public {
-			t.Fatalf("the second visibility read = %q, %v; want public", visibility, err)
-		}
-		if reads != 2 {
-			t.Errorf("the failed visibility read was kept: read %d times, want twice", reads)
 		}
 	})
 }
@@ -517,7 +495,7 @@ func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
 		})
 		err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
 		failed := setupFailure(t, err)
-		if failed.Why != whyNoCheck {
+		if failed.Why != WhyNoCheck {
 			t.Errorf("the setup failure is %q, want the missing check", failed.Error())
 		}
 	})
@@ -593,7 +571,7 @@ func TestASetupFailureShowsWhatTheCallerWroteOnOneBoundedLine(t *testing.T) {
 				guard := New(Options{Visibility: answers(Public, nil), Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir(), CheckerVar+"="+theChecker)})
 				return guard.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "a\nremote", URL: "https://github.com/invented-org/invented-repo.git"})
 			},
-			says: `LEAK CHECK SETUP ERROR: the push to a\nremote: ` + whyNoCheck,
+			says: `LEAK CHECK SETUP ERROR: the push to a\nremote: ` + WhyNoCheck,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -804,7 +782,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 				t.Fatalf("Resolve = %v, want a broken setup at %s", resolveErr, at)
 			}
 			err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
-			if failed := setupFailure(t, err); failed.Why != whyNoCheck || !strings.Contains(failed.Error(), at) {
+			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {
 				t.Fatalf("the text's setup failure is %q, want the broken setup at %s named", failed.Error(), at)
 			}
 			// A push the guard checks runs the check through bash, which would run a file the
@@ -819,7 +797,7 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
 				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
 			})
-			if failed := setupFailure(t, err); failed.Why != whyNoCheck || !strings.Contains(failed.Error(), at) {
+			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {
 				t.Fatalf("the push's setup failure is %q, want the broken setup at %s named", failed.Error(), at)
 			}
 		})

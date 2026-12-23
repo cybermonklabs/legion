@@ -53,8 +53,7 @@ const (
 	// MainProcessSigningKeyFingerprint is auth's fingerprint of MainProcessSigningKey, the one
 	// fingerprint MainProcessID registers. The package holds the value rather than computing it
 	// because the module-order rule dispatch-module-order-platform refuses an import of auth from
-	// internal/dispatch/processes; processes' TestMainProcessSigningKeyFingerprintIsAuths holds it
-	// to auth.ParseSigningKeys(MainProcessSigningKey).Fingerprints().
+	// internal/dispatch/processes.
 	MainProcessSigningKeyFingerprint = "bd835cc9563c4d6c9d29d628b96d72a7"
 
 	// OriginalExcerptMigrationVersion is the excerpt registration migration rewritten in place.
@@ -225,10 +224,15 @@ func onStore(ctx context.Context, databaseURL string, step func(database *store.
 	return step(database)
 }
 
-// buildSearchIndexes builds the search indexes after migration, as a boot does on a small table.
+// buildSearchIndexes builds the search indexes after migration, as a boot does on a small table,
+// and drops the indexes this release retires (store.Store.RetireIndexes), as a boot does once it
+// serves: migration 0072 built the all-kind graph on this database too.
 func buildSearchIndexes(ctx context.Context, database *store.Store) error {
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		return fmt.Errorf("build the search indexes on the upgraded database: %w", err)
+	}
+	if _, err := database.RetireIndexes(ctx); err != nil {
+		return fmt.Errorf("retire the retired indexes on the upgraded database: %w", err)
 	}
 	return nil
 }

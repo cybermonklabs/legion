@@ -1,16 +1,25 @@
-# The held-port image's build reads the infra workspace's two modules, packages/envoy and the
-# envoy-infra module under it, nothing else of the repository root it takes as its context. It
-# leaves out what the root .dockerignore leaves out of packages/envoy but infra, which this build
-# compiles: test files, internal/integration, internal/smoke, deploy, the changelog fragments and
-# build output.
+# The held-port image's build reads two modules, packages/envoy and the envoy-infra module under
+# it, nothing else of the repository root it takes as its context. It leaves out what the root
+# .dockerignore leaves out of packages/envoy but infra, which this build compiles: test files,
+# testdata, internal/integration, internal/smoke, deploy, the changelog fragments and build output.
+# It also leaves out infra/frontdoor-tailscale, the front-door Tailscale image's recipe, which
+# neither module compiles: its servetest is a Go module of its own.
 *
 !packages/envoy
 packages/envoy/**/*_test.go
+# Test fixtures: go build of ./host/heldportwrapper reads none (go list -deps names no package that
+# embeds one), and its image target holds packages/envoy by its context_tree, which leaves them out.
+**/testdata/**
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/
 packages/envoy/deploy/
 packages/envoy/.changes/
+packages/envoy/infra/frontdoor-tailscale/
 **/node_modules
 **/dist
 **/build
 **/coverage
+# An operator's untracked environment files (.env, .env.local and the like, which .gitignore
+# ignores anywhere), which `!packages/envoy` above would otherwise let in.
+**/.env
+**/.env.*

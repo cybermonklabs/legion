@@ -1,0 +1,37 @@
+# proxy-graphql-block-string-search-rest: each block string's end is found by searching the whole
+# rest of the document with every \""" in it replaced, so a body of many block strings costs the
+# broker time that grows as the square of its length.
+# must fail: TestGraphQLBlockStringsAreReadOnce
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/github_account.go b/packages/envoy/internal/cipher/proxy/github_account.go
+index ae3add66b50..f718a87611f 100644
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -577,20 +577,13 @@ func graphQLTokens(document string) []graphQLToken {
+ 		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ',':
+ 			i++
+ 		case strings.HasPrefix(document[i:], `"""`):
+-			// The block string's own bytes are read, and no more: its end is the first """ that
+-			// no escaped \""" holds, found by one walk from its start. A search of the whole rest
+-			// of the document for each block string would cost a body of many short block strings
+-			// seconds of the pod's time.
+-			end := i + 3
+-			for end < len(document) && !strings.HasPrefix(document[end:], `"""`) {
+-				if strings.HasPrefix(document[end:], `\"""`) {
+-					end += 4
+-				} else {
+-					end++
+-				}
++			// MUTANT: each block string's end is found by searching the whole rest of the document.
++			end := strings.Index(strings.ReplaceAll(document[i+3:], `\"""`, "\x00\x00\x00\x00"), `"""`)
++			if end < 0 {
++				end = len(document) - i - 3
+ 			}
+-			tokens = append(tokens, graphQLToken{'s', strings.ReplaceAll(document[i+3:end], `\"""`, `"""`)})
+-			i = end + 3
++			tokens = append(tokens, graphQLToken{'s', strings.ReplaceAll(document[i+3:i+3+end], `\"""`, `"""`)})
++			i += 3 + end + 3
+ 		case c == '"':
+ 			end := i + 1
+ 			for end < len(document) && document[end] != '"' && document[end] != '\n' {

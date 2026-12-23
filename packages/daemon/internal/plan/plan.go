@@ -28,8 +28,9 @@ import (
 
 // Type is the type of work a role does. Legion records it on each step and reads it for the
 // return of a failed step's work, the commit a review step is given and the retro, and, for a
-// role a plan defines, the App the role acts as (the implement App for implementation, the review
-// App for every other type or none), and for nothing else.
+// role a plan or the deployment defines, the App the role acts as (for a plan's role: the
+// implement App for implementation, the review App for every other type or none) and the role a
+// token_command is told (appauth.LeaseRoleFor), and for nothing else.
 type Type string
 
 // The types Legion's list starts with; a deployment adds its own in its `role_types`.
@@ -40,6 +41,12 @@ const (
 	TypeTesting        Type = "testing"
 	TypeReview         Type = "review"
 )
+
+// BuiltinTypes is Legion's five types, in the order a refusal lists them. The answer is a fresh
+// slice.
+func BuiltinTypes() []Type {
+	return []Type{TypeDesign, TypePlanning, TypeImplementation, TypeTesting, TypeReview}
+}
 
 // Step is one step of a task: the role whose agent does it, the key of that agent, which is
 // empty for a fresh agent, and whether it runs together with the step before it.
@@ -366,11 +373,11 @@ func (d Deployment) Defines(role string) bool {
 // decides over d's role of its name (Overrides), as RoleOf has it decide every other part of the
 // role; a name of Legion's is never the plan's. A step whose role is of type review — the
 // reviewer, any review role the deployment defines and any review role the issue's plan defines —
-// commits nothing in its phase, so its phase task adopts no working copy, though it works in that
-// checkout as every other role does and its turn still holds another claim's adoption. Every other
-// role that works the checkout commits in its phase: a role of any other type, of the plan or of
-// the deployment, and a role nobody defines. The project controller works no checkout and commits
-// nothing. RoleCommits is the reading of it for a claim of an issue.
+// commits nothing in its phase, so it is a review worker (ReviewWorker), told the recorded head it
+// reviews, though it works in that checkout as every other role does. Every other role that works
+// the checkout commits in its phase: a role of any other type, of the plan or of the deployment,
+// and a role nobody defines. The project controller works no checkout and commits nothing.
+// RoleCommits is the reading of it for a claim of an issue.
 func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	if role == claim.RoleController {
 		return false

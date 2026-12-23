@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    A store migration gives every phase row that holds a completion (a handoff commit or a handoff
+    record) at the zero completion time a time of its own, so that the completion counts: an
+    implementer's row at a step takes the time its entry was raised, else the time its issue last
+    moved, rounded up to the millisecond but always before the earliest real completion of its own
+    task, and every other row takes 1970-01-01T00:00:00.001Z. Every reader of that time decides as it
+    did on the zero time, with one change the completed-rows contract asks for: a move of a task that
+    holds no real completion now carries its backfilled row's report, where it carried none. Rows
+    that migration 0026 found, and completions a daemon older than it wrote, loaded as completions
+    with no time, whose work the workflow core reads as not standing. The migration records each row
+    it sets, leaves a row a running daemon writes meanwhile as it wrote it, and its way back restores
+    exactly those rows that still hold the time it gave.
+time: 2026-12-20T04:43:36Z
+custom:
+    Issue: INFRA-6532

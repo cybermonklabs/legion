@@ -42,7 +42,7 @@ type ReclaimableRoot struct {
 const (
 	// playwrightRegistryDir is the Playwright browser registry. It is named by nothing in the Go
 	// tree: it is playwright-core's own name for `$XDG_CACHE_HOME/ms-playwright`, which the
-	// issue's roles share because they share the cache home, recorded in docs/kubernetes.md's
+	// issue's roles share because they share the cache home, recorded in docs/kubernetes/anatomy-of-a-sandbox-pod.md's
 	// pod anatomy ("Sharing the cache home gives the issue's roles one Playwright browser
 	// registry, since playwright-core resolves it to `$XDG_CACHE_HOME/ms-playwright`"). No test
 	// can derive it from the renderer, so the citation lives here with the constant.
@@ -86,7 +86,7 @@ var ReclaimableRoots = []ReclaimableRoot{
 	// rebuilds. The two exceptions are the children whose loss is not a rebuild: the Playwright
 	// browser registry is a 400 MB download under an exclusive lock with about ten minutes of
 	// back-off, so losing it stalls every other role of the pod that wants a browser
-	// (docs/kubernetes.md's pod anatomy), and a Claude Code launch takes a `flock` on its npm
+	// (docs/kubernetes/anatomy-of-a-sandbox-pod.md's pod anatomy), and a Claude Code launch takes a `flock` on its npm
 	// cache and is tried once, so a cache deleted under it is the launch's failure and not a
 	// slower launch (claudeCodeBlock, internal/runtime/sandbox/plugins.go).
 	{

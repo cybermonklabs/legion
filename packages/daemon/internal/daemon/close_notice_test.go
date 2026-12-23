@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // These cases drive a close through newsPathRig's workflow, outbox and stored supervise machines.
@@ -44,7 +45,7 @@ func newCloseNoticeRig(t *testing.T, cfg workflow.Config, members ...pathMember)
 	t.Helper()
 	r := newNewsPathRig(t, 1, members...)
 	cfg.Project, cfg.Repositories, cfg.Steps = "LEGION", testRepositories, config.DesignGateRootIssues.Steps()
-	r.engine = workflow.New(r.records, cfg, quietLogger())
+	r.engine = workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, len(members), "LEGION", quietLogger())
 	r.runner.handlers = []intake.Handler{r.engine, r.admission}
 	answers := &workflowRuntime{pool: r.pool, records: r.records}
@@ -242,7 +243,7 @@ func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro 
 
 // toldTurnStops fails the test unless the close after mark wrote one role message to token's role
 // topic, which the outbox's run of the role messages publishes once, under its row's key
-// (record.OutboxKey), as the notice of key's move to status (wantTurnStops).
+// (record.OutboxPublishKey), as the notice of key's move to status (wantTurnStops).
 func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, status string, moved movedAt, retro bool) {
 	r.t.Helper()
 	rows := r.seenSince(mark.row, roleMessagesTo(token))
@@ -250,14 +251,15 @@ func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, stat
 		r.t.Fatalf("the role messages to %s since %s moved to %s = %+v, want one: the notice that the phase work of its turn stops",
 			token, key, status, rows)
 	}
+	want := rowKey(r.t, r.pool, rows[0].id)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	if still, attempts := r.still(rows[0]); still {
 		r.t.Fatalf("the notice's row %d is held on %d attempts after its run, want it finished", rows[0].id, attempts)
 	}
 	published := r.publishesTo(token)[mark.published:]
-	if len(published) != 1 || published[0].key != record.OutboxKey(rows[0].id) {
+	if len(published) != 1 || published[0].key != want {
 		r.t.Fatalf("the publishes to %s's role topic since %s moved to %s = %+v, want one, under the key of row %d (%s)",
-			token, key, status, published, rows[0].id, record.OutboxKey(rows[0].id))
+			token, key, status, published, rows[0].id, want)
 	}
 	wantTurnStops(r.t, published[0].message, key, status, moved, retro)
 }
@@ -346,7 +348,7 @@ func lookTurn(t *testing.T) (*newsPathRig, workerTurn) {
 		t.Fatalf("the production check of %s = %+v, want look 1 open for the tester", pathChild, check)
 	}
 	tester := r.startedTurn(pathChild, claim.RoleTester, startOf(pathChild, claim.RoleTester, false))
-	if tester.task.CheckLook.Look != 1 || !record.LookHolds(readIssue(t, r.pool, pathChild), &check, tester.task.CheckLook, tester.task.LookID) {
+	if tester.task.CheckLook.Look != 1 || !record.LookHolds(readIssue(t, r.pool, pathChild), &check, claim.RoleTester, tester.task.CheckLook, tester.task.LookID) {
 		t.Fatalf("the tester's task = %+v against check %+v, want a task whose look 1 and look id hold: the case's own premise", tester.task, check)
 	}
 	return r, tester
@@ -569,7 +571,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		if len(rows) != 1 {
 			t.Fatalf("the role messages to %s since the done = %+v, want the one notice", turn.token, rows)
 		}
-		key := record.OutboxKey(rows[0].id)
+		key := rowKey(t, r.pool, rows[0].id)
 
 		// The listener stores the first publish but answers 503 maybe_stored. The retry passes
 		// through the production HTTP publisher and is answered as a duplicate of that key.

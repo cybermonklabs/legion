@@ -42,9 +42,9 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 		written := func(issue string, role claim.Role) PhaseRow {
 			return PhaseRow{
 				Issue: issue, Role: role, Claim: claim.Token("legion-" + strings.ToLower(issue) + "-" + string(role)),
-				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3, Rounds: 4,
-				ConflictRounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 2}, CapTold: 5, Verdict: "pass",
-				Summary: "the summary of " + issue, LastHandoff: "last-" + issue,
+				HandoffCommit: "commit-" + issue, Pass: 2, HandoffRecord: "record-" + issue, HandoffVersion: 3,
+				BackwardMoves: map[string]int{"reviewing-implementing": 2}, Verdict: "pass",
+				Summary: "the summary of " + issue, HandoffReport: `{"of":"` + issue + `"}`, HandoffSession: "ses-" + issue,
 				Decision:    &ReviewDecision{State: "approved", Body: "ship it", Head: "head-" + issue},
 				CompletedAt: at, Entry: 6, EntryTask: "the task of " + issue, EntryRaisedAt: at,
 				EntryAwaiting: &Awaiting{Ask: "ask-" + issue, AnsweredBy: AnsweredByAsk, Since: EventMark{Seq: 4}},
@@ -67,7 +67,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 		listed := func(row PhaseRow) PhaseRow {
 			return PhaseRow{
 				Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit, Pass: row.Pass,
-				HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion, Rounds: row.Rounds,
+				HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion,
 				BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask,
 				StepPlace: row.StepPlace,
 			}

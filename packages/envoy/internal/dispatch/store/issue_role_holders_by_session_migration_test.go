@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"os"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 )
 
 // roleHoldersBySessionVersion is the migration that holds a role's holders by session, so two
@@ -70,8 +69,7 @@ func wayBackOf(t *testing.T, file string) string {
 func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, roleHoldersBySessionVersion-1)
+	store := openMigratedTestStore(t, roleHoldersBySessionVersion-1)
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`,
@@ -82,7 +80,7 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 		}
 	}
 
-	migrateThrough(t, store, roleHoldersBySessionVersion)
+	migrateAbove(t, store, roleHoldersBySessionVersion-1, roleHoldersBySessionVersion)
 
 	// The new table is filled from issue_role_holders, with no claim, works_step false, and the
 	// stored recorded_at carried over.
@@ -104,9 +102,8 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 
 	// issue_role_holders keeps its primary key on (issue_key, role): a second session of the tester
 	// is refused (23505), as it was before the migration.
-	var refusal *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !errors.As(err, &refusal) || refusal.Code != "23505" {
-		t.Fatalf("after the migration the table answered a second session of the tester with %v, want its key refusing it (23505)", err)
+	if _, err := store.Pool.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ('INFRA-1', 'tester', 'ses-keyed')`); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Fatalf("after the migration the table answered a second session of the tester with %v, want its key refusing it (%s)", err, pgerrcode.UniqueViolation)
 	}
 
 	// A write of the release before (no setting) reaches the new table through the trigger: its
@@ -181,8 +178,7 @@ func TestTheBySessionMigrationAddsTheNewTableAndMirrorTrigger(t *testing.T) {
 func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openEmptyTestStore(t)
-	migrateThrough(t, store, roleHoldersBySessionVersion)
+	store := openMigratedTestStore(t, roleHoldersBySessionVersion)
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice@d.example')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('INFRA-1', 'INFRA', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`,
@@ -211,7 +207,9 @@ func TestTheBySessionMigrationWayBackDropsTheNewTable(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"planner"}, []string{"ses-p"}); err != nil {
 		t.Fatalf("after the way back the release before's insert answered %v, want it taken", err)
 	}
-	migrateThrough(t, store, roleHoldersBySessionVersion)
+	if err := store.MigrateThrough(ctx, roleHoldersBySessionVersion); err != nil {
+		t.Fatalf("roll forward through %d: %v", roleHoldersBySessionVersion, err)
+	}
 	if _, err := store.Pool.Exec(ctx, releaseBeforeInsert, "INFRA-1", []string{"reviewer"}, []string{"ses-r"}); err != nil {
 		t.Fatalf("after the roll forward the release before's insert answered %v, want it taken", err)
 	}

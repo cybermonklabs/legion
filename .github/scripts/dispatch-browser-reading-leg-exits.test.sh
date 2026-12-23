@@ -97,13 +97,11 @@ check "and its notice line says the same" \
 
 echo "case: a shard leg whose groups failed no row"
 root=$(fixture groups-green shard-2)
-manifest "$root" shard-2 pull-request-shard-5 pull-request-shard-201
-report "$root" pull-request-shard-5 0
-report "$root" pull-request-shard-201 0
+manifest "$root" shard-2 full-shard-5 full-shard-201
+report "$root" full-shard-5 0
+report "$root" full-shard-201 0
 run_exits "$root"
-check "reads the pull-request lane's groups too" \
-  "$(is "$(seen "$root")" 'report-pull-request-shard-201.zip report-pull-request-shard-5.zip')"
-check "and says the leg died outside the suite" \
+check "says the leg died outside the suite" \
   "$(contains "$(said "$root")" 'ended failure with no failed row in the merged report, so it died outside the suite$')"
 
 echo "case: a group the manifest names left no report"
@@ -140,6 +138,13 @@ run_exits "$root"
 check "says the manifest could not be read" \
   "$(contains "$(said "$root")" 'its manifest of the groups it ran could not be read')"
 check "and merges nothing" "$(is "$(seen "$root")" "")"
+root=$(fixture other-lane-identity shard-1)
+manifest "$root" shard-1 other-shard-5
+report "$root" other-shard-5 1
+run_exits "$root"
+check "a <lane>-shard-<n> line of a lane other than full is no group's identity either" \
+  "$(contains "$(said "$root")" 'its manifest of the groups it ran could not be read')"
+check "and its report is not merged" "$(is "$(seen "$root")" "")"
 
 echo "case: an alone leg keeps its own report"
 root=$(fixture alone alone-webkit-alone)

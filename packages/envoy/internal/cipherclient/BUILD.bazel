@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "cipherclient",
     srcs = [
+        "accountsession.go",
         "brokerclient.go",
         "connproof.go",
         "detect.go",
@@ -13,11 +14,17 @@ go_library(
         "github_actions.go",
         "githubactions.go",
         "lifetimebound.go",
+        "policy_retry.go",
         "pool.go",
         "remedy.go",
         "signinauthority.go",
         "signinstore.go",
         "source.go",
+        # testhooks.go's //go:build cipher_test_backoff keeps it out of every configuration but the
+        # one that tag selects, //packages/envoy/cmd/cipher:cipher_test_backoff's gotags, which
+        # rules_go applies to that binary's dependencies; Gazelle reads the tag as false.
+        "testhooks.go",  # keep
+        "tokenfile.go",
         "tokentransport.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipherclient",
@@ -25,6 +32,8 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/dpopproof",
@@ -45,6 +54,8 @@ go_library(
 go_test(
     name = "cipherclient_test",
     srcs = [
+        "accountsession_policy_retry_test.go",
+        "accountsession_test.go",
         "airlock_placeholder_test.go",
         "connproof_test.go",
         "detect_test.go",
@@ -62,7 +73,6 @@ go_test(
         "machine_identities_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
-        "parallel_rule_test.go",
         "pool_printed_test.go",
         "pool_test.go",
         "printed_test.go",
@@ -75,6 +85,8 @@ go_test(
         "signinauthority_test.go",
         "signinstore_test.go",
         "stub_test.go",
+        "testhooks_test.go",
+        "tokenfile_test.go",
         "tokentransport_test.go",
         "urlcredential_test.go",
         "wire_test.go",
@@ -84,6 +96,7 @@ go_test(
         ":google_auth_srcs",
     ],  # keep
     embed = [":cipherclient"],
+    embedsrcs = ["testhooks.go"],
     env = {
         "LEGION_GOOGLE_AUTH_SOURCES": "$(rlocationpaths :google_auth_srcs)",
     },  # keep
@@ -92,6 +105,8 @@ go_test(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
@@ -103,7 +118,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
         "@com_google_cloud_go_auth//credentials",

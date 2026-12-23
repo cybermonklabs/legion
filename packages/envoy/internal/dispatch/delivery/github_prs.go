@@ -190,9 +190,12 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	if status == http.StatusNotFound || status == http.StatusGone {
-		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w (status %d)", owner, repo, number, ErrPullRequestNotFound, status)
+		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w: %w", owner, repo, number, ErrPullRequestNotFound, &githubapp.StatusError{Status: status, Body: string(body)})
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, owner+"/"+repo, pullPath); err != nil {
+		if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			err = fmt.Errorf("%w: %w", err, &githubapp.StatusError{Status: status, Body: string(body)})
+		}
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
 	}
 	var payload pullRequestPayload
@@ -202,6 +205,49 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 	return payload, nil
 }
 
+// fetchRepositoryParent is the repository GitHub names as owner/repo's parent, the one it was forked
+// from (GET /repos/{owner}/{repo}, its `parent`), and "" for a repository that is no fork, read under
+// token through readGitHubPage's bounded retry; every failure is
+// githubapp.CheckRepositoryResponse's, wrapped naming the repository. A pull request GitHub lists for
+// a fork's commit is the parent's only where its repository is this one (parentRepositoryOf).
+func fetchRepositoryParent(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string) (string, error) {
+	repoPath := fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))
+	body, status, header, err := readGitHubPage(ctx, waits, client, token, repoPath)
+	if err == nil {
+		err = githubapp.CheckRepositoryResponse(status, header, body, owner+"/"+repo, repoPath)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the parent of %s/%s: %w", owner, repo, err)
+	}
+	var answer struct {
+		Parent *struct {
+			FullName string `json:"full_name"`
+		} `json:"parent"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return "", fmt.Errorf("decode the repository %s/%s: %w", owner, repo, err)
+	}
+	if answer.Parent == nil {
+		return "", nil
+	}
+	return answer.Parent.FullName, nil
+}
+
+// forkParentOf is fetchRepositoryParent through parents, a memo of the parent of each repository a
+// caller reads, keyed by owner/repo lowercased, so one pass reads each fork's parent once.
+func forkParentOf(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, parents map[string]string) (string, error) {
+	key := strings.ToLower(owner + "/" + repo)
+	if parent, read := parents[key]; read {
+		return parent, nil
+	}
+	parent, err := fetchRepositoryParent(ctx, waits, client, token, owner, repo)
+	if err != nil {
+		return "", err
+	}
+	parents[key] = parent
+	return parent, nil
+}
+
 // commitPullPages bounds the pages of one commit's pull requests: a commit is in few pull
 // requests, and one GitHub lists in more pages fails its read rather than standing at a part of
 // them.
@@ -209,16 +255,17 @@ const commitPullPages = 10
 
 // fetchCommitPullPayloads is every pull request GitHub associates with one commit
 // (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), every page GitHub's Link names up to
-// commitPullPages, each page through pageRetry's bounded retry under a token of its own,
-// decoded as the same pullRequestPayload the single-pull-request read answers, so both of the head
-// row's GitHub readers build it from one type. Dispatch reads this when a result names a commit
-// that is the head of no pull request it has an event for, so a pull request opened while Dispatch
-// was not listening is known at once.
+// commitPullPages, each page through pageRetry's bounded retry under a token of its own and read
+// within githubapp.CommitPullRequestsResponseLimit, decoded as the same pullRequestPayload the
+// single-pull-request read answers, so both of the head row's GitHub readers build it from one
+// type. Dispatch reads this when a result names a commit that is the head of no pull request it has
+// an event for, so a pull request opened while Dispatch was not listening is known at once.
 //
 // A commit the repository does not have answers an empty list, as GitHub's own 422 for it
 // does. Every other answer is githubapp.CheckRepositoryResponse's, so a 403 or 404 is
 // githubapp.ErrRepositoryUnreadable, which the results read takes as unknown, never as a
-// commit it placed elsewhere.
+// commit it placed elsewhere. A page past the bound is a *githubapp.ResponseTooLargeError and
+// answers no pull request, so the results read takes it as a failed read too.
 func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, sha string) ([]pullRequestPayload, error) {
 	var payloads []pullRequestPayload
 	err := client.ListCommitPullRequests(ctx, owner, repo, sha, commitPullPages, pageRetry(waits), func(body []byte) error {
@@ -389,6 +436,9 @@ func SearchMergedPullRequests(ctx context.Context, waits pageClock, client *gith
 // searches at once -- the same reasoning as reconcile.go's reconcilePartialConcurrency: enough to
 // meaningfully parallelize an App installed on several accounts without treating one reconcile
 // pass as free to hammer GitHub as hard as it can.
+// This bounds the search workers, not HTTP concurrency: the client's bulk GraphQL lane shares
+// four connections across installations. A page that cannot take its slot inside the client's
+// 20-second wait or the caller's earlier deadline returns a slot error without sending.
 const installationSearchConcurrency = 8
 
 // SearchMergedPullRequestsAcrossInstallation finds every pull request merged in [since, until)
@@ -644,10 +694,10 @@ func fetchSearchPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 	}
 	body, status, header, err := queryGitHubPage(ctx, waits, client, token, searchPullRequestsQuery, variables)
 	if err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	var response searchPullRequestsResponse
 	if err := json.Unmarshal(body, &response); err != nil {

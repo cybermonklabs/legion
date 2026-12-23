@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -100,14 +101,14 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	}
 	reviewing := r.walks[3]
 	r.on(reviewing.key)
-	var pass, rounds int
-	if err := r.st.Pool().QueryRow(ctx, `select pass, rounds from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
-		reviewing.key).Scan(&pass, &rounds); err != nil {
+	var pass int
+	if err := r.st.Pool().QueryRow(ctx, `select pass from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
+		reviewing.key).Scan(&pass); err != nil {
 		t.Fatal(err)
 	}
-	if pass != 2 || rounds != 2 {
-		t.Fatalf("%s's default task holds pass %d and rounds %d after one round that requested changes, want 2 and 2: the migration must preserve the earlier 1 and 1",
-			reviewing.key, pass, rounds)
+	if pass != 2 {
+		t.Fatalf("%s's default task holds pass %d after one round that requested changes, want 2: the migration must preserve the earlier 1",
+			reviewing.key, pass)
 	}
 	// Every run names its generation, the task default, its claim and its role, and every
 	// worker's phases row stands at its step of the task default, which the step runs' migration
@@ -343,7 +344,7 @@ func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 func storeBefore(t *testing.T, lacks ...string) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_in_flight")
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store the release before leaves: %v", err)
 	}

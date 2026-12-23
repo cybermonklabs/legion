@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-api/* TestTheAnswersReadRecordsTheRowsTheDoneViewDraws os.ReadFile (myAnswersHeadFixture and myAnswersHeadV2Fixture, ../../../../contracts/fixtures/dispatch-api): the answers reads of both versions it served are compared with the committed fixtures, which it writes under -update
-
 import (
 	"bytes"
 	"cmp"

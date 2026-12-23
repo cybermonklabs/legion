@@ -178,8 +178,8 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 // steps, in planning. The event of the change's own todo write then comes back. It moves nothing:
 // the hold stands, at the change's generation. Read as a person's todo on a held root, it released
 // the hold and started the stopped task again (releaseHeldRoot). The change then goes on as it
-// would without the event: a later version of the plan that replaces the stopped task releases the
-// hold at the same generation, and the root's start of the new task's first step is owed.
+// would without the event: a later version of the plan that gives the stopped task new steps
+// releases the hold at the same generation, and the root's start of the task's first step is owed.
 func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -203,8 +203,9 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 		t.Fatalf("the change's task after the event = %+v, want it still stopped", task)
 	}
 
-	mustTake(t, "a version replacing the stopped task", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1,
-		givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
+	kept.ID = plan.DefaultTask
+	mustTake(t, "a version giving the stopped task new steps", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1, kept)))
 	released := rig.issue(waitRoot)
 	if released.Generation != changeGeneration || released.NextChange != changeGeneration || released.Phase != phase.Implementing || released.Hold != nil {
 		t.Fatalf("%s after the version stands at generation %d (change %d) in %s with hold %+v, want its change %d in implementing, unheld",
@@ -212,7 +213,7 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 	}
 	starts := roleStartsOf(t, rig.pool, waitRoot, claim.RoleImplementer)
 	if len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Generation != changeGeneration {
-		t.Fatalf("the implementer's starts of %s = %+v, want the one of the new task's first step at generation %d", waitRoot, starts, changeGeneration)
+		t.Fatalf("the implementer's starts of %s = %+v, want the one of the task's first step at generation %d", waitRoot, starts, changeGeneration)
 	}
 }
 
@@ -277,15 +278,23 @@ func promotedChild(t *testing.T, rig *waitRig) string {
 
 // handOverFence is the rig's hand-over of the child as the close of its tree's linger at the rig's
 // generation leaves it waiting: the fence of that hand-over (record.Handover) and the hand-over's
-// status row, queued over the status Dispatch shows. A valid fence is one the linger still holds:
-// a person closed the root, whose tree lingers at that generation. A stale one is one a reopen of
-// the root cancelled.
+// status row, queued over the status Dispatch shows. A valid fence is one no reopen has cancelled:
+// a person closed the root, its linger at that generation has ended, and it still lingers at that
+// generation (record.Issue.LingersAt). A stale one is one a reopen of the root cancelled: the
+// reopen moves the root on to its next generation with its linger cleared, in the transaction
+// that cancels the fence (admit's readmit and endTreeGeneration).
 func (r *waitRig) handOverFence(stale bool) record.Handover {
 	r.t.Helper()
 	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
-	if !stale {
-		root := r.issue(waitRoot)
-		until := r.now.Add(time.Hour)
+	root := r.issue(waitRoot)
+	if stale {
+		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
+		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
+		seedAt(r.t, r.pool, root, phase.Admitted)
+	} else {
+		// The hand-over row stands only once the root's linger has ended (workflow's
+		// lingerExpired), so the deadline is the engine's clock, not after it.
+		until := r.now
 		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
 		seedIssue(r.t, r.pool, root)
 	}
@@ -341,12 +350,12 @@ func (r *waitRig) reasserts(key string) int {
 }
 
 // A hand-over row of the child waits, queued while its change's todo row was unfinished, with its
-// fence: one the linger of the child's tree still holds, and one a reopen of the root cancelled.
-// The event of the change's own todo write then comes back, labelled, as a hand-over's own todo
-// comes. It moves nothing, the fence stands and nothing is re-asserted: the event is not the
-// hand-over's. Read as the hand-over's todo, a stale fence was deleted and the child's status
-// re-asserted over the todo (rejectStaleHandover), and the hand-over's own event then found no
-// fence.
+// fence: one that stands at the end of the linger of the child's tree, and one a reopen of the
+// root cancelled. The event of the change's own todo write then comes back, labelled, as a
+// hand-over's own todo comes. It moves nothing, the fence stands and nothing is re-asserted: the
+// event is not the hand-over's. Read as the hand-over's todo, a stale fence was deleted and the
+// child's status re-asserted over the todo (rejectStaleHandover), and the hand-over's own event
+// then found no fence.
 func TestTheMarkedEventLeavesAWaitingHandOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -21,7 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The repository an issue's record is corrected onto is Dispatch's own fact, and these tests read
@@ -87,7 +89,7 @@ func newCorrectionRig(t *testing.T) *correctionRig {
 		generation: correctionGeneration,
 	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories, Steps: config.DesignGateOff.Steps(),
-		Clock: func() time.Time { return correctionMoment }}, quietLogger())
+		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, correctionProject, quietLogger())
 	recordCorrectionRoot(t, r.pool, r.records, correctionKey, "root", 0)
 	return r
@@ -170,7 +172,7 @@ func (r *correctionRig) follow(seq int64, resolved string) {
 	fact := r.prepared(intake.ListedIssue(dispatch.IssueSummary{Key: correctionKey, Title: "root", Status: "in_progress", Rank: "A",
 		HandedOver: true, LastSeq: seq, ResolvedRepo: resolved}))
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		stored, err := r.records.Issue(ctx, tx, correctionKey)
@@ -578,7 +580,7 @@ func newRuntimeCorrectionRig(t *testing.T) (*correctionRig, *workflowRuntime, *d
 	w := &workflowRuntime{pool: pool, records: records, repositories: repos, defaultBranches: branches, installs: &installations{},
 		dispatch: &repositoryDispatch{}, dispatchProject: correctionProject, log: quietLogger()}
 	engine := workflow.New(records, workflow.Config{Project: correctionProject, Repositories: w, Steps: config.DesignGateOff.Steps(),
-		Clock: func() time.Time { return correctionMoment }}, quietLogger())
+		Clock: func() time.Time { return correctionMoment }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, correctionProject, quietLogger())
 	r := &correctionRig{t: t, pool: pool, records: records, engine: engine, admission: admission, generation: correctionGeneration}
 	return r, w, branches

@@ -16,7 +16,7 @@ import (
 // again must end well inside that, before the route's other work.
 const ciPublishBound = 2 * time.Second
 
-// PublishCI publishes item, a CI-lane envelope (contracts.GithubWorkflowJobEnvelope or
+// PublishCI publishes item, a CI-lane envelope (contracts.GithubCIEnvelope or
 // contracts.GithubCIMarkerEnvelope), on its own topic to topology.CIEventsStream under the message
 // id of GitHub's delivery GUID (item.SourceEventID), so the stream keeps one copy of a delivery sent
 // again within its duplicate window, and returns the stream's acknowledgement. The publish expects
@@ -27,7 +27,7 @@ const ciPublishBound = 2 * time.Second
 // the subject, as during a leader change of that stream, is sent again within that bound
 // (sendStored, sentAgainWhileNoStream), a few times at most by that loop's growing pauses. Its
 // answers are those of every stored publish (publishStoredEnvelope): ErrTooLarge for an envelope
-// past the connected server's max payload, read from the server's INFO, before anything is sent,
+// past the max payload every send of the client is held to (payloadLimit), before anything is sent,
 // and before the envelope is encoded where its payload alone is past it, since the encoding holds
 // the payload and more, so a body of up to the webhook route's 25 MiB is not copied to be refused;
 // ErrInvalidSubject; ErrPublishDenied where the grant denies the subject;
@@ -41,7 +41,7 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	}
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, ciPublishBound)
 	defer cancel()
-	if maxPayload, known := advertisedMaxPayload(ctx, c.Connection()); known && int64(len(item.Payload)) > maxPayload {
+	if maxPayload := c.payloadLimit(); maxPayload > 0 && int64(len(item.Payload)) > maxPayload {
 		return StoredAck{}, fmt.Errorf("%w: a payload of %d bytes against the server's max payload of %d bytes",
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}

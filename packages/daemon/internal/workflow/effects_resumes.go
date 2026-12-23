@@ -2,9 +2,9 @@ package workflow
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -174,6 +174,9 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			}
 			work, marks.roundNamed = namingReviewRun(work, role, at, s.plan, row, run, other), true
 		}
+	}
+	if marks.retryReason != "" {
+		work = strings.TrimSpace(work) + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
 }

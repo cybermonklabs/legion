@@ -41,8 +41,7 @@ async function expandedThread(page: Page, rootId: string): Promise<Locator> {
   return card;
 }
 
-// @pr: Create through answer to close: an ask is a thread - replies before and after the answer, and then a live agent's reply.
-test("an ask is a thread: replies before and after answering, then a live agent reply @pr", async ({
+test("an ask is a thread: replies before and after answering, then a live agent reply", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

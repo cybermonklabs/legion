@@ -88,6 +88,11 @@ compose_resolves() {
       awk -v key="$name=" 'index($0, key) == 1 && !found { print substr($0, length(key) + 1); found = 1 }'
   )
 }
+# Read the image a plain Compose command would use after the deployer has exited.
+compose_dispatch_image() {
+  "$docker_direct" compose -f "$compose/dispatch.compose.yml" config --format json |
+    jq -er '.services.dispatch.image'
+}
 # good_deploy NAME VAR=value... deploys with the login check's callback right, so only a check that
 # dials the wrong port, or a write Compose reads otherwise, can stop it. NAME is the row's.
 good_deploy() {
@@ -103,7 +108,7 @@ good_deploy() {
     fail "$name: a good deploy did not land, or was rolled back"
   fi
   tag=$(compose_resolves ENVOY_IMAGE_TAG "$@")
-  [[ "$tag" == new-image ]] || fail "$name: Compose resolves ENVOY_IMAGE_TAG to '$tag' after the deploy, not new-image"
+  [[ "$tag" == "$default_ref" ]] || fail "$name: Compose resolves ENVOY_IMAGE_TAG to '$tag' after the deploy, not '$default_ref'"
   [[ $(grep -cE '^[[:space:]]*(export[[:space:]]+)?ENVOY_IMAGE_TAG[[:space:]]*=' "$compose/.env") == 1 ]] ||
     fail "$name: more than one line sets ENVOY_IMAGE_TAG after the deploy"
   # The schema record the deployer wrote is the value Compose reads back.
@@ -293,12 +298,12 @@ with_line DISPATCH_PORT "DISPATCH_PORT=\${PORT_FROM_SHELL}"
 good_deploy 'DISPATCH_PORT=${PORT_FROM_SHELL}' PORT_FROM_SHELL=9123 AUTODEPLOY_TEST_PORT=9123
 printf 'PASS: %s\n' "DISPATCH_PORT=\${PORT_FROM_SHELL} is read from the deployer's environment as Compose resolves it, and a good deploy lands"
 # The tag an operator wrote as `export ENVOY_IMAGE_TAG="old-image"` is read as old-image, and the
-# deploy's write leaves Compose reading new-image from one line, not the operator's line.
+# deploy's write leaves Compose reading the pinned reference from one line, not the operator's line.
 fresh_env
 with_line ENVOY_IMAGE_TAG 'export ENVOY_IMAGE_TAG="old-image"'
 good_deploy 'export ENVOY_IMAGE_TAG="old-image"'
 [[ "$output" == *"(deployed old-image)"* ]] || fail 'the deployer did not read export ENVOY_IMAGE_TAG="old-image" as old-image'
-printf 'PASS: %s\n' 'export ENVOY_IMAGE_TAG="old-image" is read as old-image, and the deploy leaves one line that sets ENVOY_IMAGE_TAG, to new-image'
+printf 'PASS: %s\n' 'export ENVOY_IMAGE_TAG="old-image" is read as old-image, and the deploy leaves one line with the pinned reference'
 # A DISPATCH_PORT Compose resolves to no port is refused before the backup.
 fresh_env
 with_line DISPATCH_PORT 'DISPATCH_PORT=not-a-port'
@@ -523,23 +528,10 @@ printf 'PASS: %s\n' 'a deploy with BACKUPS on another filesystem than the env fi
 
 # The deployer reads only through `docker compose config --format json`, so it runs on Compose
 # releases that lack `config --environment` (before 2.28): a good deploy lands through Compose
-# 2.12.2, the oldest release measured, the release binary taken by digest out of this repository's
-# copy of the image that ships it (compose-2.12.2_test.sh). A wrapper is the `docker` that hands
-# `compose ...` to it, and counts the calls, so the row cannot pass on another Compose.
-# shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
-. "$(dirname "$0")/compose-2.12.2_test.sh"
-compose_2_12="$root/docker-compose-2.12.2"
-take_compose_2_12 "$real_docker" "$compose_2_12" ||
-  fail 'UNKNOWN: could not take Compose 2.12.2 out of its image, so the oldest release was not judged'
-cat >"$root/docker-2.12" <<EOF
-#!/usr/bin/env bash
-[[ "\$1" == compose ]] || exec "$real_docker" "\$@"
-shift
-printf '%s\n' "\$*" >>"$root/compose-2.12.calls"
-exec "$compose_2_12" "\$@"
-EOF
-chmod +x "$root/docker-2.12"
-[[ "$("$root/docker-2.12" compose version --short)" == 2.12.2 ]] || fail 'UNKNOWN: the Compose 2.12.2 wrapper does not run 2.12.2'
+# 2.12.2, the oldest release measured. Count the calls to that binary, so this case cannot pass
+# on the newer release by mistake.
+make_test_compose "${DOCKER_COMPOSE_2_12_2:-}" 2.12.2 "$root/docker-2.12" "$root/compose-2.12.calls" ||
+  fail 'UNKNOWN: could not run the declared Compose 2.12.2 binary'
 : >"$root/compose-2.12.calls"
 fresh_env
 test_real_docker="$root/docker-2.12"
@@ -547,6 +539,6 @@ good_deploy 'a deploy through Compose 2.12.2'
 unset test_real_docker
 [[ $(grep -c ' config ' "$root/compose-2.12.calls") -ge 2 ]] ||
   fail "UNKNOWN: Compose 2.12.2 served $(grep -c ' config ' "$root/compose-2.12.calls") config reads, want the one of the tag and the schema record, and the settings'"
-printf 'PASS: %s\n' 'a good deploy lands through Compose 2.12.2, taken by digest out of its image'
+printf 'PASS: %s\n' 'a good deploy lands through the declared Compose 2.12.2 binary'
 }
 

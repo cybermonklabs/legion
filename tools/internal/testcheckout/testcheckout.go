@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 // Main runs m in the directory that file, a file of the test's own package, resolves to, and
@@ -21,5 +23,5 @@ func Main(m *testing.M, file string) {
 		fmt.Fprintln(os.Stderr, "run in the checkout's directory of the package:", err)
 		os.Exit(1)
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
