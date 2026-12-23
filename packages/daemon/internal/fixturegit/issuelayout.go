@@ -2,7 +2,6 @@ package fixturegit
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -128,12 +127,9 @@ func (l *IssueLayout) Do(dir string, argv ...string) string {
 // Shell runs line as a role's shell runs a command its task gives it: `sh -c` in the layout's
 // root, which is no working copy, so a line that needs one goes there itself, under the layout's
 // environment with LEGION_WORKSPACE naming the issue's working copy, as a role's environment names
-// it. It answers what the line printed and its error, failing nothing itself.
+// it, and bounded as each of the runner's commands is (Runner.Try). It answers what the line
+// printed and its error, failing nothing itself.
 func (l *IssueLayout) Shell(line string) (string, error) {
 	l.tb.Helper()
-	cmd := exec.Command("sh", "-c", line)
-	cmd.Dir = l.Root
-	cmd.Env = append(append([]string(nil), l.runner.Env...), "LEGION_WORKSPACE="+l.Issue)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return l.runner.With("LEGION_WORKSPACE="+l.Issue).Try(l.Root, "sh", "-c", line)
 }

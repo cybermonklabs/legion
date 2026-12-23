@@ -117,7 +117,7 @@ case "$1" in
           [ "$#" -ge 2 ] || refuse "docker run $1 with no value"
           shift 2
           ;;
-        --name | --cpus | --memory | -e)
+        --name | --cpus | --memory | --shm-size | -e)
           [ "$#" -ge 2 ] || refuse "docker run $1 with no value"
           args+=("$1")
           add_name "$2"
@@ -185,6 +185,9 @@ container_state() {
 owned+=("$container")
 run_case "$container"
 require_url 'creation'
+shm_size="$("$real_docker" container inspect -f '{{.HostConfig.ShmSize}}' "$container")"
+[ "$shm_size" = 1073741824 ] ||
+  fail "the created container has $shm_size bytes of shared memory; want 1073741824"
 wait_ready "$container"
 preload="$(psql_in "$container" 'show shared_preload_libraries')"
 if ! [[ "$preload" =~ (^|,)[[:space:]]*pg_stat_statements[[:space:]]*(,|$) \
@@ -200,7 +203,7 @@ psql_in "$container" "begin; select 1; prepare transaction '$gid';" >/dev/null
 [ "$(psql_in "$container" "select count(*) from pg_prepared_xacts where gid = '$gid'")" = 1 ] ||
   fail "the created server lists no prepared transaction $gid after preparing it"
 psql_in "$container" "rollback prepared '$gid';" >/dev/null
-printf 'PASS: creation loads both libraries, reports max_prepared_transactions=%s, and prepares and rolls back a real transaction\n' "$max_prepared"
+printf 'PASS: creation sets 1 GiB of shared memory, loads both libraries, reports max_prepared_transactions=%s, and prepares and rolls back a real transaction\n' "$max_prepared"
 
 # Reuse: a second run keeps the same running container, neither replaced nor restarted.
 created="$(container_state "$container")"
@@ -213,8 +216,9 @@ printf 'PASS: reuse prints the URL and keeps the same running container, id and 
 # Refusal: the same image with both preloads and compression off, created without the prepared
 # setting, runs with PostgreSQL's default of no prepared transactions. This shell's PATH has no
 # wrapper, so docker here is the real one.
+# Give it 1 GiB of shared memory so the refusal tests prepared transactions, not /dev/shm.
 owned+=("$old_container")
-docker run -d --name "$old_container" --cpus 2 --memory 2g \
+docker run -d --name "$old_container" --cpus 2 --memory 2g --shm-size 1g \
   -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch "$loaded" \
   -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off >/dev/null
 wait_ready "$old_container"

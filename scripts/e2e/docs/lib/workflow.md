@@ -8,7 +8,7 @@ The Claude Code backend proof sources it after [`lib/rig.sh`](./rig.md#librigsh)
 . "$root/scripts/e2e/lib/workflow.sh"     # sourced, never run
 ```
 
-The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_container` (the daemon's Postgres).
+The caller sets `work` (holding `legion`, `legion.yaml`, `operator-token`, `dispatch-auth-header` and `dispatch-human-header`, the last two written by the caller), `project`, `repo`, `dispatch_base`, `dispatch_actor` (the session every proof-human write names as its actor, or empty), and `pg_url` (the daemon's Postgres, the `legion-testpg` cluster [`lib/tmux-deployment.sh`](./tmux-deployment.md#libtmux-deploymentsh)'s `start_postgres` starts, which `db_value` reads with `psql`).
 It defines `note` and `fail`, and the runtime seam, the only reads that depend on where an agent runs:
 
 | seam | the caller's definition |
@@ -52,7 +52,8 @@ planning, whose planner runs its gap analyst and its plan-review rounds, which h
 The handoff checks read the daemon's phase record (the `phases` table joined to `issues`, and the same row as `legion state --json` shows it under `.workers[ROLE]`), not the ids of the facts it processed, so they hold whatever format a handoff event id takes.
 A role's completion of a file-backed phase (planning, implementing, testing, reviewing) carries its handoff report, which the daemon writes as the Dispatch handoff record as itself (`legion-daemon:<project>`, on its broker token), naming the session the role's claim registered as the record's `step_session` (`handoffRecord`:
 its id and version), and the head that report names under `head` (`handoff_commit`:
-the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`, and for retro and the merger the commit the workspace stands on).
+the head the work it reports was done against, which for the implementer in implementing the `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`).
+The merger's report names the pull request head GitHub merged, not the workspace head.
 The daemon empties both when a transition starts that role on a new phase (`clearHandoff`, `packages/daemon/internal/workflow/effects_handoffs.go`).
 A round is the count of the move back `reviewing-implementing` (`review_round`): on the implementer's phases row for an issue with no plan rows, and on its task (`plan_tasks.backward_moves`) for one with plan rows.
 Read right after the transition a completion caused, a role's handoff is that phase's own:

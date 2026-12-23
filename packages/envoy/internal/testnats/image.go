@@ -121,7 +121,11 @@ func ImageStore(t testing.TB) []testcontainers.ContainerCustomizer {
 			t.Errorf("remove the store volume %s: %v", name, err)
 			return
 		}
-		defer provider.Close()
+		defer func() {
+			if err := provider.Close(); err != nil {
+				t.Errorf("close the Docker provider that removes the store volume %s: %v", name, err)
+			}
+		}()
 		if err := provider.Client().VolumeRemove(context.Background(), name, true); err != nil {
 			t.Errorf("remove the store volume %s: %v", name, err)
 		}

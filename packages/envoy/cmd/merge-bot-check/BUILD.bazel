@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
-# This test is compiled only by required_check_carriers_test.
-# gazelle:exclude required_check_carriers_test.go
-
 go_library(
     name = "merge-bot-check_lib",
     srcs = [
@@ -36,8 +33,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/merge-bot-check",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/mergebot",
@@ -86,23 +83,11 @@ go_test(
     data = glob(["testdata/**"]) + ["job-minutes.sh"],
     embed = [":merge-bot-check_lib"],
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",
-    ],
-)
-
-# The one carrier of each required check, over every workflow file, in a test of its own so that a
-# change to a workflow reruns it alone of this package's tests.
-# keep
-go_test(
-    name = "required_check_carriers_test",
-    srcs = ["required_check_carriers_test.go"],
-    data = ["//:github_workflows"],
-    embed = [":merge-bot-check_lib"],
-    deps = [
-        "//packages/envoy/internal/dispatch/mergebot",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
