@@ -838,7 +838,6 @@ This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spa
 A receipt holds the run id, the component, its absolute path, SHA-256 and size, the builder and the directory it ran in, the commit the checkout stood on (which a stamped binary also carries as its `-X` stamp, and the same-source control's binary does not), and the SHA-256 and size of `git status --porcelain=v1 -z` in that checkout.
 It is written once per built file in a test process and stays when the row that first asked for the build skips, since later rows consume the same build; a failure to write it fails that row and every later row that asks for the same build.
 A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` in the test spawn's environment, which Bazel's execution log records.
-The newest-release target inherits `GITHUB_SHA`, the commit CI checked out, into that environment only so that the log records it (`env_inherit` in `packages/envoy/cmd/dispatch/BUILD.bazel`): no test reads it.
 A changed checkout still runs: its receipt records a non-empty tree status, and the reader refuses that receipt.
 Neither link shows which sources the compiler read.
 
@@ -847,9 +846,9 @@ That commit is a constant of the BUILD file, `1111111111111111111111111111111111
 The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
 Only those targets write declared receipts.
-The release route's newest-release target (`dispatch_twobuild_newest_release_test`) declares nothing of this tree's side, so its receipts keep the native form above: the checkout's commit, which the reader compares with the run's `GITHUB_SHA`, and its tree status.
+The release route uses `dispatch_twobuild_previous_test`. It reads the declared release build selected by `TWO_BUILDS_PREVIOUS`; without that override it uses the checked-in pin.
 Release N+1, which the two next-release rows boot (`nextRelease`), is declared there too: `DISPATCH_NEXT_RELEASE_BUILDS` names `dispatch_next_release_builds`, this tree's `envoy-dispatch` built offline with each set's migrations edited and each baseline that covers an edited file left out, beside the edited files and the list of those baselines, which the row compares with its own edit and its own list before it boots the binary.
-With no such variable, a row builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines, as the newest-release target does.
+With no such variable, a native Go test run builds N+1 itself with `go build -overlay` in the checkout, leaving out the same baselines.
 The two rows that plant a migration of their own (`candidateWithLaneMigration`) are declared the same way: `DISPATCH_PLANTED_MIGRATION_BUILDS` names `dispatch_planted_migration_builds`, this tree's `envoy-dispatch` built offline with each planted file added to the store's migrations, beside the file, which the row compares with its own SQL before it runs the binary, and with no such variable the row builds it with `go build -overlay` in the checkout.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps served build R live while failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.

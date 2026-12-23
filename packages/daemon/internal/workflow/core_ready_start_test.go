@@ -12,16 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A completion the workflow core takes as the pass of its task's last step starts each task that
-// pass made ready, as the engine's own move past a task's last step does (transition, startReady):
-// a, one implementer's step, runs with its run open, and d, one implementer's step of its own agent
-// that needs a, waits. a's implementer completes through the completion route, whose move the core
-// makes: a has passed its steps, done on a run of the earlier rule and passed on a run of task
-// attestation, where a passed need counts as done (needsDone). d then runs at its first step, its
-// start queued under its own agent's claim, and a's run ended passed, the end the core named.
-//
-// The fault it catches is a core move past a task's last step that starts none of the tasks it made
-// ready (its control: Save queueing no ready start, under which d waits at no act).
 func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -47,7 +37,6 @@ func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 						return err
 					}
 				}
-				// The issue's branch holds a's pull request alone, not the root's #42.
 				return records.DeletePullRequest(t.Context(), tx, root.Repo, 42)
 			})
 			if tc.attests {

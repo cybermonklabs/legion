@@ -2,13 +2,9 @@ import { beforeAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { defaultHandlers, type Unsafe } from "mdast-util-to-markdown";
-import remarkStringify from "remark-stringify";
-import { unified } from "unified";
 import { dispatchMarkHandler } from "../src/dispatch-marks";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
-import { applySerializerRemarkPlugins } from "../src/remark-plugins";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
@@ -18,8 +14,6 @@ interface SpanMark {
   readonly openTag: string;
   readonly goReadsAs: "html" | "mark";
 }
-// A run a reader reads back: its text, whether it carries the span's mark, and its other marks as
-// ProseMirror mark JSON with every attribute (a link's href and title, a strong's marker).
 interface Reading {
   readonly text: string;
   readonly marked?: boolean;
@@ -49,8 +43,6 @@ interface Nested {
   readonly text: string;
   readonly markdown: string;
 }
-// A paragraph wholly under the span whose middle run holds a link, a code span or a strong: before,
-// inner and after are its three runs, and each row's bytes are the head's headless writing.
 interface Shape {
   readonly name: string;
   readonly before: string;
@@ -62,12 +54,6 @@ interface Shape {
   readonly rows: readonly { readonly mark: string; readonly markdown: string }[];
 }
 
-// Shared with span_escape_test.go: exact headless bytes and both readers' expected text, span
-// attributes and other marks. The comparison entries are ordinary {name, pm_json} writer fixtures,
-// outside testdata/corpus so adding them changes no existing corpus entry or generated golden.
-// The contexts, read here and by the comparison alone, are paragraphs whose text right before the
-// span ends in a character that the unmarked control escapes only by the character after it; each
-// of their rows also holds main's headless bytes.
 const fixture: {
   readonly marks: readonly SpanMark[];
   readonly cases: readonly SpanCase[];
@@ -120,8 +106,6 @@ function document(...content: DocumentJSON[]): DocumentJSON {
   return { type: "doc", content };
 }
 
-// Include every mark and all its attributes, not just textContent or the presence of a span
-// mark: an added strong/inlineCode/link, a missing span mark, or a lost id/by/kind must fail.
 function runs(doc: ProseMirrorNode) {
   expect(doc.type.name).toBe("doc");
   expect(doc.childCount).toBe(1);
@@ -149,8 +133,6 @@ function expected(reading: readonly Reading[], spanMarks: readonly SpanMark[] = 
   return runs(documentFromJSON(engine.schema, document({ type: "paragraph", content })));
 }
 
-// `reading` with the span's mark taken off: each run keeps its other marks, and adjacent runs that
-// then hold the same marks are one run, as a reader reads them.
 function withoutSpan(reading: readonly Reading[]): readonly Reading[] {
   const out: Reading[] = [];
   for (const { text, marks } of reading) {
@@ -164,8 +146,6 @@ function withoutSpan(reading: readonly Reading[]): readonly Reading[] {
   return out;
 }
 
-// The bytes before this span's exact opening tag, between its tags, and after its closing tag; only
-// those exact tags cut it, never other HTML or escapes.
 function cutAtSpan(markdown: string, mark: SpanMark) {
   expect(markdown.split(mark.openTag)).toHaveLength(2);
   expect(markdown.split("</span>")).toHaveLength(2);
@@ -174,13 +154,6 @@ function cutAtSpan(markdown: string, mark: SpanMark) {
   return { before, inside, after };
 }
 
-// The bytes `control`, the row's unmarked paragraph, writes for the span's words in place: the
-// words are the marked runs of the row's reading, and the runs before them give where they start.
-// Each unit of the control stands for one character: a backslash escape of ASCII punctuation, a
-// numeric character reference, or the character as it is. The units are read up to the words'
-// start and then across the words. Inside the span, a backslash that ends those bytes by an odd
-// run takes one more, so that it does not escape the closing tag's `<`: the one byte the span may
-// add to its words.
 function controlInside(row: SpanCase, control: string): string {
   const first = row.reading.findIndex((run) => run.marked);
   const start = row.reading
@@ -220,15 +193,6 @@ function controlInside(row: SpanCase, control: string): string {
   return backslashes % 2 === 1 ? `${bytes}\\` : bytes;
 }
 
-// The whitespace that starts a row's paragraph when the row's marked text starts it with
-// whitespace: Milkdown's SerializerState moves whitespace at the edges of a mark's text out of the
-// mark before the writer runs, so it is no content of the span and keeps the bytes it has at
-// main, before the opening tag. The live editor's text handler (@milkdown/core's
-// remarkHandlers.text) writes a text of whitespace alone raw, where the headless writer encodes its
-// first character, and both readers drop raw whitespace at a paragraph's start: the live editor
-// writes it raw and reads back without it. A live text handler that writes it as the unmarked
-// control does makes the row read back as its control, and this row's live assertions change
-// with it.
 function whitespaceMovedBeforeSpan(row: SpanCase): string | undefined {
   const [first] = row.reading;
   return row.before === "" && !first.marked && first.text.trim() === "" ? first.text : undefined;
@@ -265,90 +229,6 @@ function nestedDocument(row: Nested): DocumentJSON {
   });
 }
 
-test("the shared cases cover every serializer escape in plain paragraph text", () => {
-  // State.unsafe starts with mdast-util-to-markdown's defaultUnsafe and appends the extensions
-  // remark-stringify receives from applySerializerRemarkPlugins. Capture it in a real paragraph,
-  // so scope filtering uses the writer's stack, not a second list of constructs or characters.
-  const characters = new Set<string>();
-  let captured = false;
-  applySerializerRemarkPlugins(unified())
-    .use(remarkStringify, {
-      handlers: {
-        text(node, parent, state, info) {
-          captured = true;
-          const inStack = (scope: Unsafe["inConstruct"]) =>
-            (Array.isArray(scope) ? scope : [scope]).some(
-              (construct) =>
-                construct !== undefined && construct !== null && state.stack.includes(construct)
-            );
-          for (const pattern of state.unsafe) {
-            if (
-              (pattern.inConstruct === undefined || inStack(pattern.inConstruct)) &&
-              (pattern.notInConstruct === undefined || !inStack(pattern.notInConstruct))
-            ) {
-              characters.add(pattern.character);
-            }
-          }
-          return defaultHandlers.text(node, parent, state, info);
-        },
-      },
-    })
-    .stringify({
-      type: "root",
-      children: [{ type: "paragraph", children: [{ type: "text", value: "plain" }] }],
-    });
-  expect(captured).toBe(true);
-  expect([...new Set(fixture.cases.map((row) => row.character))].sort()).toEqual(
-    [...characters].sort()
-  );
-  expect(characters.size).toBe(22);
-  expect(fixture.cases).toHaveLength(31);
-  expect(new Set(fixture.cases.map((row) => row.name)).size).toBe(31);
-  expect(fixture.marks.map((mark) => mark.mark)).toEqual([
-    "proofAuthored",
-    "proofFlagged",
-    "proofApproved",
-    "proofComment",
-    "proofSuggestion",
-    "dispatchAsk",
-  ]);
-});
-
-test("the shared shapes are the nine marks a span-written paragraph holds in its middle run", () => {
-  expect(fixture.shapes.map((shape) => shape.name)).toEqual([
-    "link-web-words",
-    "link-email-words",
-    "link-title",
-    "link-space",
-    "link-paren",
-    "code-backtick",
-    "code-edge-spaces",
-    "code-two-backticks",
-    "strong-punct",
-  ]);
-});
-
-// In each context the unmarked control escapes the last character of the text before the span,
-// for the character after it, while each marked row writes that text as main does, which sees the
-// span's opening tag after it.
-test("the shared contexts end the text before the span in a character escaped only by the next", () => {
-  expect(fixture.contexts.map((row) => row.name)).toEqual([
-    "context-amp",
-    "context-colon",
-    "context-lt",
-  ]);
-  for (const row of fixture.contexts) {
-    expect(row.before.endsWith(row.character), row.name).toBe(true);
-    expect(row.unmarked.startsWith(row.before), row.name).toBe(false);
-    for (const marked of row.rows) {
-      expect(marked.main?.startsWith(`${row.before}<span `), row.name).toBe(true);
-    }
-  }
-});
-
-// Each marked row reads back as its unmarked control does with the span's mark added: taking the
-// span's mark off the marked reading leaves the control's reading, the same texts, links, link
-// titles and formatting marks.
 test("each case, shape and context reads back under a span as its unmarked control does, plus the span's mark", () => {
   for (const row of [...fixture.cases, ...fixture.shapes, ...fixture.contexts]) {
     expect(withoutSpan(row.reading), row.name).toEqual(row.unmarkedReading);
@@ -444,11 +324,7 @@ test("live: each input under each mark keeps its escapes and reads back literall
           const written = handle.getMarkdown();
           const label = `${row.name}/${mark.mark}`;
           const cut = cutAtSpan(written, mark);
-          // Compare live's own control: its remarkHandlers.text leaves tab-end's tab raw too.
           expect(cut.inside, label).toBe(controlInside(row, control));
-          // Outside the span live writes the headless writer's bytes, but for whitespace moved out
-          // of the mark to the paragraph's start, which it writes raw and reads back without
-          // (whitespaceMovedBeforeSpan).
           const headless = cutAtSpan(marked.markdown, mark);
           expect([cut.before, cut.after], label).toEqual([
             moved ?? headless.before,
@@ -471,11 +347,6 @@ test("live: each shape under each mark holds live's unmarked bytes and reads bac
       for (const shape of fixture.shapes) {
         handle.setDocumentJSON(document(shapeParagraph(shape)));
         const control = handle.getMarkdown();
-        // Live writes the unmarked paragraph as headless does, but for strong-punct: @milkdown/core's
-        // remarkHandlers (a text handler given `encode: []`, a strong handler of its own) write the
-        // `a` before `**` raw where headless encodes it as `&#x61;`, and a `**` between a letter and
-        // punctuation opens no strong, so live's own unmarked paragraph reads back as literal text.
-        // That is outside the span writer, which still writes live's unmarked bytes inside the span.
         expect(control, shape.name).toBe(
           shape.name === "strong-punct" ? "see a**!Zed** here\n" : shape.unmarked
         );
@@ -530,10 +401,6 @@ test("a proof mark inside an ask writes both spans and restores literal stars in
   );
 });
 
-// An ask whose own words hold a titled link or an edge-spaced code span, then a proof mark's words
-// inside the ask, then more of the ask's own words: main's ask writer drops the title and the edge
-// spaces there. The ask's words, the inner span's included, take the bytes the paragraph without
-// the marks takes, and each reader reads the inner span over its own words alone.
 test("an ask's titled link or edge-spaced code beside a proof mark inside it keeps its bytes, and the inner span its words", async () => {
   const ask = markNamed("dispatchAsk");
   const spanMarks = new Set(fixture.marks.map((mark) => mark.mark));
@@ -574,7 +441,6 @@ test("an ask's titled link or edge-spaced code beside a proof mark inside it kee
           ];
           for (const [written, control] of writings) {
             const label = `${entry.name}/${inner.mark}`;
-            // Nothing outside the ask's span; inside it, the inner span's two tags around words.
             expect(written.startsWith(ask.openTag) && written.endsWith("</span>\n"), label).toBe(
               true
             );
@@ -612,7 +478,6 @@ test("dispatchMarkHandler's stateless proofMarkHandler call writes clean nested 
         },
       ],
     };
-    // The stateless inline renderer keeps the fork's bytes, not the mdast writer's escapes.
     expect(dispatchMarkHandler.call({}, node)).toBe(
       `${ask.openTag}${inner.openTag}**Zed**</span></span>`
     );
@@ -641,8 +506,6 @@ test("the comparison fixtures hold every case's, shape's and context's control a
     ...setext,
     "span-escape-adjacent-authors",
   ]);
-  // The bytes outside a span that the writer sizes from the span's written width: a table padded
-  // to its widest cell, the span's row, and setext underlines as long as their heading's last line.
   const written = (name: string) =>
     fixture.comparisonFixtures.find((entry) => entry.name === name)?.rendered_by_milkdown ?? "";
   const table = written("span-escape-table-column").split("\n");

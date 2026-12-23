@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/mcpbridge"
 )
 
-// The MCP bridge is a producer too, and its dedupe key is a content hash rather than an upstream
-// delivery id: `<source>.` plus sha256 of the resource URI and the summary, where the summary is a
-// constant sentence whenever the resource read returns no text (`internal/mcpbridge/envelope.go`).
-// Its source is whatever the operator's config names, and `github` is a legal value. Two distinct
-// bridge events on one URI therefore carry one dedupe key, and both must still be published: the
-// bridge is reporting that an event happened, not redelivering the one before it. Keying the
-// publish on the source alone drops the second.
 func TestMCPBridge_TwoEventsSharingADedupeKeyBothLand(t *testing.T) {
 	t.Parallel()
 	env := setupTestEnv(t)
