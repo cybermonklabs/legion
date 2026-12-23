@@ -979,6 +979,45 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 			t.Fatalf("%s is there (%v); a machine that minted nothing keeps no audience", pin, err)
 		}
 	}
+	// launcherFiles makes the rig's key directory holding each of files, "enrollment.error" with a
+	// broker's refusal as its text, and names it in AGENT_SECRETS_KEY_DIR where named is set, as a
+	// box's launcher does; otherwise it is the default key directory a host's commands read.
+	launcherFiles := func(t *testing.T, r *chainRig, named bool, files ...string) {
+		t.Helper()
+		if err := os.MkdirAll(r.keyDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range files {
+			if err := os.WriteFile(filepath.Join(r.keyDir(), name), []byte("broker 503\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if named {
+			r.env["AGENT_SECRETS_KEY_DIR"] = r.keyDir()
+		}
+	}
+	// unfinished is the check of a row whose key directory shows a launcher's enrollment that did
+	// not finish: exit 1 naming why, and no later source asked, the machine's among them.
+	unfinished := func(why string) func(*testing.T, *chainRig, *chainBroker, *gcptest.MetadataServer, int, string, string) {
+		return func(t *testing.T, _ *chainRig, broker *chainBroker, metadata *gcptest.MetadataServer, code int, stdout, stderr string) {
+			t.Helper()
+			want := "AGENT_SECRETS_KEY_DIR holds no key.pem, and its launcher's enrollment did not finish (" + why + ")"
+			if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "no broker identity for this process") {
+				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 1 naming %q, and no fall through to the next source", code, stdout, stderr, want)
+			}
+			if n, exchanges := metadata.TotalRequests(), broker.exchanged(); n != 0 || len(exchanges) != 0 {
+				t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; an unfinished enrollment stops before the machine source", n, exchanges)
+			}
+		}
+	}
+	// machineSigns is the check of a control row: the key directory is passed over, and the machine
+	// source signs with one exchange.
+	machineSigns := func(t *testing.T, _ *chainRig, broker *chainBroker, _ *gcptest.MetadataServer, code int, stdout, stderr string) {
+		t.Helper()
+		if code != 0 || strings.TrimSpace(stdout) != fmt.Sprint(len(chainValue)) || len(machineExchanges(broker)) != 1 {
+			t.Fatalf("exit %d, stdout %q, stderr %q, %d machine exchanges; want the machine source to sign", code, stdout, stderr, len(machineExchanges(broker)))
+		}
+	}
 	for _, b := range backends.All() {
 		store := b.ID()
 		t.Run(store, func(t *testing.T) {
@@ -1043,6 +1082,38 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 							t.Fatalf("the metadata server saw %d requests and the broker the exchanges %v; a launcher still enrolling stops before the machine source", n, exchanges)
 						}
 					},
+				},
+				{
+					name: "a key directory whose launcher's enrollment the broker refused",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment.error")
+						return r.withMetadata()
+					},
+					check: unfinished("enrollment.error: broker 503"),
+				},
+				{
+					name: "a key directory with an enrollment and no key.pem",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true, "enrollment")
+						return r.withMetadata()
+					},
+					check: unfinished("an enrollment with no key.pem"),
+				},
+				{
+					name: "control: a key directory AGENT_SECRETS_KEY_DIR names, with no file of a launcher's",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, true)
+						return r.withMetadata()
+					},
+					check: machineSigns,
+				},
+				{
+					name: "control: the default key directory holding enrollment.error",
+					setup: func(t *testing.T, r *chainRig, _ *chainBroker) *gcptest.MetadataServer {
+						launcherFiles(t, r, false, "enrollment.error")
+						return r.withMetadata()
+					},
+					check: machineSigns,
 				},
 				{
 					name: "a plain-http broker off loopback",
