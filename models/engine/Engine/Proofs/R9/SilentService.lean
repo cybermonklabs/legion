@@ -94,6 +94,7 @@ theorem deliveredSilentReplacementOffered (s : RuleRunner.State) (limits : Limit
     fleet := s.fleet.afterFailure attempt ⟨owed.key, .architect, s.fleet.now⟩ .endedWithoutAct } }
   have noInherited : ¬ s.pendingInheritedWorkerNudge id := by
     rintro ⟨_, _, _, _, _, _, absent⟩
+    change (world s).daemon.nudged id = none at absent
     rw [nudged] at absent
     cases absent
   refine ⟨t, .replaceSilent s id attempt owed limits nudge configured stored pending current live nudged noWait

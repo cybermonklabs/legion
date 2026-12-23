@@ -1,4 +1,3 @@
-import Engine.Proofs.R9BSilent.ConclusionSlot
 import Engine.Proofs.R9.NativeStampFrame
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
