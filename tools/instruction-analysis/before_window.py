@@ -23,14 +23,11 @@ def evidence_chars(row) -> int:
 def _clip_text(source, safe, source_limit, stored_limit):
     if (safe.startswith(WITHHELD_FIELD)
             and safe.count('\n') == len(safe) - len(WITHHELD_FIELD) and source != safe):
-        # This receipt replaces the whole field; it does not cite any source characters.
         return (WITHHELD_FIELD if len(WITHHELD_FIELD) <= stored_limit else ''), 0
     drop = max(len(source) - source_limit, len(safe) - stored_limit)
     if source == safe or (drop < min(len(source), len(safe)) and source.startswith(safe[:drop])):
         return safe[drop:], len(source) - drop
 
-    # The redactor does not return offsets. If it changed the cut's prefix,
-    # keep only the tail that can be matched back to the complete safe field.
     width = min(source_limit, stored_limit)
     shared = 0
     for original, redacted in zip(reversed(source), reversed(safe)):
