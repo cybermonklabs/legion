@@ -6,12 +6,16 @@
 # after that leg's tests. On release and other named routes, which admit no arm64 leg, targets runs
 # the same command instead. Every admitted route runs it exactly once; refused routes never run it.
 # Any other caller (a local pre-push route) runs this same command, with no list of its own.
-# It runs five checks, each under its own ceiling and to its end however the others end:
+# It runs six checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
 #                            (.github/scripts/go_name_lists.py), 600 s for both;
+#   the stamped binaries     .github/scripts/stamped_binaries.py, 300 s: every build of a Go
+#                            program that reaches nativeclient, a go_binary's x_defs among them,
+#                            carries the commit stamp; it runs bazel/go/contract-order-status.sh,
+#                            which reads the history that each job's history step fetched;
 #   the planted file modes   .github/scripts/check-planted-modes.sh, 60 s: every file the plant
 #                            keeps is stored 100644, read from git's index, which no Bazel test
 #                            can read where a remote executor runs it;
@@ -24,11 +28,11 @@
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
 #
-# The inventory, graph_inputs.py and go_name_lists.py read one answer of `bazel query //...`
-# (bazel/bazel_patterns.py's RuleGraph): this command hands each of them the same new file in its
-# --rules option, the first of them to read the graph asks Bazel and writes its answer there, and
-# the others read it, so one run enumerates the graph once. A check whose query fails writes
-# nothing, and the next asks Bazel itself. Run by itself, a check asks Bazel.
+# The inventory, graph_inputs.py, go_name_lists.py and stamped_binaries.py read one answer of
+# `bazel query //...` (bazel/bazel_patterns.py's RuleGraph): this command hands each of them the
+# same new file in its --rules option, the first of them to read the graph asks Bazel and writes
+# its answer there, and the others read it, so one run enumerates the graph once. A check whose
+# query fails writes nothing, and the next asks Bazel itself. Run by itself, a check asks Bazel.
 #
 # --execution FILE is the JSON that `bazel run //tools/bazelci/cmd/ci-executed` printed for this
 # checkout, which the targets job wrote before its selection and keeps in the ci-targets artifact
@@ -80,6 +84,7 @@ export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
+check "the stamped binaries" 300 python3 .github/scripts/stamped_binaries.py --rules "$rules"
 check "the planted file modes" 60 .github/scripts/check-planted-modes.sh
 check "the remote configuration" 120 bash -c 'out=$("$BAZEL" test --config=remote //bazel/remote:all_files 2>&1); status=$?; [ "$status" -eq 4 ] && exit 0; printf "%s\n" "$out" >&2; echo "::error::bazel test --config=remote exited $status where a run that takes every option of the remote lines and finds no test exits 4: its ERROR line above names what it refused" >&2; exit 1'
 exit "$failed"

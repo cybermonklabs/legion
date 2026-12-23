@@ -5,8 +5,8 @@ load(":sdk_command.bzl", "go_sdk_command")
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The status command that stamps the contract entries' order (--workspace_status_command), which
-# scripts/daemon-contract-order.test.sh tests.
+# The workspace status command (--workspace_status_command), which stamps the contract entries'
+# order and the checkout's commit, and which scripts/daemon-contract-order.test.sh tests.
 # keep
 exports_files(
     ["contract-order-status.sh"],

@@ -454,7 +454,8 @@ def ci_run_targets():
     # Job test-arm64: graph-checks.sh, the one command of the graph checks, over stand-ins of the
     # programs it runs: their order, each ceiling, a failed and a stopped check, the ExecutedByCI
     # file it hands the graph-input checker, given or asked of Bazel, and the one rule-graph file
-    # (--rules) it hands the inventory and the audit's two programs, a new one for each run.
+    # (--rules) it hands the inventory, the audit's two programs and the stamped binaries, a new one
+    # for each run.
     harness_test(
         name = "graph_checks_test",
         src = "graph-checks.test.sh",
@@ -473,6 +474,21 @@ def ci_run_targets():
         data = [
             "check-planted-modes.sh",
             "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: stamped_binaries.py, which graph-checks.sh runs on the checkout, over a scratch
+    # repository whose main packages reach a stand-in nativeclient, a stand-in status command and a
+    # --rules graph: a go_binary's x_defs key, and each Dockerfile, script and workflow build that
+    # the go on PATH builds and go version -m reads, stamped or not, a package with no build, the
+    # status command's failures and a failed query.
+    harness_test(
+        name = "stamped_binaries_test",
+        src = "stamped-binaries.test.sh",
+        data = [
+            "stamped_binaries.py",
+            "test-lib.sh",
+            "//bazel:bazel_patterns.py",
         ],
     )
 

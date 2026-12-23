@@ -12,12 +12,13 @@
 #
 # The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
 # stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
-# script at their repository paths. In a clone of the repository it prints three lines: the key
-# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there, then BUILD_HOST ci and
-# BUILD_USER ci, which replace Bazel's host and user in stable-status.txt so the stamped link's
-# cache key is the same on every machine. Outside a git checkout, in a clone without
-# refs/remotes/origin/main and in a shallow clone, where the script fails, it exits nonzero and
-# prints no line of the key, so Bazel fails the build rather than link an empty order.
+# script at their repository paths. In a clone of the repository it prints four lines: the key
+# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there, the key STABLE_LEGION_COMMIT
+# and the clone's HEAD, then BUILD_HOST ci and BUILD_USER ci, which replace Bazel's host and user
+# in stable-status.txt so the stamped link's cache key is the same on every machine. Outside a git
+# checkout, in a clone without refs/remotes/origin/main and in a shallow clone, where the script
+# fails, it exits nonzero and prints no line of either key, so Bazel fails the build rather than
+# link an empty order or commit.
 #
 # Run from the repository root: bash scripts/daemon-contract-order.test.sh
 set -euo pipefail
@@ -174,7 +175,7 @@ fi
 # The adapter's cases. A fixture holds copies of the adapter and of the script at their
 # repository paths, where the adapter's cd to its ../.. finds the script.
 readonly adapter=bazel/go/contract-order-status.sh
-readonly key=STABLE_DAEMON_CONTRACT_ORDER
+readonly key=STABLE_DAEMON_CONTRACT_ORDER commit_key=STABLE_LEGION_COMMIT
 
 # fixture <directory>: the directory, with those copies in it.
 fixture() {
@@ -191,18 +192,18 @@ run_adapter() {
   errors="$(cat "$temporary_dir/stderr")"
 }
 
-# refused: the adapter failed and printed no line of the key.
+# refused: the adapter failed and printed no line of either key.
 refused() {
   if [[ $status == 0 ]]; then
     fail 'expected a failure'
-  elif [[ $output == *"$key"* ]]; then
-    fail "expected no ${key} line"
+  elif [[ $output == *"$key"* || $output == *"$commit_key"* ]]; then
+    fail "expected no ${key} line and no ${commit_key} line"
   else
     echo "ok ${case_name}"
   fi
 }
 
-case_name='the adapter in a clone prints its key and the stamp the script prints there, then a fixed host and user'
+case_name="the adapter in a clone prints its key and the stamp the script prints there, the clone's HEAD, then a fixed host and user"
 readonly full="${temporary_dir}/full"
 git clone -q --no-local "$origin" "$full"
 fixture "$full"
@@ -211,24 +212,25 @@ if [[ $status != 0 || $output != v1:* ]]; then
   fail 'expected the script to print a v1: stamp'
 else
   stamp=$output
+  head=$(git -C "$full" rev-parse HEAD)
   run_adapter "$full"
-  expect "${key} ${stamp}" 'BUILD_HOST ci' 'BUILD_USER ci'
+  expect "${key} ${stamp}" "${commit_key} ${head}" 'BUILD_HOST ci' 'BUILD_USER ci'
 fi
 
-case_name='the adapter outside a git checkout fails and prints no line of its key'
+case_name='the adapter outside a git checkout fails and prints no line of either key'
 readonly no_checkout="${temporary_dir}/no-checkout"
 fixture "$no_checkout"
 run_adapter "$no_checkout"
 refused
 
-case_name="the adapter in a clone that lacks main's ref fails and prints no line of its key"
+case_name="the adapter in a clone that lacks main's ref fails and prints no line of either key"
 readonly no_main="${temporary_dir}/no-main"
 git clone -q --no-local --single-branch --branch feature "$origin" "$no_main"
 fixture "$no_main"
 run_adapter "$no_main"
 refused
 
-case_name='the adapter in a shallow clone fails and prints no line of its key'
+case_name='the adapter in a shallow clone fails and prints no line of either key'
 readonly shallow="${temporary_dir}/shallow"
 git clone -q --no-local --depth=1 "$origin" "$shallow"
 fixture "$shallow"
