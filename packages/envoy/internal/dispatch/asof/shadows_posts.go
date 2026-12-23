@@ -234,7 +234,10 @@ func commentsShadow(cut string) string {
 		c.deleted_at as deleted_at,
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
-		c.replies_to_occurrence as replies_to_occurrence
+		c.replies_to_occurrence as replies_to_occurrence,
+		c.project_key as project_key,
+		c.owner as owner,
+		c.parties as parties
 	from public.comments c
 	cross join lateral (
 		select from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -325,7 +328,10 @@ func commentDeliveriesShadow(cut string) string {
 			when r.id is not null then (r.payload->>'reply_id')::uuid end as reply_id,
 		d.created_at as created_at,
 		null::timestamptz as claimed_at,
-		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate
+		case when r.id is not null then coalesce((r.payload->>'duplicate')::boolean, false) else false end as duplicate,
+		d.project_key as project_key,
+		d.owner as owner,
+		d.parties as parties
 	from public.comment_deliveries d
 	join public.comments c on c.id = d.comment_id
 	left join lateral (

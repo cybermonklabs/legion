@@ -58,9 +58,26 @@ var keyTablesWithoutRowKey = map[string]string{
 
 // keySeeds are the rows the key tests write, at least one for each table of keyFills but those of
 // keyTablesWithoutRowKey, in an order in which each row's parent is written first: the issue-owned
-// rows (issueKeySeeds), then the documents and their rows (documentKeySeeds), then the events and
-// the rows keyed from them (eventKeySeeds).
-var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds(), eventKeySeeds)
+// rows (issueKeySeeds), the documents and their rows (documentKeySeeds), the event rows
+// (eventKeySeeds), the asks and comments and their rows (itemSeeds), then the queued search terms.
+var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds(), eventKeySeeds, itemSeeds, searchTermKeySeeds)
+
+var searchTermKeySeeds = []keySeed{
+	{
+		table: "search_term_queue", keys: []string{"project_key", "owner", "parties"}, want: []string{"PUB", keyNull, keyNull},
+		insert: `insert into search_term_queue (kind, issue_key, old_search)
+			values ('issue', 'PUB-1', to_tsvector('simple', 'queuedissue'))`,
+		where: `kind = 'issue' and issue_key = 'PUB-1' and old_search = to_tsvector('simple', 'queuedissue')`,
+	},
+	{
+		table: "search_term_queue", keys: []string{"project_key", "owner", "parties"},
+		want: []string{keyNull, "person:alice", "{person:alice,session:ses_free}"},
+		insert: `insert into search_term_queue (kind, item_id, old_search)
+			select 'message', id, to_tsvector('simple', 'queuedmessage') from messages where body = 'Seed direct message'`,
+		where:   `kind = 'message' and old_search = to_tsvector('simple', 'queuedmessage')`,
+		unmoved: true,
+	},
+}
 
 // issueKeySeeds are the rows of keySeeds of the tables slice 2k keys, which no document or event owns.
 var issueKeySeeds = []keySeed{
@@ -396,6 +413,87 @@ func TestEveryKeyIsItsParents(t *testing.T) {
 	if got := readKeys(t, ctx, database.Pool, "check_state_serials", `issue_key = 'PRIV-1'`, []string{"project_key"}); !slices.Equal(got, []string{"PRIV"}) {
 		t.Errorf("check_state_serials moved to PRIV-1 holds project_key %v, want PRIV: an update of the parent column derives the key again", got)
 	}
+	checkSessionItemRekeys(t, ctx, database)
+}
+
+func TestTheSearchTermQueueKeepsItsMessagesOwner(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	const id = "61680000-0000-4000-8000-000000000501"
+	keyExec(t, ctx, database.Pool, "write a direct message that queues its search terms",
+		`insert into messages (id, author, body, target)
+			values ('`+id+`', '{"kind":"user","id":"alice"}', 'A search term', 'session:ses_free')`)
+	var owner, project string
+	// Read the row before the key migration too: a missing column should fail the ownership
+	// assertion, not stop the query before it can check the queue.
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(to_jsonb(q)->>'owner', '<null>'), coalesce(to_jsonb(q)->>'project_key', '<null>')
+		from search_term_queue q where kind = 'message' and item_id = $1::uuid`, id).Scan(&owner, &project); err != nil {
+		t.Fatalf("read queued search terms for the new message: %v", err)
+	}
+	if owner != "person:alice" || project != keyNull {
+		t.Errorf("a direct message to an unplaced session queued terms as (%q, %q), want (%q, %q)",
+			owner, project, "person:alice", keyNull)
+	}
+}
+
+func TestTheCommentGuardsAdmitTheKeyFill(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	const issueComment = "61680000-0000-4000-8000-000000000502"
+	const docComment = "61680000-0000-4000-8000-000000000503"
+	keyExec(t, ctx, database.Pool, "write one marked comment on each kind of list",
+		`insert into comments (id, issue_key, author, body)
+			values ('`+issueComment+`', 'PUB-1', '{"kind":"user","id":"alice"}', 'Issue comment')`,
+		`insert into comments (id, artifact_id, author, body)
+			select '`+docComment+`', id, '{"kind":"user","id":"alice"}', 'Document comment'
+			from artifacts where ref_key = 'PRIV/notes'`)
+	tables := []string{"comment_watermarks", "comment_list_marks"}
+	list := `issue_key = 'PUB-1' or artifact_id = (select id from artifacts where ref_key = 'PRIV/notes')`
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for _, table := range tables {
+		// These guards fire in replica mode too. Leave the rows as the old release stored
+		// them without testing the guard during setup; the fill runs with it enabled.
+		keyExec(t, ctx, tx, "leave both lists unkeyed for the fill",
+			`alter table `+table+` disable trigger `+table+`_guard`,
+			`update `+table+` set project_key = null, owner = null, parties = null where `+list,
+			`alter table `+table+` enable always trigger `+table+`_guard`)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows := []struct{ table, where, project string }{
+		{"comment_watermarks", `issue_key = 'PUB-1'`, "PUB"},
+		{"comment_watermarks", `artifact_id = (select id from artifacts where ref_key = 'PRIV/notes')`, "PRIV"},
+		{"comment_list_marks", `comment_id = '` + issueComment + `'`, "PUB"},
+		{"comment_list_marks", `comment_id = '` + docComment + `'`, "PRIV"},
+	}
+	for _, row := range rows {
+		if got := readKeys(t, ctx, database.Pool, row.table, row.where, []string{"project_key"})[0]; got != keyNull {
+			t.Fatalf("%s starts keyed with %q; the fill would not exercise its guard", row.table, got)
+		}
+	}
+	if err := FillKeys(ctx, database, keyTestLog); err != nil {
+		t.Fatalf("the comment guard refused a key-only fill: %v", err)
+	}
+	for _, row := range rows {
+		if got := readKeys(t, ctx, database.Pool, row.table, row.where, []string{"project_key"})[0]; got != row.project {
+			t.Errorf("%s after the fill holds %q, want %q", row.table, got, row.project)
+		}
+		_, err := database.Pool.Exec(ctx, `update `+row.table+` set seq = seq - 1 where `+row.where)
+		var refusal *pgconn.PgError
+		if !errors.As(err, &refusal) || refusal.Code != "P0001" {
+			t.Errorf("%s lowering seq gave %v, want the guard's refusal", row.table, err)
+		}
+	}
 }
 
 // unkeySeededRows writes every seeded table's key columns null as the owner with
@@ -414,6 +512,9 @@ func unkeySeededRows(t *testing.T, ctx context.Context, database *Store) map[str
 	keyExec(t, ctx, tx, "turn the triggers off", `set local session_replication_role = replica`)
 	unkeyed := map[string]bool{}
 	for _, seed := range keySeeds {
+		if unkeyed[seed.table] {
+			continue
+		}
 		assignments := make([]string, len(seed.keys))
 		for index, key := range seed.keys {
 			assignments[index] = key + " = null"
@@ -516,6 +617,12 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 		if _, err := database.Pool.Exec(ctx, seed.update); err != nil {
 			t.Errorf("%s: the old writers' update of an unkeyed row was refused: %v\n%s", seed.table, err, seed.update)
 			continue
+		}
+		if len(seed.children) > 0 && (seed.table == "asks" || seed.table == "comments") {
+			if got := readKeys(t, ctx, database.Pool, seed.table, seed.where, seed.keys); slices.ContainsFunc(got, func(key string) bool { return key != keyNull }) {
+				t.Errorf("%s: the old update left %v; the child would not be written under an unfilled post", seed.table, got)
+				continue
+			}
 		}
 		for _, child := range seed.children {
 			if err := execAll(ctx, database, child.statements); err != nil {

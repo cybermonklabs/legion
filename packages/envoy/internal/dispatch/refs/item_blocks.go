@@ -1346,9 +1346,15 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 		blockIDs[index], kinds[index], toKinds[index], toIDs[index] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
 	}
 	if !i.firstIndexing {
+		gate := ""
+		if kind == ItemAsk || kind == ItemComment {
+			// A target's re-read can wait on a dropped edge. Take the next targets' locks
+			// before the delete so the insert cannot wait on that re-read in turn.
+			gate = `and (select public.dispatch_share_item_targets($4::text[], $5::text[]))`
+		}
 		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
 			delete from `+tables.refs+` r
-			where r.`+tables.item+` = $1::uuid and not exists (
+			where r.`+tables.item+` = $1::uuid `+gate+` and not exists (
 				select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
 				where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
 		`, itemID, blockIDs, kinds, toKinds, toIDs)

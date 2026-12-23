@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Asks, comments, definitions and their supporting rows store their project's key or their owner.
+  Block references also record the project they cite. New writes take their key from their owner
+  even before older rows are filled. The key census checks the stored keys and the repair passes.
+  Conversation-file items and their children keep the file's stored parties and the named writer,
+  not people who joined the session later. An agreement's answer writer comes from the marked event.
+  No row-security policy changes in this release.
+time: 2026-12-21T10:54:48Z
+custom:
+  Issue: INFRA-6168

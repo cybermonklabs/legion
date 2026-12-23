@@ -250,6 +250,42 @@ var keyFills = []keyFill{
 			left join public.events e on e.id = t.event_id
 			where t.project_key is null or t.project_key is distinct from e.project_key`,
 	},
+	keyedFromItem("asks", []string{"id::uuid"}, "id", "dispatch_ask_owner", "", "project_key"),
+	keyedFromItem("comments", []string{"id::uuid"}, "id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromItem("definitions", []string{"id::uuid"}, "ask_id, artifact_id", "dispatch_definition_owner", "",
+		"project"),
+	keyedFromItem("answer_agreements", []string{"login", "answer_event_id::bigint"}, "ask_id, answer_event_id, login", "dispatch_agreement_owner", "", "project_key"),
+	keyedFromItem("ask_block_refs", []string{"ask_id::uuid", "block_id", "to_kind", "to_id", "kind"}, "ask_id", "dispatch_ask_owner", "target_project_key", "project_key"),
+	keyedFromItem("ask_block_state", []string{"ask_id::uuid"}, "ask_id", "dispatch_ask_owner", "", "project_key"),
+	keyedFromItem("ask_block_texts", []string{"ask_id::uuid", "block_id", "revision::integer"}, "ask_id", "dispatch_ask_owner", "", "project_key"),
+	keyedFromItem("ask_blocks", []string{"ask_id::uuid", "block_id"}, "ask_id", "dispatch_ask_owner", "", "project_key"),
+	keyedFromItem("ask_followers", []string{"ask_id::uuid", "session_id"}, "ask_id", "dispatch_ask_owner", "", "project_key"),
+	keyedFromItem("ask_rewrites", []string{"ask_id::uuid"}, "ask_id", "dispatch_ask_owner", "", "project_key"),
+	keyedFromItem("user_ask_snooze", []string{"login", "ask_id::uuid"}, "ask_id", "dispatch_ask_owner", "", "project_key"),
+	keyedFromItem("comment_block_refs", []string{"comment_id::uuid", "block_id", "to_kind", "to_id", "kind"}, "comment_id", "dispatch_comment_owner", "target_project_key", "project_key"),
+	keyedFromItem("comment_block_state", []string{"comment_id::uuid"}, "comment_id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromItem("comment_block_texts", []string{"comment_id::uuid", "block_id", "revision::integer"}, "comment_id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromItem("comment_blocks", []string{"comment_id::uuid", "block_id"}, "comment_id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromItem("comment_deliveries", []string{"comment_id::uuid", "target", "attempt::integer"}, "comment_id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromItem("comment_fallback_copies", []string{"comment_id::uuid", "destination"}, "comment_id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromItem("comment_mentions", []string{"comment_id::uuid", "target"}, "comment_id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromItem("comment_thread_follows", []string{"comment_id::uuid", "session_id"}, "comment_id", "dispatch_comment_owner", "", "project_key"),
+	keyedFromEitherItemOwner("comment_watermarks", ""),
+	keyedFromEitherItemOwner("comment_list_marks", "comment_id::uuid"),
+	keyedFromEitherItemOwner("question_owner_revisions", "xid::xid8"),
+	{
+		Table: "search_term_queue",
+		Batch: keyFillBatch,
+		Fill: keysetFill("search_term_queue", []string{"id::bigint"}, []string{"kind", "issue_key", "artifact_id", "item_id"},
+			`project_key = k.project_key, owner = k.owner, parties = k.parties`,
+			`cross join lateral public.dispatch_search_term_queue_owner(b.kind, b.issue_key, b.artifact_id, b.item_id) k`,
+			`t.project_key is null and t.owner is null and num_nonnulls(k.project_key, k.owner) = 1`),
+		Census: `select count(*) from public.search_term_queue t
+			cross join lateral public.dispatch_search_term_queue_owner(t.kind, t.issue_key, t.artifact_id, t.item_id) k
+			where num_nonnulls(t.project_key, t.owner) <> 1
+				or (not (t.kind = 'message' and t.issue_key is null)
+					and (t.project_key, t.owner, t.parties) is distinct from (k.project_key, k.owner, k.parties))`,
+	},
 }
 
 // agentSessionsFill places each session the proven project records place in exactly one
@@ -392,6 +428,18 @@ var keyPasses = []keyFill{
 			'{}'::text[]
 		from public.dispatch_reread_write_suggestions(($1::jsonb ->> 0)::uuid, $2) r`,
 	},
+	{
+		Table: "item_block_refs_reread",
+		Batch: keyPassBatch,
+		Fill: `select r.written, r.last_key::text, '{}'::text[]
+			from public.dispatch_reread_item_block_refs($1::jsonb, $2) r`,
+	},
+	{
+		Table: "item_write_suggestions_reread",
+		Batch: keyPassBatch,
+		Fill: `select r.written, case when r.last_id is null then null else jsonb_build_array(r.last_id)::text end,
+			'{}'::text[] from public.dispatch_reread_item_write_suggestions(($1::jsonb ->> 0)::uuid, $2) r`,
+	},
 }
 
 // keyPassBatch is the rows one batch of write_suggestions_reread reads. Each row's target and
@@ -491,6 +539,86 @@ func stackLendingKeyFill() keyFill {
 		// The issue lifecycle trigger takes a conflicting lock before modifying any issue
 		// row. Take ours in a separate statement so a wait cannot leave Fill's snapshot old.
 		Lock: `lock table public.merge_window_stack_lending in row exclusive mode`,
+	}
+}
+
+func keyedFromItem(table string, keyset []string, locators, function, targetColumn, projectColumn string) keyFill {
+	carried := strings.Split(locators, ", ")
+	args := func(row string) string {
+		return row + "." + strings.Join(carried, ", "+row+".")
+	}
+	set := projectColumn + ` = k.project_key, owner = k.owner, parties = k.parties`
+	census := `select count(*) from public.` + table + ` t
+		left join lateral public.` + function + `(` + args("t") + `) k on true
+		where num_nonnulls(t.` + projectColumn + `, t.owner) <> 1
+		   or (t.` + projectColumn + `, t.owner, t.parties) is distinct from (k.project_key, k.owner, k.parties)`
+	var columns []string
+	columns = append(columns, carried...)
+	if targetColumn != "" {
+		columns = append(columns, "to_kind", "to_id")
+		set += `, target_project_key = public.dispatch_project_of_item(b.to_kind, b.to_id)`
+		census += ` or t.target_project_key is distinct from public.dispatch_project_of_item(t.to_kind, t.to_id)`
+	}
+	pending := `t.` + projectColumn + ` is null and t.owner is null`
+	if projectColumn == "project" {
+		pending = `(t.project, t.owner, t.parties) is distinct from (k.project_key, k.owner, k.parties)
+			and (t.project, t.owner, t.parties) is not distinct from (b.project, b.owner, b.parties)`
+		columns = append(columns, "project", "owner", "parties")
+	}
+	return keyFill{
+		Table: table, Batch: keyFillBatch,
+		Fill: keysetFill(table, keyset, columns, set,
+			`cross join lateral public.`+function+`(`+args("b")+`) k`, pending),
+		Census: census,
+	}
+}
+
+// Each owner arm has its own partial index. A tuple comparison across the two nullable
+// owner columns would stop advancing as soon as it reached a NULL.
+func keyedFromEitherItemOwner(table, suffix string) keyFill {
+	batch := func(parent, parentType, arm, gate string) string {
+		parentKey := "t." + parent
+		parentCursor := "(case when $1::jsonb ->> 0 = '" + arm + "' then $1::jsonb ->> 1 end)::" + parentType
+		columns, bounds, carry := parentKey, parentCursor, ""
+		if col, typ, ok := strings.Cut(suffix, "::"); ok {
+			columns += ", t." + col
+			bounds += ", (case when $1::jsonb ->> 0 = '" + arm + "' then $1::jsonb ->> 2 end)::" + typ
+			carry = ", t." + col
+		}
+		if suffix != "" {
+			columns, bounds = "("+columns+")", "("+bounds+")"
+		}
+		return `select t.issue_key, t.artifact_id` + carry + `,
+			jsonb_build_array('` + arm + `', ` + parentKey + carry + `)::text as next
+			from public.` + table + ` t where ` + gate + ` and ` + parentKey + ` is not null
+				and ($1::jsonb ->> 0 is distinct from '` + arm + `' or ` + columns + ` > ` + bounds + `)
+			order by ` + parentKey + carry + ` limit $2`
+	}
+	descending, extraMatch := "", ""
+	if col, _, ok := strings.Cut(suffix, "::"); ok {
+		descending = ", " + col + " desc"
+		extraMatch = ` and t.` + col + ` = b.` + col
+	}
+	return keyFill{
+		Table: table, Batch: keyFillBatch,
+		Fill: `with issue_batch as materialized (` +
+			batch("issue_key", "text", "issue", `($1::jsonb is null or $1::jsonb ->> 0 = 'issue')`) + `),
+			artifact_batch as materialized (` +
+			batch("artifact_id", "uuid", "artifact", `not exists (select from issue_batch)`) + `),
+			batch as materialized (select * from issue_batch union all select * from artifact_batch),
+			keyed as (
+				update public.` + table + ` t set project_key = k.project_key, owner = k.owner, parties = k.parties
+				from batch b cross join lateral public.dispatch_item_owner(b.issue_key, b.artifact_id) k
+				where (t.issue_key = b.issue_key or t.artifact_id = b.artifact_id)` + extraMatch + `
+					and t.project_key is null and t.owner is null returning 1
+			)
+			select (select count(*) from keyed),
+				(select next from batch order by issue_key desc, artifact_id desc` + descending + ` limit 1),
+				'{}'::text[]`,
+		Census: `select count(*) from public.` + table + ` t
+			left join lateral public.dispatch_item_owner(t.issue_key, t.artifact_id) k on true
+			where num_nonnulls(t.project_key, t.owner) <> 1
+				or (t.project_key, t.owner, t.parties) is distinct from (k.project_key, k.owner, k.parties)`,
 	}
 }
 
