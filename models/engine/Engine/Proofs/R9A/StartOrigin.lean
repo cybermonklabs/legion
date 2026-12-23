@@ -195,7 +195,6 @@ theorem startTicketsBounded (r : Runner Original) (boot : Boots r) (n : Nat) :
     refine ⟨0, fun id _ => ?_⟩
     change (r.state 0).fleet.starts id = none
     rw [empty]
-    rfl
   | succ n earlier =>
     obtain ⟨cutoff, beyond⟩ := earlier
     let emitted := writtenId (timedEvent (r.event n))
