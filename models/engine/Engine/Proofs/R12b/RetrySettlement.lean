@@ -299,7 +299,9 @@ private theorem retryCutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
     subst id; cases faulty <;> intro absent <;> cases absent
   · intro id d found
     have same : id = 4 := by cases faulty <;> exact singletonFound found
-    subst id; cases faulty <;> intro absent <;> cases absent
+    subst id
+    apply Or.inl
+    cases faulty <;> intro absent <;> cases absent
   · intro id duty found
     have same : id = 5 := by cases faulty <;> exact singletonFound found
     subst id; cases faulty <;> intro absent <;> cases absent
