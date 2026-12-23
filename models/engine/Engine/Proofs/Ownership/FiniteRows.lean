@@ -14,25 +14,30 @@ private theorem boundedPut {rows : Table Nat α} {atId : Nat} {value : Option α
   have different : id ≠ atId := by omega
   simpa only [put, ite_eq_right different] using above id (Nat.le_trans (Nat.le_max_left _ _) h)
 
+private def BoundedDispatch (d : Dispatch) : Prop := BoundedRows d.obligations ∧ BoundedRows d.decided
+
 private theorem boundedWorldOwed {s t : World} {p e} (move : Move s p e t)
-    (old : BoundedRows s.dispatch.obligations) : BoundedRows t.dispatch.obligations := by
-  cases move <;> first | exact old | exact boundedPut old
+    (old : BoundedDispatch s.dispatch) : BoundedDispatch t.dispatch := by
+  cases move <;> first
+  | exact old
+  | exact ⟨boundedPut old.1, old.2⟩
+  | exact ⟨old.1, boundedPut old.2⟩
 
 private theorem boundedAnswerOwed (s : Admission.State) (r : Admission.Reservation)
-    (old : BoundedRows s.world.dispatch.obligations) : BoundedRows (s.answer r).2.dispatch.obligations := by
+    (old : BoundedDispatch s.world.dispatch) : BoundedDispatch (s.answer r).2.dispatch := by
   unfold Admission.State.answer
   split <;> try exact old
   split <;> try exact old
   split <;> exact old
 
 private theorem boundedObservedOwed {s t : TimedFleet.State} {e}
-    (step : AdmissionControls.DispatchObservation s e t) (old : BoundedRows (NativeDrain.world s).dispatch.obligations) :
-    BoundedRows (NativeDrain.world t).dispatch.obligations := by
+    (step : AdmissionControls.DispatchObservation s e t) (old : BoundedDispatch (NativeDrain.world s).dispatch) :
+    BoundedDispatch (NativeDrain.world t).dispatch := by
   cases step <;> exact old
 
 private theorem boundedFleetOwed {s t : Fleet.State} {p e} (move : Fleet.Step s p e t)
-    (old : BoundedRows s.engine.world.dispatch.obligations) :
-    BoundedRows t.engine.world.dispatch.obligations := by
+    (old : BoundedDispatch s.engine.world.dispatch) :
+    BoundedDispatch t.engine.world.dispatch := by
   cases move <;> try exact old
   case engine => exact boundedWorldOwed (V7.projectsWorldStep (by assumption)) old
   case work =>
@@ -45,25 +50,25 @@ private theorem boundedFleetOwed {s t : Fleet.State} {p e} (move : Fleet.Step s 
     cases ‹Admission.Step _ _ _ _› <;> first | exact old | contradiction | exact boundedAnswerOwed _ _ old
 
 private theorem boundedTimedOwed {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t)
-    (old : BoundedRows (NativeDrain.world s).dispatch.obligations) :
-    BoundedRows (NativeDrain.world t).dispatch.obligations :=
+    (old : BoundedDispatch (NativeDrain.world s).dispatch) :
+    BoundedDispatch (NativeDrain.world t).dispatch :=
   boundedFleetOwed (TimedFleet.projectsFleet move) old
 
-private theorem trainKeepsOwed {s t : NativeFinalization.State} {f next p e}
-    (step : NativeFinalization.Step s f p e t next) :
-    (NativeDrain.world next).dispatch.obligations = (NativeDrain.world f).dispatch.obligations := by
-  cases step <;> try rfl
+private theorem trainKeepsBound {s t : NativeFinalization.State} {f next p e}
+    (step : NativeFinalization.Step s f p e t next)
+    (old : BoundedDispatch (NativeDrain.world f).dispatch) : BoundedDispatch (NativeDrain.world next).dispatch := by
+  cases step <;> try exact old
   case record =>
     unfold NativeFinalization.recordFleet
-    split <;> rfl
+    split <;> exact old
   case observeOpen =>
     unfold NativeFinalization.observeOpenFleet
-    split <;> rfl
+    split <;> exact old
 
 private theorem boundedOpenOwed (f : TimedFleet.State) (key : EscalationKey) (id : Nat)
-    (prior : BoundedRows (NativeDrain.world f).dispatch.obligations) :
-    BoundedRows (NativeDrain.world (NativeDuties.openOwed f key id)).dispatch.obligations :=
-  boundedPut prior
+    (prior : BoundedDispatch (NativeDrain.world f).dispatch) :
+    BoundedDispatch (NativeDrain.world (NativeDuties.openOwed f key id)).dispatch :=
+  ⟨boundedPut prior.1, prior.2⟩
 
 
 private theorem failedWorkerKeepsSources (s : NativeDuties.State) (f t : TimedFleet.State)
@@ -92,9 +97,9 @@ private theorem gapSources (s : RuleRunner.NativeState) (f t : TimedFleet.State)
   · cases event <;> first | rfl | exact capturedSources _ _ _ _
 
 private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t)
-    (obligations : BoundedRows (world s).dispatch.obligations)
+    (obligations : BoundedDispatch (world s).dispatch)
     (sources : BoundedRows s.native.duties.sources) :
-    BoundedRows (world t).dispatch.obligations ∧ BoundedRows t.native.duties.sources := by
+    BoundedDispatch (world t).dispatch ∧ BoundedRows t.native.duties.sources := by
   cases move <;> try exact ⟨obligations, sources⟩
   case fleet =>
     exact ⟨boundedTimedOwed (Audit.originalStep (by assumption)) obligations,
@@ -131,16 +136,16 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact ⟨obligations, sources⟩
   case workerDueSource =>
     cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
-    exact ⟨boundedPut obligations, sources⟩
+    exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
-      first | exact ⟨obligations, sources⟩ | exact ⟨boundedPut obligations, sources⟩ | contradiction
+      first | exact ⟨obligations, sources⟩ | exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩ | contradiction
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact ⟨obligations, sources⟩
     case deliver delivery =>
       obtain ⟨_, _, _, _, _, _, _, marked, frame, _⟩ := delivery.deliveryExactly
       constructor
-      · change BoundedRows (NativeDuties.world _).dispatch.obligations
+      · change BoundedDispatch (NativeDuties.world _).dispatch
         rw [frame, NativeDuties.deliver_current]
         exact obligations
       · change BoundedRows (NativeDuties.State.sources _)
@@ -148,30 +153,20 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
         exact sources
   case trainInput =>
     rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with actual | ⟨_, frame⟩
+    · exact ⟨trainKeepsBound actual obligations, sources⟩
     · refine ⟨?_, sources⟩
-      change BoundedRows (NativeDrain.world _).dispatch.obligations
-      rw [trainKeepsOwed actual]
-      exact obligations
-    · refine ⟨?_, sources⟩
-      change BoundedRows (NativeDrain.world _).dispatch.obligations
+      change BoundedDispatch (NativeDrain.world _).dispatch
       rw [frame]
       exact obligations
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;>
-      try exact ⟨boundedPut obligations, boundedPut sources⟩
+      try exact ⟨⟨boundedPut obligations.1, obligations.2⟩, boundedPut sources⟩
     case finalized =>
       expose_names
-      have prior : BoundedRows (NativeDrain.world t).dispatch.obligations := by
-        rw [trainKeepsOwed recorded]
-        exact obligations
+      have prior := trainKeepsBound recorded obligations
       exact ⟨boundedOpenOwed _ _ _ prior, boundedPut sources⟩
     all_goals exact ‹False›.elim
-  case finalization =>
-    expose_names
-    refine ⟨?_, sources⟩
-    change BoundedRows (NativeDrain.world _).dispatch.obligations
-    rw [trainKeepsOwed move]
-    exact obligations
+  case finalization => exact ⟨trainKeepsBound (by assumption) obligations, sources⟩
   case ingress =>
     cases ‹RuleRunner.Ingress› <;> exact ⟨obligations, sources⟩
   case releaseEndInput =>
@@ -184,14 +179,15 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
       · exact boundedTimedOwed (Audit.originalStep publish) obligations
       · exact obligations
     · rw [capturedSources]; exact sources
-  case openChoice => exact ⟨boundedPut obligations, sources⟩
+  case openChoice => exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 /-- Boot starts with empty tables. Each genuine finite prefix leaves an unused
 identity for an atomic Dispatch source commit. -/
-theorem freshOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
-    ∃ id, NativeDuties.FreshOwed (r.state n).native.duties (timed (r.state n)) id := by
-  have invariant : ∀ k, BoundedRows (world (r.state k)).dispatch.obligations ∧
+theorem freshUndecidedOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
+    ∃ id, NativeDuties.FreshOwed (r.state n).native.duties (timed (r.state n)) id ∧
+      (world (r.state n)).dispatch.decided id = none := by
+  have invariant : ∀ k, BoundedDispatch (world (r.state k)).dispatch ∧
       BoundedRows (r.state k).native.duties.sources := by
     intro k
     induction k with
@@ -199,9 +195,10 @@ theorem freshOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
       have initial := boot.2.2.2.2.2
       obtain ⟨⟨_, _, _, fleet⟩, _⟩ := boot
       constructor
-      · have empty : (world (r.state 0)).dispatch.obligations = fun _ => none :=
-          congrArg (fun s : TimedFleet.State => s.fleet.engine.world.dispatch.obligations) fleet
-        exact ⟨0, fun id _ => congrFun empty id⟩
+      · have empty : (world (r.state 0)).dispatch = {} :=
+          congrArg (fun s : TimedFleet.State => s.fleet.engine.world.dispatch) fleet
+        rw [empty]
+        exact ⟨⟨0, fun _ _ => rfl⟩, ⟨0, fun _ _ => rfl⟩⟩
       · rw [initial]
         exact ⟨0, fun _ _ => rfl⟩
     | succ k ih =>
@@ -213,8 +210,18 @@ theorem freshOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
         have move : RuleRunner.Step Original (r.state k) (r.owner k) (r.event k) (r.state (k+1)) :=
           by simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy k) _ _ _ _)
         exact boundedNativeTables move ih.1 ih.2
-  obtain ⟨⟨a, owed⟩, ⟨b, source⟩⟩ := invariant n
-  exact ⟨max a b, source _ (Nat.le_max_right _ _), owed _ (Nat.le_max_left _ _)⟩
+  obtain ⟨⟨⟨a, owed⟩, ⟨b, decided⟩⟩, ⟨c, source⟩⟩ := invariant n
+  let fresh := max (max a b) c
+  have enoughA : a ≤ fresh := Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)
+  have enoughB : b ≤ fresh := Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)
+  exact ⟨fresh, ⟨source _ (Nat.le_max_right _ _), owed _ enoughA⟩, decided _ enoughB⟩
+
+theorem freshOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
+    ∃ id, NativeDuties.FreshOwed (r.state n).native.duties (timed (r.state n)) id := by
+  obtain ⟨id, fresh, _⟩ := freshUndecidedOwedAt r boot n
+  exact ⟨id, fresh⟩
+
+#print axioms freshUndecidedOwedAt
 
 #print axioms freshOwedAt
 
