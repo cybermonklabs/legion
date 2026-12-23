@@ -680,7 +680,6 @@ describe("a shared owner's standby startup failures", () => {
           spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
             if (ms !== 250 || options?.signal === undefined) return delay(ms, value, options)
             // Pause only the owner's record polls, after its asynchronous standby check.
-            // Thread registration and the shutdown handoff keep their real clocks and I/O.
             await looked
             await Promise.resolve()
             const waiting = Promise.withResolvers()
