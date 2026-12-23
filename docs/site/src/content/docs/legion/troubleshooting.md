@@ -1866,7 +1866,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 - **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
   the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
   daemon makes right before it starts an agent's process: the claim's state, the launch's saved
-  origin and workflow start row, the newest start an end stopped, and the issue's status. The
+  origin and workflow start row, and the issue's status. The
   daemon also checks the exact task and entry. Another task on the same claim cannot keep an
   expired start alive. A retro, retro wake, check look, or checker wake can run outside the
   workflow only while its own record still permits it.

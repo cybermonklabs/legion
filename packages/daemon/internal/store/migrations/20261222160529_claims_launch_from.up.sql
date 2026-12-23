@@ -2,9 +2,9 @@
 --
 -- Existing rows and inserts by an older daemon take 'legacy', with no known start row. The old
 -- writer omits both columns; it can run for another project on the same database. Only an
--- unfinished or owed launch uses that marker. A legacy launch must pass the issue check and
--- cannot start over a nonzero stop fence. The new writer supplies both values, with an empty
--- origin and row 0 when no launch is unfinished. The constant defaults need no backfill or index.
+-- unfinished or owed launch uses that marker. A legacy launch must pass the issue check. The new
+-- writer supplies both values, with an empty origin and row 0 when no launch is unfinished. The
+-- constant defaults need no backfill or index.
 --
 -- Run the way back with every daemon on the database stopped, before starting the earlier release,
 -- in the recorded application order described in docs/kubernetes/the-ways-back-a-rollback-runs.md.

@@ -55,9 +55,8 @@ func wantBehind(t *testing.T, h *harness, m *Machine, err error) {
 // process and judged at other work, waits before anything of it is recorded (StartedBy,
 // startWaitsBehindLaunch): the launch gate judges that launch at its own work alone, so a refusal of
 // it at its turn would end the claim's session and retire the task the later start had queued, and
-// the later start would make no launch of its own. Recording the row first would let an end of the
-// parked launch's work fence the later row with it (endsItsStart). Here the pacing parks the
-// launch of row 7, task a at entry 1, and a second start, row 8, is recorded against the claim.
+// the later start would make no launch of its own. Here the pacing parks the launch of row 7,
+// task a at entry 1, and a second start, row 8, is recorded against the claim.
 //
 // It waits where its work differs in plan task, entry, role (one phase entry of two roles is two
 // works) or run generation. It does not wait where it is the parked start's own row run again,
