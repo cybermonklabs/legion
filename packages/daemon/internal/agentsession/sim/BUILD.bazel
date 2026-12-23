@@ -65,7 +65,7 @@ go_test(
         "sim_test.go",
         "world_test.go",
     ],
-    args = ["-test.skip", "^TestSimulation$"],  # keep
+    args = ["-test.skip", "^TestSimulation$$"],  # keep
     deadline = 59,  # keep
     embed = [":sim"],
     shared_inner = True,  # keep
@@ -108,7 +108,7 @@ go_test(
         of = "sim_test",
         args = [
             "-test.run",
-            "^TestSimulation$/^%s$" % kind,
+            "^TestSimulation$$/^%s$$" % kind,
             "-sim-part-index=%d" % part,
             "-sim-part-count=%d" % count,
         ],
