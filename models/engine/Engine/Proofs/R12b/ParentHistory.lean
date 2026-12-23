@@ -742,6 +742,82 @@ theorem personWaitEnqueueFork (merge : OpaqueMerge.State) (n : Nat) :
   obtain ⟨good, bad, _⟩ := nativeParentEnqueueExact duty rfl rfl rfl rfl {} rfl actual envelope drain
   exact ⟨good, bad, nowDue.1, rfl⟩
 
+private theorem personWaitBlocksAllIdle (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) :
+    ¬ NativeChoice.idleScope (personWaitClock merge n).fleet k := by
+  intro proposed
+  obtain ⟨res, member, belongs, _⟩ := proposed.2.1
+  change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at member
+  have only := List.mem_singleton.mp member
+  subst res
+  have same : key = k := belongs
+  subst k
+  exact (parentCanWaitOnPersonWithoutPayingChild merge .original).2.2.1 proposed
+
+private theorem captureKeepsBlockedChoice (choice : NativeChoice.State) (f : TimedFleet.State)
+    (idle : ∀ k, ¬ NativeChoice.idleScope f k) (empty : ∀ k n, ¬ choice.candidate k n) :
+    choice.capture f f = choice := by
+  have candidates : (choice.capture f f).candidate = choice.candidate := by
+    funext k n
+    apply propext
+    constructor
+    · rintro (⟨_, scope⟩ | ⟨ready, _⟩)
+      · exact (idle k scope).elim
+      · exact (idle k ready.1).elim
+    · intro earlier; exact (empty k n earlier).elim
+  have superseded : (choice.capture f f).superseded = choice.superseded := by
+    funext k n
+    apply propext
+    constructor
+    · rintro (earlier | ⟨candidate, _⟩)
+      · exact earlier
+      · exact (empty k n candidate).elim
+    · exact Or.inl
+  change { choice with candidate := (choice.capture f f).candidate,
+    superseded := (choice.capture f f).superseded } = choice
+  rw [candidates, superseded]
+  cases choice
+  rfl
+
+/-- On the selected fault, the still-owed enqueue label can be handled at
+every clock sample. The run does not advance the child duty by taking it. -/
+set_option maxHeartbeats 1000000 in
+theorem personWaitMutantEnqueueStutters (merge : OpaqueMerge.State) (n : Nat) :
+    let s := personWaitClock merge n
+    RuleRunner.Step (rules .dropsOverdueChildDuty) s .daemon (.fleet enqueueLabel) s := by
+  let s := personWaitClock merge n
+  have choice : s.native.choice.capture s.fleet s.fleet = s.native.choice := by
+    apply captureKeepsBlockedChoice _ _ (personWaitBlocksAllIdle merge n)
+    intro k stamp candidate
+    rcases candidate with ⟨_, idle⟩ | ⟨ready, _⟩
+    · exact personWaitBlocksAllIdle merge n k idle
+    · exact personWaitBlocksAllIdle merge n k ready.1
+  have drain : s.native.drain.afterFleet s.fleet enqueueLabel s.fleet = s.native.drain := by
+    apply NativeDrain.afterFleetUnchanged
+    rintro i ⟨kind, id⟩
+    cases kind <;> exact ⟨rfl, rfl⟩
+  have meter : NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent := by
+    funext id
+    unfold NativeTiming.meters
+    split <;> simp
+  have config : s.native.limits = some {} := rfl
+  have pending : s.native.pendingRelease = none := rfl
+  have frame : s.native.captureFleet s.fleet enqueueLabel s.fleet = s.native := by
+    simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, config,
+      Option.isSome, ite_true, drain, meter, pending, enqueueLabel, NativeChoice.observesFleet, Bool.and_self,
+      NativeDuties.State.captureFleet, choice]
+    generalize s.native = prior at config pending ⊢
+    cases prior
+    cases config
+    cases pending
+    rfl
+  have step := (personWaitEnqueueFork merge n).2.1
+  change RuleRunner.Step _ s .daemon (.fleet enqueueLabel)
+    { s with native := s.native.captureFleet s.fleet enqueueLabel s.fleet } at step
+  rw [frame] at step
+  exact step
+
+#print axioms personWaitMutantEnqueueStutters
+
 #print axioms personWaitClock
 #print axioms personWaitClockStep
 #print axioms personWaitEnqueueFork
