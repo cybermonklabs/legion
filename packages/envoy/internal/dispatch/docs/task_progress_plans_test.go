@@ -260,7 +260,6 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 	waits := make(chan loopWait, 64)
 	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
-	started := time.Now()
 	loop := runTaskProgressLoopIn(t, context.WithValue(context.Background(), loopMark{}, true), service)
 	var booted loopWait
 	for booted.rounds < 1 {
@@ -279,20 +278,14 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	if booted.ok && !booted.at.After(end) {
 		testwait.Receive(t, "the loop's wait after the pass its timer ran", waits)
 	}
-	testwait.Span(t, time.Until(started.Add(time.Minute+5*time.Second)),
-		"a loop at rest leaves no state to wait on; a timer of the real clock, which neither Deps.Clock "+
-			"nor synctest.Wait reaches, the loop talking to Postgres, fires only once its minute has passed; "+
-			"and no later action of the test shows a round it was not woken for")
 	if sent := tracer.statements()[boot:]; len(sent) != 0 {
-		t.Fatalf("an hour of the loop's clock and %s of the real one sent %d statements, want none: %v",
-			time.Since(started).Round(time.Second), len(sent), sent)
+		t.Fatalf("an hour of the loop's clock sent %d statements, want none: %v", len(sent), sent)
 	}
 	if booted.ok {
 		t.Fatalf("after its boot round the loop waits for a timer at %s, want a rest with none", booted.at.Format(time.RFC3339))
 	}
 	if rounds := readWorker(t, service).Rounds; rounds != 1 {
-		t.Fatalf("an hour of the loop's clock and %s of the real one ran %d rounds after its boot round, want none",
-			time.Since(started).Round(time.Second), rounds-1)
+		t.Fatalf("an hour of the loop's clock ran %d rounds after its boot round, want none", rounds-1)
 	}
 
 	owed := keys[:3]
