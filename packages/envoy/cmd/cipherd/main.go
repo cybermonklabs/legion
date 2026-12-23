@@ -270,6 +270,7 @@ func main() {
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
 	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
 	registry := metrics.New()
+	logUnusableStoredSessions(ctx, st.Pool, registry, slog.Default())
 	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectRepositories api.ProjectRepositoriesReader
 	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
@@ -1476,7 +1477,8 @@ func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader
 	}
 	return &podperson.Persons{
 		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
-		Named: settingsNamed(cfg),
+		Named:                settingsNamed(cfg),
+		SandboxAttestedAfter: cfg.PersonPodAttestedAfter,
 		Cluster: &podperson.APIServer{
 			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
 			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),

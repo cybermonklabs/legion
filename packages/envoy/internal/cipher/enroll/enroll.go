@@ -45,6 +45,7 @@ var (
 	ErrPodTokenRequired       = errors.New("a pod enrollment's renewal must carry its projected token")
 	ErrPodSelfEnrollOnly      = errors.New("a pod's own machine login enrols that pod alone")
 	ErrPodSelfEnrollNoSession = errors.New("a pod enrolling itself states no session name")
+	ErrSessionInvalid         = errors.New("an enrolment's session name must be usable as a session: " + exchange.SessionRule)
 	ErrSessionReserved        = errors.New("a session name opening " + oauthwire.PersonPodSessionPrefix + " is the broker's name for a person's pod, which no enrolment states for itself")
 	ErrPodNotLaunched         = errors.New("this machine login does not launch the pods of that service account")
 	ErrMachineLoginEnded      = errors.New("the machine login that enrolled this session has ended")
@@ -386,6 +387,9 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	}
 	if in.SessionID != nil && exchange.PersonPodNamed(*in.SessionID) {
 		return Enrollment{}, ErrSessionReserved
+	}
+	if in.SessionID != nil && *in.SessionID != "" && !exchange.ValidSession(*in.SessionID) {
+		return Enrollment{}, ErrSessionInvalid
 	}
 	if in.Operator != nil && (cred.Operator == nil || record.CanonicalLogin(*in.Operator) != *cred.Operator) {
 		return Enrollment{}, ErrOperatorMismatch
@@ -951,6 +955,9 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	from, err := uuid.Parse(id)
 	if err != nil {
 		return endedEnrollment{}, err
+	}
+	if session != nil && !exchange.ValidStoredSession(*session) {
+		session = nil
 	}
 	grants, requests, err := moveHeld(ctx, tx, from, to, actor, true, session)
 	if err != nil {

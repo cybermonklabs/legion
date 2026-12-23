@@ -6,6 +6,7 @@ _PACKAGE = glob(
     ["**"],
     exclude = [
         "**/*.test.ts",
+        ".cache/**",
         "dist/**",
         "legion/**",
     ],
@@ -50,6 +51,11 @@ tar -xf "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/claude-envoy-b
 _BUILT = "(cd packages/claude-envoy && bash scripts/pack-skills.sh --restore)\n" + _UNPACK_BUILT
 
 _BUILT_ENV = {"BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT": "$(rlocationpath :built)"}
+
+_BUILD_READS = """
+mkdir -p packages/claude-envoy/.cache
+cp "$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT/build-reads.json" packages/claude-envoy/.cache/build-reads.json
+"""
 
 bun_output(
     name = "built",
@@ -237,10 +243,17 @@ bun_test(
 bun_test(
     name = "bun_test_build_inputs",
     srcs = [_BUILD_INPUTS_TEST],
-    bun_args = [_BUILD_INPUTS_TEST],
-    data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
+    before = _BUILD_READS,
+    bun_args = [
+        "--timeout=150000",
+        _BUILD_INPUTS_TEST,
+    ],
+    data = _BUILD_DATA + _PACKS + [
+        ":built",
+        "//packages/test-fixtures:srcs",
+    ],
+    env = _BUILT_ENV,
     script = None,
-    store_in_copy = True,
     tmpdir_left_empty = True,
 )
 

@@ -119,6 +119,7 @@ type Claim struct {
 	WorkRevisionOp               string
 	WorkAdvance                  WorkAdvance
 	CompletionWrite              PhaseCompletion
+	RetirementMark               int64 `json:"-"`
 	SessionAgent                 plan.AgentID
 	StepSuspended                bool
 	Abandoned                    AbandonedSession
@@ -406,6 +407,7 @@ type Store interface {
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	CheckLaunch(ctx context.Context, c Claim) error
 	PutClaim(ctx context.Context, c Claim) error
+	NextRetirementMark(ctx context.Context) (int64, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error
 	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
@@ -936,7 +938,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
-			if m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
+			request.retirementMark = m.reserveStopMark(ctx, request.Claim)
+			request.markAttempted = true
+			ev = request
+			if request.retirementMark != 0 && m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
 				startCancelled(ctx)
 			}
 		}
@@ -1209,11 +1214,14 @@ func (c Claim) UnfinishedLaunch() bool {
 	return (c.Locator == nil && slices.Contains(live, c.State)) || c.ReleasedLaunch()
 }
 
-func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
+func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver, checkRetirement func(context.Context) error) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.repairAndCheckRetirement(ctx, checkRetirement); err != nil {
 		return err
 	}
 	m.dropEndedPauseHold()
@@ -1237,6 +1245,27 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 		return err
 	}
 	return m.releaseHeld(ctx, row, task)
+}
+
+func (m *Machine) repairAndCheckRetirement(ctx context.Context, check func(context.Context) error) error {
+	if check != nil && m.claim.State == StateRetired && m.owedWrite != nil {
+		m.repair(ctx)
+		if err := m.refused(); err != nil {
+			m.settleRefusal(ctx)
+			return err
+		}
+	}
+	return m.checkStartRetirement(ctx, check)
+}
+
+func (m *Machine) checkStartRetirement(ctx context.Context, check func(context.Context) error) error {
+	if check == nil || m.claim.State != StateRetired {
+		return nil
+	}
+	if m.owedWrite != nil {
+		return ErrRetryWaitsForRetirement
+	}
+	return check(ctx)
 }
 
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
@@ -2900,7 +2929,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	return nil
 }
 
-func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+func (m *Machine) retire(ctx context.Context, cause string, released bool, mark int64) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -2908,6 +2937,7 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	m.awaitRecord(after)
 	m.claim.State = StateRetired
+	m.claim.RetirementMark = mark
 	m.claim.StepSuspended = false
 	drops := m.dropsUpdateTask()
 	if drops {
