@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/unsaved_test.go
 //go:build linux
 
 package helper
@@ -19,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// fullDisk fails every machine-file save of b the way a full disk does (ENOSPC), while an
-// unlink still works, until the returned restore runs.
 func fullDisk(b *Broker) (restore func()) {
 	var mu sync.Mutex
 	full := true
@@ -35,8 +32,6 @@ func fullDisk(b *Broker) (restore func()) {
 	return func() { mu.Lock(); full = false; mu.Unlock() }
 }
 
-// loggedInBrokerLogging is loggedInBroker with log set before the login starts, so the login's
-// own goroutines never race a later write of b.Log.
 func loggedInBrokerLogging(t *testing.T, f *fakeBroker, log *slog.Logger) *Broker {
 	t.Helper()
 	return loggedInBroker(t, f, "ada@example.com", func(b *Broker) { b.Log = log })
@@ -44,10 +39,6 @@ func loggedInBrokerLogging(t *testing.T, f *fakeBroker, log *slog.Logger) *Broke
 
 func (f *fakeBroker) refreshCount() int { f.mu.Lock(); defer f.mu.Unlock(); return f.refreshes }
 
-// TestARefreshWhoseSaveFailsRemovesTheFileAndRetriesOnlyTheSave: once the broker has rotated the
-// token and the save failed, the machine file is gone at once (ERROR says so), the login stays in
-// memory, and every later attempt retries the save alone at the fixed retry, never another token
-// request; a save that lands writes the file back and spends no rotation.
 func TestARefreshWhoseSaveFailsRemovesTheFileAndRetriesOnlyTheSave(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -92,9 +83,6 @@ func TestARefreshWhoseSaveFailsRemovesTheFileAndRetriesOnlyTheSave(t *testing.T)
 	}
 }
 
-// TestASettlementOfAnUnsavedLoginRetriesOnlyTheSave: a launcher refusal dropping the unsaved
-// login hands it to settleRefused, which retries its save and makes no token request while that
-// save fails.
 func TestASettlementOfAnUnsavedLoginRetriesOnlyTheSave(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -119,9 +107,6 @@ func TestASettlementOfAnUnsavedLoginRetriesOnlyTheSave(t *testing.T) {
 	}
 }
 
-// TestAHelperRestartedAfterAFailedSaveAsksNothing: with the file removed, a restart holds no
-// login (login-status none) and makes no token request, so the rotated-away token is never
-// presented.
 func TestAHelperRestartedAfterAFailedSaveAsksNothing(t *testing.T) {
 	t.Parallel()
 	f := newFakeBroker(t)
@@ -146,9 +131,6 @@ func TestAHelperRestartedAfterAFailedSaveAsksNothing(t *testing.T) {
 	}
 }
 
-// TestAFailedSaveOnAReadOnlyDiskSaysARestartWillBeAReuse: when even the unlink fails (a
-// read-only filesystem), the helper says at ERROR that a restart before the disk is writable
-// again presents a spent token, which the broker revokes as a reuse.
 func TestAFailedSaveOnAReadOnlyDiskSaysARestartWillBeAReuse(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -165,10 +147,6 @@ func TestAFailedSaveOnAReadOnlyDiskSaysARestartWillBeAReuse(t *testing.T) {
 	}
 }
 
-// TestContractASaveFailingThroughTwoRestartsRevokesNothing: against the real broker, a refresh
-// rotates the token while the disk is full; the helper restarts inside the token's grace, then
-// again after it, the disk still full both times. Neither restart presents a token: the
-// credential is not revoked, the box's enrollment stays live, and no reuse is audited.
 func TestContractASaveFailingThroughTwoRestartsRevokesNothing(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t, ciphertest.WithLease(time.Hour))
@@ -205,8 +183,7 @@ func TestContractASaveFailingThroughTwoRestartsRevokesNothing(t *testing.T) {
 		}
 		return b
 	}
-	first := restart() // inside the grace
-	// More than five minutes pass with the disk still full: the rotated-away token's grace ends.
+	first := restart()
 	if _, err := cr.broker.Store.Pool.Exec(ctx, `update oauth_refresh_tokens set grace_until = now() - interval '1 second' where grace_until is not null`); err != nil {
 		t.Fatal(err)
 	}
