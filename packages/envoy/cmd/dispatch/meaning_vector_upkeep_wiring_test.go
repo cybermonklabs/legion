@@ -112,8 +112,9 @@ func TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears(t *testing.T) {
 	if hidden := count(`select meaning_vectors_hidden_since_rebuild($1)::int`, partition); hidden != store.MeaningVectorRebuildCopies {
 		t.Fatalf("after the hide %s counts %d copies hidden since a rebuild, want %d", partition, hidden, store.MeaningVectorRebuildCopies)
 	}
-	testwait.Until(t, "the index upkeep's rebuild of "+partition+"'s graph", func() (withOutput[string], bool) {
-		lines := process.logLines(`msg="`+indexupkeep.LineRebuild+`"`, "index="+partition+store.MeaningVectorGraphSuffix, "outcome=completed")
+	graph := store.MeaningGraphName(partition, "document")
+	testwait.Until(t, "the index upkeep's rebuild of "+graph, func() (withOutput[string], bool) {
+		lines := process.logLines(`msg="`+indexupkeep.LineRebuild+`"`, "index="+graph, "outcome=completed")
 		return readWith("no completed rebuild line yet", process.Output), len(lines) > 0
 	})
 	testwait.Until(t, "the count of "+partition+" to clear and its want to be served", func() (withOutput[[2]int], bool) {

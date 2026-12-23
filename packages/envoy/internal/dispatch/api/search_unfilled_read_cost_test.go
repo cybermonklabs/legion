@@ -33,7 +33,7 @@ const (
 // fill is not done: the windows of its kind in the project, each joined to its owner by the
 // owner's key, passed only where the owner is still in the project and its reader may read it,
 // scored by the full vector and sorted exactly (`+ 0` keeps every graph out), under the arm's
-// candidate limit: the shape of the arms' exact read before the fill (meaningVectorParams.beforeFill)
+// candidate limit: the shape of the inline arms' exact read (searchMeaningVectorArmAt)
 // with each kind's owner joined by its key. The arguments are $1 the project, $2 the viewer, $3 the
 // query vector, $4 the embedder's identity and $5 the acting credential.
 func unfilledExactRead(kind, selection, owners, live string) string {
@@ -188,7 +188,7 @@ func unfilledTotalsPlan(t *testing.T, ctx context.Context, database *store.Store
 		}
 		parsed = append(parsed, float32(value))
 	}
-	parameters := searchParameters{text: word, limit: searchDefaultLimit, viewer: everyProjectViewer, meaningVectorsBeforeFill: true}
+	parameters := searchParameters{text: word, limit: searchDefaultLimit, viewer: everyProjectViewer}
 	statement := parameters.statements().meaningEvery
 	arguments := presentMeaningArguments(t, ctx, database, parameters, parsed, identity)
 	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)

@@ -227,23 +227,48 @@ func windowOwedItems(t *testing.T, database *store.Store) {
 // what gives every owner the windows no write writes any more (INFRA-988): an item's and a
 // document's alike, the latter needing the document service the arm reads the stored version
 // through (docs.windowDocument). A test whose subject is what meaning search finds after a
-// write stands one tick after that write, and this is the tick.
+// write stands one tick after that write, and this is the tick. Each tick windows a bounded batch
+// of owners, the documents among them fewer than the items, so a fixture of hundreds of documents
+// takes tens of ticks: it runs ticks until one windows nothing, and fails where a tick that windows
+// owners leaves no fewer owed than before it, which only a writer queueing them again does.
 func windowOwedOwners(t *testing.T, deps Deps) {
 	t.Helper()
 	service, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatal("the test server holds no document service to run the block-index tick with")
 	}
-	for range 10 {
-		tick, err := service.ReconcileBlockIndex(context.Background(), docs.BlockIndexCursors{}, nil)
+	ctx := context.Background()
+	owed := func() int {
+		t.Helper()
+		documents, err := refs.DocumentsOwedWindows(ctx, deps.Store.Pool, "", math.MaxInt32)
+		if err != nil {
+			t.Fatalf("count the documents owed windows: %v", err)
+		}
+		count := len(documents)
+		for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+			items, err := refs.ItemsOwedWindows(ctx, deps.Store.Pool, kind, "", math.MaxInt32)
+			if err != nil {
+				t.Fatalf("count the %ss owed windows: %v", kind, err)
+			}
+			count += len(items)
+		}
+		return count
+	}
+	for left := owed(); ; {
+		tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
 		if err != nil {
 			t.Fatalf("one pass of the block-index reconciliation: %v", err)
 		}
 		if tick.Windows == 0 {
 			return
 		}
+		now := owed()
+		if now >= left {
+			t.Fatalf("a pass of the block-index reconciliation windowed %d owners and left %d owed, no fewer than the %d before it: a writer queues them again",
+				tick.Windows, now, left)
+		}
+		left = now
 	}
-	t.Fatal("ten passes of the block-index reconciliation still had owners to window")
 }
 
 // embedWindowsAs maps every window of owner ownerKey to vector, so the fake embedder answers it
@@ -1723,7 +1748,6 @@ func cutSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 	// The two statements the search can send, as the store binds them to the cut: it names no
 	// kind and no filter, so it ranks first over every kind.
 	versions := store.TextVersions{Cut: cut.Time()}
-	beforeFill := !served.meaningVectorsFilled(t.Context())
 	boundAtTheCut := func(name, statement string) string {
 		t.Helper()
 		bound, err := asof.Bind(statement, cut)
@@ -1732,8 +1756,8 @@ func cutSearchBehindALockedProgressRow(t *testing.T, lane benchtime.Lane) {
 		}
 		return bound
 	}
-	unlabelled := boundAtTheCut("the statement written for before the fill", searchAsOfMeaningQuery(versions, true, 0, beforeFill, false))
-	scoped := boundAtTheCut("the scoped statement", searchAsOfMeaningScopedQuery(versions, true, 0, beforeFill))
+	unlabelled := boundAtTheCut("the statement written for before the fill", searchAsOfMeaningQuery(versions, true, 0, false))
+	scoped := boundAtTheCut("the scoped statement", searchAsOfMeaningScopedQuery(versions, true, 0))
 	query := url.Values{"q": {searchAtCutQuery}, "project": {project}, asOfParameter: {cut.String()}}.Encode()
 
 	type answered struct {

@@ -20,11 +20,11 @@ import (
 // its place across passes and its pass lines are in meaning_vectors_prewarm_test.go.
 
 // TestASmallProjectIsReadExactlyWithNoGraph holds the exact read: a project of fewer copies of a
-// kind than store.MeaningVectorExactWindows is read exactly, with no graph built and no pass run,
-// and the search finds the comment and the document by meaning alone, names +vectors and is not
-// marked. The control is the same world on a server that reads no project exactly
-// (meaningVectorExactWindows -1), where the project, with no graph, is skipped and marked
-// meaning_partial.
+// kind than its graph kind's ExactBound (store.MeaningGraphKinds) is read exactly, with no graph
+// built and no pass run, and the search finds the comment and the document by meaning alone, names
+// +vectors and is not marked. The control is the same world on a server that reads no project
+// exactly (meaningVectorExactWindows -1), where the queue, which still runs and names +vectors,
+// leaves the project, with no graph, out and marks the search meaning_partial.
 func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -41,7 +41,7 @@ func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
 			comments, documents, shape, degraded := w.meaningMarked(t, target)
 			found := slices.Equal(comments, []string{w.comment}) && slices.Equal(documents, []string{w.document}) &&
 				shape == searchShapeMeaningScoped+searchShapeVectors && degraded == ""
-			skipped := len(comments) == 0 && len(documents) == 0 && shape == searchShapeMeaningScoped && degraded == contracts.SearchDegradedMeaningPartial
+			skipped := len(comments) == 0 && len(documents) == 0 && shape == searchShapeMeaningScoped+searchShapeVectors && degraded == contracts.SearchDegradedMeaningPartial
 			if row.bound == 0 && !found || row.bound != 0 && !skipped {
 				t.Errorf("the search answered the comments %v and documents %v with shape %q marked %q", comments, documents, shape, degraded)
 			}
@@ -200,7 +200,12 @@ func TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	for _, statement := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`} {
+	// The walk is forced as a search's walk is, sorts off beside the scans, so it reads the graph
+	// whatever the planner's costs of a fixture this small; and its backend's counts of the graph's
+	// reads go to the statistics at its commit, not up to a second later, so the pass after it reads
+	// them.
+	for _, statement := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`, `set local enable_sort = off`,
+		`select pg_stat_force_next_flush()`} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatal(err)
 		}

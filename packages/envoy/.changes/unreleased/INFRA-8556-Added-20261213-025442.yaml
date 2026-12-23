@@ -3,7 +3,7 @@ body: |-
   With DISPATCH_MEANING_VECTOR_ARMS=on (default off; read at boot, so turning it on or off rolls the
   pods with no rebuild), a search of the present finds comments and documents by meaning again,
   through the project partitions of meaning_vectors, each of which holds only copies every reader
-  of its project may read. Off, a search sends the statement it sent before; the copies, hides,
+  of its project may read. On or off, the copies, hides,
   wants, repairs and the stale-copy sweep run either way. A write that hides an owner (a soft or
   hard delete of a post, a hard delete of an issue,
   document or ask, and a document's deleted mark, which no route of this build writes and which
@@ -25,39 +25,27 @@ body: |-
   the table took 15.3 s on 350,809 copies with nothing to delete, about 290 s at production's 6.6M.
 
   Each arm reaches each project per kind. A project whose partition holds at most 10,000 copies of
-  the kind is read exactly, every copy by its full vector's distance (store.MeaningVectorExactWindows:
-  10,000 copies took 42.9 ms at the median and 55.6 ms at the p95 on a loaded box). A larger one is
-  walked through its HNSW graph, 3,000 windows deep and re-ranked by each window's full half-precision
-  vector, once a prewarm pass has read the partition into shared buffers with pg_prewarm (a startup
-  pass bounded at 10 minutes, then every minute), recorded in the unlogged meaning_vectors_residency
-  (migration 20261221080933) by its files under the epoch of the server's start. A larger one whose
-  graph is not recorded so - in the seconds after a server starts, after a database restart, and
-  until the pass after a rebuild of the graph - is skipped, and the search's answer is marked
+  the kind is read exactly, every copy by its full vector's distance (10,000 copies took 42.9 ms at
+  the median and 55.6 ms at the p95 on a loaded box). A larger one is walked through the project's
+  graph of its kind and re-ranked by each window's full half-precision vector, once the prewarm has
+  read the graph into shared buffers with pg_prewarm and recorded it in the unlogged
+  meaning_vectors_residency (migration 20261221080933) by its files under the epoch of the server's
+  start. A larger one whose graph is not built, or not recorded so - after a database restart, and
+  until the pass after a rebuild of the graph - is left out, and the search's answer is marked
   degraded: meaning_partial. No path walks a graph of every project's vectors for documents or
   comments. A comment of no project is read exactly, its owner rule tested before any limit. In a
   reached project a keyword candidate the arm can find takes its meaning from the arm, and one it
   cannot find keeps the meaning of its own windows. A search locks each searched partition and its
-  indexes before it reads the record, and walks no graph a concurrent rebuild swapped in after that
-  read. The search shape gets the suffix +vectors when the arms ran.
+  indexes before it reads the record, and keeps no walk of a graph a concurrent rebuild swapped in
+  after that read. The search shape gets the suffix +vectors when the arms ran.
 
-  A search runs its two arms on a second database connection beside its keyword (BM25) read, rather
-  than after it in one statement. The search's transaction exports its snapshot as its first
-  statement; the arms' connection imports it, so both halves read the same data. The page statement
-  then reads the arms' rows. On a production-shaped bed (1/6 of INFRA's kind mix, a loaded host)
-  the two forms answered the same rows in all 178
-  pairs, and the arms came off the search's wait in 84% of searches, where the keyword read took
-  longer. The part of the gain that carries is that overlap, about 0.7 s on the bed (the arms add
-  347 ms for INFRA and 527 ms over every project to today's statement at the median); the split
-  itself measured up to 0.4 s more on the loaded host, which is not claimed. A search holds the
-  second connection from its acquire to the end of the arms, at most one more for each meaning
-  slot: 4 a process. It waits 5 ms for it; with none, or where the arms fail, it runs the one
-  statement as before, with the same rows and no mark. The arms wait at most 50 ms for a lock, so
-  a queued request for an exclusive lock on meaning_vectors fails them rather than wait on the
-  search that waits on them. Where the arms reach the search's bound, the search ends there and
-  answers by keyword, marked meaning_timeout, as for the one statement. A failed export begins
-  the transaction again in that form. A search that ends while its arms run cancels them. The boot
-  refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, since the hedge's
-  keyword read would take a third connection.
+  A search runs its arms beside its keyword (BM25) read, rather than after it in one statement.
+  The search's transaction exports its snapshot as its first statement, and each helper connection
+  that runs the arms imports it, so both halves read the same data. Where the arms reach the
+  search's bound, the search ends there and answers by keyword, marked meaning_timeout. A search
+  that ends while its arms run cancels them. The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside
+  DISPATCH_MEANING_VECTOR_ARMS=on, since the hedge's keyword read would repeat the search's on
+  another connection.
 
   A deleted copy's graph entry stays dead until the index upkeep (INFRA-8789) rebuilds the graph. A
   dense group of dead entries with no live member among them, as a hidden owner's copies are, traps
@@ -71,9 +59,9 @@ body: |-
   shrink counts nothing; where one statement nets 10 or more windows removed from such an owner, it
   writes one row of meaning_vectors_shrink_seen (kept 30 days) to decide later whether that shrink
   should feed the count (store.MeaningVectorShrinkObservedCopies). pg_prewarm is created where the login may
-  (Cloud SQL's dispatch login); elsewhere a superuser creates it, or every large project is skipped.
-  Shared buffers must hold every named partition and the rows the arms read; the store runbook gives
-  the check. Do not deploy to production before INFRA-8789's graph rebuilder, the embeddings cleanup
+  (Cloud SQL's dispatch login); elsewhere a superuser creates it, or every graph stays cold.
+  Shared buffers must hold the graphs and the set the prewarm reads beside them. Do not deploy to
+  production before INFRA-8789's graph rebuilder, the embeddings cleanup
   and the 104 GiB database tier.
 time: 2026-12-13T02:54:42Z
 custom:

@@ -326,12 +326,12 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments})
 	// The before side is main's scoped meaning statement at 497581c7, written out whole, which
 	// binds the acting credential at $14 (documentSearchSeen), and the after side the scoped
-	// excluding shape: relatedArguments binds the subject's project, which is what the check
-	// sends such a call (relatedMeaningStatementFor).
+	// excluding shape that holds the check's arms inline: relatedArguments binds the subject's
+	// project, which is what the check sends such a call (relatedMeaningStatementFor).
 	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
 		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen()))),
 			Setup: meaningSetup},
-		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
+		benchtime.Statement{SQL: relatedMeaningScopedBeforeFillStatement.excluding, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
 
 	// The newest event, the backlog move and the walk all read the priorities read's live
 	// priorities and their relations, read once here through the pool on the measurement database.

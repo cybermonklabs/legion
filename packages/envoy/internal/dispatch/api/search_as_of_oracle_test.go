@@ -211,12 +211,13 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	database, cut := built.database, built.cut
 	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
 	// is the stand-in embedder's identity, under which the corpus's windows are embedded. The head's
-	// statement binds its vector arms' reach after main's arguments, read as a server reads it.
+	// statement binds its inline vector arms' reach after main's arguments, every project read
+	// exactly, as a server reads it for those arms.
 	parameters := searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), (&fakeEmbedder{}).Identity())
-	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReachBound(t, t.Context(), database, parameters, store.MeaningVectorExactWindows))...)
-	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0, false), cut)
+	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReach(t, t.Context(), database, parameters))...)
+	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +311,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 //
 // The undegraded-page assertion has its own control, once in one_message_crosses_cap with nothing
 // changed and every reader: cutControlDegradedPage holds the meaning statement behind a table
-// lock until its 100 ms share ends it, and requires cutRoutedPageCheck to report meaning_timeout.
+// lock until a 100 ms bound on that statement alone ends it, and requires cutRoutedPageCheck to
+// report meaning_timeout.
 func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 	t.Parallel()
 	for _, crossing := range []bool{false, true} {
@@ -684,10 +686,10 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
 	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
-	// The head's statement binds its vector arms' reach after main's arguments, read as a server
-	// reads it, for the projects the statement's scope reads (meaningVectorReachAtACut).
-	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReachBound(t, t.Context(), database,
-		parameters.meaningVectorReachAtACut(filled), store.MeaningVectorExactWindows))...)
+	// The head's statement binds its inline vector arms' reach after main's arguments, read as a
+	// server reads it, for the projects the statement's scope reads (meaningVectorReachAtACut).
+	liveArgs := append(slices.Clip(args), meaningVectorBindings(testMeaningVectorReach(t, t.Context(), database,
+		parameters.meaningVectorReachAtACut(filled)))...)
 	search := cutSearch{name: name, query: query,
 		live: explaintest.Statement{SQL: live, Args: liveArgs}, main: explaintest.Statement{SQL: main, Args: args}}
 	walked := args
@@ -1376,9 +1378,14 @@ func cutRoutedPageCheck(offset int) func(displaymodel.SearchResponse) string {
 }
 
 // cutControlDegradedPage routes the first page of search through a server on the same corpus
-// whose meaning statement has 100 ms. holdMeaningStatements prevents it from answering before
-// that bound, however fast the machine is. The keyword fallback keeps pastTheRun of the server's
-// bound (server.searchCutKeywordBudget), so a loaded machine cannot end it before it answers: the
+// whose meaning statement has 100 ms, a statement_timeout set just before that statement alone
+// (server.meaningStatementBound). holdMeaningStatements prevents it from answering before that
+// bound, however fast the machine is. Every other statement of the search runs under twice
+// pastTheRun: the server's bound at a cut is the statement_timeout of the meaning statement's
+// whole transaction (beginSearchScan), so at 100 ms a loaded machine ends one of the reads before
+// the meaning statement, such as how its arms reach the project, and the search falls back without
+// sending it. The keyword fallback keeps pastTheRun of the server's bound
+// (server.searchCutKeywordBudget), so a loaded machine cannot end it before it answers: the
 // control checks the page the fallback answers, not how fast it reads. It finds the keyword hit
 // that the unchanged one_message_crosses_cap corpus supplies, the message whose text holds the
 // query's word (cutReadsCrossingFixture), so the route answers a real meaning_timeout page rather
@@ -1389,9 +1396,10 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 	t.Helper()
 	statements := &statementCounter{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: database, tracer: statements, embedder: embedder, cutStatementBound: pastTheRun + 100*time.Millisecond,
+		store: database, tracer: statements, embedder: embedder, cutStatementBound: 2 * pastTheRun,
 	})
 	served.searchCutKeywordBudget = pastTheRun
+	served.meaningStatementBound = 100 * time.Millisecond
 	release := holdMeaningStatements(t, database)
 	defer release()
 	target := withAsOf(t, "/api/v1/search/results?"+search.query.Encode(), cut)

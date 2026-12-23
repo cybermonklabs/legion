@@ -33,7 +33,7 @@ import (
 // searchQueryMeaningBody over the keyword legs of each kind's own search column
 // (searchKeywordLegsSQL), each arm ranked by ts_rank_cd: the bodies a search at a cut
 // (searchAsOfQuery, searchAsOfMeaningQuery) and the related-item check (relatedKeywordQuery,
-// relatedMeaningQuery) run over legs of their own. A search of the present does not run them: it
+// relatedMeaningBoundStatement) run over legs of their own. A search of the present does not run them: it
 // ranks its keyword half by BM25 in a read of its own before its statement (readBM25), which has
 // no ranking in its keyword arms for this split to measure.
 //

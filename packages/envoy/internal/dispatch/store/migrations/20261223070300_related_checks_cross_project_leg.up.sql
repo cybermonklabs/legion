@@ -2,9 +2,9 @@
 --
 -- The related-item check of a write that is a question also reads the answered questions of the
 -- other projects, on a leg of its own, and waits for that leg at most its grace once its meaning
--- stage has answered. These columns record the leg beside keyword_ms, meaning_ms and total_ms, on
--- each such check whose answer is its meaning stage's, the one answer that can carry the leg's;
--- every other check, a write that is not a question among them, holds null in all three.
+-- stage has answered. These columns record the leg beside keyword_ms, meaning_ms and total_ms.
+-- Null in all three means the leg did not run, as for a write that is not a question, a check that
+-- ran no meaning search, and a check whose meaning stage fell back to keywords, as its reason says.
 --
 -- cross_project_ms is the leg's own time in milliseconds, from its start to its answer, or to the
 -- end of the check's wait for it where it had not answered by then; null for a leg that never

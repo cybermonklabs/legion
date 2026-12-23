@@ -803,12 +803,14 @@ var searchMeaningBoundAtACutSetting = store.StatementTimeoutSetting(9 * time.Sec
 // setting is a parameter of its own so that every call names at least one: a call naming none
 // would pass any statement that runs inside any transaction. A search statement's setting is its
 // statement_timeout (searchBoundSetting, or searchMeaningBoundAtACutSetting for a meaning
-// statement at a cut), with searchClientConnectionCheck in more. It reads the statements its own
-// backend ran before it, newest first: a commit, rollback, end or abort met before any begin is a
-// statement run outside any transaction, and a begin met before the settings is a transaction
-// that did not apply them. A rollback to a savepoint ends no transaction. The message for a
-// transaction that did not apply them names the `set local` statements it did run between its
-// begin and the statement, oldest first, so that a statement holding another bound shows itself.
+// statement at a cut), with searchClientConnectionCheck in more; a search's transaction opens with
+// what is left of its one deadline, so searchUnboundedBecause takes a statement_timeout no longer
+// than setting's as setting (statementTimeoutWithin). It reads the statements its own backend ran
+// before it, newest first: a commit, rollback, end or abort met before any begin is a statement run
+// outside any transaction, and a begin met before the settings is a transaction that did not apply
+// them. A rollback to a savepoint ends no transaction. The message for a transaction that did not
+// apply them names the `set local` statements it did run between its begin and the statement,
+// oldest first, so that a statement holding another bound shows itself.
 //
 // apart is how the code under test sent the settings. With apart false they must all be in one
 // `set local` statement, separated by "; ", as beginSearchScan sends its settings at the present
@@ -816,6 +818,16 @@ var searchMeaningBoundAtACutSetting = store.StatementTimeoutSetting(9 * time.Sec
 // statement, as beginSearchScan sends them at a cut, where the store refuses a list of
 // statements. With one setting the two are the same.
 func unboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
+	return unboundedUnder(seen, at, apart, false, setting, more...)
+}
+
+// searchUnboundedBecause is unboundedBecause of a search statement, whose transaction's
+// statement_timeout is what was left of the search's bound when it opened.
+func searchUnboundedBecause(seen []backendStatement, at int, apart bool, setting string, more ...string) string {
+	return unboundedUnder(seen, at, apart, true, setting, more...)
+}
+
+func unboundedUnder(seen []backendStatement, at int, apart, timeLeft bool, setting string, more ...string) string {
 	settings := append([]string{setting}, more...)
 	pid := seen[at].pid
 	missing := slices.Clone(settings)
@@ -843,7 +855,11 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		case strings.HasPrefix(text, "set local "):
 			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
 			held := strings.Split(text, "; ")
-			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
+			holds := func(wanted string) bool {
+				return slices.ContainsFunc(held, func(setting string) bool {
+					return setting == wanted || timeLeft && statementTimeoutWithin(setting, wanted)
+				})
+			}
 			if apart {
 				missing = slices.DeleteFunc(missing, holds)
 			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
@@ -852,6 +868,21 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 	}
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
+// statementTimeoutWithin reports whether setting is a statement_timeout of 1 ms up to wanted's,
+// which holds a statement to wanted's bound: a search's transaction opens with what is left of its
+// one deadline (runMeaningSearch), a millisecond or more short of the whole bound.
+func statementTimeoutWithin(setting, wanted string) bool {
+	const prefix = "set local statement_timeout = "
+	got, ok := strings.CutPrefix(setting, prefix)
+	bound, boundOK := strings.CutPrefix(wanted, prefix)
+	if !ok || !boundOK {
+		return false
+	}
+	left, err := strconv.ParseInt(got, 10, 64)
+	most, boundErr := strconv.ParseInt(bound, 10, 64)
+	return err == nil && boundErr == nil && left >= 1 && left <= most
 }
 
 // refusingQueryEmbedder is fakeEmbedder with one query it answers no embedding for, as a model
@@ -912,11 +943,12 @@ func searchKindsAsked(set searchKinds) []string {
 
 // TestEverySearchStatementRunsInsideItsBoundedTransaction holds R1 over its class. Each text a
 // search runs - the keyword statement and the three meaning statements meaningStatementFor picks
-// from, in each of the 32 sets of kinds searchKinds.statements builds them for, the BM25 read
-// each runs before it (readBM25) and the capped count after that read (countBM25), run inside a
-// bounded transaction. The tracer checks each backend's earlier settings (unboundedBecause),
-// including the connection check, the remaining timeout between the BM25 read and the count, and
-// the one between the count and the statement.
+// from, in the forms each of the 32 sets of kinds builds (searchKinds.statements), whose arms are
+// held inline and read embeddings exactly, which a server with the arms off sends, the BM25 read each runs
+// before it (readBM25) and the capped count after that read (countBM25), run inside a bounded
+// transaction. The tracer checks each backend's earlier settings (unboundedBecause), including the
+// connection check, the remaining timeout between the BM25 read and the count, and the one between
+// the count and the statement.
 //
 // It holds that in one search of each shape a search takes: keywords only; keywords because no
 // embedder answered; meaning over every project; meaning over one project once the embeddings
@@ -962,11 +994,14 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	// and searchOwnWindowLegs reads no project scope; so it names two fewer texts than fields. Any
 	// other text two statements shared would be named for one of them alone, so the count of
 	// distinct texts is held.
+	// The server runs with the arms off (no residency), so every meaning search sends its set's own
+	// forms, whose arms are held inline and read embeddings exactly (searchMeaningVectorArmAt).
+	sent := func(set searchKinds) *searchStatements { return set.statements() }
 	sets := len(searchStatementsByKinds)
 	texts := map[string]string{}
 	want := 0
 	for set := range searchKinds(sets) {
-		fields := set.statements().fields()
+		fields := sent(set).fields()
 		want += len(fields) - 2
 		for _, field := range fields {
 			if _, named := texts[field.text]; !named {
@@ -985,7 +1020,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	reads := map[string]string{}
 	for set := range searchKinds(sets) {
 		for path := range searchBM25Paths {
-			if read := set.statements().bm25Read[path]; reads[read] == "" {
+			if read := sent(set).bm25Read[path]; reads[read] == "" {
 				reads[read] = searchSetStatementName(set, fmt.Sprintf("bm25Read on path %d", path))
 			}
 		}
@@ -999,7 +1034,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	// set's.
 	counts, countOf := map[string]string{}, map[string]string{}
 	for set := range searchKinds(sets) {
-		own := set.statements()
+		own := sent(set)
 		for path := range searchBM25Paths {
 			countOf[own.bm25Read[path]] = own.bm25Count
 		}
@@ -1043,7 +1078,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		read      string
 		degraded  bool
 	}
-	every := searchKinds(0).statements()
+	every := sent(0)
 	wide, narrow := every.bm25Read[searchBM25Wide], every.bm25Read[searchBM25Narrow]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
@@ -1062,7 +1097,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			url.Values{"q": {anyWordQuery}}), every.meaningEvery, wide, false},
 	}
 	for set := range searchKinds(sets) {
-		own := set.statements()
+		own := sent(set)
 		wide, narrow := own.bm25Read[searchBM25Wide], own.bm25Read[searchBM25Narrow]
 		if set == searchNoKind {
 			every := searchParameters{text: "lighthouse", kinds: set, limit: searchDefaultLimit, viewer: everyProjectViewer}
@@ -1125,7 +1160,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 					}
 				}
 				ran[name]++
-				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
+				if why := searchUnboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					covered[name] = true
@@ -1147,7 +1182,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		})
 	}
 	for set := range searchKinds(sets) {
-		for _, field := range set.statements().fields() {
+		for _, field := range sent(set).fields() {
 			if name := texts[field.text]; !covered[name] {
 				t.Errorf("%s (%s) ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound",
 					searchSetStatementName(set, field.name), name)
@@ -1675,10 +1710,10 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			meaning := of.meaning && set|searchMeaningUnindexedKinds != searchNoKind
 			statement := searchAsOfKeywordQuery(versions, of.ranksFirst, set, of.meaning)
 			if meaning {
-				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set, false, true)
+				statement = searchAsOfMeaningQuery(versions, of.ranksFirst, set, true)
 			}
 			if meaning && of.scoped {
-				statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set, false)
+				statement = searchAsOfMeaningScopedQuery(versions, of.ranksFirst, set)
 			}
 			bound, err := asof.Bind(statement, cut)
 			if err != nil {
@@ -1795,7 +1830,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 				}
 				name := text.name
 				ran[name]++
-				if why := unboundedBecause(seen, at, true, text.bound, searchClientConnectionCheck); why != "" {
+				if why := searchUnboundedBecause(seen, at, true, text.bound, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
 					covered[name] = true
@@ -2377,7 +2412,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
 	}
-	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0), false, false), cut)
+	meaningAtTheCut, err := asof.Bind(searchAsOfMeaningQuery(versions, true, searchKinds(0), false), cut)
 	if err != nil {
 		t.Fatalf("bind the meaning statement to the cut: %v", err)
 	}

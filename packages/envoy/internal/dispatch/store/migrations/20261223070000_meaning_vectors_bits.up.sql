@@ -12,7 +12,7 @@
 -- 136 bytes of the row and no TOAST, and they keep MAIN storage, in the row.
 --
 -- embedding_prefix is null on document and comment windows: no reader of those windows reads it,
--- and it was about a third of their TOAST.
+-- and on those windows it would take about a third of their TOAST.
 --
 -- text_repeat comes first, with a constant default, which writes the catalog alone. The second
 -- statement rewrites meaning_vectors and each partition under ACCESS EXCLUSIVE, which every vector

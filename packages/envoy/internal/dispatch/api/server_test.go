@@ -409,9 +409,6 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
-	// meaningStatementSettings are set just before each related-item check's meaning statement
-	// (server.meaningStatementSettings); nil sets nothing, as every server the deployment builds.
-	meaningStatementSettings []string
 	// meaningVectorExactWindows is the server's bound of copies its arms read exactly
 	// (server.meaningVectorExactWindows); zero keeps each graph kind's own, and a negative bound
 	// reads no project exactly.
@@ -855,7 +852,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served := register(mux, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
-	served.meaningStatementSettings = options.meaningStatementSettings
 	served.meaningVectorExactWindows = options.meaningVectorExactWindows
 	served.meaningWalkSettings = options.meaningWalkSettings
 	served.meaningGraphTuning = options.meaningGraphTuning

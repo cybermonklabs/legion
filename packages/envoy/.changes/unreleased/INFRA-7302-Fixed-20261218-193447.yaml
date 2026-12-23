@@ -2,12 +2,12 @@ kind: Fixed
 body: |-
   The near-copy check of an issue create and the related-item check read `search_items`, the table
   a search of the present reads, and no longer read the term statistics; the related-item check
-  reads no table's own search column and no `document_search` vector. Each counts its word statistics
-  live, over the rows its reader may be given: the related-item check reads as nobody under the
-  caller's projects, and the near-copy check as the creator. So a deleted post and a row of a
-  project the reader may not read change no chosen word, the related-item check offers no item
-  reserved for another author, and a create is refused or nudged only for a near copy its creator
-  may read.
+  reads no table's own search column and no `document_search` vector. Each picks its words by
+  statistics over the rows its reader may be given, read from the word counts the database keeps:
+  the related-item check reads as nobody under the caller's projects, and the near-copy check as
+  the creator. So a deleted post and a row of a project the reader may not read change no chosen
+  word, the related-item check offers no item reserved for another author, and a create is refused
+  or nudged only for a near copy its creator may read.
   The related-item check finds an item by keyword once the search items worker has taken its
   write. The near-copy check computes the vector of an issue or a primary document the worker has
   not taken yet from its own text, as the keyword triggers compute it, so it still reads every

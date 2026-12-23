@@ -31,7 +31,7 @@ func ownerRuleBaseFilled(t *testing.T) storetest.Filled {
 	return storetest.Filled{
 		Key: "the readable asks the owner-rule fixture and its twin copy (writeOwnerRuleBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
-			options := walkTwinServerOptions(t, database, nil, nil)
+			options := walkTwinServerOptions(t, database, nil)
 			options.searchItemsWorkerRuns = false
 			handler, deps, served, stop := newStoppableTestServer(t, options)
 			defer stop()
@@ -158,7 +158,7 @@ func TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm(t *testing.T) 
 			continue
 		}
 		statement := explaintest.Statement{SQL: items[none].sent.sql, Args: forcedWalkArgs(items[none].sent.args)}
-		requireExactNoProjectRead(t, "the ask arm, "+form.name, fixture.plan(t, statement, false))
+		requireExactNoProjectRead(t, "the ask arm, "+form.name, fixture.plan(t, statement))
 	}
 
 	t.Run("control: the asks of no project made readable lead the reader's list", func(t *testing.T) {

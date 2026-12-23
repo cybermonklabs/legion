@@ -343,8 +343,10 @@ func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 // Each statement written as the package initializes that binds a vector arm's reach takes as many
 // parameters as its arguments' builder gives now, with every arm in meaningVectorArmKinds: the
 // cross-project leg's (relatedOtherProjectsArguments) and the related-item check's meaning
-// statements' (relatedSearch, given the reach and meaning as relatedMeaningSearch gives them). A
-// statement written while the list held only some arms takes fewer.
+// statements' (relatedSearch, given the reach and meaning as relatedMeaningSearch gives them, and
+// for the form that binds its meaning queue's rows the gate and an empty jsonb array for each of
+// the issue, ask and message arms after the reach). A statement written while the list held only
+// some arms takes fewer.
 func TestTheVectorArmKindsBindTheirParametersInTheirOrder(t *testing.T) {
 	t.Parallel()
 	for _, arm := range meaningVectorArmKinds {
@@ -365,26 +367,32 @@ func TestTheVectorArmKindsBindTheirParametersInTheirOrder(t *testing.T) {
 	}
 	viewer, identity := model.Viewer{Open: true}, (&fakeEmbedder{}).Identity()
 	leg := len(relatedOtherProjectsArguments(meaningVectorReach{}, queryVector(), "LOAD", identity, viewer))
-	loaded := map[string]string{"relatedOtherProjectsSQL": relatedOtherProjectsSQL, "relatedOtherProjectsBeforeFillSQL": relatedOtherProjectsBeforeFillSQL}
-	given := map[string]int{"relatedOtherProjectsSQL": leg, "relatedOtherProjectsBeforeFillSQL": leg}
-	related := func(statement relatedStatement, excluded []string) int {
+	loaded := map[string]string{"relatedOtherProjectsBeforeFillSQL": relatedOtherProjectsBeforeFillSQL}
+	given := map[string]int{"relatedOtherProjectsBeforeFillSQL": leg}
+	inline := meaningVectorBindings(meaningVectorReach{})
+	bound := append(slices.Clone(inline), true)
+	for range searchMeaningVectorArms {
+		bound = append(bound, "[]")
+	}
+	related := func(statement relatedStatement, excluded []string, vectors []any) int {
 		q := &argumentsQueryer{}
 		if _, err := (&server{}).relatedSearch(t.Context(), q, statement, "LOAD", viewer, relatedTerms{}, relatedMatches{}, excluded, false,
-			meaningVectorBindings(meaningVectorReach{}), embed.Literal(queryVector()), searchMeaningFloor, identity); !errors.Is(err, errStatementSent) {
+			vectors, embed.Literal(queryVector()), searchMeaningFloor, identity); !errors.Is(err, errStatementSent) {
 			t.Fatalf("the related-item check's meaning statement sent nothing: %v", err)
 		}
 		return len(q.arguments)
 	}
 	for name, statement := range map[string]relatedStatement{
-		"relatedMeaningStatement":                 relatedMeaningStatement,
-		"relatedMeaningScopedStatement":           relatedMeaningScopedStatement,
-		"relatedMeaningJoinedStatement":           relatedMeaningJoinedStatement,
-		"relatedMeaningBeforeFillStatement":       relatedMeaningBeforeFillStatement,
 		"relatedMeaningScopedBeforeFillStatement": relatedMeaningScopedBeforeFillStatement,
 		"relatedMeaningJoinedBeforeFillStatement": relatedMeaningJoinedBeforeFillStatement,
+		"relatedMeaningBoundStatement":            relatedMeaningBoundStatement,
 	} {
-		loaded[name+".plain"], given[name+".plain"] = statement.plain, related(statement, nil)
-		loaded[name+".excluding"], given[name+".excluding"] = statement.excluding, related(statement, []string{"LOAD-1"})
+		vectors := inline
+		if name == "relatedMeaningBoundStatement" {
+			vectors = bound
+		}
+		loaded[name+".plain"], given[name+".plain"] = statement.plain, related(statement, nil, vectors)
+		loaded[name+".excluding"], given[name+".excluding"] = statement.excluding, related(statement, []string{"LOAD-1"}, vectors)
 	}
 	for _, name := range slices.Sorted(maps.Keys(loaded)) {
 		if takes := highestParameter(loaded[name]); takes != given[name] {
@@ -440,7 +448,7 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 }
 
 // TestTheVectorArmsWalkTheirProjectsGraph holds each vector arm's walk item to its kind's graph of
-// the partition, as TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan holds the other arms to
+// the partition, as TestEveryWalkedSliceReadsItsKindsGraph holds the other arms' walk items to
 // theirs: the plan of the document and comment walk items of VPLN, under their batch's settings,
 // names the partition's document and comment graph and no sequential scan of the partition. The
 // control is the same check of the statement of before the arms, whose plan names no such graph

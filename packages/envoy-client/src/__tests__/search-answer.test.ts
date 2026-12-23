@@ -64,11 +64,11 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe(SEARCH_DEGRADED_INDEXES_BUILDING);
   });
 
-  test("labels results whose meaning search skipped a project's documents and comments", () => {
+  test("labels results whose meaning search left part of its search out", () => {
     const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_MEANING_PARTIAL };
     const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
     expect(text).toContain(
-      "A project's meaning index is not ready yet: its documents and comments were searched by keyword only, and other kinds and projects by meaning."
+      "Part of the meaning search did not run: some results were found by keyword only."
     );
     expect(details.degraded).toBe(SEARCH_DEGRADED_MEANING_PARTIAL);
   });

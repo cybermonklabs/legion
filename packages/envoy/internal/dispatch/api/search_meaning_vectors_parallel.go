@@ -33,8 +33,7 @@ import (
 // distance, adds the exact reads' rows and projects the arm's rows, which the page statement binds
 // as jsonb (meaningArmsBoundSQL). One statement over every partition would plan one walk over all
 // of them, which the planner leaves for a sort whenever its costs say so, and no limit of one graph
-// would hold another project's rows out of it (the design note B'4, dispatch://INFRA-7302/artifact/
-// b4-design-note-md@v3).
+// would hold another project's rows out of it.
 //
 // The search's own connection, conn 0, and up to meaningQueueHelpers helper connections serve the
 // queue, costliest item first, each taking the next item when it is free. Every helper reads conn
@@ -47,8 +46,8 @@ import (
 // reach and builds the queue. An item that a lock wait ends elsewhere runs on that first helper,
 // which already holds the lock: an exclusive request queued behind one connection of the search,
 // such as a plain REINDEX of a graph, would otherwise hold another connection of the same search
-// behind it while the first waits for the search in Go, a cycle Postgres cannot see, which #9339
-// measured holding every reader behind it for the search's whole bound. So while a helper holds a
+// behind it while the first waits for the search in Go, a cycle Postgres cannot see, which holds
+// every later reader of that graph behind it for the search's whole bound. So while a helper holds a
 // connection, every item waits at most meaningArmsLockWait for a lock.
 //
 // A graph built and not yet recorded warm (store.MeaningReachCold) is walked only within its item's
@@ -70,14 +69,14 @@ const (
 // recorded warm: a cold item runs only within the queue's first meaningColdBudget, under the
 // smaller of its share and the budget left, and one not started by then is dropped. Without the
 // cap, a queue after a restart, every graph cold, would hold its slot about 13.7 s, and 4 slots
-// would fill within about 2 s at 2 searches a second (ruling 18 of 50cdcc69). meaningColdReserve is
+// would fill within about 2 s at 2 searches a second. meaningColdReserve is
 // the time a cold item's share leaves round 2 and the page.
 const (
 	meaningColdBudget  = time.Second
 	meaningColdReserve = time.Second
 )
 
-// The costs the queue orders its items by, highest first, as M3's times spread them: a walk of an
+// The costs the queue orders its items by, highest first, as measured times spread them: a walk of an
 // issue or ask graph, of a message graph, and an exact read per 1,000 copies by the reach's
 // uncapped estimate. A document or comment item and the read of the rows of no project are
 // unmeasured and go first.
@@ -655,12 +654,10 @@ func (q *meaningQueue) awaitBuilt() bool {
 // meaningQueueLocks is the first helper's lock batch over projects (nil for every project) and
 // relations: meaningVectorLocksSQL, which takes ACCESS SHARE on each partition the search reads and
 // each of its indexes, the graphs among them, and one read of no row of each other relation the
-// items read, which locks it and its indexes the same way, all under what is left of the search's
-// bound when the batch starts, since time may have passed since the transaction's opening set its
-// own. A test leaves a relation out (server.meaningQueueLockLeaves).
-func meaningQueueLocks(projects, relations []string, left time.Duration) *pgx.Batch {
+// items read, which locks it and its indexes the same way. A test leaves a relation out
+// (server.meaningQueueLockLeaves).
+func meaningQueueLocks(projects, relations []string) *pgx.Batch {
 	batch := &pgx.Batch{}
-	queueLocalSetting(batch, "statement_timeout", strconv.FormatInt(store.StatementTimeout(left).Milliseconds(), 10))
 	batch.Queue(meaningVectorLocksSQL, projects)
 	for _, relation := range relations {
 		batch.Queue("select 1 from public." + relation + " limit 0")
@@ -668,11 +665,15 @@ func meaningQueueLocks(projects, relations []string, left time.Duration) *pgx.Ba
 	return batch
 }
 
-// lockRelations is every relation the queue's items read beside meaning_vectors.
+// lockRelations is every relation the queue's items read beside meaning_vectors: at a cut, the
+// relations the window tests and the shadows they read name too (searchAsOfItemRelations).
 func (q *meaningQueue) lockRelations() []string {
 	relations := []string{"embeddings", "graph_nodes"}
 	for _, arm := range q.arms {
 		relations = append(relations, arm.relations...)
+	}
+	if q.cutItems != nil {
+		relations = append(relations, searchAsOfItemRelations...)
 	}
 	slices.Sort(relations)
 	relations = slices.Compact(relations)
@@ -682,14 +683,21 @@ func (q *meaningQueue) lockRelations() []string {
 // readReach is the reach read of the connection that takes it: on the first helper, its lock
 // batch, then the reach, outside any savepoint, since a failure ends that helper; on conn 0, the
 // lock and the reach inside a savepoint of their own, released where the read answers so the locks
-// last to the transaction's end, and rolled back where it fails, which answers the error.
+// last to the transaction's end, and rolled back where it fails, which answers the error. The lock
+// batch runs under what is left of the search's bound when it starts, set in a statement of its own
+// before it: time may have passed since the transaction's opening set its own, and a setting
+// queued in the batch would bound none of the batch's waits for its locks, which PostgreSQL takes
+// as it parses each statement, before the batch runs its first.
 func (q *meaningQueue) readReach(ctx context.Context, conn meaningConn, role meaningRole) ([]meaningSlice, error) {
 	if role == meaningConn0 {
 		if _, err := conn.Exec(ctx, "savepoint meaning_reach"); err != nil {
 			return nil, err
 		}
 	}
-	err := conn.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations(), q.timeLeft())).Close()
+	_, err := conn.Exec(ctx, store.StatementTimeoutSetting(q.timeLeft()))
+	if err == nil {
+		err = conn.SendBatch(ctx, meaningQueueLocks(q.readProjects, q.lockRelations())).Close()
+	}
 	if err == nil && role == meaningFirstHelper && q.s.afterMeaningQueueLocks != nil {
 		q.s.afterMeaningQueueLocks(ctx)
 	}
@@ -700,11 +708,23 @@ func (q *meaningQueue) readReach(ctx context.Context, conn meaningConn, role mea
 	if role == meaningConn0 {
 		if err == nil {
 			_, err = conn.Exec(ctx, "release savepoint meaning_reach")
-		} else if _, undo := conn.Exec(ctx, "rollback to savepoint meaning_reach; release savepoint meaning_reach"); undo != nil {
+		} else if undo := meaningUndo(ctx, conn, "meaning_reach"); undo != nil {
 			return nil, undo
 		}
 	}
 	return read, err
+}
+
+// meaningUndo rolls conn back to the savepoint named savepoint and releases it, in two statements of
+// the simple protocol: a failed statement leaves the transaction refusing every statement but a
+// rollback until one runs, and a batch, or a list of statements at a cut, which the store refuses,
+// would send the release with the rollback, where PostgreSQL refuses it before the rollback runs.
+func meaningUndo(ctx context.Context, conn meaningConn, savepoint string) error {
+	if _, err := conn.Exec(ctx, "rollback to savepoint "+savepoint); err != nil {
+		return err
+	}
+	_, err := conn.Exec(ctx, "release savepoint "+savepoint)
+	return err
 }
 
 // build makes the queue from the reach's slices, or with failed none at all, marked reach_failed:
@@ -1020,10 +1040,12 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 // first helper and for a cold walk anywhere; under the time left, or a cold walk under its share
 // (coldTimeout), checked once a test's hook has run, so a cold item past its budget runs nothing;
 // a walk with sorts off, its graph's hnsw.ef_search and a test's lowered settings, every one
-// restored after the walk in the same batch, and the graph check for its one slice after it. On conn
-// 0 while a helper holds a connection, the batch first lowers lock_timeout to meaningArmsLockWait,
-// outside the savepoint, and once every helper has ended it restores what it read. A failed item
-// rolls back to its savepoint where it has one.
+// restored after the walk in the same batch, and the graph check for its one slice after it. The
+// bound, and on conn 0 while a helper holds a connection the lowering of lock_timeout to
+// meaningArmsLockWait (once every helper has ended, the restore of what it read), are set in a
+// statement of their own before the batch and outside the savepoint, since PostgreSQL takes a
+// statement's locks as it parses it, before the batch runs a setting queued in it (readReach). A
+// failed item rolls back to its savepoint where it has one.
 func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *meaningConnState, item *meaningItem) (meaningItemAnswer, error) {
 	var extra []string
 	if hook := q.s.beforeMeaningItem; hook != nil {
@@ -1048,13 +1070,19 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		statement.sql = rewrite(statement.sql)
 	}
 	arguments := q.itemArguments(statement, item)
+	if err := q.conn0Lock(ctx, conn, state); err != nil {
+		return answer, err
+	}
+	timeout := strconv.FormatInt(store.StatementTimeout(answer.timeout).Milliseconds(), 10)
+	if _, err := conn.Exec(ctx, localSettingSQL, "statement_timeout", timeout); err != nil {
+		return answer, err
+	}
 	batch := &pgx.Batch{}
-	readLock, setLock := q.conn0LockBatch(state, batch)
 	savepoint := state.role != meaningOtherHelper || item.cold
 	if savepoint {
 		batch.Queue(meaningItemSavepoint)
 	}
-	settings := []string{"statement_timeout", strconv.FormatInt(store.StatementTimeout(answer.timeout).Milliseconds(), 10)}
+	var settings []string
 	walk := item.kind == meaningWalkItem
 	if walk {
 		settings = append(settings, "hnsw.ef_search", q.walkSearch(item.arm), "enable_sort", "off")
@@ -1089,12 +1117,7 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 	}
 	results := conn.SendBatch(ctx, batch)
 	err := func() error {
-		if readLock {
-			if err := results.QueryRow().Scan(&state.lockTimeout); err != nil {
-				return err
-			}
-		}
-		for range setLock + boolCount(savepoint) + len(settings)/2 + len(extra) {
+		for range boolCount(savepoint) + len(settings)/2 + len(extra) {
 			if _, err := results.Exec(); err != nil {
 				return err
 			}
@@ -1124,23 +1147,14 @@ func (q *meaningQueue) runItem(ctx context.Context, conn meaningConn, state *mea
 		return nil
 	}()
 	err = cmp.Or(err, results.Close())
-	if readLock && err == nil {
-		state.lowered = true
-	}
-	if setLock == 1 && !readLock && err == nil {
-		state.lowered = false
-	}
 	if err != nil {
 		if savepoint && ctx.Err() == nil {
-			undo := &pgx.Batch{}
-			undo.Queue(meaningItemUndo)
-			undo.Queue(meaningItemRelease)
-			answer.rolledBack = conn.SendBatch(ctx, undo).Close() == nil
+			answer.rolledBack = meaningUndo(ctx, conn, "meaning_item") == nil
 		}
 		return answer, err
 	}
 	if q.explain {
-		q.recordPlan(item, statement, arguments, settings, extra, plan)
+		q.recordPlan(item, statement, arguments, append([]string{"statement_timeout", timeout}, settings...), extra, plan)
 	}
 	return answer, nil
 }
@@ -1153,27 +1167,30 @@ func boolCount(b bool) int {
 	return 0
 }
 
-// conn0LockBatch queues, on conn 0's batch, the read of lock_timeout and its lowering to
-// meaningArmsLockWait while a helper holds a connection and it is not lowered yet, or the restore of
-// what it read once every helper has ended. It answers whether it queued the read and how many
-// settings it queued.
-func (q *meaningQueue) conn0LockBatch(state *meaningConnState, batch *pgx.Batch) (read bool, set int) {
+// conn0Lock lowers conn 0's lock_timeout to meaningArmsLockWait, reading what it was first, while a
+// helper holds a connection and it is not lowered yet, and restores what it read once every helper
+// has ended.
+func (q *meaningQueue) conn0Lock(ctx context.Context, conn meaningConn, state *meaningConnState) error {
 	if state.role != meaningConn0 {
-		return false, 0
+		return nil
 	}
 	q.mu.Lock()
 	held := q.held
 	q.mu.Unlock()
 	switch {
 	case held > 0 && !state.lowered:
-		batch.Queue("select current_setting('lock_timeout')")
-		queueLocalSetting(batch, "lock_timeout", meaningArmsLockSetting)
-		return true, 1
+		if err := conn.QueryRow(ctx, "select current_setting('lock_timeout'), set_config('lock_timeout', $1, true)", meaningArmsLockSetting).
+			Scan(&state.lockTimeout, nil); err != nil {
+			return err
+		}
+		state.lowered = true
 	case held == 0 && state.lowered:
-		queueLocalSetting(batch, "lock_timeout", state.lockTimeout)
-		return false, 1
+		if _, err := conn.Exec(ctx, localSettingSQL, "lock_timeout", state.lockTimeout); err != nil {
+			return err
+		}
+		state.lowered = false
 	}
-	return false, 0
+	return nil
 }
 
 // settle takes item's answer or its error, on the connection whose role is role, and answers

@@ -31,7 +31,8 @@ const maintenanceLease = "suggestion-outcomes"
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
-// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
+// their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners, and marks the
+// document and comment windows that repeat another window of their owner (store.MarkMeaningVectorRepeats).
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
 // with their opened hits (sweepSearchRecords), and settles owed delivery attempts nothing can send
 // any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343). A nil callback
@@ -73,9 +74,9 @@ func runMaintenanceSweepOn(
 // record sweep, in that order, then the owed deliveries' settle where settleDeliveries is not nil.
 // Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
 // rather than running the loop on an interval shortened to bring a tick sooner.
-// The meaning-vector owner repair also runs between the answer run and search record sweeps, and
-// after it one bounded pass of the stale meaning-vector copy sweep, which costs one read once done,
-// and one bounded pass of the sweep of shrink observations past their 30 days.
+// The meaning-vector owner repair also runs between the answer run and search record sweeps, then
+// the repeat pass, then one bounded pass of the stale meaning-vector copy sweep, which costs one read
+// once done, and one bounded pass of the sweep of shrink observations past their 30 days.
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
@@ -103,6 +104,13 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries fun
 		}
 	} else if count > 0 {
 		slog.Info("dispatch: meaning vector owners repaired", "count", count)
+	}
+	if marked, err := store.MarkMeaningVectorRepeats(ctx, pool); err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("dispatch: meaning vector repeat pass failed; a later pass resumes it", "error", err)
+		}
+	} else if marked > 0 {
+		slog.Info("dispatch: meaning vector repeats marked", "owners", marked)
 	}
 	if deleted, _, err := store.SweepStaleMeaningVectorCopies(ctx, pool); err != nil {
 		if ctx.Err() == nil {

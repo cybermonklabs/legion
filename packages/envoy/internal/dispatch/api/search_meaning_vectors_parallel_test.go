@@ -169,9 +169,8 @@ type armsWorld struct {
 }
 
 // armsAcquireForTest is how long an arms world's server's helpers wait for their connections
-// (server.meaningArmsAcquire): the deployment's 5 ms kept #9339's arms off their connection on a
-// loaded machine (one subtest in six runs of the identical-rows test, at a load average of 1,200 on
-// 288 CPUs), and a test that reads the helpers serving must not depend on the machine.
+// (server.meaningArmsAcquire): on a loaded machine the deployment's 5 ms can keep a helper off its
+// connection, and a test that reads the helpers serving must not depend on the machine.
 // TestASearchWithNoHelperConnectionServesItsQueueAlone keeps the deployment's wait for its held
 // pool.
 const armsAcquireForTest = 10 * time.Second
@@ -944,9 +943,9 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 }
 
 // With the arms off (DISPATCH_MEANING_VECTOR_ARMS off: no residency) a search sends the set's own
-// meaning form, exports no snapshot, runs no item and runs every statement of its meaning
-// transaction on one backend. The control is the same search with the arms on: inside its meaning
-// transaction a statement runs on a second backend, a helper's.
+// meaning form written for before the fill, exports no snapshot, runs no item and runs every
+// statement of its meaning transaction on one backend. The control is the same search with the arms
+// on: inside its meaning transaction a statement runs on a second backend, a helper's.
 func TestTheArmsOffSearchHoldsOneConnection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -977,7 +976,7 @@ func TestTheArmsOffSearchHoldsOneConnection(t *testing.T) {
 				}
 				return
 			}
-			own := searchKinds(0).statements().meaningScoped
+			own, _ := meaningStatementFor(&searchKinds(0).statements().searchMeaningForms, "POFF", true, false)
 			sentOwn := slices.ContainsFunc(sent, func(statement armsTraced) bool { return statement.sql == own })
 			if !sentOwn || len(run.items)+len(run.page)+len(run.opened)+len(run.exports) != 0 || len(backends) != 1 {
 				t.Errorf("with the arms off the search sent its own meaning form %t, ran %s, on the backends %v in its meaning transaction; want the form, nothing else and one backend",

@@ -3,10 +3,9 @@ body: |-
   An issue create's near-copy check plans its scoring statement for the create's own values on
   every run, where Postgres had kept a generic plan from the sixth run on a connection that tested
   every candidate's words without the word index: on a production-sized seeded project the
-  statement took 827 ms on that plan and 27 ms on the plan for its values. The related-item check
-  matches the chosen words against the search table once for both its keyword and its meaning
-  stages, where each stage matched them itself, and ranks each match from one read of its words
-  rather than one read per chosen word. Both checks answer exactly as before. Where that match
+  statement took 827 ms on that plan and 27 ms on the plan for its values, and the check answers as
+  before. The related-item check matches the chosen words against the search table once for both
+  its keyword and its meaning stages, where each stage matched them itself. Where that match
   fails, the meaning stage still answers with its meaning results alone, and the check's record
   names the reason `search_failed`.
 time: 2026-12-19T12:14:39Z

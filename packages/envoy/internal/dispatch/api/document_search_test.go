@@ -263,7 +263,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 		},
 		{
 			name:            "the related-item check's meaning stage",
-			statement:       relatedMeaningScopedQuery,
+			statement:       relatedMeaningScopedBeforeFillStatement.plain,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       relatedMeaningBound,
 			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(mainRelatedMeaning, documentSearchSeen()))),
@@ -350,10 +350,10 @@ func (f documentSearchFixture) excludingStatements(t testing.TB) []documentSearc
 			boundMatches: true,
 		},
 		{
-			// The scoped shape, as the plain pair above is: these arguments bind the fixture's
-			// project (relatedMeaningStatementFor).
+			// The scoped shape the check holds its arms inline in, as the plain pair above is: these
+			// arguments bind the fixture's project (relatedMeaningStatementFor).
 			name:         "the related-item check's meaning stage, excluding its own issue",
-			statement:    relatedMeaningScopedExcludingQuery,
+			statement:    relatedMeaningScopedBeforeFillStatement.excluding,
 			arguments:    meaning,
 			boundMatches: true,
 		},

@@ -26,9 +26,9 @@ import (
 const searchPlainRoundTrips = 14
 
 // searchMeaningRoundTrips is what the same search sends when it ranks by meaning: two more, the
-// read of how its vector arms reach its projects (meaningVectorReachOf, store.ReadMeaningVectorReach)
-// in its own transaction, and the page statement's bound set again after that read, so the read
-// spends the one bound rather than adding to it (runMeaningSearch).
+// read of how its vector arms reach its projects (meaningInlineReach) in its own transaction, and
+// the page statement's bound set again after that read, so the read spends the one bound rather
+// than adding to it (runMeaningSearch).
 const searchMeaningRoundTrips = searchPlainRoundTrips + 2
 
 // A plain search of the present, by keywords on a server with no embedder as the load test's

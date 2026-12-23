@@ -47,14 +47,15 @@ import (
 //   - The document keyword arm reads each document's newest version at the cut, and leaves out a
 //     document its delete marked at the cut (searchAsOfDocumentLegs).
 //   - The issue arms read the issues shadow, and every row filter reads the state at the cut.
-//   - The issue, ask and message meaning arms walk their windows nearest first and keep a window
-//     only when its item did not change after the cut, and only a window embedded at or before
-//     the cut (searchAsOfMeaningBody). Documents and comments have no meaning arm at a cut: their
-//     keyword arms alone find them (searchMeaningUnindexedKinds), and no window of theirs ranks a
-//     hit. Each arm walks or reads exactly the meaning_vectors partitions of the projects the search
-//     reads (meaningVectorReachOf), and a search of one project, once the embeddings project_key
-//     fill is done (searchAsOfMeaningScopedQuery), tests that project's posts alone in its ask and
-//     message arms (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). Posts use
+//   - The issue, ask and message meaning arms keep a window only when its item did not change
+//     after the cut, and only a window embedded at or before the cut (searchAsOfMeaningBody,
+//     meaningItemArm.cut). Documents and comments have no meaning arm at a cut: their keyword arms
+//     alone find them (searchMeaningUnindexedKinds), and no window of theirs ranks a hit. Each arm
+//     reads the meaning_vectors partitions of the projects the search reads, as items of the
+//     search's meaning queue (searchAsOfMeaningItems) or held inline, each read exactly, and a
+//     search of one project, once the embeddings project_key fill is done
+//     (searchAsOfMeaningScopedQuery), tests that project's posts alone in its ask and message arms
+//     (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). Posts use
 //     their immutable present columns; mutable filter columns and the fields a hit shows come from
 //     the shadows when needed. Issues use their present rows where unchanged at the cut
 //     (searchAsOfIssueThen). Each window carries what the arm projects of it. The ask and message
@@ -653,14 +654,14 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // same nineteen parameters, then the vector arms' reach (searchAsOfVectorsFirst), over
 // searchAsOfMeaningBody. Each meaning arm joins its owner and narrows by the project and the three
 // filters inside its candidate limit, as the joined shape does (meaningOneProjectJoined), which
-// answers for every row whether or not the fill of embeddings.project_key labelled it, and walks
+// answers for every row whether or not the fill of embeddings.project_key labelled it, and reads
 // the projects the reach gives it. ranksFirst chooses its keyword legs' reading of the posts, as it
-// does searchAsOfQuery's, beforeFill the vector arms' exact read (meaningVectorParams), and
-// labelled whether that read takes the rows labelled with a project alone, once the project_key
-// fill has recorded itself done. It is the statement of a search at a cut that names no project,
-// or that names one before the fill is done (meaningStatementAtACut).
-func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, beforeFill, labelled bool) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds, beforeFill, labelled)
+// does searchAsOfQuery's, and labelled whether the vector arms' exact read takes the rows labelled
+// with a project alone, once the project_key fill has recorded itself done (meaningVectorParams).
+// It is the statement of a search at a cut that names no project, or that names one before the
+// fill is done (meaningStatementAtACut).
+func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, labelled bool) string {
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds, labelled)
 }
 
 // searchAsOfMeaningScopedQuery is searchAsOfMeaningQuery for a search of the one project $2 names,
@@ -670,16 +671,16 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // predicate on the owner it joins, as searchAsOfMeaningQuery's does, so both statements keep the
 // same windows in the same order but those of one shape of ask, which searchAsOfMeaningQuery keeps
 // and this one does not (searchAsOfAskWindowProject).
-func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, beforeFill bool) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds, beforeFill, true)
+func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds, true)
 }
 
 // searchAsOfMeaningQueryWalking is searchAsOfMeaningQuery with each arm's tests of scope:
 // meaningEveryProject for every project's posts, meaningOneProject for those of the project $2
 // names.
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds, beforeFill, labelled bool) string {
+func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds, labelled bool) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds(), beforeFill, labelled)
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds(), labelled)
 }
 
 // searchAsOfVectorsFirst is where a statement at a cut binds the vector arms' reach
@@ -689,31 +690,30 @@ const searchAsOfVectorsFirst = searchMeaningSeenParam + 4
 
 // searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal, over the issue,
 // ask and message meaning arms alone: documents and comments have no meaning arm at a cut, and
-// their keyword arms alone find them (searchMeaningUnindexedKinds). Each arm walks meaning_vectors
-// as the present's arm of its kind does, each walked project alone (searchMeaningVectorArmAt,
-// meaningVectorParams.cut and perProject), reads every other project of its reach exactly from
-// embeddings, and measures each window it keeps by its full vector, as main does, so the search
-// answers what it answered then. It keeps a window only when its source row was embedded at or
-// before the cut with the query's model identity ($11), since a window embedded later was pending
-// at the cut (D1), and only when its item did not change after the cut. The item's version at the
-// cut (text_versions) is compared with its present row, as text and version and never as vectors:
-// an edit of case or punctuation alone keeps the vector, and the fill lags, so the time a version
-// ended is no evidence.
+// their keyword arms alone find them (searchMeaningUnindexedKinds). Each arm, held inline, reads
+// every project of its reach exactly from embeddings (searchMeaningVectorArmAt,
+// meaningVectorParams.cut), and measures each window it keeps by its full vector, as main does, so
+// the search answers what it answered then; a search whose meaning queue ran reads its arms' rows
+// instead (searchAsOfMeaningBoundQuery). It keeps a window only when its source row was embedded at
+// or before the cut with the query's model identity ($11), since a window embedded later was
+// pending at the cut (D1), and only when its item did not change after the cut. The item's version
+// at the cut (text_versions) is compared with its present row, as text and version and never as
+// vectors: an edit of case or punctuation alone keeps the vector, and the fill lags, so the time a
+// version ended is no evidence.
 //
 //   - An issue: its title, and its primary document and that document's version, equal the
 //     present title, the present primary document and its newest version.
 //   - A message or an ask: its text equals the present text (an ask's question, a space and
 //     ask_search_suffix of its options and answer), and a message has no present deleted_at.
 //
-// Each window's test runs once for the window inside the walk and the exact reads, before their
-// limits (searchAsOfWindowTest), so a limit counts only windows whose items pass every test, and
-// the test carries the columns the arm projects, so projection reads no item again. The ask and
-// message arms test each post once in an item map read once for the search (searchAsOfItemMap),
-// and read their kept windows' issues after the walk, once per distinct issue
-// (searchAsOfKeptIssues). An arm's project rule is its item's project at the cut, which its test
-// reads, beside the reach's: it walks or reads exactly only the partitions of the projects the
-// search reads, and the ask arm alone reads the windows of no project, of an ask of no project at
-// the cut.
+// Each window's test runs once for the window inside each read, before its limit
+// (searchAsOfWindowTest), so a limit counts only windows whose items pass every test, and the test
+// carries the columns the arm projects, so projection reads no item again. The ask and message
+// arms test each post once in an item map read once for the search (searchAsOfItemMap), and read
+// their kept windows' issues after their reads, once per distinct issue (searchAsOfKeptIssues). An
+// arm's project rule is its item's project at the cut, which its test reads, beside the reach's: it
+// reads only the partitions of the projects the search reads, and the ask arm alone reads the
+// windows of no project, of an ask of no project at the cut.
 //
 // Post tests compare their text version at the cut with their present text. Immutable post
 // columns come from present rows, and edited_at is read only inside the updated_since filter
@@ -730,14 +730,13 @@ const searchAsOfVectorsFirst = searchMeaningSeenParam + 4
 // each window it tests (searchAsOfVisibleItem says why), so a node the acting person may not see
 // takes no place in the cut. exclude is the kinds the search leaves out
 // (searchKinds.exclusion), applied where the arms meet as searchQueryMeaningBody applies it.
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds, beforeFill, labelled bool) string {
-	// Each project is walked to the arm's limit, and no further than the walk's depth.
-	vectors := meaningVectorParams{first: searchAsOfVectorsFirst, beforeFill: beforeFill, cut: cut, perProject: min(searchWindowCandidates, meaningVectorWalkDepth), labelled: labelled}
+func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds, labelled bool) string {
+	vectors := meaningVectorParams{first: searchAsOfVectorsFirst, cut: cut, labelled: labelled}
 	var written [len(searchIndexedKinds)]string
 	for _, cutArm := range searchAsOfCutArms(cut, scope, seen) {
 		present := cutArm.present
 		written[present.search] = cutArm.prelude + searchMeaningVectorArmAt(cutArm.arm, searchSince, searchMeaningSeenParam,
-			vectors.walked(present), vectors.exact(present), vectors.noProject(), vectors)
+			vectors.exact(present), vectors.noProject(), vectors)
 	}
 	arms := kinds | searchMeaningUnindexedKinds
 	graphs := ""
@@ -754,16 +753,24 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 // searchMeaningVectorArms' order, read back under the arm's projection's name
 // (searchAsOfVectorsFirst, meaningArmColumns). It reads no partition and builds no item map: each
 // item ran its window tests at the cut on the search's snapshot. Its keyword legs and its page are
-// searchAsOfMeaningQuery's.
-func searchAsOfMeaningBoundQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+// searchAsOfMeaningQuery's. It reads none of the meaning leg's three ($9 to $11), which its arms
+// read, so it names each parameter it reads nowhere in a CTE of its own (meaningArmsUnreadSQL) and
+// answers those parameters, which the search binds null. They are the same at every cut, but the
+// text holds its cut, so they are answered rather than kept by the text (searchMeaningPageUnread).
+func searchAsOfMeaningBoundQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) (statement string, unread []int) {
 	cut := searchAsOfLiteral(versions)
 	bound := ""
 	for index, arm := range searchMeaningVectorArms {
 		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(searchAsOfVectorsFirst+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"
 	}
-	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) + bound +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown,
-			searchMeaningSeenParam, kinds.candidateKinds()|searchMeaningUnindexedKinds)
+	opener := searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) + bound
+	page := searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown,
+		searchMeaningSeenParam, kinds.candidateKinds()|searchMeaningUnindexedKinds)
+	unread = searchParamsUnread(opener+page, searchAsOfVectorsFirst+len(searchMeaningVectorArms)-1)
+	if len(unread) == 0 {
+		return opener + page, nil
+	}
+	return opener + strings.TrimSuffix(meaningArmsUnreadSQL(unread), "\n") + ",\n" + page, unread
 }
 
 // searchAsOfMeaningItems is the statement of each item kind (meaningItemArm.statement) for each
@@ -789,6 +796,16 @@ func searchAsOfMeaningItems(cut string, scope meaningProjectScope, labelled bool
 	}
 	return items
 }
+
+// searchAsOfItemRelations is every relation an item at a cut reads beside its arm's own
+// (meaningVectorArmKind.relations) and the partitions: the keyword table's versions that its window
+// test reads (searchAsOfVersionAt), the events the shadows of issues, asks and messages are read
+// from, and the versions of the issue's primary document. The first helper locks them
+// (meaningQueue.lockRelations). They are listed and not read off the statements, since only
+// libpg_query could read them there, which this serving process does not load
+// (store.meaningGraphIndexBuild says why); TestEveryWalkedSliceReadsItsKindsGraph holds every
+// relation an item's plan scans to the lock list.
+var searchAsOfItemRelations = []string{"artifact_versions", "events", "search_text_versions"}
 
 // searchAsOfCutArm is one meaning arm at a cut: the arm of the present it stands for, the arm at the
 // cut whose window test is its every test (searchAsOfArm), the CTEs that test reads (the hidden
@@ -1054,12 +1071,12 @@ func searchAsOfEntryIssueAtCut(cut string) string {
 // with no block has none: its project reads null, and its window does not pass. An ask of no
 // issue, and every ask of a search that names no project, pass as the map passed them.
 //
-// Each statement walks or reads exactly only the partitions of meaning_vectors that the reach
-// gives it (meaningVectorReachOf), for the projects its scope reads (meaningVectorReachAtACut): the
-// partition of $2 alone in the statement of one project, and every project the caller may read in
-// the statement of every project. An ask's copy lies in the partition of its present issue's
-// project, else of the project of the document that holds its block (meaning_vectors_owner's
-// ask_part arm, migration 20261212052520). No write changes an issue's project_key or an ask's
+// Each statement reads only the partitions of meaning_vectors that the reach gives it, for the
+// projects its scope reads (meaningVectorReachAtACut): the partition of $2 alone in the statement
+// of one project, and every project the caller may read in the statement of every project. An
+// ask's copy lies in the partition of its present issue's project, else of the project of the
+// document that holds its block (meaning_vectors_owner's ask_part arm, migration 20261212052520).
+// No write changes an issue's project_key or an ask's
 // issue_key (the header of 20261109120000, and project_scope.go), and the one write that moves an
 // ask with an issue to another document, docs' issueRestore.moveRows (decision_restore.go), leaves
 // the rule reading the same issue. So the copies of an ask whose issue is of another project and

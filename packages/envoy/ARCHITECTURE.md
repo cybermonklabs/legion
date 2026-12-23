@@ -39,6 +39,7 @@ The three share one module, which pins their dependency versions, and one image;
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
+  An index that no release reads, as a partition's one graph of every kind of `meaning_vectors` (`<partition>_hnsw`), is dropped in the release that stops building it.
 
 - Only required migrations gate readiness.
   Deferred index builds run after the server starts serving, without holding the advisory lock another server needs to prepare its schema.
@@ -61,6 +62,10 @@ The three share one module, which pins their dependency versions, and one image;
   It cancels a rebuild only where one starts in the round trip between that last check and the drop, and it runs in the background after the server serves, so its wait holds no release.
   A rebuild reads the database instance's free disk and load through `internal/dispatch/dbgauge`, the Cloud SQL gauge `DISPATCH_DATABASE_GAUGE` names, and a server with no gauge starts none.
   `cmd/dispatch` starts the upkeep and the freeze with its other leased loops, and opens the store with the give-way.
+
+- The meaning graph builds (`store.BuildMeaningVectorIndexes`) are the only index builds that take memory and parallel workers of their own, each sized from its graph's rows within a budget the deployment sets (`DISPATCH_MEANING_GRAPH_BUILD_*`); every other concurrent build, a migration's and each of `store.BuildSearchIndexes` among them, keeps the migration runner's serial rule, and `pgmigrate` refuses sized settings on a build that is not HNSW.
+  An issue, ask or message graph is partial on its kind, so its concurrent build is not safe and every other concurrent build in the database waits for it before it turns valid; a document or comment graph indexes a column that is null on every other row, with no predicate, so no build waits for it.
+  So graph builds, `store.BuildSearchIndexes` and the index upkeep's rebuilds keep out of each other: each graph build's connection holds `store.MeaningGraphBuildsKey` until its backend ends, a graph pass starts nothing while the search index build's key or `UPKP` is held, and the search index build and the upkeep start nothing while `store.MeaningGraphBuildsKey` is held.
 
 - The listener and Dispatch share `internal/mergestate`, the merge-state reads owed to pull requests with a subscribed session, kept in the `envoy_merge_state` bucket, which has no expiry.
   A push to such a pull request's head or base, a new subscription and the listener's store becoming ready owe a read; Dispatch's reader reads GitHub through the configured App client, and the listener stores each confirmed conflict once for each head on each subscribed session's own consumer.
@@ -175,10 +180,12 @@ The three share one module, which pins their dependency versions, and one image;
   An item's words, issue and node are a function of the source rows that the cache's key names, through stable and immutable functions alone, and a change that makes them read another row adds that row to the key in the same pull request.
   Each pick still reads live, in the same snapshot, whether the item's row exists, its project, the read's filter and the reader's visibility, so no answer depends on what the cache holds.
 
-- Search's issue, ask and message meaning arms of the present and at a past time, the related-item check's, and the check's cross-project leg walk only the HNSW graphs of the `meaning_vectors` partitions of projects their reader may read, chosen in one place (`meaningVectorReachOf`, `internal/dispatch/api/search_meaning_vector_parts.go`), and read every other project of their scope exactly, and `embeddings` exactly until the meaning vector fill records itself done; no graph they walk holds another project's vectors, so a row the reader may not read changes no meaning result (INFRA-7302's R2).
-  This rests on the fact the word counts rest on: a row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no searchable kind takes.
-  A change that hides a row of a project from some of its readers keeps that row's copy out of the partition's graph, or reads it exactly, in the same pull request.
-  The ask arm reads the windows of no project exactly, under their owner's rule, before its limit; an arm at a past time tests the cut inside its walk, before its limit.
+- Every meaning arm of search, of the present and at a past time, walks only graphs of one project and one kind (`store.MeaningGraphKinds`: each partition of `meaning_vectors` holds one of each kind), of the projects its reader may read (`meaningVectorReadProjects`, `internal/dispatch/api/search_meaning_vector_parts.go`), and reads each other slice of its scope exactly or leaves it out, marked; no graph it walks holds another project's or another kind's vectors, so a row the reader may not read changes no meaning result.
+  The related-item check's arms and its cross-project leg walk the same graphs, as items of a meaning queue, each on one connection of its own.
+  With `DISPATCH_MEANING_VECTOR_ARMS` off, or until the meaning vector fill records itself done, the issue, ask and message arms read `embeddings` exactly and walk no graph.
+  This rests on the fact the word counts rest on: a row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no searchable kind takes; `TestEachItemClausePassesAProjectRowByItsProjectAlone` (`internal/dispatch/access`) fails an item clause that tests a row of a project by anything but its project.
+  A change that admits, for a node kind a graph serves, a visibility that splits a project's readers names that visibility in the graph's `LeavesOut`, with the column of `meaning_vectors` that keeps such rows out of the graph, in the same pull request: `TestNoMeaningGraphKindAdmitsAVisibilityItsGraphDoesNotLeaveOut` fails until it does.
+  The ask and comment arms read the windows of no project exactly, under their owner's rule, before their limit; an arm at a past time tests the cut inside its walk, before its limit.
 
 ## Delegated credentials
 

@@ -104,8 +104,8 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 				t.Fatalf("ExplainSearch of the search %s: %v", target, err)
 			}
 			statement, opened := searchPlanSent(t, sent, plan.Statement)
-			if settings := strings.Join(plan.Settings, "; "); len(opened) == 0 || opened[0] != settings {
-				t.Errorf("the search's transaction ran %q first, want the settings ExplainSearch answers, %q", opened, settings)
+			if len(opened) == 0 || !searchPlanSameOpening(opened[0], strings.Join(plan.Settings, "; ")) {
+				t.Errorf("the search's transaction ran %q first, want the settings ExplainSearch answers, %q, with no longer a statement_timeout", opened, plan.Settings)
 			}
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
 			// The BM25 read's answer is four arrays after the statement's own arguments, the capped
@@ -192,6 +192,16 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			t.Errorf("control: with the arms on ExplainSearch answers the shape %q, the set's own form %t and %d items, want %q, a form that binds the queue's rows and its items",
 				on.Shape, on.Statement == own, len(on.Items), searchShapeMeaningEvery+searchShapeVectors)
 		}
+	})
+}
+
+// searchPlanSameOpening reports whether the search's opening sets ExplainSearch's settings in their
+// order, its statement_timeout no longer than ExplainSearch's (statementTimeoutWithin): the search's
+// transaction opens with what is left of its one deadline, a millisecond or more short of the whole
+// bound ExplainSearch answers.
+func searchPlanSameOpening(search, explain string) bool {
+	return slices.EqualFunc(strings.Split(search, "; "), strings.Split(explain, "; "), func(setting, wanted string) bool {
+		return setting == wanted || statementTimeoutWithin(setting, wanted)
 	})
 }
 

@@ -3,8 +3,8 @@ body: |-
   The web search bar names an answer marked `degraded: meaning_partial`: "A project's meaning index
   is not ready yet, so its documents and comments were found by their words only, and one that uses
   other words may be missing." A mark the bar did not name read "Searching words only: meaning
-  search is not running", which is false for this one: issues, asks, messages and every other
-  project are still ranked by meaning.
+  search is not running", which is false for this one: a search so marked still ranks by meaning
+  what it did not leave out.
 time: 2026-12-19T11:59:35Z
 custom:
     Issue: INFRA-8556
