@@ -170,12 +170,37 @@ block named not-a-reading; `place-attribution.sh <job.json> <out dir>` submits i
 most, deleting each of the first five, with the delete checked, where it lands on another machine
 type before its first read or has no node after 30 minutes.
 
+## The split into Jobs at once
+
+`split.json` splits the check's run kinds into parts, each one Job: `a` the first reads (with the
+reads until the count), `b` the minute reads, `c` the reads after a comment and the warm reads,
+with the record's sets with the counts stored, its fill, its sweep and its controls (`stored`).
+Each run kind is whole in exactly one part, so every set's pairs, its noise test and its minute
+schedule stay in one Job on one node. A Job runs one part with `SPLIT` (the split's JSON) and
+`SPLIT_PART`, in the record, the second control (`ROLE=control`) and the calibration alike;
+`loadgen cshaped-plan -split -part` draws each of the part's kinds from the kind's own stream of
+the seed, so the part's order is the whole plan's, and keeps m at the whole check's. A change of the
+split is a change of `split.json` (or of the `SPLIT` a Job is given), not of code.
+
+`loadgen cshaped-judge-split -job <evidence dir> ...` judges one check over every part's Job, each
+directory holding the Job's `plan.json`, `live-starts.jsonl` and `live-reads.jsonl`: every set at
+0.05/m with m every judged set of the check, the second control's passing sets counted over the
+whole check, and no result where a part has no Job or two, or where the Jobs are not one check's
+parts (another seed, role, split, or kinds other than the part's). A part's own `cshaped-judge`
+names its part on its `LIVE-SUMMARY` line and gives no second-control count.
+
+`PLACE_CPU` names the CPU platform, as `/proc/cpuinfo`'s model name gives it, that every Job of
+the check runs on: a Job on another stops before any build or read (`PLACEMENT` line, exit 75)
+and is placed again, which is no end of a Job. The node's machine type is checked from outside, by
+the submitter that places the Jobs.
+
 ## Tests
 
 - `go test ./loadtest -run '^TestCshaped'` (from `packages/envoy`): the schedule, the pairing,
   the seed's order, the cut drawing, the signed-rank and rank-sum tests, the shift, the noise
   rule, the record of a start, the judgement of a whole schedule and the rule of a start over the
-  counts stored.
+  counts stored; the split's per-kind order against the whole plan's, the split judge's m and its
+  refusal of a check with a part missing, the script's part and its placement guard.
 - `reset-test.sh`, in a test pod with the tested head as its second ref: the reset over a
   definition that filled, swept and holds a row in each table, and a start after it; and the
   candidate readers that `readers.sql` counts against the head's own statement, and a start on a

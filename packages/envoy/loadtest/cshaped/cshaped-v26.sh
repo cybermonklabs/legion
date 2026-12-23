@@ -3,17 +3,54 @@
 # The live sets run in pairs of head and base instances whose order comes from SEED (loadgen
 # cshaped-plan); loadgen cshaped-start records each server start and loadgen cshaped-judge judges
 # every set. ROLE record also runs the sets with the counts stored, the new page's reads with none,
-# the fill from a cutover's state to its end, the sweep and the controls the record Job carries;
-# rerun runs only the live kinds of LIVE_KINDS, control the live sets against the second control's
-# build, and calibration the live sets with the base on both sides. ATTRIBUTION_BLOCKS=<n> makes a
-# rerun of the minute kind the attribution Job, judged by loadgen cshaped-attribution. Lines start
-# with $P-.
+# the fill from a cutover's state to its end, the sweep and the controls the record Job carries (in
+# a split, the part marked stored alone); rerun runs only the live kinds of LIVE_KINDS, control the
+# live sets against the second control's build, and calibration the live sets with the base on both
+# sides. ATTRIBUTION_BLOCKS=<n> makes a rerun of the minute kind the attribution Job, judged by
+# loadgen cshaped-attribution. Lines start with $P-.
 : "${ROLE:?ROLE is record, rerun, control or calibration}"
 : "${SEED:?SEED is the seed of the live sets, fixed before the run}"
 : "${CSHAPED_SCRIPT_COMMIT:?make-run-v26.sh names the commit this script came from}"
 [ "$HARNESS" = "$CSHAPED_SCRIPT_COMMIT" ] ||
   fail "HARNESS $HARNESS is not $CSHAPED_SCRIPT_COMMIT, the commit this script came from: its loadgen and SQL would not be this script's"
 say "RUN role=$ROLE seed=$SEED harness=$HARNESS (this script, loadgen and the SQL files) dry_run=${DRY_RUN:-0}"
+# SPLIT (the check's split, cshaped/split.json's form) with SPLIT_PART makes this Job one part of
+# the record, the second control or the calibration, whose parts run as Jobs at once: the part's
+# kinds alone, each kind's order the whole plan's (cshaped-plan -split -part), and in the record the
+# sets with the counts stored, the fill, the sweep and the controls only where the part is marked
+# stored. loadgen cshaped-judge-split judges the check over every part's Job.
+SPLIT_FILE=/work/split.json
+RECORD_STORED=0
+[ "$ROLE" != record ] || RECORD_STORED=1
+split_part() {
+  case $ROLE in
+    record | control | calibration) ;;
+    *) fail "ROLE $ROLE does not split: SPLIT_PART is the record's, the second control's or the calibration's" ;;
+  esac
+  [ -z "${LIVE_KINDS:-}" ] || fail "SPLIT_PART $SPLIT_PART names its kinds, and LIVE_KINDS is set to $LIVE_KINDS"
+  [ "${ATTRIBUTION_BLOCKS:-0}" = 0 ] || fail "the attribution Job is no part of a split"
+  printf '%s\n' "${SPLIT:?SPLIT_PART needs SPLIT, the split of the check}" > "$SPLIT_FILE"
+  LIVE_KINDS=$(jq -er --arg p "$SPLIT_PART" '[.parts[] | select(.name == $p)] | if length == 1 then .[0].kinds | join(" ") else error("no one part") end' "$SPLIT_FILE") ||
+    fail "SPLIT holds no one part named $SPLIT_PART"
+  [ "$ROLE" != record ] || RECORD_STORED=$(jq -r --arg p "$SPLIT_PART" '.parts[] | select(.name == $p) | if .stored then 1 else 0 end' "$SPLIT_FILE")
+  say "SPLIT part=$SPLIT_PART kinds=$LIVE_KINDS record_stored=$RECORD_STORED split=$(jq -c . "$SPLIT_FILE") sha256=$(sha256sum "$SPLIT_FILE" | cut -d' ' -f1)"
+}
+[ -z "${SPLIT_PART:-}" ] || split_part
+# PLACE_CPU names the CPU platform (the model name /proc/cpuinfo gives) that every Job of the record,
+# the second control and the calibration runs on, named before its Jobs start. A Job on another
+# platform stops here, before any build or read, with a PLACEMENT line and exit 75, and is placed
+# again; that is no end of a Job. The submitter checks the node's machine type the same way.
+CPUINFO=/proc/cpuinfo
+place_cpu() {
+  local cpu
+  cpu=$(grep -m1 'model name' "$CPUINFO" | cut -d: -f2- | sed 's/^ *//')
+  if [ "$cpu" != "$PLACE_CPU" ]; then
+    say "PLACEMENT wrong cpu='$cpu' named='$PLACE_CPU' node=${NODE_NAME:-?}: no read ran; this Job is placed again"
+    exit 75
+  fi
+  say "PLACEMENT cpu='$cpu' as named node=${NODE_NAME:-?}"
+}
+[ -z "${PLACE_CPU:-}" ] || place_cpu
 # The diagnostic role runs the first and comment kinds alone (the first reads, the reads until the
 # count, the reads after a comment), samples every start of both sides alike, then times a fill.
 if [ "$ROLE" = diagnostic ]; then LIVE_KINDS=${LIVE_KINDS:-first comment}; else LIVE_KINDS=${LIVE_KINDS:-first comment warm minute}; fi
@@ -215,15 +252,15 @@ PYEOF
   build_server /work/head "/work/dispatch-$1"
   head_restore
 }
-case $ROLE in
-  record) for control in stored-delay fill-wait sweep-stop noform-delay; do control_build "$control"; done ;;
-  control) control_build live-delay-per-read ;;
-esac
+if [ "$RECORD_STORED" = 1 ]; then
+  for control in stored-delay fill-wait sweep-stop noform-delay; do control_build "$control"; done
+fi
+[ "$ROLE" != control ] || control_build live-delay-per-read
 # readers.sql: the head's own statement of an issue's candidate readers (backlinkReadersSQL, which
 # the head renders from its registry), counted, and the node kinds it binds, for each stored start's
 # trace rule. The test opens no database, and with no DISPATCH_TEST_DATABASE_URL its TestMain makes
 # no template on the Job's Postgres.
-if [ "$ROLE" = record ]; then
+if [ "$RECORD_STORED" = 1 ]; then
   cp "$CSHAPED_DIR/readers_sql_test.go.txt" /work/head/packages/envoy/internal/dispatch/refs/zz_cshaped_readers_sql_test.go
   (cd /work/head/packages/envoy && env -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL CSHAPED_READERS_OUT=/work \
     go test ./internal/dispatch/refs -run '^TestCshapedWriteReadersSQL$' -count=1) \
@@ -297,7 +334,7 @@ restore_live() {
 
 # ---- the copy
 [ "$DRY_RUN" = 0 ] || dry_copy
-[ "$ROLE" != record ] || build_copy_templates
+[ "$RECORD_STORED" = 0 ] || build_copy_templates
 # run_live_sets: the live sets, from their databases' restores to the judgement. It runs after the
 # record's other sets, so the record's sets with the counts stored come soon after copy_head's boot.
 run_live_sets() {
@@ -308,14 +345,15 @@ if [ "$ALTERNATE_SLOTS" = 1 ]; then
   q admin_b "create database $ALT_HEAD_DB template $LIVE_BASE_DB" > /dev/null || fail "clone $LIVE_BASE_DB as $ALT_HEAD_DB"
   say "SLOTS alternate: slot a head over $LIVE_HEAD_DB (port 5432), base over $LIVE_BASE_DB (port $PG_B_PORT); slot b head over $ALT_HEAD_DB (port $PG_B_PORT), base over $ALT_BASE_DB (port 5432)"
 fi
-[ "$ROLE" = record ] || [ "$DRY_RUN" = 1 ] || copy_gate "$LIVE_HEAD_DB"
+[ "$RECORD_STORED" = 1 ] || [ "$DRY_RUN" = 1 ] || copy_gate "$LIVE_HEAD_DB"
 COMMENTED=$(q "$LIVE_HEAD_DB" "select key from public.issues where key not in ($(printf "'%s'," $THREE | sed 's/,$//')) order by key limit 1")
 [ -n "$COMMENTED" ] || fail "the copy holds no issue but the three to comment on"
 [ "$COMMENTED" = "$(q "$LIVE_BASE_DB" "select key from public.issues where key not in ($(printf "'%s'," $THREE | sed 's/,$//')) order by key limit 1")" ] ||
   fail "the head's and the base's copies name another issue to comment on"
 
 # ---- the plan
-plan_args=(-seed "$SEED" -role "$ROLE" -issues "$THREE" -forms "$LIVE_FORMS" -kinds "$LIVE_KINDS" -comment-per-start "$COMMENT_PER_START" -out /work/plan.json)
+plan_args=(-seed "$SEED" -role "$ROLE" -issues "$THREE" -forms "$LIVE_FORMS" -comment-per-start "$COMMENT_PER_START" -out /work/plan.json)
+if [ -n "${SPLIT_PART:-}" ]; then plan_args+=(-split "$SPLIT_FILE" -part "$SPLIT_PART"); else plan_args+=(-kinds "$LIVE_KINDS"); fi
 [ "$DRY_RUN" = 0 ] || plan_args+=(-dry-run)
 if [ "$ATTRIBUTION_BLOCKS" != 0 ]; then
   plan_args+=(-attribution-blocks "$ATTRIBUTION_BLOCKS")
@@ -932,7 +970,7 @@ fill_times() {
 # ran them: a server over copy_head's counts sweeps every issue at its start on a UTC day the template
 # has not served (refs.RunBacklinkSweep), which would put the sweep's count statements beside these
 # sets' reads.
-if [ "$ROLE" = record ]; then
+if [ "$RECORD_STORED" = 1 ]; then
 # ---- The head with the counts stored. Every set of it is traced: no read may send the count
 # statement, but the worker's own counts after a comment, which the calibration measures.
 DEFAULT_PASSES=$(sed -n 's/^\tbacklinkCountPassesShipped *= *\([0-9]*\)$/\1/p' /work/head/packages/envoy/cmd/dispatch/settings_backlink_count.go)

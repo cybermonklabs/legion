@@ -166,6 +166,10 @@ type cshapedPlan struct {
 	// AttributionBlocks is the attribution Job's blocks of three minute pairs (attribute), 0 in
 	// every other plan.
 	AttributionBlocks int `json:"attribution_blocks,omitempty"`
+	// Split and Part are the check's split and the part this Job runs (cshapedSplitPlan); nil and ""
+	// where one Job runs the whole check.
+	Split *cshapedSplit `json:"split,omitempty"`
+	Part  string        `json:"part,omitempty"`
 }
 
 // The two instances a pair's sides run on: slot a is the head on the first Postgres (/work/pg) and
@@ -442,6 +446,8 @@ func runCshapedPlan(args []string) error {
 	commentPerStart := fs.String("comment-per-start", cshapedCommentAll, "the issues a comment start comments on: all three in turn, or one")
 	alternate := fs.Bool("alternate-slots", false, "give the head the other instance in about half the pairs, the order drawn from the seed")
 	attribution := fs.Int("attribution-blocks", 0, "the attribution Job's blocks of three minute pairs (BB, H1, H2 in an order drawn from the seed); 0 for any other Job")
+	splitPath := fs.String("split", "", "the check's split of its kinds into Jobs (cshaped/split.json's form); with -part, the Job runs that part's kinds")
+	part := fs.String("part", "", "the split's part this Job runs")
 	out := fs.String("out", "", "where the plan is written (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -457,9 +463,31 @@ func runCshapedPlan(args []string) error {
 		}
 		delays = &file
 	}
-	plan, err := cshapedMakePlan(*seed, *role, cshapedFields(*issues), cshapedFields(*forms), cshapedFields(*kinds), *dry, delays, *commentPerStart)
-	if err != nil {
-		return err
+	var plan cshapedPlan
+	if *splitPath != "" || *part != "" {
+		if *splitPath == "" || *part == "" {
+			return errors.New("-split and -part go together")
+		}
+		kindsGiven := false
+		fs.Visit(func(f *flag.Flag) { kindsGiven = kindsGiven || f.Name == "kinds" })
+		if kindsGiven {
+			return errors.New("a split's part names its kinds; give no -kinds")
+		}
+		if *attribution > 0 {
+			return errors.New("the attribution Job is no part of a split")
+		}
+		split, err := cshapedReadSplit(*splitPath)
+		if err != nil {
+			return err
+		}
+		if plan, err = cshapedSplitPlan(*seed, *role, cshapedFields(*issues), cshapedFields(*forms), split, *part, *dry, delays, *commentPerStart); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		if plan, err = cshapedMakePlan(*seed, *role, cshapedFields(*issues), cshapedFields(*forms), cshapedFields(*kinds), *dry, delays, *commentPerStart); err != nil {
+			return err
+		}
 	}
 	if *alternate && *attribution > 0 {
 		return errors.New("-alternate-slots and -attribution-blocks are two layouts; give one")
@@ -491,6 +519,18 @@ func runCshapedPlan(args []string) error {
 	fmt.Printf("PLAN seed=%d role=%s m=%d alpha=%.6g forms=%s kinds=%s dry_run=%t first_pairs=%d (head first %d) comment_per_start=%s comment_pairs=%d (head first %d) warm_pairs=%d minute_rounds=%d\n",
 		plan.Seed, plan.Role, plan.M, plan.Alpha, strings.Join(plan.Forms, ","), strings.Join(plan.Kinds, ","), plan.DryRun,
 		len(plan.First), headFirst(plan.First), plan.CommentPerStart, len(plan.Comment), headFirst(plan.Comment), len(plan.Warm), len(plan.Minute))
+	if plan.Split != nil {
+		parts := make([]string, 0, len(plan.Split.Parts))
+		for _, p := range plan.Split.Parts {
+			stored := ""
+			if p.Stored {
+				stored = "(stored)"
+			}
+			parts = append(parts, p.Name+":"+strings.Join(p.Kinds, ",")+stored)
+		}
+		fmt.Printf("PLAN split part=%s of %s: this Job runs kinds %s, each kind's order the whole plan's, judged at the check's m=%d\n",
+			plan.Part, strings.Join(parts, " "), strings.Join(plan.Kinds, ","), plan.M)
+	}
 	if plan.AttributionBlocks > 0 {
 		var blocks []string
 		for b := range plan.AttributionBlocks {
@@ -1216,6 +1256,9 @@ type cshapedJudgement struct {
 	// CommentCounts gives each judged head instance after a comment its own count and the counts of
 	// the others of the three beside its reads; it gates no verdict.
 	CommentCounts []cshapedCommentCount `json:"comment_counts,omitempty"`
+	// Part is the split's part this Job judged, and Parts the Jobs of every part (cshaped-judge-split).
+	Part  string              `json:"part,omitempty"`
+	Parts []cshapedJudgedPart `json:"parts,omitempty"`
 }
 
 type cshapedStartKey struct {
@@ -1356,7 +1399,7 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 	}
 	held(cshapedMinute, minutePairs)
 
-	j := cshapedJudgement{Role: plan.Role, M: plan.M, Alpha: plan.Alpha, MaxPassing: plan.MaxPassing, DryRun: plan.DryRun, CommentCounts: commentCounts}
+	j := cshapedJudgement{Role: plan.Role, M: plan.M, Alpha: plan.Alpha, MaxPassing: plan.MaxPassing, DryRun: plan.DryRun, CommentCounts: commentCounts, Part: plan.Part}
 	rerun := map[string]bool{}
 	for _, kind := range cshapedSetKinds {
 		for _, issue := range plan.Issues {
@@ -1393,7 +1436,8 @@ func cshapedJudge(plan cshapedPlan, starts []cshapedStartRecord, reads []cshaped
 			j.RerunKinds = append(j.RerunKinds, kind)
 		}
 	}
-	if plan.Role == "control" {
+	// A part's passing sets are a share of the check's, which cshaped-judge-split counts.
+	if plan.Role == "control" && plan.Part == "" {
 		ok := j.Passing <= plan.MaxPassing
 		j.ControlOK = &ok
 		if !ok {
@@ -1624,9 +1668,13 @@ func (j cshapedJudgement) print(w io.Writer) {
 	for _, s := range j.Sets {
 		counts[s.Verdict]++
 	}
-	fmt.Fprintf(w, "LIVE-SUMMARY role=%s m=%d sets=%d pass=%d FAIL=%d too_noisy=%d fewer_than_10_pairs=%d unfinished=%d traces=%s rerun_kinds=[%s] dry_run=%t\n",
+	part := ""
+	if j.Part != "" {
+		part = " part=" + j.Part + " (one part of a split: the check's verdict is cshaped-judge-split's)"
+	}
+	fmt.Fprintf(w, "LIVE-SUMMARY role=%s m=%d sets=%d pass=%d FAIL=%d too_noisy=%d fewer_than_10_pairs=%d unfinished=%d traces=%s rerun_kinds=[%s] dry_run=%t%s\n",
 		j.Role, j.M, len(j.Sets), counts[cshapedPass], counts[cshapedFail], counts[cshapedNoisy], counts[cshapedFewPairs], counts[cshapedUnfinished],
-		map[bool]string{true: "FAIL", false: "pass"}[j.TracesFailed], strings.Join(j.RerunKinds, " "), j.DryRun)
+		map[bool]string{true: "FAIL", false: "pass"}[j.TracesFailed], strings.Join(j.RerunKinds, " "), j.DryRun, part)
 	if j.ControlOK != nil {
 		verdict := "as required"
 		if !*j.ControlOK {

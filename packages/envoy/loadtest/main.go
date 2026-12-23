@@ -141,6 +141,9 @@ commands:
                    the log or the plan; appends to the start and read records
   cshaped-judge    every planned pair assembled from the records and each set judged: the signed-rank
                    test and shift against the base's tolerance, the noise rule, the traces
+  cshaped-judge-split
+                   one check run as the Jobs of a split (cshaped-plan -split -part): every part's
+                   sets judged at the check's m; no result where a part has no Job
   cshaped-stored-trace
                    one start over the counts stored judged by its log: its calls of the count
                    statement against 1 + R for each logged count; exit 3 where a sweep ran in it
@@ -277,6 +280,8 @@ func main() {
 		err = runCshapedStart(os.Args[2:])
 	case "cshaped-judge":
 		err = runCshapedJudge(os.Args[2:])
+	case "cshaped-judge-split":
+		err = runCshapedJudgeSplit(os.Args[2:])
 	case "cshaped-stored-trace":
 		err = runCshapedStoredTrace(os.Args[2:])
 	case "cshaped-sample":

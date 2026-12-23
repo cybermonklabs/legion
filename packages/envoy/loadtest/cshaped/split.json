@@ -1,0 +1,7 @@
+{
+ "parts": [
+  {"name": "a", "kinds": ["first"]},
+  {"name": "b", "kinds": ["minute"]},
+  {"name": "c", "kinds": ["comment", "warm"], "stored": true}
+ ]
+}
