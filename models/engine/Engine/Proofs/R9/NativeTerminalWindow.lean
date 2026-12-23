@@ -47,9 +47,11 @@ theorem nativeCutoverFramesOtherIssue {s t : NativeDrain.State} {f g : TimedFlee
       (NativeDrain.world g).dispatch.issues i = (NativeDrain.world f).dispatch.issues i := by
   cases move <;> cases scope <;>
     simp only [NativeDrain.State.ledger, NativeDrain.State.setControl, NativeDrain.State.setRows,
-      NativeDrain.State.handoverGrants,
-      NativeDrain.reflect, NativeDrain.retireStart, NativeDrain.writeObligation, NativeDrain.world, put,
-      ite_eq_right other, and_self]
+      NativeDrain.State.handoverGrants, NativeDrain.State.freezeWorkers,
+      NativeDrain.reflect, NativeDrain.retireStart, NativeDrain.writeObligation,
+      NativeDrain.world, put, ite_eq_right other, and_self]
+  unfold NativeDrain.writeWorkerRedecision
+  split <;> exact ⟨rfl, rfl⟩
 
 private theorem reflectedRow (f : TimedFleet.State) (i : IssueId) (x : Issue) (mode : Mode) (epoch : Nat) :
     (NativeDrain.world (NativeDrain.reflect f i x mode epoch)).dispatch.issues i =
@@ -90,6 +92,10 @@ theorem nativeOwnerKeepsActiveWindow {s t : NativeDrain.State} {f g : TimedFleet
     have exactIssue := Option.some.inj own
     subst i
     exact (activeNotDraining active draining).elim
+  | cancelWorkerReservation =>
+    expose_names
+    cases Option.some.inj own
+    exact (activeNotDraining active allowed.1).elim
   | cancel =>
     expose_names
     have exactIssue := Option.some.inj own

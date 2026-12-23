@@ -196,7 +196,10 @@ private theorem nativeReplyFrame {s t : RuleRunner.State} {p e}
     cases move <;> exact frameOfEqualTables rfl rfl rfl rfl
   case drain =>
     expose_names
-    cases move <;> first | exact frameOfEqualTables rfl rfl rfl rfl | contradiction
+    cases move <;> first | exact frameOfEqualTables rfl rfl rfl rfl | contradiction | skip
+    case cancelWorkerReservation =>
+      unfold NativeDrain.writeWorkerRedecision
+      split <;> exact frameOfEqualTables rfl rfl rfl rfl
   case dutyInput =>
     expose_names
     cases move <;> first
@@ -328,6 +331,14 @@ private theorem selectedReplyTimed (r : Runner Original) (n : Nat) {label : Time
   have original : r.policy n = Original := by simp [Runner.policy]
   rw [original] at actual
   exact replyTimedStep actual kind seen
+
+/-- A seen grant reply is the actual timed admission handler, including
+when routed through the replay cursor. -/
+theorem selectedGrantReplyTimed (r : Runner Original) (n id : Nat) (seen : Seen r n (grantAnswer id)) :
+    TimedFleet.Step (timed (r.state n)) (r.owner n) (grantAnswer id) (timed (r.state (n + 1))) :=
+  selectedReplyTimed r n (.grant id) seen
+
+#print axioms selectedGrantReplyTimed
 
 private theorem grantHandlerWrites {s t : Fleet.State} {p id}
     (move : Fleet.Step s p (.admission (.reply id)) t) : t.grantReplies id ≠ none := by
