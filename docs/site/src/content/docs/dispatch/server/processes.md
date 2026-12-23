@@ -726,6 +726,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   It refuses the cutover (`cut_refused_at`), rebuilds `document_search` online in `document_search_rebuild`, which every version insert writes from then on, in batches of whole documents; builds its indexes concurrently; then in one transaction that waits 1 ms for its locks and ends at 5 s, tried again while refused, swaps it in as `document_search` with its indexes, triggers and view, and clears the cutover; and last drops the old table.
   It resumes where its committed steps end when run again.
 
+- **Search items' vectors.**
+  This build writes a document's `search_items` row, and an item's row over the row bound (`store.SearchItemsRowLexemeBound`), with an empty `search`, and reads them from their search chunks; the earlier build reads every row's vector from the row through `search_items_search`.
+  Before a rollback, run `envoy-dispatch search-items-restore` while this build serves, and start the earlier build only once it exits 0.
+  It begins only once the small items' partial GIN is valid and the item fill is done, so this build's readers read `search_items_search` no longer and their answers do not change; drops `search_items_search` concurrently; writes each empty row whole from its item's source in batches bounded as the search items worker's are; builds `search_items_search` again concurrently, which a booting earlier build waits for (about 98.6 s on production's table on an idle host, 3.6 to 5 times that under load); and records itself done.
+  Once the earlier build serves and no process of this build is left (`processes.SearchChunksInFleet`), run `envoy-dispatch search-items-restore -final-drain`: it queues each row this build left empty after the restore passed it for the earlier build's worker, and writes no vector; until that worker drains them the earlier build's GIN readers miss those rows.
+  Before this build is deployed again, `search-items-restore -roll-forward` clears the restore's record.
+  Each resumes where its committed steps end when run again.
+
 - **Board moves between equal neighbours.**
   Each process registers its board rank lock order in `server_process_rank_lock_order`, keyed by its instance (migration `20261217112819_server_process_rank_lock_order`):
   this build registers 1 (`processes.RankLockOrder`).

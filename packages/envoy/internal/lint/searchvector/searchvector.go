@@ -5,8 +5,8 @@
 // their lexemes are matched from their search chunks. So a statement that tests a row of
 // search_items it reads by key tests the vector its row is read by, store.SearchItemVector, which
 // is the vector the release before holds in the row, never the column. Only the arms that read the
-// column through a GIN, the tests of whether a row's vector is in the row, and the writers and
-// builds that compare the row they write read it.
+// column through a GIN, the tests of whether a row's vector is in the row, the writers and builds
+// that compare the row they write, and the restore that finds the rows written empty read it.
 //
 // The rule reads each statement of every non-test file of the module as package sqltext folds it,
 // for a read of the column: the column named by the table's name, and <alias>.search where the
@@ -55,16 +55,22 @@ func newAnalyzer(allowed map[string]string) *analysis.Analyzer {
 // value; each with the reason. A statement held by a package-level value is read again in each
 // function that names the value, so each of those is an entry too.
 var Allowed = map[string]string{
-	"internal/dispatch/api/search_item_arms.go: searchItemRowArm":                 "the row arm reads the row's own vector through a GIN of search_items, and tests whether it is empty",
-	"internal/dispatch/api/search_item_arms.go: searchItemChunkedRow":             "the test of whether a row's vector is read from its chunks reads whether its search is empty or over the bound",
-	"internal/dispatch/api/search_item_arms.go: searchItemPostHits":               "the related-item check's row arm reads the row's own vector through the small items' partial GIN, and its chunked arms whether a row's vector is in the row",
-	"internal/dispatch/store/search_items.go: upsertSearchItemsQuery":             "the worker's write compares the row it writes with the row there",
-	"internal/dispatch/store/search_items.go: writeSearchItems":                   "the worker's write runs upsertSearchItemsQuery",
-	"internal/dispatch/store/document_search_chunks.go: searchChunkRelease":       "an item's build gives the item back to its row only where the row holds the vector it built",
-	"internal/dispatch/store/document_search_chunks.go: searchChunkUnit":          "a unit of an item's build runs searchChunkRelease",
-	"internal/dispatch/store/document_search_chunks.go: itemSearchFillCandidates": "the item fill sizes its batch by the stored bytes of each row's vector",
-	"internal/dispatch/store/document_search_chunks.go: itemSearchFillOwe":        "the item fill owes each row whose own vector is over the bound",
-	"internal/dispatch/store/document_search_chunks.go: itemSearchFillBatch":      "an item fill batch runs itemSearchFillCandidates and itemSearchFillOwe",
+	"internal/dispatch/api/search_item_arms.go: searchItemRowArm":                      "the row arm reads the row's own vector through a GIN of search_items, and tests whether it is empty",
+	"internal/dispatch/api/search_item_arms.go: searchItemChunkedRow":                  "the test of whether a row's vector is read from its chunks reads whether its search is empty or over the bound",
+	"internal/dispatch/api/search_item_arms.go: searchItemPostHits":                    "the related-item check's row arm reads the row's own vector through the small items' partial GIN, and its chunked arms whether a row's vector is in the row",
+	"internal/dispatch/store/search_items.go: upsertSearchItemsQuery":                  "the worker's write compares the row it writes with the row there",
+	"internal/dispatch/store/search_items.go: upsertSearchItems":                       "the worker's write and the restore's run upsertSearchItemsQuery",
+	"internal/dispatch/store/document_search_chunks.go: searchChunkRelease":            "an item's build gives the item back to its row only where the row holds the vector it built",
+	"internal/dispatch/store/document_search_chunks.go: searchChunkUnit":               "a unit of an item's build runs searchChunkRelease",
+	"internal/dispatch/store/document_search_chunks.go: itemSearchFillCandidates":      "the item fill sizes its batch by the stored bytes of each row's vector",
+	"internal/dispatch/store/document_search_chunks.go: itemSearchFillOwe":             "the item fill owes each row whose own vector is over the bound",
+	"internal/dispatch/store/document_search_chunks.go: itemSearchFillBatch":           "an item fill batch runs itemSearchFillCandidates and itemSearchFillOwe",
+	"internal/dispatch/store/search_items_restore.go: searchItemsRestoreCandidates":    "a restore batch and a final drain step size their rows by the stored bytes of each row's vector",
+	"internal/dispatch/store/search_items_restore.go: walkSearchItemsRestore":          "a restore batch and a final drain step run searchItemsRestoreCandidates",
+	"internal/dispatch/store/search_items_restore.go: searchItemsRestoreEmptied":       "the restore finds the rows this release wrote with an empty search",
+	"internal/dispatch/store/search_items_restore.go: searchItemsRestoreBatch":         "a restore batch runs searchItemsRestoreEmptied",
+	"internal/dispatch/store/search_items_restore.go: searchItemsFinalDrainQueue":      "the final drain queues the rows that still hold an empty search",
+	"internal/dispatch/store/search_items_restore.go: Store.StepSearchItemsFinalDrain": "a final drain step runs searchItemsFinalDrainQueue",
 }
 
 var (

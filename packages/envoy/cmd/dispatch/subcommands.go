@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,9 @@ var subcommands = []subcommand{
 	}},
 	{"document-search-rebuild", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return documentSearchRebuild(ctx, args, env.get("DATABASE_URL"), stdout)
+	}},
+	{"search-items-restore", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return searchItemsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
 	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -1020,6 +1024,128 @@ func documentSearchRebuild(ctx context.Context, args []string, databaseURL strin
 	code := 0
 	if stopped != nil {
 		report += fmt.Sprintf("\ndocument-search-rebuild: stopped: %v", stopped)
+		code = 1
+	}
+	if _, err := fmt.Fprintln(out, report); err != nil {
+		return 1
+	}
+	return code
+}
+
+// searchItemsRestoreUsage is what `envoy-dispatch search-items-restore -h` prints.
+const searchItemsRestoreUsage = `usage: envoy-dispatch search-items-restore [-final-drain | -roll-forward]
+The rollback of search_items' empty-search form to a build that reads every row's vector from the row
+through search_items_search: this build writes a document's row, and an item's row over the row bound,
+with an empty search, and reads them from their search chunks. Run it while this build serves, before the
+earlier build starts. It refuses to begin until the small items' partial GIN is valid and the item fill is
+done, so this build's readers read search_items_search no longer. It records the restore begun, from when
+no process of this build builds search_items_search; drops search_items_search concurrently under the
+search index build's advisory lock; writes each row that holds an empty search whole from its item's
+source, in batches bounded as the search items worker's are, each holding the search items lock; builds
+search_items_search again concurrently under that advisory lock, which a booting earlier build waits for
+(about 98.6 s on production's table on an idle host, 3.6 to 5 times that under load); and records the
+restore done. It prints the line search-items-restore: restored=<n> done=<true|false>.
+With -final-drain, run once the earlier build serves and no process of this build is left, it writes no
+vector: it queues each row that still holds an empty search, which this build wrote during or after the
+restore, for the earlier build's worker, which writes it whole. It prints search-items-restore: queued=<n>.
+With -roll-forward, run before this build is deployed again after a restore, it clears the restore's
+record, so the next rollback's restore runs from its start. It prints search-items-restore: cleared.
+Where it stops, a second line says why, and the run exits 1; it resumes where its committed steps end when
+run again. It opens and migrates the database DATABASE_URL names, and can be run again at any time.
+`
+
+// searchItemsRestore runs `envoy-dispatch search-items-restore`: the restore of search_items'
+// vectors (store.StepSearchItemsRestore, step by step until done), its final drain
+// (store.StepSearchItemsFinalDrain) with -final-drain, or the roll-forward that clears its record
+// (store.ClearSearchItemsRestore) with -roll-forward. It prints a line of what it did, and a second
+// line where it stopped, and exits 1 then. A write to out that fails exits 1 too, since what it
+// prints is the run's whole report. It writes search rows alone, never a document, so it installs no
+// block schema (openMigratedWithoutBlockSchema). A step that met a held lock or another session's
+// index build is tried again after issueSearchWidenRetry.
+func searchItemsRestore(ctx context.Context, args []string, databaseURL string, out io.Writer) int {
+	flags := flag.NewFlagSet("search-items-restore", flag.ContinueOnError)
+	flags.SetOutput(out)
+	var usageErr error
+	flags.Usage = func() { _, usageErr = fmt.Fprint(out, searchItemsRestoreUsage) }
+	finalDrain := flags.Bool("final-drain", false, "queue the rows this build left empty for the earlier build's worker")
+	rollForward := flags.Bool("roll-forward", false, "clear the restore's record before this build is deployed again")
+	if err := flags.Parse(args); err != nil {
+		if usageErr != nil {
+			return 1
+		}
+		return 2
+	}
+	if flags.NArg() > 0 || *finalDrain && *rollForward {
+		if _, err := fmt.Fprintln(out, "search-items-restore: it takes no argument and at most one of -final-drain and -roll-forward"); err != nil {
+			return 1
+		}
+		return 2
+	}
+	database, ok := openMigratedWithoutBlockSchema(ctx, "search-items-restore", databaseURL, out)
+	if !ok {
+		return 1
+	}
+	defer database.Pool.Close()
+	var report string
+	var stopped error
+	retry := func(err error) bool {
+		if !errors.Is(err, store.ErrSearchChunksBusy) && !errors.Is(err, store.ErrSearchIndexBuildHeld) {
+			return false
+		}
+		if err := clock.Real().Sleep(ctx, issueSearchWidenRetry); err != nil {
+			stopped = err
+			return false
+		}
+		return true
+	}
+	switch {
+	case *rollForward:
+		for {
+			err := database.ClearSearchItemsRestore(ctx)
+			if err == nil || !retry(err) {
+				stopped = cmp.Or(stopped, err)
+				break
+			}
+		}
+		report = "search-items-restore: cleared"
+	case *finalDrain:
+		queued, cursor := 0, ""
+		for {
+			step, err := database.StepSearchItemsFinalDrain(ctx, cursor, processes.SearchChunksInFleet)
+			if err != nil {
+				if !retry(err) {
+					stopped = cmp.Or(stopped, err)
+					break
+				}
+				continue
+			}
+			queued, cursor = queued+step.Queued, step.Cursor
+			if step.Done {
+				break
+			}
+		}
+		report = fmt.Sprintf("search-items-restore: queued=%d", queued)
+	default:
+		restored, done := 0, false
+		for {
+			step, err := database.StepSearchItemsRestore(ctx)
+			if err != nil {
+				if !retry(err) {
+					stopped = cmp.Or(stopped, err)
+					break
+				}
+				continue
+			}
+			restored, done = restored+step.Restored, step.Done
+			if done {
+				break
+			}
+		}
+		report = fmt.Sprintf("search-items-restore: restored=%d done=%t", restored, done)
+	}
+	code := 0
+	if stopped != nil {
+		report += fmt.Sprintf("\nsearch-items-restore: stopped: %v", stopped)
 		code = 1
 	}
 	if _, err := fmt.Fprintln(out, report); err != nil {

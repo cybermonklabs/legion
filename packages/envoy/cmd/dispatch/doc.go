@@ -535,8 +535,8 @@
 //
 // The serving process writes these lines, and so does each operator command that writes through the
 // store: backfill-block-ids, backfill-anchor-blocks, backfill-graph-store, backfill-files,
-// keyword-versions-restore, issue-search-widen, document-search-rebuild, rebuild-refs, project-owner,
-// restore-answered-asks and
+// keyword-versions-restore, issue-search-widen, document-search-rebuild, search-items-restore,
+// rebuild-refs, project-owner, restore-answered-asks and
 // convert-decisions without --dry-run, premortem-convert, redeliver-webhooks and lens-kind-add open
 // it as the server does (store.OpenServer), with one more connection for the observer, and write
 // the stopped line when they close it, after their last transaction. An operator command that

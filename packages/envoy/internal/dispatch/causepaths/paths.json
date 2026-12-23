@@ -935,7 +935,7 @@
     },
     {
       "id": "document-search-step",
-      "title": "a step of the document search passes, of the item search fill or of document-search-rebuild (store.StepDocumentSearchChunks: the cutover or a fill batch; store.StepItemSearchChunks: a batch owing the items over the row bound; store.StepDocumentSearchRebuild: its start, a rebuild batch, its swap or its drop; the cutover row NOWAIT, 1 ms lock_timeout, 5 s transaction_timeout)",
+      "title": "a step of the document search passes, of the item search fill, of document-search-rebuild or of search-items-restore (store.StepDocumentSearchChunks: the cutover or a fill batch; store.StepItemSearchChunks: a batch owing the items over the row bound; store.StepDocumentSearchRebuild: its start, a rebuild batch, its swap or its drop; store.StepSearchItemsRestore: its start, a restore batch or its done record; store.StepSearchItemsFinalDrain: a batch queueing the rows left empty; store.ClearSearchItemsRestore; the cutover row NOWAIT, 1 ms lock_timeout, 5 s transaction_timeout)",
       "role": "census",
       "kinds": [],
       "statements": ["\\bsearch_chunk_cutover\\b"],
@@ -1186,6 +1186,7 @@
       "store.Store.DrainSearchItemsQueue",
       "store.Store.drainSearchItemsQueue",
       "store.Store.fillSearchItemsBatch",
+      "store.Store.StepSearchItemsRestore",
       "store.Store.WriteOwedIssueSearch",
       "store.Store.NarrowWideIssueSearch",
       "projectowners.giveUnderOwner",
