@@ -534,7 +534,7 @@ def settledUnansweredPrefix (choice : UnansweredChoice) (merge : OpaqueMerge.Sta
         · rw [last]; rfl
         · simp only [settledUnansweredState, show n + 1 < 14 by omega, ite_true]
       rw [stateBound]
-      simpa only [settledUnansweredState, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
+      simpa only [unansweredPrefix, settledUnansweredState, settledUnansweredOwner, settledUnansweredEvent, settledUnansweredTag,
         early, ite_true, show n - 14 = 0 by omega, show n + 1 - 14 = 0 by omega, settleOne]
         using (unansweredPrefix choice merge).valid n early
     · have recorded : RequestRecorded (choice.after merge) (.grant 3) := by
@@ -589,34 +589,117 @@ private theorem stepPostGrantClock (choice : UnansweredChoice) (merge : OpaqueMe
 
 private def replacementTicket : StartClock := ⟨key, .architect, 1⟩
 
-private def replacementExpired (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := postGrantClock .forcesReplacement merge
-  let next := NativeTiming.expireQueue s.fleet 4 replacementTicket
-  { s with fleet := next, native := {
-    s.native with duties := s.native.duties.captureFailedWorker s.fleet next .queueExpiry 4 } }
+private def replacementPending : Attempt := ⟨key, .architect, .pending⟩
 
-private theorem replacementTimesOut (merge : OpaqueMerge.State) :
-    ComposedStep LaunchProfile.replacedWait.rules (postGrantClock .forcesReplacement merge)
-      sentGrantReceipt .daemon (.queueExpired 4) none (replacementExpired merge) sentGrantReceipt := by
-  let s := postGrantClock .forcesReplacement merge
-  have notReserved : ¬ s.native.releaseDebt.issued 4 := by
-    rintro (absent | ⟨_, _, _, absent⟩)
-    · cases absent
-    · cases absent
-  have step : RuleRunner.Step LaunchProfile.replacedWait.rules s .daemon (.queueExpired 4)
-      (replacementExpired merge) :=
-    .expireQueue _ 4 replacementTicket trivial ⟨0, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl
-      ⟨rfl, notReserved⟩ ⟨row, rfl, rfl, Or.inl rfl⟩ (by decide)
-  exact ⟨step, rfl, Or.inr (Or.inl trivial)⟩
+private def replacementSent (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := replacementStarted merge
+  let f := fleet s
+  let w := world s
+  let delivered := { w with daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox 4 (some key) } }
+  let next := { s.fleet with
+    fleet := { f with engine := { f.engine with world := delivered } }
+    sent := put s.fleet.sent 4 (some ()) }
+  { s with fleet := next, native := s.native.captureFleet s.fleet (.send 4) next }
 
-theorem replacementSettledAfterGrant (merge : OpaqueMerge.State) :
-    (world (replacementExpired merge)).daemon.attempts 4 = some ⟨key, .architect, .ended⟩ ∧
-    (timed (replacementExpired merge)).results 4 = some (.queueExpired 1) ∧
-    CurrentWait (replacementExpired merge) key 3 :=
-  ⟨rfl, rfl, (nativeRegisteredWait merge).2.2.2.2.2.1⟩
+theorem replacementSendStep (merge : OpaqueMerge.State) :
+    RuleRunner.Step LaunchProfile.replacedWait.rules (replacementStarted merge) .daemon
+      (.fleet (.send 4)) (replacementSent merge) := by
+  let s := replacementStarted merge
+  let t := replacementSent merge
+  have send : TimedFleet.Step s.fleet .daemon (.send 4) t.fleet :=
+    .send _ _ replacementTicket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
+      (.sendStart _ 4 replacementPending row rfl rfl rfl rfl) rfl) trivial ⟨0, rfl⟩)
+  have drain : LaunchProfile.replacedWait.rules.permitsDrainFleet s (.send 4) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.send 4) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      by_cases atId : id = 4
+      · subst id
+        by_cases atIssue : i = 0
+        · subst i
+          cases Option.some.inj queued
+          exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
+        · have prior : (NativeDrain.world s.fleet).daemon.attempts 4 = some replacementPending := rfl
+          cases saved : (s.native.drain.rows i).effects (.start, 4) with
+          | none => simp [NativeDrain.captureQueue, prior, saved] at queued
+          | some _ => simp [NativeDrain.captureQueue, prior, saved, replacementPending, key, Ne.symm atIssue] at queued
+      · simp [NativeDrain.captureQueue, atId] at queued
+    · rintro i ⟨kind, id⟩ taken
+      cases kind <;> try cases taken
+      have atId : id = 4 := by
+        by_cases same : id = 4
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at taken
+      subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i ∧ some key = some key) = true at taken
+        exact (of_decide_eq_true taken).1.symm
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect stored
+      cases Option.some.inj stored
+      exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  have native : LaunchProfile.replacedWait.rules.permitsNativeFleet s (.send 4) t.fleet := by
+    refine ⟨trivial, trivial, fun attempt found => ?_⟩
+    cases Option.some.inj found
+    exact ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero _ _ _ rfl⟩
+  exact .fleet s (.native send) (by intro _ impossible; cases impossible) rfl (Or.inl rfl)
+    (Or.inl rfl) native drain
+
+private def replacementBuffered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := replacementSent merge
+  { s with native := s.native.ingest s.fleet.now (.ready 4) }
+
+private def replacementRuntime (s : RuleRunner.State) : World :=
+  let w := world s
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 4 (some { replacementPending with phase := .running })
+    architectAuthority := put w.daemon.architectAuthority key (some 4) } }
+
+def replacementRunning (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := replacementBuffered merge
+  let next := NativeTiming.acceptReady s.fleet 4 replacementTicket (replacementRuntime s)
+  { s with fleet := next, native := { s.native.captureFleet s.fleet (.connected 4) next with pendingInput := none } }
+
+theorem replacementReadySteps (merge : OpaqueMerge.State) :
+    RuleRunner.Step LaunchProfile.replacedWait.rules (replacementSent merge) .daemon
+      (.ingress (.ready 4)) (replacementBuffered merge) ∧
+    RuleRunner.Step LaunchProfile.replacedWait.rules (replacementBuffered merge) .daemon
+      (.acceptReady 4) (replacementRunning merge) ∧
+    (world (replacementRunning merge)).currentArchitect key 4 ∧ CurrentWait (replacementRunning merge) key 3 := by
+  let s := replacementBuffered merge
+  let t := replacementRunning merge
+  have received : Move (world s) .daemon (.receiveRunning 4) (replacementRuntime s) :=
+    .receiveRunning _ 4 replacementPending row rfl rfl rfl rfl rfl
+  have drain : LaunchProfile.replacedWait.rules.permitsDrainFleet s (.connected 4) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.connected 4) t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ absent
+      cases kind <;> cases absent
+    · rintro i ⟨kind, id⟩ taken
+      cases kind <;> try cases taken
+      have atId : id = 4 := by
+        by_cases same : id = 4
+        · exact same
+        · simp [NativeDrain.captureCommit, Ne.symm same] at taken
+      subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i ∧ some ({ replacementPending with phase := .running }) =
+          some ({ replacementPending with phase := .running })) = true at taken
+        simpa [eq_comm] using taken
+      subst i
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect stored
+      cases Option.some.inj stored
+      exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  refine ⟨.ingress _ _ rfl, ?_, ⟨rfl, rfl⟩, (nativeRegisteredWait merge).2.2.2.2.2.1⟩
+  exact .acceptReady _ 4 replacementTicket (replacementRuntime s) rfl ⟨rfl, rfl, rfl⟩ rfl
+    ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (Rules.permitsEpochZero _ _ _ rfl)⟩
+    (by decide) received (by intro _ missing; cases missing) drain
 
 #print axioms stepPostGrantClock
-#print axioms replacementTimesOut
-#print axioms replacementSettledAfterGrant
+#print axioms replacementSendStep
+#print axioms replacementReadySteps
 
 end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
