@@ -3104,7 +3104,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 			return none, none, anchorWatch{}, operationTouch{}, err
 		}
 	}
-	verdict, written, anchors, touched, err := s.finishBatch(ctx, artifactID, sparse, batch, len(ops), repaired, since, stamped, beforeSum(), by, refusal)
+	verdict, written, anchors, touched, err := s.finishBatch(ctx, artifactID, sparse, batch, len(ops), since, stamped, beforeSum(), by, refusal)
 	if err != nil {
 		return none, none, anchorWatch{}, operationTouch{}, err
 	}
@@ -3189,12 +3189,11 @@ func typedBlockWithoutID(block *pmdoc.Node) bool {
 //
 // The rendering is the batch's blocks spliced into the one the write already holds
 // (spliceWritten): it is the version's markdown, the bytes and offsets the read-back names its
-// blocks from, and the layout the growth weigh measures (operationRendering). repaired says this
-// edit's stamp wrote an id into the blocks that rendering describes, where no splice may keep
-// one; a declined splice reads every block the batch did not read and renders the document
-// whole, counted with the decline's cause.
+// blocks from, and the layout the growth weigh measures (operationRendering). A declined splice
+// reads every block the batch did not read and renders the document whole, counted with the
+// decline's cause.
 func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sparseBatch, batch editBatch, ops int,
-	repaired bool, since uint64, stamped []stampedAsk, beforeSum int, by dropper, refusal *batchWrite) (EditOutcome, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
+	since uint64, stamped []stampedAsk, beforeSum int, by dropper, refusal *batchWrite) (EditOutcome, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
 	refuse := func(err error) (EditOutcome, pmdoc.ValidDocument, anchorWatch, operationTouch, error) {
 		return EditOutcome{}, pmdoc.ValidDocument{}, anchorWatch{}, operationTouch{}, err
 	}
@@ -3262,7 +3261,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, sparse *sp
 	}
 	if write != nil && wrote {
 		held, missing := write.spliceInto()
-		result.rendered, result.cause = spliceWritten(held, missing, sparse, written.Node(), repaired)
+		result.rendered, result.cause = spliceWritten(held, missing, sparse, written.Node())
 	}
 	if write != nil {
 		write.keepBatchResult(&result)

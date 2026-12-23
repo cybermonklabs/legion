@@ -263,6 +263,7 @@ func TestAnIDStampSplicesOnlyTheBlocksItChanges(t *testing.T) {
 					fixture.edit(tree.Children[2])
 					return tree
 				})
+				seedVersionTotals(t, service, artifactID)
 				before := liveTree(t, service, artifactID)
 				if pmdoc.BlockIDRepairCount(before) == 0 {
 					t.Fatal("the browser change left no ID for the agent edit to stamp")
