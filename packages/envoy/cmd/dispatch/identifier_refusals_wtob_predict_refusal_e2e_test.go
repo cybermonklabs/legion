@@ -218,8 +218,8 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 		return kinds, nil
 	}},
 	// A controller write appends project.controller_changed only where it changes the stored session
-	// (api/project_controller.go:259,284-286 at ccd91893), and a refusal-build case's project is its
-	// own (fieldRowIsolatedProject), which holds no controller: a body whose session is null, as a
+	// (api/project_controller.go:261,286-288), and a refusal-build case's project is its own
+	// (fieldRowIsolatedProject), which holds no controller: a body whose session is null, as a
 	// status_session case sends it, appends nothing.
 	"PUT /api/v1/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Choose: identifierControllerChosen},
 	"PUT /api/v2/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Choose: identifierControllerChosen},
