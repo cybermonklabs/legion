@@ -11,12 +11,9 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 # python3-yaml reaches a cached result.
 _PYYAML = ["pyyaml"]
 
-# The files of CI's reach (check-ci-images.sh) besides the workflows, the actions and the built
-# images' Dockerfiles, which //:github_workflows, //.github/actions:tree, //:github_docker,
-# //:github_pgvector_textsearch and //:github_tar_build hold: its REACH, file for file. The package
-# mode reads each for the digests of the package its references pin (rule 9), so a change to any
-# pin reaches the targets below that run that mode, and it refuses a REACH file it cannot read, so
-# a file REACH gains and this list lacks fails that mode by name.
+# CI's other inputs for the image check in check-ci-images.sh. _CI_IMAGES_PACKAGE_DATA adds the
+# workflow, action and build-context filegroups. The package check reads every path in REACH;
+# a missing path here fails the check, and changes to a pin select it.
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
@@ -61,6 +58,7 @@ _CI_IMAGES_PACKAGE_DATA = [
     "//:.github/workflows/ci-image-build.yaml",
     "//:github_docker",
     "//:github_pgvector_textsearch",
+    "//:github_runner_image",
     "//:github_tar_build",
     "//:github_workflows",
 ] + _CI_IMAGES_REACH
@@ -359,8 +357,8 @@ def images_targets():
     # package (ghcr.io) for each row and each such pin, and holds each built row, with the crane on
     # PATH (.github/actions/install-crane), to the recipe ci_images.recipe_sha256 hashes: every file
     # of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
+    # .github/pgvector-textsearch, .github/runner-image and .github/tar-build)
+    # and .github/workflows/ci-image-build.yaml, the build workflow. Every
     # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
     # admits a row only main builds at the digest the change base pins, which it reads from
     # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run
@@ -396,4 +394,21 @@ def images_targets():
             "no-sandbox",
             "requires-network",
         ],
+    )
+
+    # Check cold and warm frozen installs without network using the fetched Bun cache.
+    tool_harness_test(
+        name = "proof_sdk_offline",
+        size = "small",
+        src = "proof-sdk-offline.sh",
+        args = [
+            "check",
+            "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
+        ],
+        data = [
+            "ci-fault-proxy.py",
+            "@proof_sdk_offline_fetch//:fetch",
+            "//:bun_install_inputs",
+        ],
+        tools = ["bun", "tar"],
     )

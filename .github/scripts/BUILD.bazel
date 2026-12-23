@@ -149,6 +149,7 @@ exports_files(
         "leg-failed-targets.sh",
         "leg_selection.py",
         "postgres-service-settings.sh",
+        "proof-sdk-offline.sh",
         "repo-paths.sh",
         "test-intake-receiver-image.sh",
         "test-lib.sh",
