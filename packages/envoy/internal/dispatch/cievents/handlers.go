@@ -285,19 +285,19 @@ type parkedRow struct {
 	attempts  int
 }
 
-// Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, which holds
-// durable's key (DurableKey) from before it begins, as the intake's batches do. An error other
-// than a row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity error) rolls the
-// whole batch back, leaving every row as it was. A row whose handler needs a hold is published
-// again as a replay message once the batch has committed (publishReplays), so no transaction stays
-// open across a publish.
+// Batch replays up to ReplayBatchSize due rows at now in one transaction of pool, which BatchBegin
+// bounds and which holds durable's key (DurableKey) from before it begins, as the intake's batches
+// do. An error other than a row's own (RetryLater, NeedsMessage, ErrPoison, a data or integrity
+// error) rolls the whole batch back, leaving every row as it was. A row whose handler needs a hold
+// is published again as a replay message once the batch has committed (publishReplays), so no
+// transaction stays open across a publish.
 func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, durable string, now time.Time) (ReplayOutcome, error) {
 	outcome := ReplayOutcome{Applied: map[string]int{}}
 	kinds := r.registry.Kinds()
 	if len(kinds) == 0 {
 		return outcome, nil
 	}
-	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(DurableKey(durable)))
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{BeginQuery: BatchBegin}, store.HoldKeys(DurableKey(durable)))
 	if err != nil {
 		return outcome, err
 	}
