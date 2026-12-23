@@ -102,7 +102,7 @@ go_test(
         }],
     })},  # keep
     services = ["postgres"],
-    shard_count = 2,  # keep
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",

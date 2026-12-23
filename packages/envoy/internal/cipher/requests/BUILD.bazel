@@ -209,7 +209,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":requests"],
     services = ["postgres"],
-    shard_count = 2,  # keep
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",

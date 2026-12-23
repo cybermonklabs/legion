@@ -76,6 +76,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":onepassword"],
     services = ["postgres"],  # keep
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/policy",
