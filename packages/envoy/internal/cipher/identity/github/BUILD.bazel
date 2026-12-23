@@ -24,6 +24,7 @@ go_test(
     name = "github_test",
     srcs = [
         "contract_test.go",
+        "deploys_test.go",
         "results_test.go",
         "settings_test.go",
         "workflow_test.go",

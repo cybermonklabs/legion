@@ -23,11 +23,13 @@ var (
 	_ identity.ResultWorkflowsConfig = Config{}
 )
 
-// LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
-// BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE (each needing the other),
-// then BROKER_EXCHANGE_WORKFLOWS and BROKER_EXCHANGE_JOB_WORKFLOWS. The job entries join
-// Workflows after BROKER_EXCHANGE_WORKFLOWS' own, so New numbers a job entry after every other
-// workflow entry. Every refusal is the one config.Load answered, word for word.
+// LoadConfig reads this provider's own variables from getenv: BROKER_EXCHANGE_GITHUB_ISSUER and
+// BROKER_EXCHANGE_GITHUB_AUDIENCE (each needing the other), then BROKER_EXCHANGE_WORKFLOWS,
+// BROKER_EXCHANGE_JOB_WORKFLOWS, BROKER_EXCHANGE_RESULT_WORKFLOWS and
+// BROKER_EXCHANGE_DEPLOY_WORKFLOWS, in that order. The job entries join Workflows after
+// BROKER_EXCHANGE_WORKFLOWS' own, so New numbers a job entry after every other workflow entry. It
+// refuses each malformed entry naming its setting, and a workflow two of the workflow settings
+// list naming both.
 func LoadConfig(getenv func(string) string) (Config, error) {
 	issuer, audience, err := oidc.ConfigFromEnv(getenv, "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE")
 	if err != nil {
@@ -79,6 +81,27 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	if len(c.Results) > 0 && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
+	}
+	const deploySetting = "BROKER_EXCHANGE_DEPLOY_WORKFLOWS"
+	deployValue := getenv(deploySetting)
+	if strings.TrimSpace(deployValue) == "" {
+		return c, nil
+	}
+	occupied := make(map[resultKey]string, len(c.Workflows)+len(c.Results))
+	for _, entry := range c.Workflows[:len(c.Workflows)-len(jobs)] {
+		occupied[resultKey{entry.Repository, entry.Workflow}] = "BROKER_EXCHANGE_WORKFLOWS"
+	}
+	for _, entry := range jobs {
+		occupied[resultKey{entry.Repository, entry.Workflow}] = "BROKER_EXCHANGE_JOB_WORKFLOWS"
+	}
+	for _, entry := range c.Results {
+		occupied[resultKey{entry.Repository, entry.Workflow}] = "BROKER_EXCHANGE_RESULT_WORKFLOWS"
+	}
+	if c.Deploys, err = parseDeployWorkflows(deploySetting, deployValue, occupied); err != nil {
+		return Config{}, err
+	}
+	if len(c.Deploys) > 0 && c.Issuer == "" {
+		return Config{}, fmt.Errorf("BROKER_EXCHANGE_DEPLOY_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
 	}
 	return c, nil
 }
@@ -157,6 +180,33 @@ func parseJobWorkflows(setting, value string) ([]WorkflowEntry, error) {
 			return nil, fmt.Errorf("%s names the workflow %s twice, got %q again; one workflow run writes as one identity, so name it once", setting, key, text)
 		}
 		seen[key] = true
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// deployWorkflowsForm is the form of each entry BROKER_EXCHANGE_DEPLOY_WORKFLOWS lists.
+const deployWorkflowsForm = "<repository>=<repository ID>=<caller path>=<ref>=<recorder path>=<session>"
+
+// parseDeployWorkflows validates and reserves each caller and recorder path as it loads entries.
+func parseDeployWorkflows(setting, value string, occupied map[resultKey]string) ([]DeployEntry, error) {
+	var entries []DeployEntry
+	recorders := map[resultKey]string{}
+	for _, text := range strings.Fields(value) {
+		fields := strings.SplitN(text, "=", 6)
+		if len(fields) != 6 || slices.Contains(fields, "") {
+			return nil, fmt.Errorf("%s must be %s entries, the session everything after the fifth =, got %q", setting, deployWorkflowsForm, text)
+		}
+		entry := DeployEntry{
+			Repository: fields[0], RepositoryID: fields[1], Workflow: fields[2],
+			Ref: fields[3], Recorder: fields[4], Session: fields[5],
+		}
+		if err := checkDeployEntry(entry); err != nil {
+			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
+		}
+		if err := reserveDeployPaths(entry, fmt.Sprintf("%s entry %q", setting, text), occupied, recorders); err != nil {
+			return nil, err
+		}
 		entries = append(entries, entry)
 	}
 	return entries, nil
@@ -302,7 +352,7 @@ func (c Config) ExchangeFields() []any {
 		}
 	}
 	return []any{"github", c.Issuer != "", "workflows", len(c.Workflows) - jobs, "job_workflows", jobs,
-		"result_workflows", len(c.Results)}
+		"result_workflows", len(c.Results), "deploy_workflows", len(c.Deploys)}
 }
 
 // ResultWorkflows reports whether any entry lists a run that writes only the results of its

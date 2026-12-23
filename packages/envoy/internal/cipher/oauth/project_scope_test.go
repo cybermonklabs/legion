@@ -79,6 +79,7 @@ func TestEveryProjectScopeIsWrittenAsItsOwnWordAndNoOtherIsWritten(t *testing.T)
 		{name: "results", scope: exchange.ProjectScopeResults, projects: []string{project}, word: oauthwire.ProjectScopeResults, stored: project, run: &run,
 			granted: []string{oauthwire.ScopeResults}},
 		{name: "public", scope: exchange.ProjectScopePublic, projects: []string{"PRIVA", "PRIVB"}, word: oauthwire.ProjectScopePublic, stored: "PRIVA PRIVB"},
+		{name: "deploys", scope: exchange.ProjectScopeDeploys, word: oauthwire.ProjectScopeDeploys, granted: []string{oauthwire.ScopeDeploys}},
 		{name: "read-named", scope: exchange.ProjectScopeNamed, read: true, person: person, projects: []string{project}, word: oauthwire.ProjectScopeReadNamed, stored: project, granted: []string{oauthwire.ScopeRead}},
 		{name: "read-named, with LegionStatus", scope: exchange.ProjectScopeNamed, legionStatus: true, read: true, person: person, projects: []string{project},
 			word: oauthwire.ProjectScopeReadNamed, stored: project, granted: []string{oauthwire.ScopeRead}},
@@ -135,6 +136,10 @@ func TestEveryProjectScopeIsWrittenAsItsOwnWordAndNoOtherIsWritten(t *testing.T)
 			refuse: oauth2.ErrServerError, says: fmt.Sprintf("project scope %d (%s) with a run (false)", int(exchange.ProjectScopeResults), exchange.ProjectScopeResults)},
 		{name: "the results scope narrowed to reading", claims: exchange.Claims{Scope: exchange.ProjectScopeResults, Projects: []string{project}, CI: &run}, read: true,
 			refuse: oauth2.ErrInvalidScope, says: "may not ask for the scope read"},
+		{name: "the deploys scope narrowed to reading", claims: exchange.Claims{Scope: exchange.ProjectScopeDeploys, Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main"}, read: true,
+			refuse: oauth2.ErrInvalidScope, says: "may not ask for the scope read"},
+		{name: "the deploys scope naming a project", claims: exchange.Claims{Scope: exchange.ProjectScopeDeploys, Projects: []string{project}},
+			refuse: oauth2.ErrServerError, says: "names no project"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			session := oauthstore.NewExchangeSession()
@@ -190,7 +195,7 @@ func TestEveryProjectScopeIsWrittenAsItsOwnWordAndNoOtherIsWritten(t *testing.T)
 			}
 		})
 	}
-	for _, scope := range []exchange.ProjectScope{exchange.ProjectScopePerson, exchange.ProjectScopeNone, exchange.ProjectScopePublic, exchange.ProjectScopeUnset} {
+	for _, scope := range []exchange.ProjectScope{exchange.ProjectScopePerson, exchange.ProjectScopeNone, exchange.ProjectScopePublic, exchange.ProjectScopeDeploys, exchange.ProjectScopeUnset} {
 		for _, read := range []bool{false, true} {
 			t.Run(fmt.Sprintf("LegionStatus beside %d, read %t", int(scope), read), func(t *testing.T) {
 				session := oauthstore.NewExchangeSession()

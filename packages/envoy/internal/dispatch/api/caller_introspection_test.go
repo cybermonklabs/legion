@@ -101,6 +101,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}{
 			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject)},
 			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt)},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", deploysOnlyToken(caller.jkt)},
 			{"cut", "AS_OF_TOKEN_NOT_SERVED", cutTokenAnswer(t, caller.jkt, cut)},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -140,15 +141,32 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
+		wantDeployRefusal := func(name string, codes map[string]any) {
+			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
+				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
+			}
+		}
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
+		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
 		for _, route := range future {
 			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
+			wantDeployRefusal(route.Method+" "+route.Pattern, openAPIOperationCodes(route))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
 			if got := me.RefusalCodes[code]; got != float64(http.StatusForbidden) {
 				t.Errorf("GET /api/v2/me lists %s at %v, want 403", code, got)
 			}
+		}
+		if _, listed := me.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; listed {
+			t.Error("GET /api/v2/me lists DEPLOYS_ONLY_TOKEN, which the route does not answer")
+		}
+		// The deploy record's own operation does not list the deploys token's refusal, which it
+		// never answers.
+		if deploy, exists := document.Paths["/api/v2/deploys"]["post"]; !exists {
+			t.Errorf("POST /api/v2/deploys has no operation")
+		} else if _, listed := deploy.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; listed {
+			t.Errorf("POST /api/v2/deploys lists DEPLOYS_ONLY_TOKEN, which the route does not answer")
 		}
 	})
 

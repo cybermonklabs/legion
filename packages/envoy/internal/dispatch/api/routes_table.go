@@ -355,6 +355,9 @@ type routeDecl struct {
 	// OpenAPI document and the reference generated from it do not carry it.
 	ResultsScope bool
 
+	// DeploysScope admits a deploy token to a deploy record or to its own identity read.
+	DeploysScope bool
+
 	// CreatesCredential marks a route that a box sign-in with approve cannot call
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool
@@ -503,11 +506,11 @@ func namesRoute(name, method, pattern string) bool {
 // stating one, and a route that is not a GET stating any of it, which would open a write to a
 // credential minted only to read. It also names a route stating
 // CallerIntrospection that callerIntrospectionRoutes does not name, and one stating it beside
-// CreatesCredential or CreatesCredentialStates, since the mark admits every credential class past
-// the limited-token gate (refuseLimitedToken); it does not refuse one of those routes without the
-// mark, which only refuses limited tokens there. register refuses to mount a table this
-// names anything for, so a GET route added later is served to no read-only credential and
-// answers no as_of until someone has read its handler and classed it.
+// CreatesCredential or CreatesCredentialStates: a read-only token on a caller-introspection
+// route skips the outer route restriction in refuseLimitedToken. The inner credential-state
+// check still runs, and the mark does not bypass the deploys-only check.
+// register refuses to mount an invalid table, so a new GET route serves no read-only credential
+// and answers no as_of until someone has read its handler and classed it.
 //
 // A route's class is a field of its own declaration - a route file's routeDecl.Read, or a GET
 // routeRow's Read in its row file - so it cannot name a route that is not there.

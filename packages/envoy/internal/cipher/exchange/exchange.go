@@ -141,6 +141,12 @@ const (
 	// list names, and Claims.Projects holds the private projects the entry lists, 0 to
 	// oauthwire.MaxProjects of them, whatever the trade named. It holds no OAuth scope.
 	ProjectScopePublic
+	// ProjectScopeDeploys is a token that may record deploys and nothing else: it names a deploy
+	// entry's workflow as its service, no person and no project, and holds the OAuth scope
+	// oauthwire.ScopeDeploys, which a resource server lists its routes for as it lists
+	// ProjectScopeResults'. It is issued only to a deploy entry's pinned reusable recorder
+	// (BROKER_EXCHANGE_DEPLOY_WORKFLOWS).
+	ProjectScopeDeploys
 )
 
 // String names the scope as a refusal or a log line spells it, the zero value included, so a
@@ -157,6 +163,8 @@ func (s ProjectScope) String() string {
 		return "one named project's results only"
 	case ProjectScopePublic:
 		return "every public project and the private projects its entry names"
+	case ProjectScopeDeploys:
+		return "deploy records only"
 	default:
 		return "no project scope"
 	}
@@ -181,12 +189,13 @@ type Claims struct {
 	// person.
 	Service string
 	// Scope is what Projects means, and is always one of ProjectScopeNamed, ProjectScopePerson,
-	// ProjectScopeNone, ProjectScopeResults or ProjectScopePublic: every constructor sets it, so a
-	// reader never has to read an empty list as any of them. ProjectScopeNone is a read entry's,
-	// and is the one scope under which the minted token holds the OAuth scope oauthwire.ScopeRead;
-	// ProjectScopeResults is a result entry's, and is the one under which it holds
-	// oauthwire.ScopeResults. A job entry's is its list's (JobProjects.Scope): ProjectScopeNamed or
-	// ProjectScopePublic, the latter a job entry's alone.
+	// ProjectScopeNone, ProjectScopeResults, ProjectScopePublic or ProjectScopeDeploys: every
+	// constructor sets it, so a reader never has to read an empty list as any of them.
+	// ProjectScopeNone is a read entry's, and is the one scope under which the minted token holds
+	// the OAuth scope oauthwire.ScopeRead; ProjectScopeResults is a result entry's, and is the one
+	// under which it holds oauthwire.ScopeResults; ProjectScopeDeploys is a deploy entry's, and is
+	// the one under which it holds oauthwire.ScopeDeploys. A job entry's is its list's
+	// (JobProjects.Scope): ProjectScopeNamed or ProjectScopePublic, the latter a job entry's alone.
 	Scope ProjectScope
 	// Projects is the token's list of projects, sorted, each once: the entry's one project for a
 	// ProjectScopeNamed token (none for an account entry naming none) and a restricted member's
@@ -194,8 +203,8 @@ type Claims struct {
 	// for, nil for none, the result entry's one project for a ProjectScopeResults token, whose
 	// results alone it writes, for a job entry's token its entry's whole list whatever the trade
 	// asked for (one project under ProjectScopeNamed, the private projects under
-	// ProjectScopePublic, nil for none), and nil for a ProjectScopeNone token, which names no
-	// project. The slice is this Claims' own.
+	// ProjectScopePublic, nil for none), and nil for a ProjectScopeNone token and a
+	// ProjectScopeDeploys token, neither of which names a project. The slice is this Claims' own.
 	Projects []string
 	// Consented is non-nil only for a Dispatch sign-in, and names the consentable OAuth scopes
 	// its person approved. An empty slice is the deliberate approval of no scopes.

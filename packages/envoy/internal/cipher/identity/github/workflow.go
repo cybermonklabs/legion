@@ -30,9 +30,8 @@ func (k workflowKey) principal() string { return Principal(k.repository, k.workf
 // without the kind, and the service a job workflow's token names.
 func (k workflowKey) address() string { return k.repository + "/" + k.workflow + "@" + k.ref }
 
-// resultKey is a workflow the result entries list, by its repository and its path: the session
-// and the principal every run of it writes under (ResultSession, resultKey.principal), whatever the
-// ref of the run and the pattern that takes it.
+// resultKey identifies a workflow by repository and path, regardless of ref. Results use it
+// for a workflow's session and principal; deploy entries use it to reserve workflow paths.
 type resultKey struct{ repository, workflow string }
 
 // principal is the result workflow's principal, workflow-results: and its repository and path:
@@ -81,7 +80,9 @@ func Principal(repository, workflow, ref string) string {
 //
 // A job entry's runs are answered with a token that names the workflow as its service,
 // <repository>/<path>@<ref>, which is its principal without the kind, and no person, with the
-// entry's scope and whole list whatever the request names (exchange.Claims.Grant).
+// entry's scope and project list. A deploy entry reserves both paths before other modes are
+// considered. Only the caller at its listed ref, with the listed repository ID and recorder as
+// its job workflow, can get a deploy token.
 func (p *Provider) workflow(token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	repository, err := exchange.ClaimString(token, "repository")
 	if err != nil {
@@ -104,6 +105,12 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
 	}
 	key := workflowKey{repository, workflow, ref}
+	if entry, reserved := p.deploys[resultKey{repository, workflow}]; reserved {
+		if entry.Ref != ref {
+			return exchange.Claims{}, fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
+		}
+		return deployRun(token, key, entry, jobRef, session, projects)
+	}
 	entry, listed := p.workflows[key]
 	if !listed {
 		return p.resultRun(token, repository, workflow, workflowRef, jobRef, ref, session, projects)
@@ -120,6 +127,34 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 		return exchange.Claims{}, err
 	}
 	return claims, nil
+}
+
+// deployRun checks the remaining identity claims before resolving the caller's fixed grant.
+func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef, session string, projects []string) (exchange.Claims, error) {
+	id, err := exchange.ClaimString(token, "repository_id")
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	// A match is already canonical because checkDeployEntry validated the configured ID.
+	if id != entry.RepositoryID {
+		if !repositoryIDPattern.MatchString(id) {
+			return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id claim is not a canonical positive decimal string", exchange.ErrClaimMissing)
+		}
+		return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id does not match the deploy entry", exchange.ErrNoEntry)
+	}
+	if recorder, ok := oauthwire.WorkflowPath(jobRef, key.repository, key.ref); !ok || recorder != entry.Recorder {
+		return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s requires job_workflow_ref %s",
+			exchange.ErrNoEntry, key.address(), key.repository+"/"+entry.Recorder+"@"+key.ref)
+	}
+	name, err := exchange.ResolveSession(entry.Session, session, key.repository+"/"+key.workflow)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	caller := key.address()
+	if _, err := exchange.EntryProjects(caller, "", projects); err != nil {
+		return exchange.Claims{}, err
+	}
+	return exchange.Claims{Session: name, Service: caller, Scope: exchange.ProjectScopeDeploys, Principal: key.principal()}, nil
 }
 
 // resultRun answers a run on ref of repository whose job is written in jobRef, its

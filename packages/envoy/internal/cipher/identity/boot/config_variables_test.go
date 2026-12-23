@@ -38,6 +38,9 @@ const (
 	varRepository    = "example-org/example-repo"
 	varWorkflow      = ".github/workflows/release.yaml"
 	varRef           = "refs/heads/main"
+	varRepoID        = "1234"
+	varRecorder      = ".github/workflows/dispatch-record.yaml"
+	varDeploySession = "example-deploys"
 	varFleetAccount  = "example-fleet@example-project.iam.gserviceaccount.com"
 	varFleet         = "example-fleet"
 	varGoogleIssuer  = "https://accounts.google.com"
@@ -353,6 +356,21 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			refusal: "BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
 		},
 		{
+			variable: "BROKER_EXCHANGE_DEPLOY_WORKFLOWS",
+			good: withGitHubIssuer(map[string]string{
+				"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=" + varRepoID + "=" + varWorkflow + "=" + varRef + "=" + varRecorder + "=" + varDeploySession,
+			}),
+			read: func(t *testing.T, cfg config.Config) {
+				runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
+				want := github.DeployEntry{Repository: varRepository, RepositoryID: varRepoID, Workflow: varWorkflow, Ref: varRef, Recorder: varRecorder, Session: varDeploySession}
+				if len(runs.Deploys) != 1 || runs.Deploys[0] != want {
+					t.Errorf("the github provider's deploy entries = %+v, want [%+v]", runs.Deploys, want)
+				}
+			},
+			bad:     map[string]string{"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=" + varRepoID + "=" + varWorkflow + "=" + varRef + "=" + varRecorder + "=" + varDeploySession},
+			refusal: "BROKER_EXCHANGE_DEPLOY_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present",
+		},
+		{
 			variable: "BROKER_GOOGLE_OIDC_ISSUER",
 			good:     withFleet(map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": varGoogleIssuer}),
 			read: func(t *testing.T, cfg config.Config) {
@@ -487,8 +505,8 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 }
 
 // TestTheExchangeBootLineCountsEveryKindOfWorkflow: the one "token exchange" line an operator
-// watches at boot counts the workflow entries, the job entries and the result entries apart, as
-// this broker has always counted them. A deployment watching result_workflows to see its result
+// watches at boot counts the workflow entries, the job entries, the result entries and the deploy
+// entries apart. A deployment watching result_workflows to see its result
 // entries read would lose the field silently on upgrade, with the entries themselves still
 // working, so the count is read off the line and not only its presence.
 func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
@@ -500,6 +518,7 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		"BROKER_EXCHANGE_WORKFLOWS":        varRepository + "=" + varWorkflow + "=" + varRef + "=" + varProject + "=" + varPerson,
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
+		"BROKER_EXCHANGE_DEPLOY_WORKFLOWS": varRepository + "=" + varRepoID + "=.github/workflows/deploy.yaml=" + varRef + "=" + varRecorder + "=" + varDeploySession,
 	})
 	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
 		return oidc.NewKeysAt(varGitHubIssuer), nil
@@ -516,7 +535,7 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 	if line == nil {
 		t.Fatalf("the boot wrote no token exchange line; it wrote %q", logged)
 	}
-	for field, want := range map[string]float64{"workflows": 1, "job_workflows": 1, "result_workflows": 1} {
+	for field, want := range map[string]float64{"workflows": 1, "job_workflows": 1, "result_workflows": 1, "deploy_workflows": 1} {
 		got, held := line[field]
 		if !held {
 			t.Errorf("the token exchange line holds no %s field: %v", field, line)

@@ -40,6 +40,10 @@ var v1CodeExceptions = map[string]string{
 
 	// Issue creation enforcement adds the same refusal to both existing create routes.
 	"ISSUE_CREATE_SCOPE_REQUIRED 403": "new default-off issue-creation permission refusal",
+
+	// The limited-token gate's refusal of a deploys token on every route but the deploy records
+	// and the caller-introspection routes (refuseLimitedToken), on both versions.
+	"DEPLOYS_ONLY_TOKEN 403": "the deploys token's new refusal, which the limited-token gate gives on every row of both versions",
 }
 
 // bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,

@@ -59,6 +59,9 @@ var _ = declareRoute(routeDecl{
 	Handler:    (*server).createDeploy,
 	Successor:  successorIs(http.MethodPost, "/deploys"),
 	WriteClass: scopeDeployment,
+	// Dispatch serves a deploys token only on POST /api/v1/deploys, POST /api/v2/deploys,
+	// GET /api/v1/whoami and GET /api/v2/me (refuseLimitedToken).
+	DeploysScope: true,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: deployResponse{}, Request: deployInput{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: deployResponse{}}},

@@ -123,7 +123,10 @@ type identities struct {
 	workflows      []github.WorkflowEntry
 	// results are the result entries: the runs of resultsWorkflow on every branch one segment
 	// below refs/heads/ write their project's results and nothing else.
-	results  []github.ResultEntry
+	results []github.ResultEntry
+	// deploys are the deploy entries (BROKER_EXCHANGE_DEPLOY_WORKFLOWS), which only the deploy
+	// tests list.
+	deploys  []github.DeployEntry
 	machines []google.GoogleEntry
 	// personPods is the broker's decision of whom a person's pod acts for, as cipherd hands it to
 	// the kubernetes provider (identity.Shared.PersonPods), none but where a test gives one.
@@ -164,7 +167,7 @@ func (id identities) build() (*identity.Registry, error) {
 	}
 	runs, err := github.New(github.Config{
 		Issuer: id.githubIssuer.URL, Audience: id.githubIssuer.Audience, Keys: id.githubIssuer.Keys,
-		Workflows: id.workflows, Results: id.results,
+		Workflows: id.workflows, Results: id.results, Deploys: id.deploys,
 	})
 	if err != nil {
 		return nil, err

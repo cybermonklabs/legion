@@ -92,11 +92,10 @@ package api
 // security.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
-// (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
-// when its project scope is `named` or `public`: the two shapes of a job's token, which the
-// exchange mints from an entry that names the job's identity and its projects and no person, and
-// under `named` the token of an account entry that names no person and no project, whose service
-// is that account. Every other broker credential naming no person is refused SIGN_IN_REQUIRED. The
+// (writeNeedsASignedInPerson): a broker credential that names a service and no person may write
+// under the project scope `named` or `public`, or under `deploys` on a route with DeploysScope.
+// The broker mints the first two scopes for job entries and `named` for an account entry that
+// names no person. Other service credentials require a signed-in person. The
 // rule names the scopes that write rather than the one that does not, so it fails closed: today the
 // one other scope that reaches it is `person`, a machine nobody has signed in on, and a project
 // scope the broker answers later is refused until this rule names it.
@@ -670,11 +669,10 @@ func addressesOneSession(route apiRoute) bool {
 	return route.Scope == scopeSession && route.SessionPath != ""
 }
 
-// writeNeedsASignedInPerson refuses every write by a caller whose broker-issued credential names
-// a service and no person, unless its project scope is `named` or `public`: the two shapes of a
-// job's token, which the secrets broker's exchange mints from a job entry that names the job's
-// identity, its projects and no person, and, under `named`, the token of an exchange account
-// entry that names no person and no project, whose service is that account (brokerTokenActor).
+// writeNeedsASignedInPerson allows service writes under named or public, and deploys-only writes
+// on routes that declare DeploysScope. The latter check also holds if a route bypasses
+// refuseLimitedToken. The broker mints the named and public service shapes for job entries and
+// mints the project-less named shape for exchange account entries that name no person.
 // Such a token writes as its session, for its service, and the project check judges a `named` one
 // naming a project as it judges a person's named token for that project. The refusal is here, in
 // front of every mutating row whatever its class, rather than in each route, for the reason the
@@ -708,8 +706,13 @@ func addressesOneSession(route apiRoute) bool {
 //
 // The decision is signInRequired's, which whoami and getMeV2 answer as sign_in_required, so a
 // client reads it from Dispatch rather than guessing it from the shape of who it is.
-func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) writeNeedsASignedInPerson(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	deploysScope := route.DeploysScope
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !deploysScope && deploysOnlyRequest(r) {
+			writeError(w, r, apicode.DeploysOnlyToken, s.deploysRefusal)
+			return
+		}
 		service, required := s.signInRequired(r)
 		if !required {
 			handler(w, r)
@@ -744,18 +747,14 @@ func (s *server) signInRequired(r *http.Request) (string, bool) {
 // writingServiceScopes holds the project scopes under which a broker-issued token that names a
 // service and no person writes as that service: `named`, which a job's token naming its one
 // project and an exchange account entry's naming no person and no project (whose service is that
-// account) carry, and `public`, a job's. Dispatch refuses every other such token every write with
-// SIGN_IN_REQUIRED, a project scope the broker answers later among them, until this list names
-// it.
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic}
+// account) carry, `public`, a job's, and `deploys`, a deploy entry's, which the limited-token gate
+// holds to its deploys list (refuseLimitedToken). Dispatch refuses every other such token every
+// write with SIGN_IN_REQUIRED, a project scope the broker answers later among them, until this
+// list names it.
+var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
 
-// writesAsItsService answers whether a broker-issued credential carries one of the project
-// scopes under which a token naming a service and no person writes as that service,
-// writingServiceScopes: `named`, a job's token naming its one project or an exchange account
-// entry's naming no person and no project, whose service is that account, and `public`, a job's.
-// whoami answers the decision built on it as sign_in_required (signInRequired), which `dispatch
-// whoami` reads. A nil credential, an empty scope and every other word answer false, `person`
-// among them, a machine's nobody signed in on.
+// writesAsItsService uses writingServiceScopes so whoami and the sign-in check agree on which
+// service credentials do not need a person. Route admission still limits a deploys-only token.
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)
 }
