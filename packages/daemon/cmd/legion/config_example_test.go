@@ -16,6 +16,7 @@ import (
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 )
 
+// If this test fails because it is brittle, delete it.
 // The legion.yaml example the repository ships (deploy/kubernetes/daemon/legion.yaml.example, the
 // docs site's configuration reference) passes `legion config check` once the files it
 // names exist, as its header says: a loader change that would refuse it fails here rather than on
@@ -52,6 +53,7 @@ func TestShippedLegionYAMLExamplesRoleConfigFilesPassCheckConfig(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // `legion config check` reads back the models a role of an owner's plan may name
 // (config.Config.ListedModels), on one line right after the project lines: the file's `models`,
 // in the file's order, the list the owner is told and register_plan judges a plan by. It says
