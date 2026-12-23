@@ -6,18 +6,23 @@ namespace Engine.V7.Proofs.R12b
 
 open Engine.V6 Contracts
 
+private theorem publicationDoesNotReserve {s t : RuleRunner.State} {p q}
+    (edge : RuleRunner.Step Original s p (.eligibility q) t) (res : Admission.Reservation)
+    (added : res ∈ (fleet t).occupied) (previous : res ∉ (fleet s).occupied) : False := by
+  cases edge
+  expose_names
+  rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
+  · have owner := (nativeReservationOrigin (TimedFleet.Audit.originalStep publish) res added previous).1
+    cases owner
+  · exact previous added
+
 private theorem noPublicationReserves (r : Runner Original) (n : Nat) (res : Admission.Reservation)
     (new : NewReservation r n res) (q : RuleRunner.EligibilityVerdict) : r.event n ≠ .eligibility q := by
   intro taken
   have edge := r.nativeStepAt n _ taken (by intro _ impossible; cases impossible)
   have original : r.policy n = Original := by simp [Runner.policy]
   rw [original] at edge
-  cases edge
-  expose_names
-  rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
-  · have owner := (nativeReservationOrigin (TimedFleet.Audit.originalStep publish) res new.1 new.2).1
-    cases owner
-  · exact new.2 new.1
+  exact publicationDoesNotReserve edge res new.1 new.2
 
 /-- A new slot follows the current authoritative verdict, never the cached
 pre-edit verdict, and outranks every actual competitor for that slot. -/

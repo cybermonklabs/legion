@@ -111,6 +111,11 @@ private theorem selectedReleaseRemoves (r : Runner Original) (boot : Boots r) (n
   have table := (originalAdmissionLedger r boot n).2.1
   exact exactReleaseRemovesReservation (actualRelease edge seen) res rfl (table res held) table
 
+private theorem nativeReservedFresh {s t : Admission.State} {id : Nat}
+    (step : Admission.Step s .daemon (.reserve id) t) : s.requests id = none := by
+  cases step
+  assumption
+
 private theorem absencePersists (r : Runner Original) (n : Nat) (res : Admission.Reservation)
     (written : (fleet (r.state n)).grants res.id = some res) (absent : res ∉ (fleet (r.state n)).occupied) :
     ∀ m ≥ n, res ∉ (fleet (r.state m)).occupied := by
@@ -123,11 +128,8 @@ private theorem absencePersists (r : Runner Original) (n : Nat) (res : Admission
     intro next
     have impossible := originalReservationUsesNativeReserve r (n + d) res ⟨next, before⟩
     have still := (R9.canonicalRequestsPersist r n).1 res.id res written (n + d) (Nat.le_add_right ..)
-    generalize current : (fleet (r.state (n + d))).admission = a at impossible
-    change (fleet (r.state (n + d))).admission.requests res.id = some res at still
-    rw [current] at still
-    cases impossible
-    have fresh : a.requests res.id = none := by assumption
+    have fresh := nativeReservedFresh impossible
+    change (fleet (r.state (n + d))).grants res.id = none at fresh
     rw [fresh] at still
     cases still
 
