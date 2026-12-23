@@ -765,11 +765,12 @@ func wtobWB82Stored(stored map[string]any, raw []byte) map[string]any {
 }
 
 // wtobWB82PairLookups pairs W's listener lookups of the mention targets with B's relay's, as one set of
-// the same kinds and targets in any order, since B's relay makes them after the commit, among the
-// answer's interest reads (commentRelay.prepare, api/relay_comment_intent.go:126-138 at B), and sets
-// the paired lookups aside from the log's comparison by place; W's one lookup of another target,
-// the owner's route (api/comment_create.go:736-738 at W), which B makes none of, goes with them.
-// Any other lookup on B is an error.
+// the same kinds and targets in any order and any number of each, since B's relay makes them after
+// the commit, among the answer's interest reads (commentRelay.prepare,
+// api/relay_comment_intent.go:126-138 at B), and sets the paired lookups aside from the log's
+// comparison by place; W's one lookup of another target, the owner's route
+// (api/comment_create.go:736-738 at W), which B makes none of, goes with them. Any other lookup on
+// B is an error.
 func wtobWB82PairLookups(w, b *identifierRequestEffectDelta, targets []string, out *identifierWToBRules) error {
 	wLookups, bLookups := wtobWB82Lookups(w), wtobWB82Lookups(b)
 	var wTargets, bTargets, route []string
@@ -788,6 +789,7 @@ func wtobWB82PairLookups(w, b *identifierRequestEffectDelta, targets []string, o
 	}
 	slices.Sort(wTargets)
 	slices.Sort(bTargets)
+	wTargets, bTargets = slices.Compact(wTargets), slices.Compact(bTargets)
 	switch {
 	case len(route) > 1:
 		return fmt.Errorf("W's listener looks up %v, which no mention names, where W looks up the owner's route once", route)
@@ -873,12 +875,13 @@ func wtobWB83Sends(d *identifierRequestEffectDelta, post, key, addressee string)
 // wtobWB83Answer holds a delivery the case's inputs make B retry, or hold past the relay's bound
 // (the planned attempt's state pending, identifierWToBFixture.AttemptPlans), to B's relay: B
 // answers the attempt pending with no error and no receipt among write_recipients.event_ids; after
-// the window the attempt is pending and claimed, its intent's attempt_count is B's sends of it less
-// one with last_error set once it retried, and its event unpublished, with the batch's back-off
-// once it retried. Each of B's sends of it carries the intent's dedupe_id, and the sends one side
-// made beyond the other's are taken out. The answer's state and error, the attempt row's state,
-// claimed_at and error, and the event's publish columns are then W's. A delivery the inputs settle
-// at once must not be pending on B.
+// the window the attempt is pending and claimed, its intent's attempt_count is the failed tries the
+// inputs predict, each of B's sends of it but a last one the case holds at the listener
+// (identifierWToBPlannedAttempt.Held), with last_error set once one failed, and its event
+// unpublished, with the batch's back-off once one failed. Each of B's sends of it carries the
+// intent's dedupe_id, and the sends one side made beyond the other's are taken out. The answer's
+// state and error, the attempt row's state, claimed_at and error, and the event's publish columns
+// are then W's. A delivery the inputs settle at once must not be pending on B.
 func wtobWB83Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	plan := c.Fixture.AttemptPlans[c.Answer]
 	w, b, ok := wtobFxObserved(c)
@@ -910,7 +913,7 @@ func wtobWB83Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 		}
 	}
 	for _, intent := range pending {
-		if err := wtobWB83Relayed(w, b, intent, out); err != nil {
+		if err := wtobWB83Relayed(w, b, intent, plan[len(plan)-1].Held, out); err != nil {
 			return fmt.Errorf("WB-83: %w", err)
 		}
 	}
@@ -950,9 +953,10 @@ func wtobWB83PendingAnswer(c *identifierWToBCase, b *identifierRequestEffectDelt
 }
 
 // wtobWB83Relayed holds the pending intent's attempt row, its sends and its event after B's window
-// to the relay's retry (recordIntentRetry, api/relay_intent.go:420-445 at B; the batch's back-off,
-// outbox/intents_relay.go:25-71 and outbox/publisher.go:1146-1169 at B).
-func wtobWB83Relayed(w, b *identifierRequestEffectDelta, intent map[string]any, out *identifierWToBRules) error {
+// to the relay's retry, which counts each failed try (recordIntentRetry, api/relay_intent.go:420-445
+// at B; model/delivery_intent.go:52), so a send the case holds at the listener (held) is not one;
+// and to the batch's back-off (outbox/intents_relay.go:25-71 and outbox/publisher.go:1146-1169 at B).
+func wtobWB83Relayed(w, b *identifierRequestEffectDelta, intent map[string]any, held bool, out *identifierWToBRules) error {
 	post, n := wtobFxText(intent["post_id"]), wtobFxText(intent["attempt"])
 	table, match := "message_deliveries", map[string]any{"message_id": post, "attempt": intent["attempt"]}
 	if wtobFxText(intent["post_kind"]) == "comment" {
@@ -989,14 +993,18 @@ func wtobWB83Relayed(w, b *identifierRequestEffectDelta, intent map[string]any, 
 	if err != nil {
 		return fmt.Errorf("W's %w", err)
 	}
-	retries, _ := wtobFxInt(intent["attempt_count"])
+	tries, _ := wtobFxInt(intent["attempt_count"])
+	failed := int64(len(bSends))
+	if held {
+		failed--
+	}
 	switch {
 	case len(bSends) == 0:
 		return fmt.Errorf("B's window made no send of %s", key)
-	case retries != int64(len(bSends))-1:
-		return fmt.Errorf("B's delivery intent of %s holds attempt_count %d, where B's window made %d sends of it", key, retries, len(bSends))
-	case (retries == 0) != (intent["last_error"] == nil):
-		return fmt.Errorf("B's delivery intent of %s holds last_error %s after %d retries", key, wtobFxShownJSON(intent["last_error"]), retries)
+	case tries != failed:
+		return fmt.Errorf("B's delivery intent of %s holds attempt_count %d, where the case's inputs predict %d failed tries of B's %d sends of it", key, tries, failed, len(bSends))
+	case (tries == 0) != (intent["last_error"] == nil):
+		return fmt.Errorf("B's delivery intent of %s holds last_error %s after %d failed tries", key, wtobFxShownJSON(intent["last_error"]), tries)
 	}
 	if len(bSends) > len(wSends) {
 		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-83", "B's resends of the delivery", 1, "listener", bSends[len(wSends):], b, "listener_requests"))
@@ -1013,7 +1021,7 @@ func wtobWB83Relayed(w, b *identifierRequestEffectDelta, intent map[string]any, 
 		switch {
 		case after["published_at"] != nil:
 			return fmt.Errorf("B's event %s is published while its intent of %s retries", event, key)
-		case retries > 0 && (wtobFxText(after["publish_error"]) == "" || after["next_attempt_at"] == nil || attempts < 1):
+		case tries > 0 && (wtobFxText(after["publish_error"]) == "" || after["next_attempt_at"] == nil || attempts < 1):
 			return fmt.Errorf("B's event %s holds publish_error %s, attempt_count %s and next_attempt_at %s, where its intent's retry backs it off", event,
 				wtobFxShownJSON(after["publish_error"]), wtobFxShownJSON(after["attempt_count"]), wtobFxShownJSON(after["next_attempt_at"]))
 		}

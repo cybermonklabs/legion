@@ -124,6 +124,51 @@ func wtobV3TestWB81(t *testing.T) {
 		}
 		wtobV3ExpectNamed(t, name, tc.want, res)
 	}
+
+	// An R4 observation's own read-back of the comment's attempts (r4NativeCaptureAttemptSet), as
+	// r4/delivery-title/resolve-error reads the attempt its comment's create opened, and as a case
+	// whose answers hold a Retry reads the attempt that Retry opened.
+	readBack := func(mode identifierComparisonMode, w, b []map[string]any, retried bool) identifierWToBObservationCase {
+		rows := func(images []map[string]any) []r4TableRow {
+			var out []r4TableRow
+			for _, image := range images {
+				out = append(out, r4TableRow{Key: "attempt=" + wtobFxText(image["attempt"]), Columns: image})
+			}
+			return out
+		}
+		c := identifierWToBObservationCase{Mode: mode, CaseID: "r4/delivery-title/resolve-error/ordinary",
+			W: r4Observation{Tables: map[string][]r4TableRow{"comment_deliveries": rows(w)}},
+			B: r4Observation{Tables: map[string][]r4TableRow{"comment_deliveries": rows(b)}}}
+		if retried {
+			r := retry(retryReq, attempt(2, "sent"), with(attempt(2, "sent"), "requested_by", retrier))
+			c.W.Answers, c.B.Answers = map[string]identifierObservedAnswer{"retry": r.W}, map[string]identifierObservedAnswer{"retry": r.B}
+			c.Requests = map[string]identifierWToBRequest{"retry": retryReq}
+		}
+		return c
+	}
+	wCreated, bCreated := attempt(1, "failed"), with(attempt(1, "failed"), "requested_by", nil)
+	wRetried, bRetried := attempt(2, "sent"), with(attempt(2, "sent"), "requested_by", retrier)
+	readCreated := readBack(compareWToB, []map[string]any{wCreated}, []map[string]any{bCreated}, false)
+	wtobFxExpect(t, "a read-back attempt the create opened, null", true, wtobFxR4(compareWToB, readCreated, wtobWB81Observation))
+	wtobFxExpect(t, "a read-back attempt a Retry of the observation opened, its actor", true,
+		wtobFxR4(compareWToB, readBack(compareWToB, []map[string]any{wCreated, wRetried}, []map[string]any{bCreated, bRetried}, true), wtobWB81Observation))
+	wtobFxExpect(t, "the read-back attempt in B-to-H", false, wtobFxR4(compareBToH, readBack(compareBToH, []map[string]any{wCreated}, []map[string]any{bCreated}, false), wtobWB81Observation))
+	wtobFxExpect(t, "the read-back attempt with no rule", false, wtobFxR4(compareWToB, readCreated, func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }))
+	for name, tc := range map[string]struct {
+		c    identifierWToBObservationCase
+		want string
+	}{
+		"a requested_by read back on an attempt a create opened": {readBack(compareWToB, []map[string]any{wCreated}, []map[string]any{with(bCreated, "requested_by", retrier)}, false),
+			"comment_deliveries.requested_by is"},
+		"the read-back attempt a Retry opened with no actor": {readBack(compareWToB, []map[string]any{wCreated, wRetried}, []map[string]any{bCreated, with(bRetried, "requested_by", nil)}, true),
+			`where WB-81 predicts {"id":"sess-r","kind":"session"}`},
+		"requested_by read back on W": {readBack(compareWToB, []map[string]any{with(wCreated, "requested_by", nil)}, []map[string]any{bCreated}, false),
+			"W's comment_deliveries row holds requested_by"},
+		"B's read-back attempt lacking requested_by": {readBack(compareWToB, []map[string]any{wCreated}, []map[string]any{wCreated}, false),
+			"B's comment_deliveries row lacks requested_by"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB81Observation))
+	}
 }
 
 // wtobV3GitHubRate is one github_rate message as B's pass sends it: its stream place, its scope and

@@ -17899,7 +17899,9 @@ func (c *identifierEffectContext) pairPartialChanges(res *identifierComparisonRe
 // (pairOwnProofs): its key holds the request's URL, whose generated ids the signature sets aside, so
 // a signature would pair the proofs of two requests to different paths. A row a window deleted of a
 // table with no primary key whose unique index names it pairs only by that index
-// (pairDeletedByIndex), never by its place among rows alike. A row keyed by numbers its database
+// (pairDeletedByIndex), never by its place among rows alike; a row of a table whose primary key
+// each database draws for itself pairs first by the unique index that names it
+// (pairByGeneratedKeyIndex), before its contents are read. A row keyed by numbers its database
 // draws (identifierGeneratedKey) pairs by its contents before its key is read as it stands: two
 // stacks draw those numbers apart, so the other side's row of an equal key may be another row. A
 // pair whose two keys are equal is recorded as a row pair, so resolution takes the pair the
@@ -17934,6 +17936,11 @@ func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 			if indexed {
 				var paired bool
 				lFree, paired = c.pairDeletedByIndex(table, lFree, right[table], matched, rByKey, res)
+				progress = progress || paired
+			}
+			if identifierGeneratedKeyUniqueIndexes[table] != nil {
+				var paired bool
+				lFree, paired = c.pairByGeneratedKeyIndex(table, lFree, right[table], matched, rByKey, res)
 				progress = progress || paired
 			}
 			lGroups := map[string][]r4TableRow{}
@@ -18069,6 +18076,93 @@ func (c *identifierEffectContext) pairDeletedByIndex(table string, lFree, rRows 
 		}
 		records, fresh := identifierBindRowIdentity(table, row, other, c.binder, nil)
 		if !fresh {
+			continue
+		}
+		if resolved, ok := resolveR4RightRowKey(table, row.Key, rByKey, c.binder); !ok || resolved != other.Key {
+			identifierUnresolvedRowPair(table, row.Key, other.Key, c.binder, res)
+			continue
+		}
+		matched[other.Key] = true
+		delete(rIndex, key)
+		res.Bindings = append(res.Bindings, records...)
+		progress = true
+	}
+	return rest, progress
+}
+
+// identifierGeneratedKeyUniqueIndexes names, by table whose primary key each database draws for
+// itself, the columns of the unique index that names one of its rows: a delivery_intents row is one
+// attempt of one post's delivery to one target, under a gen_random_uuid() id
+// (store/migrations/20261222210717_delivery_intents.up.sql:52,76 at B d00d0711 and H; W has no such
+// table). Two stacks draw those ids apart, and a row's other columns may differ by what a
+// comparison permits (a lone-CR reason's last_error) or not, so its contents cannot pair it.
+var identifierGeneratedKeyUniqueIndexes = map[string][]string{
+	"delivery_intents": {"post_kind", "post_id", "target", "attempt"},
+}
+
+// identifierGeneratedKeyIndexKey is the key row holds in the unique index of table
+// (identifierGeneratedKeyUniqueIndexes), its image after the window, before it for a row the window
+// deleted, or the row itself for a row an observation read; each text value on the left written as
+// the right side's where binder pairs it, so a post's id names the other side's post. It answers
+// false for a table no index names, a row lacking an index column, and a left text binder pairs
+// only as another left value's right one.
+func identifierGeneratedKeyIndexKey(table string, row r4TableRow, binder *identifierIDBinder, left bool) (string, bool) {
+	index := identifierGeneratedKeyUniqueIndexes[table]
+	if index == nil {
+		return "", false
+	}
+	image := identifierRowImage(row)
+	if image == nil && row.Columns["operation"] == nil {
+		image = row.Columns
+	}
+	parts := make([]string, 0, len(index))
+	for _, column := range index {
+		value, ok := jsonScalarString(image[column])
+		if !ok || image[column] == nil {
+			return "", false
+		}
+		if left && !identifierDecimalInteger(value) {
+			if mapped, bound := binder.leftToRight[value]; bound {
+				value = mapped
+			} else if _, taken := binder.rightToLeft[value]; taken {
+				return "", false
+			}
+		}
+		parts = append(parts, column+"="+value)
+	}
+	return strings.Join(parts, ","), true
+}
+
+// pairByGeneratedKeyIndex pairs each free left row of table with the free right row whose unique
+// index key is the left's (identifierGeneratedKeyIndexKey), binding their drawn ids as one row's
+// (identifierBindRowIdentity). A key two right rows hold pairs nothing. It answers the left rows
+// left to the signature pairing and whether it bound a pair the binder did not hold.
+func (c *identifierEffectContext) pairByGeneratedKeyIndex(table string, lFree, rRows []r4TableRow, matched map[string]bool, rByKey map[string]r4TableRow, res *identifierComparisonResult) ([]r4TableRow, bool) {
+	rIndex := map[string]r4TableRow{}
+	shared := map[string]bool{}
+	for _, row := range rRows {
+		if matched[row.Key] {
+			continue
+		}
+		if key, ok := identifierGeneratedKeyIndexKey(table, row, c.binder, false); ok {
+			if _, seen := rIndex[key]; seen {
+				shared[key] = true
+			}
+			rIndex[key] = row
+		}
+	}
+	var rest []r4TableRow
+	progress := false
+	for _, row := range lFree {
+		key, ok := identifierGeneratedKeyIndexKey(table, row, c.binder, true)
+		other, found := rIndex[key]
+		if !ok || !found || shared[key] {
+			rest = append(rest, row)
+			continue
+		}
+		records, fresh := identifierBindRowIdentity(table, row, other, c.binder, nil)
+		if !fresh {
+			rest = append(rest, row)
 			continue
 		}
 		if resolved, ok := resolveR4RightRowKey(table, row.Key, rByKey, c.binder); !ok || resolved != other.Key {
@@ -18390,8 +18484,12 @@ func identifierGeneratedNumberMember(member string, keyCols []string) bool {
 //   - event_id: 0154_suggestion_outcome_cursor.up.sql:17, 20261101180039_comment_fallback_copies.up.sql:44,
 //     20261116085957_project_access_changes.up.sql:23, 20261118115645_block_index_event_cursors.up.sql:45,50,
 //     20261119050003_word_questions.up.sql:44,76, 20261120021308_search_text_versions.up.sql:118,135,
-//     20261124134448_outbox_role_copy_expiries.up.sql:67,92 and 20261207134734_event_write_ids.up.sql:48,
-//     and role.undelivered's payload (model/model.go:2176 at W, :2269 at B and H);
+//     20261124134448_outbox_role_copy_expiries.up.sql:67,92, 20261207134734_event_write_ids.up.sql:48 and
+//     20261222210717_delivery_intents.up.sql:57 (B d00d0711 and H; W has no delivery_intents), and
+//     role.undelivered's payload (model/model.go:2176 at W, :2269 at B and H);
+//   - receipt_event_id, the receipt event the relay appended for a delivery intent's attempt
+//     (20261222210717_delivery_intents.up.sql:73; settleIntentSQL, api/relay_intent.go:303-310 at
+//     B d00d0711);
 //   - source_event: 20261109013400_graph_store.up.sql:46,61, 20261112024320_priority_nodes.up.sql:53,66 and
 //     20261116235202_workflow_nodes.up.sql:43,56;
 //   - source_seq, the global events.id and not the owner's events.seq (0032_refs_provenance.up.sql:3-12,
@@ -18410,7 +18508,7 @@ func identifierGeneratedNumberMember(member string, keyCols []string) bool {
 // 20261120021308_search_text_versions.up.sql:31). A Yjs client id is held by
 // doc_retired_clients.client (20261128234500_doc_retired_clients.up.sql:29).
 var identifierIDKindHolders = map[string][]string{
-	"events.id":     {"answer_event_id", "event_id", "event_ids", "legacy_source_seq", "opened_event_id", "source_event", "source_seq"},
+	"events.id":     {"answer_event_id", "event_id", "event_ids", "legacy_source_seq", "opened_event_id", "receipt_event_id", "source_event", "source_seq"},
 	"yjs client id": {"client"},
 }
 
@@ -23021,6 +23119,34 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	t.Run("an-intent's-event-ids-pair-only-their-counterparts", func(t *testing.T) {
+		// Each stack mints its own intent id and numbers its events apart, so an intent row pairs
+		// by its contents, among them the event it was written for and its receipt.
+		const lIntent, rIntent = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000d2"
+		side := func(win identifierTimeWindow, intent string, events []int, column string, event int) identifierObservedAnswer {
+			after := map[string]any{"id": intent, "post_kind": "message", "target": "session:s", "attempt": json.Number("1"), "state": "sent", "event_id": nil, "receipt_event_id": nil}
+			after[column] = json.Number(strconv.Itoa(event))
+			rows := map[string][]r4TableRow{"delivery_intents": {{Key: "id=" + intent, Columns: map[string]any{"operation": "added", "after": after}}}}
+			for _, id := range events {
+				rows["events"] = append(rows["events"], r4TableRow{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"id": json.Number(strconv.Itoa(id)), "type": "message.delivery",
+				}}})
+			}
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, rows))
+		}
+		for _, column := range []string{"event_id", "receipt_event_id"} {
+			if res := compare(side(lWin, lIntent, []int{5}, column, 5), side(rWin, rIntent, []int{9}, column, 9), identifierComparisonConfig{}); !res.Equal {
+				t.Errorf("an intent whose %s names each side's own bound event must pair: %v", column, res.Differences)
+			}
+			if res := compare(side(lWin, lIntent, []int{5, 6}, column, 5), side(rWin, rIntent, []int{9, 10}, column, 10), identifierComparisonConfig{}); res.Equal || !rowUnpaired(res, "delivery_intents") {
+				t.Errorf("an intent whose %s names another bound event must not pair: %v", column, res.Differences)
+			}
+			if res := compare(side(lWin, lIntent, nil, column, 5), side(rWin, rIntent, nil, column, 9), identifierComparisonConfig{}); rowUnpaired(res, "delivery_intents") || !located(res, "table:delivery_intents[id="+lIntent+"].after."+column) {
+				t.Errorf("an intent whose %s names an event no pair binds must fail at that column: %v", column, res.Differences)
+			}
+		}
+	})
+
 	t.Run("a-bound-integer-pair-replaces-only-a-member-of-its-kind", func(t *testing.T) {
 		const lID, rID = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
 		const lArtifact, rArtifact = "0195d1a0-3242-7000-8000-0000000000c3", "0195d1a0-3242-7000-8000-0000000000c4"
@@ -23071,6 +23197,9 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			{"request_keys", "event_ids", "events.id", true},
 			{"answer_agreements", "answer_event_id", "events.id", true},
 			{"merge_bot_person_order_journal", "answer_event_id", "events.id", true},
+			{"delivery_intents", "event_id", "events.id", true},
+			{"delivery_intents", "receipt_event_id", "events.id", true},
+			{"delivery_intents", "event_seq", "events.id", false},
 			{"issues", "last_seq", "events.id", false},
 			{"artifact_versions", "renderer_version", "events.id", false},
 			{"delivery_changes", "seq", "delivery_changes.seq", true},
@@ -23245,6 +23374,34 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if key, ok := resolveR4RightRowKey("message_deliveries", "message_id=m,attempt=2", map[string]r4TableRow{"message_id=m,attempt=1": {Key: "message_id=m,attempt=1"}}, catalogued); ok {
 			t.Errorf("an attempt must not take a catalogued events id's pair, got %q", key)
+		}
+	})
+
+	t.Run("an-intent-pairs-by-its-attempt-index", func(t *testing.T) {
+		const lMsg, rMsg, xMsg = "0195d1a0-3242-7000-8000-0000000000f8", "0195d1a0-3242-7000-8000-0000000000f9", "0195d1a0-3242-7000-8000-0000000000fa"
+		const lOne, lTwo = "0195d1a0-3242-7000-8000-0000000000d5", "0195d1a0-3242-7000-8000-0000000000d6"
+		const rOne, rTwo = "0195d1a0-3242-7000-8000-0000000000d7", "0195d1a0-3242-7000-8000-0000000000d8"
+		intent := func(id, post string, attempt int, lastError string) r4TableRow {
+			return r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"id": id, "post_kind": "message", "post_id": post, "target": "session:s", "attempt": json.Number(strconv.Itoa(attempt)),
+				"state": "failed", "attempt_count": json.Number("2"), "last_error": lastError,
+			}}}
+		}
+		side := func(win identifierTimeWindow, rows ...r4TableRow) identifierObservedAnswer {
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"delivery_intents": rows}))
+		}
+		messages := func() identifierComparisonConfig { return bindPairs(t, [3]string{lMsg, rMsg, "messages.id"}) }
+		// Each stack draws its own intent ids; a lone-CR reason's last_error is one of the values a
+		// comparison then permits at that column, which a pairing by contents never reaches.
+		if res := within(t, side(lWin, intent(lOne, lMsg, 1, "listener: A\rB")), side(rWin, intent(rOne, rMsg, 1, "listener: A B")), messages()); rowUnpaired(res, "delivery_intents") ||
+			!located(res, "table:delivery_intents[id="+lOne+"].after.last_error") {
+			t.Errorf("an intent of one attempt whose last_error differs must pair by its index and fail at that column: %v", res.Differences)
+		}
+		if res := within(t, side(lWin, intent(lOne, lMsg, 1, "e"), intent(lTwo, lMsg, 2, "e")), side(rWin, intent(rTwo, rMsg, 2, "e"), intent(rOne, rMsg, 1, "e")), messages()); !res.Equal {
+			t.Errorf("two attempts' intents must pair each by its attempt: %v", res.Differences)
+		}
+		if res := within(t, side(lWin, intent(lOne, lMsg, 1, "e")), side(rWin, intent(rOne, xMsg, 1, "e")), messages()); res.Equal {
+			t.Error("an intent of another post must not compare equal")
 		}
 	})
 

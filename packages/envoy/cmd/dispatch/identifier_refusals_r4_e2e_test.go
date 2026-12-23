@@ -1859,16 +1859,17 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return judgeUnder(r4NativeListenerReasonPlans(), name, value, events...)
 		}
 		r4WB1RuleExpect(t, "the message's attempt 1 the relay tries again", true, judge("message", `{"known":true,"items":[`+item(1, "pending")+`],"event_ids":[7]}`, created))
-		r4WB1RuleExpect(t, "the Retry's attempt 2 the relay tries again", true, judge("retry", `{"known":true,"items":[`+item(2, "pending")+`],"event_ids":[]}`))
+		r4WB1RuleExpect(t, "the Retry's attempt 2 the relay tries again, which names nobody", true, judge("retry", `{"known":true,"items":[],"event_ids":[]}`))
 		failed := map[string][]identifierWToBPlannedAttempt{"message": {{Attempt: 1, Delivery: "aside", State: "failed"}}, "retry": {{Attempt: 2, Delivery: "aside", State: "failed"}}}
 		wtobV3ExpectNamed(t, "B's pending attempt 1 under the plan of a failed one", "B's window appended 0 events of message.delivery{attempt=1,message_id=m-1}, where the case predicts 1",
 			judgeUnder(failed, "message", `{"known":true,"items":[`+item(1, "pending")+`],"event_ids":[7]}`, created))
 		wtobV3ExpectNamed(t, "B's pending attempt 2 under the plan of a failed one", "B's window appended 0 events of message.delivery{attempt=2,message_id=m-1}, where the case predicts 1",
-			judgeUnder(failed, "retry", `{"known":true,"items":[`+item(2, "pending")+`],"event_ids":[]}`))
+			judgeUnder(failed, "retry", `{"known":true,"items":[],"event_ids":[]}`))
 		r4WB1RuleExpect(t, "the message's attempt failed with its receipt", false, judge("message", `{"known":true,"items":[`+item(1, "failed")+`],"event_ids":[7,8]}`, created, receipt(8, "1")))
 		r4WB1RuleExpect(t, "a message queued where the reason refuses it", false,
 			judge("message", `{"known":true,"items":[`+item(1, "queued")+`],"event_ids":[7,8]}`, created, receipt(8, "1")))
-		r4WB1RuleExpect(t, "the Retry's session missing", false, judge("retry", `{"known":true,"items":[],"event_ids":[]}`))
+		r4WB1RuleExpect(t, "the Retry's pending attempt named, where the Retry appended no event", false,
+			judge("retry", `{"known":true,"items":[`+item(2, "pending")+`],"event_ids":[]}`))
 		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
 			judge("message", `{"known":true,"items":[`+item(1, "pending")+`],"event_ids":[7,9]}`, created, wtobTestEvent(9, "comment.created", map[string]any{"id": "c-9"})))
 	})
@@ -1891,15 +1892,16 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/client-target/outage-503", cfg), "send_retry", w, b)
 		}
 		r4WB1RuleExpect(t, "a stubbed status's unknown audience", true, judge(false, true, `{"known":false,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
-		r4WB1RuleExpect(t, "the outage's attempt the relay tries again", true, judge(true, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[]}`))
+		r4WB1RuleExpect(t, "the outage's attempt the relay tries again, which names nobody", true, judge(true, false, `{"known":true,"items":[],"event_ids":[]}`))
 		r4WB1RuleExpect(t, "the malformed answer's failed attempt", true, judge(false, false, `{"known":true,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
 		wtobV3ExpectNamed(t, "B's pending outage attempt under the plan of a failed one", "B's window appended 0 events of message.delivery{attempt=2,message_id=m-1}, where the case predicts 1",
-			judge(false, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[]}`))
+			judge(false, false, `{"known":true,"items":[],"event_ids":[]}`))
 		r4WB1RuleExpect(t, "the outage's attempt failed with its receipt", false, judge(true, false, `{"known":true,"items":[`+item("failed")+`],"event_ids":[8]}`, receipt))
 		r4WB1RuleExpect(t, "the attempt sent where the stub fails it", false, judge(false, false, `{"known":true,"items":[`+item("sent")+`],"event_ids":[8]}`, receipt))
-		r4WB1RuleExpect(t, "the session missing", false, judge(true, false, `{"known":true,"items":[],"event_ids":[]}`))
+		r4WB1RuleExpect(t, "the outage's pending attempt named, where the Retry appended no event", false,
+			judge(true, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[]}`))
 		r4WB1RuleExpect(t, "an extra event of a kind the prediction does not name", false,
-			judge(true, false, `{"known":true,"items":[`+item("pending")+`],"event_ids":[9]}`, wtobTestEvent(9, "message.created", map[string]any{"id": "m-1"})))
+			judge(true, false, `{"known":true,"items":[],"event_ids":[9]}`, wtobTestEvent(9, "message.created", map[string]any{"id": "m-1"})))
 	})
 }
 

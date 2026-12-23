@@ -3095,8 +3095,9 @@ type famMiscIdentities struct {
 }
 
 // famMiscEventIDHolders are the columns that hold an events.id with no foreign key saying so, each
-// from its migration (store/migrations at B ccd91893). A cursor column holding an events.id, such as
-// word_records_cursor.event_id, names a position in the events' order and no row, and is none.
+// from its migration (store/migrations at B ccd91893, and delivery_intents' at B d00d0711). A cursor
+// column holding an events.id, such as word_records_cursor.event_id, names a position in the
+// events' order and no row, and is none.
 var famMiscEventIDHolders = map[string]string{
 	"answer_agreements.answer_event_id":              "20261206012053_answer_agreements.up.sql:38",
 	"comment_fallback_copies.event_id":               "20261101180039_comment_fallback_copies.up.sql:44",
@@ -3111,6 +3112,8 @@ var famMiscEventIDHolders = map[string]string{
 	"priority_tuples.source_event":                   "20261112024320_priority_nodes.up.sql:66",
 	"workflow_nodes.source_event":                    "20261116235202_workflow_nodes.up.sql:43",
 	"workflow_tuples.source_event":                   "20261116235202_workflow_nodes.up.sql:56",
+	"delivery_intents.event_id":                      "20261222210717_delivery_intents.up.sql:57",
+	"delivery_intents.receipt_event_id":              "20261222210717_delivery_intents.up.sql:73",
 }
 
 // famMiscTransactionIDColumns are the columns that hold a transaction id as text, each from its
@@ -3242,9 +3245,10 @@ func TestFamMiscReadIdentitiesClassesColumnsWithNoDefault(t *testing.T) {
 }
 
 // TestFamMiscReadIdentitiesHoldsTheCitedColumns holds famMiscReadIdentities to a schema with the
-// columns its lists cite: each source_event of famMiscEventIDHolders holds the events' identity, an
-// xid8 column and artifact_versions.doc_update_row hold a transaction id, and a text column and
-// near_copy_checks.read_ms are neither.
+// columns its lists cite: each source_event of famMiscEventIDHolders and delivery_intents' event_id
+// and receipt_event_id hold the events' identity, while its event_seq, an owner's own sequence,
+// does not; an xid8 column and artifact_versions.doc_update_row hold a transaction id, and a text
+// column and near_copy_checks.read_ms are neither.
 func TestFamMiscReadIdentitiesHoldsTheCitedColumns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3258,6 +3262,7 @@ func TestFamMiscReadIdentitiesHoldsTheCitedColumns(t *testing.T) {
 		`create table question_document_revisions (artifact_id uuid not null, weight bigint not null, xid xid8 not null default pg_current_xact_id())`,
 		`create table artifact_versions (id uuid primary key, doc_update_row text, markdown text)`,
 		`create table near_copy_checks (id uuid primary key, read_ms integer)`,
+		`create table delivery_intents (id uuid primary key, event_id bigint, event_seq bigint, receipt_event_id bigint)`,
 	}
 	sources := []string{"graph_nodes", "graph_tuples", "priority_nodes", "priority_tuples", "workflow_nodes", "workflow_tuples"}
 	for _, table := range sources {
@@ -3273,6 +3278,10 @@ func TestFamMiscReadIdentitiesHoldsTheCitedColumns(t *testing.T) {
 		if ids.holds[table]["source_event"] != "events" {
 			t.Errorf("%s.source_event must hold the events' identity (%s): %v", table, famMiscEventIDHolders[table+".source_event"], ids.holds[table])
 		}
+	}
+	if want := map[string]string{"event_id": "events", "receipt_event_id": "events"}; !maps.Equal(ids.holds["delivery_intents"], want) {
+		t.Errorf("delivery_intents holds %v, want %v (%s, %s)", ids.holds["delivery_intents"], want,
+			famMiscEventIDHolders["delivery_intents.event_id"], famMiscEventIDHolders["delivery_intents.receipt_event_id"])
 	}
 	want := map[string]map[string]bool{"question_document_revisions": {"xid": true}, "artifact_versions": {"doc_update_row": true}}
 	if !maps.EqualFunc(ids.xids, want, func(a, b map[string]bool) bool { return maps.Equal(a, b) }) {
@@ -8817,6 +8826,43 @@ func TestMixedBuildPriorStateFollowsTheRuling(t *testing.T) {
 		notComparable(t, "a holder of a held event that differs", rec, row("events", "id=9", "B-shared", famMiscPriorHWrites, "named by answer_agreements.answer_event_id"))
 		rec, _ = check(withIDs(famMiscTestCase(ownHolder, sharedHolder, sites...)), nil)
 		comparable(t, "the same holders with their events held and paired", rec)
+	})
+
+	t.Run("b-intent-event-ids", func(t *testing.T) {
+		t.Parallel()
+		// The holders famMiscReadIdentities reads from famMiscEventIDHolders on a schema with
+		// delivery_intents, as TestFamMiscReadIdentitiesHoldsTheCitedColumns holds them.
+		ids := famMiscIdentities{own: map[string]map[string]bool{"events": {"id": true}}, holds: map[string]map[string]string{}}
+		for holder := range famMiscEventIDHolders {
+			if table, column, _ := strings.Cut(holder, "."); table == "delivery_intents" {
+				if ids.holds[table] == nil {
+					ids.holds[table] = map[string]string{}
+				}
+				ids.holds[table][column] = "events"
+			}
+		}
+		event := func(id int, typ, xmin string) famMiscTestRow {
+			return famMiscTestRow{key: fmt.Sprintf("id=%d", id), xmin: xmin, cols: map[string]any{"id": id, "type": typ}}
+		}
+		intent := func(eventID, receipt int, xmin string) famMiscTestRow {
+			return famMiscTestRow{key: "id=" + uuid(0xd1), xmin: xmin, cols: map[string]any{
+				"id": uuid(0xd1), "post_kind": "message", "attempt": 1, "state": "failed", "event_id": eventID, "receipt_event_id": receipt,
+			}}
+		}
+		snap := func(events []famMiscTestRow, intents ...famMiscTestRow) identifierEffectSnapshot {
+			return famMiscTestSnapshot(t, map[string]famMiscTestTable{"events": {pk: []string{"id"}, rows: events}, "delivery_intents": {pk: []string{"id"}, rows: intents}})
+		}
+		sites := []famMiscReadSite{famMiscTestSite("events", "events.go:1"), famMiscTestSite("delivery_intents", "intents.go:2")}
+		ownEvents := []famMiscTestRow{event(1, "message.created", "1100"), event(2, "message.delivery", "1101")}
+		sharedEvents := []famMiscTestRow{event(7, "message.created", "950"), event(8, "message.delivery", "951")}
+		withIDs := func(c famMiscPriorCase) famMiscPriorCase { c.identities = ids; return c }
+		own := snap(ownEvents, intent(1, 2, "1102"))
+
+		rec, _ := check(withIDs(famMiscTestCase(own, snap(sharedEvents, intent(7, 8, "952")), sites...)), nil)
+		comparable(t, "an intent naming each stack's own write and receipt events", rec)
+		rec, _ = check(withIDs(famMiscTestCase(own, snap(sharedEvents, intent(7, 7, "952")), sites...)), nil)
+		notComparable(t, "an intent whose receipt is the event the other stack's write event binds", rec,
+			row("delivery_intents", "id="+uuid(0xd1), "B-shared", famMiscPriorHWrites, "read intents.go:2"))
 	})
 
 	t.Run("a-stored-answer", func(t *testing.T) {

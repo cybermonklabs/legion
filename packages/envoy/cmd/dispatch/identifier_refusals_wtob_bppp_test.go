@@ -193,7 +193,59 @@ func wtobWB81Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-func wtobWB81Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+// wtobWB81Observation permits, on the comment_mentions and comment_deliveries rows an R4
+// observation reads back itself (r4NativeCaptureAttemptSet's attempts among them), B's added_at and
+// requested_by as wtobWB81Answer predicts them for the window that wrote each row: a mention one of
+// the observation's answers added by an edit holds that edit's edited_at, and an attempt one of its
+// answers' Retries opened or took holds that Retry's actor; every other row read back holds null,
+// as its comment's create wrote it.
+func wtobWB81Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	written := map[string]map[string]any{"comment_mentions": {}, "comment_deliveries": {}}
+	for _, name := range slices.Sorted(maps.Keys(c.B.Answers)) {
+		answer, ok := identifierWToBObservationAnswer(*c, name)
+		if !ok {
+			continue
+		}
+		_, b, ok := wtobFxObserved(&answer)
+		if !ok {
+			continue
+		}
+		for _, row := range b.Tables["comment_mentions"] {
+			if after := wtobFxImage(row, "after"); after != nil && wtobFxImage(row, "before") == nil {
+				edited, err := wtobWB81EditedAt(b, wtobFxText(after["comment_id"]))
+				if err != nil {
+					return err
+				}
+				written["comment_mentions"][wtobWB81Key("comment_mentions", after)] = edited
+			}
+		}
+		if wtobOnRoutes(&answer, wtobWB81Retries) && wtobFxSucceeded(answer.B) && len(b.Tables["comment_deliveries"]) > 0 {
+			key, err := wtobWB81RetryAttempt(&answer, b)
+			if err != nil {
+				return err
+			}
+			actor, err := wtobWB81RetryActor(answer.Request)
+			if err != nil {
+				return err
+			}
+			written["comment_deliveries"][key] = actor
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(wtobWB81Columns)) {
+		predicted := map[string]any{}
+		for _, row := range c.B.Tables[table] {
+			if wtobFxOperation(row) != "" {
+				continue
+			}
+			key := wtobWB81Key(table, row.Columns)
+			predicted[key] = written[table][key]
+		}
+		if len(predicted) > 0 {
+			out.Paths = append(out.Paths, wtobFxPath("WB-81", "table:"+table+"[*]", wtobWB81Image(table, "found", predicted)))
+		}
+	}
+	return nil
+}
 
 // ---- WB-85: B publishes its GitHub API use on the notification stream ----
 

@@ -57,10 +57,17 @@ func wtobInterestReadsFailedAudience(c *identifierWToBCase, want expectedWriteRe
 // (identifierWToBFixture.AttemptPlans): after the routed sessions B names first, exactly one
 // attempted item, whose attempts are the plan's, one for one and in order, each with its number,
 // mode, state and kept flag. A session plan's item is that session, each attempt to it; a role
-// plan's is held to it by wtobPlannedRoleAttempts. Any other value is an error naming the first
-// place it departs from the plan.
+// plan's is held to it by wtobPlannedRoleAttempts. A message's Retry whose planned attempts are all
+// pending names nobody (wtobPendingRetry). Any other value is an error naming the first place it
+// departs from the plan.
 func wtobPlannedAttempts(c *identifierWToBCase, want expectedWriteRecipients) error {
 	plan := c.Fixture.AttemptPlans[c.Answer]
+	if wtobPendingRetry(c, plan) {
+		if len(want.Items) != 0 || len(want.EventIDs) != 0 {
+			return fmt.Errorf("%d items and %d events, where a message's Retry of attempts the relay still tries appends no event", len(want.Items), len(want.EventIDs))
+		}
+		return nil
+	}
 	items := want.Items
 	for len(items) > 0 && wtobRoutedItem(items[0]) {
 		items = items[1:]
@@ -87,6 +94,19 @@ func wtobPlannedAttempts(c *identifierWToBCase, want expectedWriteRecipients) er
 		}
 	}
 	return nil
+}
+
+// wtobPendingRetry reports whether c is a message's Retry whose planned attempts are all pending: B
+// commits the Retry's attempt and its intent and appends no event (commitMessageRetryIntent,
+// api/message_delivery.go:92-133 at B d00d0711), and puts the relay's receipt among the write's
+// events only once the attempt settles inside the answer's wait (awaitRelayOutcome and
+// relayReceipts, api/delivery_intent_wait.go:70-128), so the write_recipients its answer carries,
+// built from those events, names nobody.
+func wtobPendingRetry(c *identifierWToBCase, plan []identifierWToBPlannedAttempt) bool {
+	if len(plan) == 0 || !identifierWToBRoute(c, http.MethodPost, "/api/v1/messages/{id}/deliveries", "/api/v2/messages/{id}/deliveries") {
+		return false
+	}
+	return !slices.ContainsFunc(plan, func(p identifierWToBPlannedAttempt) bool { return p.State != "pending" })
 }
 
 // wtobPlannedAttempt is the error naming how attempt i, a, departs from the plan's p: its number,

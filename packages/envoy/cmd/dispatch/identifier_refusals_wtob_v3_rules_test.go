@@ -27,6 +27,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-1-interest-reads-failed", wtobV3TestWB1InterestReadsFailed)
 	t.Run("WB-1-held-role-attempt", wtobV3TestWB1HeldRoleAttempt)
 	t.Run("WB-1-planned-attempts", wtobV3TestWB1PlannedAttempts)
+	t.Run("WB-1-pending-retry", wtobV3TestWB1PendingRetry)
 	t.Run("WB-1-planned-role-attempts", wtobV3TestWB1PlannedRoleAttempts)
 	t.Run("WB-1-unresolved-role", wtobV3TestWB1UnresolvedRole)
 	t.Run("WB-1-nested-reads", wtobV3TestWB1NestedReads)
@@ -670,6 +671,42 @@ func wtobV3TestWB1PlannedAttempts(t *testing.T) {
 			t.Fatalf("the census-10 patterns alone must not hold the value, got %v", err)
 		}
 	})
+}
+
+// wtobV3TestWB1PendingRetry holds WB-1's planned attempts to a message Retry whose attempt B's relay
+// still tries, as the retry answers of r4/listener-reason/recognized-prefixes-and-opaque recorded it
+// at 7617cf1f (run 20261223T211541Z-7617cf1f8ca5-dbae): the Retry appended no event, so B's answer
+// names nobody. The plan is the case's: attempt 2 pending, which its 503 reason makes B retry.
+func wtobV3TestWB1PendingRetry(t *testing.T) {
+	retry := wtobTestUnkeyed(http.MethodPost, "/api/v1/messages/{id}/deliveries", "/api/v1/messages/m-1/deliveries").with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonCookie, `{"delivery":"aside"}`
+	})
+	create := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/messages", "/api/v1/issues/K-1/messages").with(func(r *wtobTestRequest) {
+		r.cred, r.body = credPersonCookie, `{"body":"b","target":"session:s","delivery":"aside"}`
+	})
+	const body = `{"message_id":"m-1","attempt":2,"delivery":"aside","state":"pending","error":null`
+	pending := []identifierWToBPlannedAttempt{{Attempt: 2, Delivery: "aside", State: "pending"}}
+	build := func(req wtobTestRequest, plan []identifierWToBPlannedAttempt, value string, predicted expectedWriteRecipients) identifierWToBCase {
+		fixture := identifierWToBFixture{AnswerRecipients: map[string]expectedWriteRecipients{"retry": predicted}}
+		if plan != nil {
+			fixture.AttemptPlans = map[string][]identifierWToBPlannedAttempt{"retry": plan}
+		}
+		c := wtobTestCase(req, wtobTestAnswer(0, 201, body+"}\n", nil), wtobTestAnswer(1, 201, body+`,"write_recipients":`+value+"}\n", nil), fixture)
+		c.Answer = "retry"
+		return c
+	}
+	const nobody = `{"known":true,"items":[],"event_ids":[]}`
+	recorded := build(retry, pending, nobody, expectedWriteRecipients{Known: true})
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"the-recorded-pending-retry", recorded, wtobShapeObject, wtobWB1Answer, wtobTestPasses},
+		{"a-plan-whose-attempt-settles", build(retry, []identifierWToBPlannedAttempt{{Attempt: 2, Delivery: "aside", State: "failed"}}, nobody, expectedWriteRecipients{Known: true}),
+			wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"a-message-create-naming-nobody", build(create, pending, nobody, expectedWriteRecipients{Known: true}), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+		{"an-event-of-the-retry", build(retry, pending, `{"known":true,"items":[],"event_ids":[12]}`, expectedWriteRecipients{Known: true, EventIDs: []int64{12}}),
+			wtobShapeObject, wtobWB1Answer, wtobTestRefused},
+	})
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB1Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 }
 
 func wtobV3TestWB9d(t *testing.T) {

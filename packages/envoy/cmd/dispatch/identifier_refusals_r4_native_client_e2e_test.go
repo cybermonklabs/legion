@@ -898,6 +898,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	type agedRetryObs struct {
 		msgID      string
 		agedAt     time.Time
+		answeredAt time.Time
 		retryObs   identifierObservedAnswer
 		row        r4TableRow
 		window     identifierTimeWindow
@@ -1244,6 +1245,16 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				aged.retryObs = rObs
 				aged.window = identifierTimeWindow{Start: retryStart, End: time.Now().UTC()}
 				aged.recipients = r4NativeRetryWriteRecipients(t, eph.Stack, outID.ID, strings.TrimPrefix(target, "role:"), eventsBefore)
+				var answered struct {
+					Attempt int64 `json:"attempt"`
+				}
+				if err := json.Unmarshal(rAns.body, &answered); err != nil {
+					t.Fatalf("%s %s decode the aged retry's attempt: %v", role, tag, err)
+				}
+				if err := eph.Stack.Pool.QueryRow(context.Background(),
+					`SELECT created_at FROM message_deliveries WHERE message_id = $1 AND attempt = $2`, outID.ID, answered.Attempt).Scan(&aged.answeredAt); err != nil {
+					t.Fatalf("%s %s read the commit time of the attempt the aged retry answered: %v", role, tag, err)
+				}
 				// On B and H the Retry opens attempt 2, which meets role_not_kept again and which the
 				// relay would try for an hour: aged as attempt 1 was, its next try fails it inside the
 				// window.
@@ -1682,10 +1693,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		r4OutputsObserveRequestLogs(&obs, agedLogs(out))
 		return obs
 	}
-	// agedBinds are the created_at the fixture ages the role_not_kept attempts of l and r to.
-	agedBinds := func(l, r d27RoleObs) (pref, bare identifierTimestampBinding) {
+	// agedBinds are, for l and r, the created_at at(each aged Retry's observation) reads: the one the
+	// fixture ages each role_not_kept attempt 1 to (agedAt), or that of the attempt each aged Retry
+	// answered (answeredAt), attempt 1 on W, whose Retry settles it, and on B and H the Retry's own
+	// attempt 2 (r4NativeListenerReasonAgedRetry).
+	agedBinds := func(l, r d27RoleObs, at func(agedRetryObs) time.Time) (pref, bare identifierTimestampBinding) {
 		aged := func(l, r agedRetryObs) identifierTimestampBinding {
-			return identifierTimestampBinding{SourceColumn: "message_deliveries.created_at", LeftExpected: l.agedAt, RightExpected: r.agedAt, Preexisting: true}
+			return identifierTimestampBinding{SourceColumn: "message_deliveries.created_at", LeftExpected: at(l), RightExpected: at(r), Preexisting: true}
 		}
 		return aged(l.rnkPrefAged, r.rnkPrefAged), aged(l.rnkBareAged, r.rnkBareAged)
 	}
@@ -1715,17 +1729,18 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		if err := binder.BindPair(l.rnkBareAged.msgID, r.rnkBareAged.msgID, "messages.id"); err != nil {
 			t.Fatalf("bind d27 rnk-bare message id: %v", err)
 		}
-		prefBind, bareBind := agedBinds(l, r)
+		prefRow, bareRow := agedBinds(l, r, func(a agedRetryObs) time.Time { return a.agedAt })
+		prefAnswer, bareAnswer := agedBinds(l, r, func(a agedRetryObs) time.Time { return a.answeredAt })
 		cfg := r4ComparisonConfig{
 			IDBinder: binder,
 			AnswerConfigs: map[string]identifierComparisonConfig{
-				"rnk_pref_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": prefBind}},
-				"rnk_bare_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": bareBind}},
+				"rnk_pref_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": prefAnswer}},
+				"rnk_bare_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": bareAnswer}},
 			},
 			TableIDPaths: map[string]string{"message_deliveries.message_id": "messages.id"},
 			TableTimestamps: map[string]identifierTimestampBinding{
-				"table:message_deliveries[route=rnk-pref].created_at": prefBind,
-				"table:message_deliveries[route=rnk-bare].created_at": bareBind,
+				"table:message_deliveries[route=rnk-pref].created_at": prefRow,
+				"table:message_deliveries[route=rnk-bare].created_at": bareRow,
 			},
 		}
 		r4BindWindows(&cfg, agedObs("left", l), agedObs("right", r))
@@ -1750,10 +1765,19 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		cfg := agedConfig(t, l, r)
 		prefSlot, bareSlot := rnkPrefL+"\r"+rnkPrefR, rnkBareL+"\r"+rnkBareR
 		cfg.Permitted = []r4PermittedTransform{
-			{RuleID: "D27", Location: r4JSONLocation("rnk_pref_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: prefSlot},
-			{RuleID: "D27", Location: r4JSONLocation("rnk_bare_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: bareSlot},
 			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-pref", "error"), Kind: r4TransformWholeIdentifier, Slot: prefSlot},
 			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-bare", "error"), Kind: r4TransformWholeIdentifier, Slot: bareSlot},
+		}
+		// B's and H's Retry answers its own attempt 2 pending with no error
+		// (r4NativeListenerReasonAgedRetry); an answer that carries the reason keeps it as the
+		// attempt row does.
+		for _, retry := range []struct{ answer, slot string }{{"rnk_pref_retry", prefSlot}, {"rnk_bare_retry", bareSlot}} {
+			var body struct {
+				Error *string `json:"error"`
+			}
+			if obs := agedObs("left", l).Answers[retry.answer]; json.Unmarshal(obs.Body, &body) == nil && body.Error != nil {
+				cfg.Permitted = append(cfg.Permitted, r4PermittedTransform{RuleID: "D27", Location: r4JSONLocation(retry.answer, "$.error"), Kind: r4TransformWholeIdentifier, Slot: retry.slot})
+			}
 		}
 		copies := roleNotKeptCopies(agedObs("left", l), agedObs("right", r), map[string]string{"rnk_pref_retry": prefSlot, "rnk_bare_retry": bareSlot})
 		cfg.Permitted = append(cfg.Permitted, copies...)
@@ -1803,7 +1827,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 		r4NativeBindAnswerValues(&cfg, l.windows, r.windows)
 		identifierDerivedConfig(t, &cfg, &l.windows, &r.windows)
-		pref, bare := agedBinds(l, r)
+		pref, bare := agedBinds(l, r, func(a agedRetryObs) time.Time { return a.agedAt })
 		for name, bind := range map[string]identifierTimestampBinding{
 			"window:d27-rnk-pref": pref,
 			"window:d27-rnk-bare": bare,
@@ -1881,7 +1905,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	if wOut != nil && bOut != nil {
 		for _, tc := range cases {
 			w, b := wOut.reasons[tc.name], bOut.reasons[tc.name]
-			if w.msgErr != b.msgErr || w.retryRespErr != b.retryRespErr || w.retryDBErr != b.retryDBErr {
+			// B answers the Retry pending with no error (r4NativeListenerReasonPlans), which WB-83 holds;
+			// the stored errors are the relay's give-up of the same failure.
+			if w.msgErr != b.msgErr || w.retryDBErr != b.retryDBErr {
 				t.Errorf("W/B %s listener reason attempt/retry differs outside the approved compatibility list", tc.name)
 			}
 		}
@@ -1952,9 +1978,10 @@ func r4NativeListenerReasonWindowsWToB(cfg r4ComparisonConfig, plans map[string]
 // r4NativeListenerReasonAgedRetry is the write_recipients B names for the Retry of message msgID,
 // whose role_not_kept attempt 1 to target the case aged past roleHolderWait and B's relay then
 // settled failed (postAndWaitErr): the Retry opens attempt 2 for holder, which meets role_not_kept
-// again and which the relay tries again for an hour, so the answer names it pending
-// (recordPendingMessageDelivery, internal/dispatch/api/message_delivery.go:410-460; intentShouldRetry,
-// api/relay_intent.go:340-343 at B d00d0711).
+// again and which the relay tries again for an hour, so the attempt is pending and the Retry, which
+// appends no event, names nobody (recordPendingMessageDelivery,
+// internal/dispatch/api/message_delivery.go:410-460; intentShouldRetry, api/relay_intent.go:340-343
+// at B d00d0711; r4NativeMessageWritePrediction).
 func r4NativeListenerReasonAgedRetry(msgID, target, holder string) identifierWToBPrediction {
 	return r4NativeMessageWritePrediction(msgID, false, target, holder,
 		r4NativePlannedFor(target, holder, identifierWToBPlannedAttempt{Attempt: 2, Delivery: "aside", State: "pending"})...)
@@ -1976,9 +2003,10 @@ func r4NativeListenerReasonPlans() map[string][]identifierWToBPlannedAttempt {
 }
 
 // r4NativeListenerReasonPredictions is the write_recipients B's answers to a listener-reason tag's
-// message messageID to session and to its Retry name for their plans (r4NativeListenerReasonPlans),
-// each attempt naming no session and owing no receipt: the message's with its message.created
-// event, and the Retry's with none.
+// message messageID to session and to its Retry name for their plans (r4NativeListenerReasonPlans):
+// the message's attempt with its message.created event, naming no session and owing no receipt, and
+// for the Retry, whose attempt is pending and which appends no event, nobody
+// (r4NativeMessageWritePrediction).
 func r4NativeListenerReasonPredictions(messageID, session string) map[string]identifierWToBPrediction {
 	target, plans := "session:"+session, r4NativeListenerReasonPlans()
 	return map[string]identifierWToBPrediction{
@@ -1998,11 +2026,12 @@ func r4NativeListenerReasonWToB(cfg r4ComparisonConfig, predicted map[string]ide
 // r4NativeOutageRetry is the plan and write_recipients of the outage case's send_retry of message
 // msgID, its attempt-th: B resolves session, whose registry the stub leaves to the listener, and the
 // stub answers the send with the case's status. An outage status is unreachable, which B's relay
-// tries again until the intent's bound, so the answer names the attempt pending for session and no
-// receipt; the malformed 200 is the listener's own answer, which settles the attempt failed with its
-// receipt the one event (retryableDeliveryFailure, internal/dispatch/api/envoy_resolve.go:144-156;
-// unavailableStatus, envoy/client.go:62-67 at B d00d0711). Where the stub answered every interest
-// read (stubbed), the audience is unknown.
+// tries again until the intent's bound, so the attempt is pending and the Retry, which appends no
+// event, names nobody (r4NativeMessageWritePrediction); the malformed 200 is the listener's own
+// answer, which settles the attempt failed with its receipt the one event
+// (retryableDeliveryFailure, internal/dispatch/api/envoy_resolve.go:144-156; unavailableStatus,
+// envoy/client.go:62-67 at B d00d0711). Where the stub answered every interest read of that
+// receipt (stubbed), the audience is unknown.
 func r4NativeOutageRetry(msgID, session string, attempt int64, outage, stubbed bool) ([]identifierWToBPlannedAttempt, identifierWToBPrediction) {
 	plan := identifierWToBPlannedAttempt{Attempt: attempt, Delivery: "aside", State: "failed"}
 	if outage {

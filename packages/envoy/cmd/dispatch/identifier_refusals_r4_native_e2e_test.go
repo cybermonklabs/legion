@@ -112,9 +112,9 @@ func r4NativeSupersededAttempt(attempt int64, delivery string) identifierWToBPla
 // session has replied, as the create's answer names it: B's relay sends after the commit, and the
 // create waits one second for its outcome before it answers the attempt as it stands
 // (awaitRelayOutcome, internal/dispatch/api/delivery_intent_wait.go:14,70-107 at B d00d0711), so the
-// held send leaves it pending; the reply later settles it sent.
+// held send leaves it pending, and no failed try of it counted; the reply later settles it sent.
 func r4NativeAnsweredAttempt(attempt int64, delivery string) identifierWToBPlannedAttempt {
-	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "pending"}
+	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "pending", Held: true}
 }
 
 // r4NativeAttemptOf is plan as B's answer names it: an attempt of the comment or message itemID to
@@ -149,19 +149,30 @@ func r4NativeAttemptedItem(p identifierWToBPrediction, target, session string, a
 // r4NativeMessageWritePrediction is the write_recipients B's answer to a write of message messageID
 // names: the message.created event where the write stores the message (created), and the
 // message.delivery receipt of each planned attempt the request settles, every one not left pending
-// (completeMessageDelivery, and a superseded attempt's, recordPendingMessageDelivery); then the
-// planned attempts to target for session as one item (r4NativeAttemptedItem).
+// (completeMessageDelivery, and a superseded attempt's, recordPendingMessageDelivery); then, as one
+// item to target for session (r4NativeAttemptedItem), the planned attempts those events name. The
+// answer names each event's attempts as its rows hold them, every attempt of the message for its
+// message.created and the receipt's own attempt for a receipt (addRecordedWriteRecipients,
+// internal/dispatch/api/write_recipients.go:244-270,351-382 at B d00d0711), so a Retry whose
+// attempts are all pending, which appends no event (commitMessageRetryIntent and
+// awaitRelayOutcome, api/message_delivery.go:92-133 and api/delivery_intent_wait.go:92-94), names
+// nobody.
 func r4NativeMessageWritePrediction(messageID string, created bool, target, session string, plans ...identifierWToBPlannedAttempt) identifierWToBPrediction {
 	var events []identifierWToBPredictedEvent
 	if created {
 		events = append(events, wtobPredictedEventOf("message.created", "id", messageID))
 	}
-	attempts := make([]expectedRecipientAttempt, len(plans))
-	for i, plan := range plans {
+	var attempts []expectedRecipientAttempt
+	for _, plan := range plans {
 		if plan.State != "pending" {
 			events = append(events, wtobPredictedEventOf("message.delivery", "message_id", messageID, "attempt", strconv.FormatInt(plan.Attempt, 10)))
+		} else if !created {
+			continue
 		}
-		attempts[i] = r4NativeAttemptOf(messageID, target, session, plan)
+		attempts = append(attempts, r4NativeAttemptOf(messageID, target, session, plan))
+	}
+	if len(attempts) == 0 {
+		return wtobPredictEvents(events...)
 	}
 	return r4NativeAttemptedItem(wtobPredictEvents(events...), target, session, attempts)
 }

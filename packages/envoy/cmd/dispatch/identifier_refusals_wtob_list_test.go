@@ -421,11 +421,13 @@ type identifierWToBRewriteRun struct {
 // identifierWToBPlannedAttempt is one attempt a case's inputs plan: its number, its delivery mode,
 // its state and whether the listener kept the copy. Role is the role a role target names, "" where
 // the write targets a session; Holder is the session the case makes that role resolve to, "" where
-// it resolves to none.
+// it resolves to none. Held is a pending attempt whose last send the case holds at the listener,
+// which accepts it and answers it only later, so B's relay has not counted that send as a failed
+// try; every other pending attempt's sends each failed.
 type identifierWToBPlannedAttempt struct {
 	Attempt         int64
 	Delivery, State string
-	Kept            bool
+	Kept, Held      bool
 	Role, Holder    string
 }
 

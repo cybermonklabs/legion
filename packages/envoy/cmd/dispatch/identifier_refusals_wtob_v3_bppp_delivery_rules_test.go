@@ -177,7 +177,8 @@ func wtobV3TestWB80(t *testing.T) {
 
 // wtobV3TestWB83 holds a direct message whose inputs make B retry its send, and one whose send B
 // holds past the relay's bound, to B's pending answer, pending and claimed attempt, intent counts,
-// sends under the intent's key and backed-off event; each near miss fails by name.
+// sends under the intent's key and backed-off event; each near miss fails by name. The intent of
+// the retried send counts each of its three failed sends, and the held one none of its one send.
 func wtobV3TestWB83(t *testing.T) {
 	const message, intentID = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000e1"
 	const target, key = "session:sess-b", message + ":aside"
@@ -195,7 +196,7 @@ func wtobV3TestWB83(t *testing.T) {
 	backedOff := event(21, "message.created", nil, "intent "+intentID+": listener unreachable", wtobFxNum(1), wtobV3At(wtobFxRWin.Start, 1900*time.Millisecond))
 	intent := map[string]any{"id": intentID, "post_kind": "message", "post_id": message, "target": target, "attempt": wtobFxNum(1),
 		"event_id": wtobFxNum(21), "event_owner": "issue:K-1", "event_seq": wtobFxNum(7), "addressee": "sess-b", "reason": "direct",
-		"delivery": "aside", "connected_only": false, "dedupe_id": key, "state": "pending", "attempt_count": wtobFxNum(2),
+		"delivery": "aside", "connected_only": false, "dedupe_id": key, "state": "pending", "attempt_count": wtobFxNum(3),
 		"next_attempt_at": wtobV3At(wtobFxRWin.Start, 1900*time.Millisecond), "claimed_at": bClaimed, "first_tried_at": wtobV3At(wtobFxRWin.Start, 1100*time.Millisecond),
 		"last_error": "listener unreachable", "created_at": bClaimed, "settled_at": nil, "receipt_event_id": nil}
 	send := func(key, to string) map[string]any {
@@ -245,21 +246,24 @@ func wtobV3TestWB83(t *testing.T) {
 		}
 		return wtobFxDelta(win, tables, map[string][]map[string]any{"listener": s.calls}, map[string]int64{"listener_requests": int64(len(s.calls))})
 	}
-	build := func(state string, w, b side) identifierWToBCase {
+	build := func(plan identifierWToBPlannedAttempt, w, b side) identifierWToBCase {
 		return identifierWToBCase{Mode: compareWToB, Answer: "answer", Request: req,
-			Fixture: identifierWToBFixture{AttemptPlans: map[string][]identifierWToBPlannedAttempt{"answer": {{Attempt: 1, Delivery: "aside", State: state}}}},
+			Fixture: identifierWToBFixture{AttemptPlans: map[string][]identifierWToBPlannedAttempt{"answer": {plan}}},
 			W:       wtobFxAnswer(req.Method, http.StatusCreated, w.body, wtobV3JSONHeader(), window(wtobFxLWin, w), nil),
 			B:       wtobFxAnswer(req.Method, http.StatusCreated, b.body, wtobV3JSONHeader(), window(wtobFxRWin, b), nil)}
 	}
+	retrying := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"}
+	holding := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending", Held: true}
+	settling := identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "sent"}
 	wFailed := side{body: answer("failed", "listener unreachable"), attempt: attemptRow("failed", nil, "listener unreachable"), event: wEvent, calls: sends(2)}
 	bRetried := side{body: answer("pending", nil), attempt: attemptRow("pending", bClaimed, nil), event: backedOff, calls: sends(3), intent: intent}
-	retried := build("pending", wFailed, bRetried)
+	retried := build(retrying, wFailed, bRetried)
 	both := []wtobFxBuilder{wtobWB80Answer, wtobWB83Answer}
 	wtobFxExpect(t, "a send B retries: pending, claimed, counted and backed off", true, wtobFxAnswers(compareWToB, retried, both...))
 	wSent := side{body: answer("sent", nil), attempt: attemptRow("sent", nil, nil), event: wEvent, calls: sends(1)}
 	held := side{body: answer("pending", nil), attempt: attemptRow("pending", bClaimed, nil), event: event(21, "message.created", nil, nil, wtobFxNum(0), nil), calls: sends(1),
 		intent: wtobV3With(intent, "attempt_count", wtobFxNum(0), "last_error", nil, "next_attempt_at", nil)}
-	wtobFxExpect(t, "a send B holds past the relay's bound", true, wtobFxAnswers(compareWToB, build("pending", wSent, held), both...))
+	wtobFxExpect(t, "a send B holds past the relay's bound", true, wtobFxAnswers(compareWToB, build(holding, wSent, held), both...))
 	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxAnswers(compareBToH, retried, both...))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, retried, wtobWB80Answer))
 	with := func(s side, change func(*side)) side {
@@ -270,29 +274,32 @@ func wtobV3TestWB83(t *testing.T) {
 		c    identifierWToBCase
 		want string
 	}{
-		"pending where the inputs settle the send at once": {build("sent", wFailed, bRetried), "is pending after the window, where the case's inputs settle it at once"},
-		"a settled attempt where they make B retry it": {build("pending", wFailed, with(bRetried, func(s *side) { s.body = answer("failed", "listener unreachable") })),
+		"pending where the inputs settle the send at once": {build(settling, wFailed, bRetried), "is pending after the window, where the case's inputs settle it at once"},
+		"a settled attempt where they make B retry it": {build(retrying, wFailed, with(bRetried, func(s *side) { s.body = answer("failed", "listener unreachable") })),
 			`B answers attempt 1 "failed" with error "listener unreachable", where the case's inputs make B retry it`},
-		"a resend under another key": {build("pending", wFailed, with(bRetried, func(s *side) { s.calls = append(sends(2), send(message+":steer", "sess-b")) })),
+		"a resend under another key": {build(retrying, wFailed, with(bRetried, func(s *side) { s.calls = append(sends(2), send(message+":steer", "sess-b")) })),
 			`resends post ` + message + ` under key "` + message + `:steer"`},
-		"a resend of another delivery": {build("pending", wFailed, with(bRetried, func(s *side) { s.calls = append(sends(2), send(key, "sess-c")) })),
+		"a resend of another delivery": {build(retrying, wFailed, with(bRetried, func(s *side) { s.calls = append(sends(2), send(key, "sess-c")) })),
 			`sends ` + key + ` to "sess-c", another delivery`},
-		"an event published while its intent retries": {build("pending", wFailed, with(bRetried, func(s *side) {
+		"an event published while its intent retries": {build(retrying, wFailed, with(bRetried, func(s *side) {
 			s.event = wtobV3With(backedOff, "published_at", wtobV3At(wtobFxRWin.Start, 1500*time.Millisecond))
 		})), "B's event 21 is published while its intent of " + key + " retries"},
-		"a receipt in event_ids for a pending answer": {build("pending", wFailed, with(bRetried, func(s *side) {
+		"a receipt in event_ids for a pending answer": {build(retrying, wFailed, with(bRetried, func(s *side) {
 			s.body = answer("pending", nil, 21, 22)
 			s.receipts = event(22, "message.delivery", nil, nil, wtobFxNum(0), nil)
 		})), "B's pending answer names receipt event 22 in write_recipients.event_ids"},
-		"an attempt_count other than the sends less one": {build("pending", wFailed, with(bRetried, func(s *side) { s.intent = wtobV3With(intent, "attempt_count", wtobFxNum(1)) })),
-			"holds attempt_count 1, where B's window made 3 sends of it"},
-		"no last_error after a retry": {build("pending", wFailed, with(bRetried, func(s *side) { s.intent = wtobV3With(intent, "last_error", nil) })),
-			"holds last_error null after 2 retries"},
-		"an attempt left unclaimed": {build("pending", wFailed, with(bRetried, func(s *side) {
+		"the sends less one where every send failed": {build(retrying, wFailed, with(bRetried, func(s *side) { s.intent = wtobV3With(intent, "attempt_count", wtobFxNum(2)) })),
+			"holds attempt_count 2, where the case's inputs predict 3 failed tries of B's 3 sends of it"},
+		"every send counted where the case holds the last": {build(holding, wSent, with(held, func(s *side) {
+			s.intent = wtobV3With(s.intent, "attempt_count", wtobFxNum(1), "last_error", "listener unreachable")
+		})), "holds attempt_count 1, where the case's inputs predict 0 failed tries of B's 1 sends of it"},
+		"no last_error after a failed try": {build(retrying, wFailed, with(bRetried, func(s *side) { s.intent = wtobV3With(intent, "last_error", nil) })),
+			"holds last_error null after 3 failed tries"},
+		"an attempt left unclaimed": {build(retrying, wFailed, with(bRetried, func(s *side) {
 			s.attempt = attemptRow("pending", nil, nil)
 			s.intent = wtobV3With(intent, "claimed_at", nil)
 		})), "where the entry holds it pending and claimed"},
-		"an event with no back-off after a retry": {build("pending", wFailed, with(bRetried, func(s *side) { s.event = wtobV3With(backedOff, "publish_error", nil) })),
+		"an event with no back-off after a failed try": {build(retrying, wFailed, with(bRetried, func(s *side) { s.event = wtobV3With(backedOff, "publish_error", nil) })),
 			"where its intent's retry backs it off"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, both...))
@@ -394,6 +401,8 @@ func wtobV3TestWB82(t *testing.T) {
 	}
 	pinned := with(b, func(s *side) { s.attempts[1] = attempt(role, "sess-h", nil) })
 	wtobFxExpect(t, "an attempt the relay pinned to the seeded holder before the answer", true, wtobFxAnswers(compareWToB, build(w, pinned), wtobWB82Answer))
+	twice := with(w, func(s *side) { s.lookups = append([]map[string]any{lookup("/v1/registry/sess-b")}, s.lookups...) })
+	wtobFxExpect(t, "W's two lookups of one mention beside B's one", true, wtobFxAnswers(compareWToB, build(twice, b), wtobWB82Answer))
 	routed := func(s side, sid any) side {
 		return with(s, func(s *side) {
 			s.suppression = map[string]any{"suppress_route": true, "suppressed_route": role}
@@ -432,9 +441,11 @@ func wtobV3TestWB82(t *testing.T) {
 		"another listener call": {build(w, with(b, func(s *side) {
 			s.lookups = []map[string]any{lookup("/v1/roles/reviewer"), lookup("/v1/roles/reviewer")}
 		})),
-			"W's lookups of the mentions [role:reviewer session:sess-b] and B's relay's [role:reviewer role:reviewer] are not one set"},
+			"W's lookups of the mentions [role:reviewer session:sess-b] and B's relay's [role:reviewer] are not one set"},
 		"a route lookup on B": {build(w, with(b, func(s *side) { s.lookups = append(s.lookups, lookup("/v1/registry/sess-r")) })),
 			"B's listener call 2 looks up session:sess-r, which no mention names"},
+		"a mention W looks up twice that B does not look up": {build(twice, with(b, func(s *side) { s.lookups = s.lookups[:1] })),
+			"W's lookups of the mentions [role:reviewer session:sess-b] and B's relay's [role:reviewer] are not one set"},
 		"a suppression of no mention's target": {build(w, with(b, func(s *side) {
 			s.suppression = map[string]any{"suppress_route": true, "suppressed_route": "session:sess-r"}
 		})),
