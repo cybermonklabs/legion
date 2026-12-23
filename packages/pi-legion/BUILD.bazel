@@ -74,6 +74,8 @@ _SUITE_GO = [
 
 _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
 
+_OMP_BEFORE = _LANES_BEFORE + "\nbun packages/pi-legion/test/prewarm-omp.ts\n"
+
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
@@ -311,7 +313,7 @@ _PLUGIN_TEST_DATA = _PLUGIN_DATA + [
     name = "bun_test_plugin_" + group,
     size = "small",
     srcs = files,
-    before = _LANES_BEFORE,
+    before = _OMP_BEFORE,
     bun_args = ["--update-timings"] + row_filter + files,
     data = _PLUGIN_TEST_DATA,
     deadline = 60,
@@ -355,7 +357,7 @@ bun_test(
     name = "bun_test_plugin",
     size = "medium",
     srcs = _PLUGIN_TESTS,
-    before = _LANES_BEFORE,
+    before = _OMP_BEFORE,
     bun_args = ["--update-timings"] + _PLUGIN_TESTS,
     data = _PLUGIN_TEST_DATA,
     deadline = 300,
@@ -374,7 +376,7 @@ bun_test(
     name = "bun_test_dispatch_stack",
     size = "small",
     srcs = _DISPATCH_STACK_TESTS,
-    before = _LANES_BEFORE,
+    before = _OMP_BEFORE,
     bun_args = ["--update-timings"] + _DISPATCH_STACK_TESTS,
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
