@@ -64,9 +64,6 @@ func cmdGrantList(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 		return 1
 	}
-	// The source line goes to stderr, so the table on stdout stays one row per grant for a
-	// script. Every SECRETS cell names secrets of this one store, never another CLI's of the
-	// same name.
 	fmt.Fprintf(stderr, "Every row is a grant from %s.\n", c.source(ctx))
 	return 0
 }
