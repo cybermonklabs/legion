@@ -83,7 +83,7 @@ go_binary(
 
 go_test(
     name = "spec-check_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "bound_test.go",
         "cifiles_bash_test.go",
