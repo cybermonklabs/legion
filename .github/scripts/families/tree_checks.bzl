@@ -273,6 +273,25 @@ def tree_checks_targets():
         ],
     )
 
+    # Job test-arm64: the Envoy test-tag check over fixture trees, each read by the real
+    # envoy_test_tags.py with --root: each form of an untagged go test or vet of the Envoy module it
+    # names by file and line, each it leaves alone, exceptions held to their exact command and
+    # count, --base over a fixture git repository, and fixture copies of five fixes of the tree,
+    # each passing with its fix and named at its line without it. It reads YAML with the declared
+    # PyYAML.
+    tool_harness_test(
+        name = "envoy_test_tags_test",
+        src = "envoy-test-tags.test.sh",
+        data = [
+            "envoy-test-tags-exceptions.txt",
+            "envoy_test_tags.py",
+            "source_tokens.py",
+            "test-lib.sh",
+            "workflow_paths.py",
+        ],
+        tools = ["pyyaml"],
+    )
+
     # Job test-arm64: the fireEvent reason check. Its last case runs the check over the Dispatch web
     # app's own TypeScript.
     harness_test(
@@ -446,6 +465,18 @@ def tree_checks_targets():
         name = "check_ci_images_tree",
         src = "check-ci-images.sh",
         args = ["tree"],
+        checkout = True,
+        data = ["//:tree"],
+        tags = ["no-sandbox"],
+        tools = ["pyyaml"],
+    )
+
+    # Job test-arm64: "Check every go test and go vet of the Envoy module passes testhooks beside its
+    # own tags", which reads the workflows with the declared PyYAML and asks git about the checkout,
+    # as the checks above do.
+    tool_harness_test(
+        name = "envoy_test_tags",
+        src = "envoy_test_tags.py",
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],

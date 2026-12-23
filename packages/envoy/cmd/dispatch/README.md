@@ -11,7 +11,8 @@ See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api
 
 Each feature declares its settings in `cmd/dispatch/settings_<feature>.go`; [`settings.go`](settings.go) orders their rows into one table.
 `envoy-dispatch settings` prints that table.
-The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
+`dispatchd-test settings` prints the same table and, after it, the end-to-end tests' own `DISPATCH_TEST_*` settings, which only that build takes ([dispatchd-test](../../../../docs/site/src/content/docs/dispatch/server/dispatchd-test.md)).
+The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from `envoy-dispatch settings`.
 
 See [Credentials and scopes](../../../../docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md) for how Dispatch authenticates and authorizes callers.
 For Google Cloud deployments, see [`envoy-infra:gcp:Dispatch`](../../infra/README.md#gcpdispatch).
@@ -182,14 +183,14 @@ To run the server on a database that keeps what you put in it, follow [Running i
 cd packages/envoy
 export DISPATCH_TEST_DATABASE_URL='postgres://postgres:dispatch@127.0.0.1:55432/dispatch?sslmode=disable'
 go test -tags testhooks -timeout 20m ./internal/dispatch/api
-go test -tags testhooks -timeout 20m $(go list ./internal/dispatch/... ./cmd/dispatch/... | grep -v '/internal/dispatch/api$')
+go test -tags testhooks -timeout 20m $(go list -tags testhooks ./internal/dispatch/... ./cmd/dispatch/... | grep -v '/internal/dispatch/api$')
 go vet -tags testhooks ./...
 go vet ./...
 ```
 
 Run `internal/dispatch/api` separately with a 20-minute deadline, as the [Go testing guide](../../../../docs/testing/gos-package-deadline.md) recommends.
-The test hooks, and every test that uses one, build only under `testhooks`, so the suite runs with it, as Bazel builds every test of the module.
-Run without the tag, `go test` checks the production build: it skips each test that uses a hook, and still prints `ok`.
+The test hooks build only under `testhooks`; a test that uses one builds only under that tag, skips without it, or runs untagged against a production twin that does nothing; so run the module's tests with the tag, as Bazel builds every test of the module.
+Run without the tag, `go test` checks the production build and still prints `ok`.
 The untagged `go vet ./...` checks that the production build compiles.
 
 `./scripts/dev-postgres.sh` prints the database URL to set ([Local Postgres](../../../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
@@ -212,7 +213,7 @@ go test -tags testhooks -count=1 -v -run '^(TestABootCreatesPgTextsearchInADatab
 
 The commands above do not run the opt-in memory, multiprocess and two-build suites.
 Use those suites for claims about real servers running together on one database.
-Each needs `DISPATCH_TEST_DATABASE_URL`, and each runs with `testhooks` beside its own tag: the memory suite serves from copies of its own test binary with `DISPATCH_TEST_HOOKS=1` (`dispatchCopy`), so the binary must hold the hooks, as Bazel's build of every envoy test does.
+Each needs `DISPATCH_TEST_DATABASE_URL`, and each runs with `testhooks` beside its own tag: the memory suite serves from copies of its own test binary (`dispatchCopy`), which take the `DISPATCH_TEST_*` settings only the testhooks build takes, as Bazel's build of every envoy test does.
 
 ```sh
 go test -tags memory,testhooks -count=1 -timeout 60m ./cmd/dispatch        # resident memory of real servers

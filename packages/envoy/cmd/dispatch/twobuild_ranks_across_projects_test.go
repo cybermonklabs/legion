@@ -1,4 +1,4 @@
-//go:build twobuild
+//go:build twobuild && testhooks
 
 // Moves between equal neighbours of projects, beside the rank-first release (rankFirstRelease,
 // legion-envoy-v35.129.0) and beside this build alone. The rank-first release takes its project's

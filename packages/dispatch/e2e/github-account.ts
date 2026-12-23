@@ -585,7 +585,7 @@ export type GithubAging =
 
 /** Moves the one piece of durable state `aging` names to the authoritative time it names, as that
  *  much time passing would, rather than sleeping it out: the test hook
- *  `POST /api/v1/github/_test/age` (DISPATCH_TEST_HOOKS=1, which e2e/run-server.sh sets), which
+ *  `POST /api/v1/github/_test/age` of the dispatchd-test that e2e/run-server.sh starts, which
  *  writes that state's time in Postgres to the database's now() less `age_ms` (for a token, plus
  *  `expires_in_ms`; for a read claim, the lease's end at now()). It writes the durable record
  *  alone, so every process and both cache
@@ -624,7 +624,7 @@ export type GithubAuthorityState =
   | { readonly kind: "generation"; readonly repository: string };
 
 /** Reads the authoritative value of `state` from Postgres through the test hook
- *  `GET /api/v1/github/_test/authority?kind=&repository=&github_user_id=` (DISPATCH_TEST_HOOKS=1):
+ *  `GET /api/v1/github/_test/authority?kind=&repository=&github_user_id=` (dispatchd-test):
  *  `{"validated_at_ms": <epoch ms>}` for a visibility decision or a proof, the validation time the
  *  bounds are measured from, and `{"generation": "<decimal>"}` for a repository's invalidation
  *  generation, `"0"` for a repository no event has invalidated yet. It reads and writes nothing

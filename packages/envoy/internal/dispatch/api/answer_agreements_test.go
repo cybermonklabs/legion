@@ -850,7 +850,7 @@ func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 // that keep the order of the times and of the event ids (normalizeMyAnswers). A web unit test
 // reads each with the merge base's schema of its version, so a property the read renamed or took
 // away, or one /api/v2 does not declare, is named there. Rewrite both with
-// `go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update`.
+// `go test -tags testhooks ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update`.
 func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -949,7 +949,7 @@ func requireRecordedAnswersRead(t *testing.T, path string, got []byte) {
 		t.Logf("wrote %s", path)
 		return
 	}
-	const rewrite = "go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update"
+	const rewrite = "go test -tags testhooks ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update"
 	want, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s (%s writes it): %v", path, rewrite, err)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -294,6 +295,9 @@ type SessionRegistryOption func(*sessionRegistryOpts)
 const sessionBucketRequestWait = 10 * time.Second
 
 type sessionRegistryOpts struct {
+	// bucketWrap is the test build's bucket wrapper, empty in production. It comes first because
+	// a final zero-sized field can still pad the production struct.
+	bucketWrap        bucketWrapHook
 	replicas          int
 	ttl               time.Duration
 	maxAge            time.Duration
@@ -314,24 +318,10 @@ type sessionRegistryOpts struct {
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
 	// sets a fake (withSessionFakeClock, export_test.go).
 	clock envoyclock.Clock
-	// bucketWrap wraps the session bucket's handle (WithSessionBucketWrap), nil unless a test sets
-	// it.
-	bucketWrap func(bus.KeyValue) bus.KeyValue
 }
 
 func WithSessionReplicas(n int) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.replicas = n }
-}
-
-// WithSessionBucketWrap wraps the handle of the session bucket OpenSessionRegistry opens, so a test
-// sees or holds each call the registry makes through it: wrap is given the handle
-// bus.EnsureKeyValue opened, and answers the handle the registry uses in its place, which a test
-// builds over the given handle's own jetstream handle and connection (bus.NewKeyValue), wrapping
-// its legacy handle and the jetstream handle a write under its caller's context goes through
-// (bus.KeyValue.WatchHandle) alike. A watcher's move to another connection (Rewatch) opens a
-// handle of its own, which the wrap does not reach. The listener passes none.
-func WithSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) SessionRegistryOption {
-	return func(o *sessionRegistryOpts) { o.bucketWrap = wrap }
 }
 
 // BucketMaxAge is the maximum age the envoy_sessions bucket is created with: by the operator's
@@ -742,9 +732,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = opts.bucketWrap(kv)
-	}
+	kv = opts.bucketWrap.apply(kv)
 	// The deployment's maximum age is written before the bucket's own is read, so the TTL below is
 	// the age the bucket carries from here on. A bucket created by an older build at the 5-minute
 	// default is raised here, and a record then stands past the gone horizon instead of being

@@ -1866,7 +1866,7 @@ func normalizeAskReplyFixture(encoded []byte) []byte {
 // (normalizeAskReplyFixture), the same one wherever the value recurs, so each ask_id is the id the
 // envelopes carry; the session ids are constants and stand as they are, which is why no owner's
 // id has a uuid's shape.
-// `go test ./internal/dispatch/api -run '^TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers$' -update`
+// `go test -tags testhooks ./internal/dispatch/api -run '^TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers$' -update`
 // rewrites it.
 func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
@@ -2076,7 +2076,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 		t.Logf("wrote %s", askReplyRecipientsFixture)
 		return
 	}
-	const rewrite = "go test ./internal/dispatch/api -run '^TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers$' -update"
+	const rewrite = "go test -tags testhooks ./internal/dispatch/api -run '^TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers$' -update"
 	want, err := os.ReadFile(askReplyRecipientsFixture)
 	if err != nil {
 		t.Fatalf("read %s (%s writes it): %v", askReplyRecipientsFixture, rewrite, err)

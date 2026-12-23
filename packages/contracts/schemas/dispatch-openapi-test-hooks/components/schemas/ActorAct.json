@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "type": "string"
+    },
+    "run": {
+      "type": "string"
+    },
+    "scopes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "session": {
+      "type": "string"
+    },
+    "session_proven": {
+      "type": "boolean"
+    },
+    "token_id": {
+      "type": "string"
+    },
+    "token_name": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -42,7 +44,7 @@ type storedVersionAnswer struct {
 // route of a document. Markdown sent with no tree that renders none where the hook counts it, a
 // task_progress it does not take and a tree the hook refuses are 400 INVALID_BODY, naming
 // the refusal, and a document whose live tree holds anything is 409 PRECONDITION_FAILED; none of
-// them stores anything. Test-only: mounted only under Deps.TestHooksEnabled.
+// them stores anything. Test-only: mounted only under Deps.TestHooks.Enabled.
 func (s *server) seedStoredVersion(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

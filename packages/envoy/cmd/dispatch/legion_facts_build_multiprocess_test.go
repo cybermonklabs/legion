@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 // The build the Legion facts consumer records against a project it read whole, read through two
 // real binaries stamped as the image build stamps a release (R9 of dispatch://INFRA-2915).

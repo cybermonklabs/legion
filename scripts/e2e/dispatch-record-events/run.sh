@@ -182,7 +182,9 @@ pass
 
 # start_server NAME BUILD KEEPER PORT [WEB] starts BUILD's envoy-dispatch as NAME on the port KEEPER
 # holds, on the run's database, serving WEB's web build (BUILD's own by default), with the settings
-# verification-results.sh gives a server and nothing else.
+# verification-results.sh gives a server and nothing else. DISPATCH_TEST_HOOKS=1 among them is for
+# roll's and rollback's release before, which may predate the testhooks tag and is a test server
+# only with it; a build with the tag takes the setting and ignores it.
 start_server() {
   local name=$1 build=$2 keeper=$3 port=$4 web=${5:-$2} pid_var
   start_kept "server_$name" "$keeper" DISPATCH_LISTEN_FD \

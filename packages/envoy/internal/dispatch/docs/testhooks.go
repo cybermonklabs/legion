@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -11,9 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -392,7 +396,7 @@ func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling,
 			settling = room
 		}
 		if armed == "" && s.isSettleTimerArmed(state.settle) {
-			if remaining := state.settleDue.Sub(s.clock.Now()); settlesBeforeForTest(ctx, remaining) {
+			if remaining := state.settleDue.at.Sub(s.clock.Now()); settlesBeforeForTest(ctx, remaining) {
 				armed, left = room, remaining
 			}
 		}
@@ -513,7 +517,7 @@ func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	var notes [][]byte
 	if live, rendering, err := s.residentRendering(context.Background(), artifactID); err == nil && rendering != nil {
-		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes) })
+		live.View(func(*crdt.ApplyView) { notes = slices.Clone(rendering.notes.raw) })
 	}
 	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
 }
@@ -639,4 +643,68 @@ func countDocumentRender(markdown string) {
 // DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
 func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
+}
+
+// roomSettleDue is when a room's settlement timer was armed to fire, on the service's clock
+// (Deps.Clock): the moment scheduleSettleAfterLocked armed it plus its delay. Only IdleForTest
+// reads it (settlesBeforeForTest). The production build's twin keeps nothing.
+type roomSettleDue struct{ at time.Time }
+
+// arm records the due time of a timer armed now on c to fire after delay.
+func (d *roomSettleDue) arm(c clock.Clock, delay time.Duration) { d.at = c.Now().Add(delay) }
+
+// settleSeams are the hooks a test sets at three points of every settlement (settleRoomWithin):
+// a test of this package sets each field, and a test of package api sets afterSettleLock through
+// AfterSettleLockForTest. Each is nil until a test sets it, and a settlement reads each unlocked.
+// The production build's twin is empty and runs nothing.
+type settleSeams struct {
+	// afterSettleLock runs after settleRoom has taken the document's advisory lock and before
+	// it touches the room. Tests use it to fail the room in that window.
+	afterSettleLock func(room string)
+	// beforeSettleStart runs as a settlement starts (settleRoomWithin), before it compares the
+	// room's generation under the state lock: after its timer fired, while the timer is still
+	// registered, or after settleLastPeer took the timer and counted the settlement running.
+	// Tests use it to open a write in that window.
+	beforeSettleStart func(room string)
+	// afterSettleVersionWrite runs once a settlement that is writing a version has queued it
+	// (writeVersionTx) and the delete of the pending authors it lists, and before it queues that
+	// version's own event; the write phase has not run. Tests return an error from it to force
+	// the settlement to abandon after its version write, before its commit.
+	afterSettleVersionWrite func(room string) error
+}
+
+// afterLock runs afterSettleLock, where a test set it.
+func (seams *settleSeams) afterLock(room string) {
+	if seams.afterSettleLock != nil {
+		seams.afterSettleLock(room)
+	}
+}
+
+// beforeStart runs beforeSettleStart, where a test set it.
+func (seams *settleSeams) beforeStart(room string) {
+	if seams.beforeSettleStart != nil {
+		seams.beforeSettleStart(room)
+	}
+}
+
+// afterVersionWrite runs afterSettleVersionWrite, where a test set it, and answers its error.
+func (seams *settleSeams) afterVersionWrite(room string) error {
+	if seams.afterSettleVersionWrite != nil {
+		return seams.afterSettleVersionWrite(room)
+	}
+	return nil
+}
+
+// nameSettlement names tx, a settlement's transaction, SettlementApplicationName in
+// pg_stat_activity for as long as it runs, where the test hooks are on (set_config's is_local: the
+// pooled connection's own name, none, comes back when it ends), so a test reading the database's
+// sessions can tell a settlement from the other document writes that wait on the same owner lock
+// with the same statement: the block-index pass, an edit, a rebuild. Without the hooks it sends
+// nothing.
+func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+	if h == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	return err
 }

@@ -331,7 +331,9 @@ start_stack() {
   # reach it through the environment (start_with_settings, start_kept), so the database password,
   # the agent token and the App key are in no process's arguments, which every user of the machine
   # reads. On the held port it serves on a copy of the keeper's socket (DISPATCH_LISTEN_FD), whose
-  # port DISPATCH_PORT names, and binds nothing.
+  # port DISPATCH_PORT names, and binds nothing. The baseline may be a build from before the
+  # testhooks tag, which mounts its hooks only with DISPATCH_TEST_HOOKS=1; the head's build takes
+  # that setting and ignores it.
   settings=(
     PATH="$PATH"
     TMPDIR="$dir/tmp"

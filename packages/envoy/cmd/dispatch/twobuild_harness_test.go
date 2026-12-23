@@ -1,6 +1,7 @@
 // Two builds of Dispatch serving one Postgres and one NATS at once, which is what a rolling release
 // runs: the build that serves now (the previous build) and the build that rolls in beside it (this
-// tree). The earlier build boots first and writes rows through its own API
+// tree). Each row starts one Dispatch server of each build, the earlier build's envoy-dispatch and
+// this tree's dispatchd-test. The earlier build boots first and writes rows through its own API
 // (seedThroughTheEarlierBuild in twobuild_seed_test.go), then the candidate runs migrate over those
 // rows on the same database (laneDatabase), which is the SQL half of the rule in
 // internal/dispatch/store/README.md; or the previous build alone migrated the database, and the
@@ -42,12 +43,12 @@
 // (dispatch_release_build), or this tree's own (dispatch_tree_build). The other targets prepare
 // theirs themselves (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache
 // entry of the commit where the leg restored one. This file carries no tag:
-// the task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
-// start their two builds with the same harness, so every build of the package's tests compiles it,
-// the untagged one with no caller, as block_index_lease_test.go is compiled for its two tags. A
-// constraint naming both tags would keep it out of that build, but the CI planner's filter for a
-// tag (TaggedFilter in tools/bazelci/cmd/tagged-tests) takes a tag only in its bare form and
-// refuses a file whose constraint names it any other way. It holds no test, so it adds none to any
+// the task progress rollout rows (twobuild_task_progress_test.go, under the tags taskprogressroll
+// and testhooks) start their two builds with the same harness, so every build of the package's
+// tests compiles it, the untagged one with no caller, as block_index_lease_test.go is compiled for
+// its two tags. A constraint naming both tags would keep it out of that build, but the CI
+// planner's filter for a tag (TaggedFilter in tools/bazelci/cmd/tagged-tests) takes a tag only in
+// its bare form or beside testhooks, and refuses a file whose constraint names it any other way. It holds no test, so it adds none to any
 // tag's filter.
 // The pairs only this suite's rows start (newTwoBuilds and the constructors under it) are in
 // twobuild_pairs_test.go, under the suite's tag, so the untagged build compiles none of them.
@@ -94,6 +95,9 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // refusal rows (twobuild_owner_lock_test.go). The tag legion-envoy-v30.20.2 is lightweight and can
 // move, so the pin is the commit. FIRST_ROLLOUT_COMMIT in
 // packages/envoy/scripts/dispatch-build-pins.txt holds the same commit.
+// This build predates the testhooks tag and needs DISPATCH_TEST_HOOKS=1 to turn its hooks on.
+// When the last pin to a build from before the tag moves to a tagged build, remove the
+// setting from the launchers and remove its row from dispatchd-test's settings table.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
 // rankFirstBuildVariable names the directory build-dispatch-build.sh wrote for the rank-first

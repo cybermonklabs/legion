@@ -389,11 +389,6 @@ func explainMigrateError(err error) error {
 // restart on a stored build writes nothing.
 const dashboardPublishTimeout = 60 * time.Second
 
-// createStagedLine is the line a test process logs at boot when DISPATCH_TEST_CREATE_STAGED=1
-// makes every element its block schema stages for the next version creatable
-// (pmdoc.CreateStagedForTest).
-const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
-
 // searchFillDeferredLine is the line a process logs once at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the keyword fill.
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
@@ -435,17 +430,10 @@ const (
 	searchFillTableClientMargin    = 4 * time.Second
 )
 
-// searchFillTableLockTimeoutFloor is the shortest lock timeout resolveBootConfig takes from
-// DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT. searchFillTableHoldsRow sends each timeout to Postgres in
-// whole milliseconds, and Postgres reads a lock_timeout of 0 as no lock timeout, so a shorter one
-// would leave a read that waits for a lock to end at the statement timeout, with 57014 and not
-// 55P03.
-const searchFillTableLockTimeoutFloor = time.Millisecond
-
 // searchFillBounds are the read bounds with lock as the lock timeout, and zero is a deployment's,
 // searchFillTableLockTimeout (bootConfig.SearchFillLockTimeout, which only a test process sets,
-// and never below searchFillTableLockTimeoutFloor). The other two bounds keep their margins past
-// it whatever lock is, so no setting can order them otherwise.
+// and never below a millisecond). The other two bounds keep their margins past it whatever lock
+// is, so no setting can order them otherwise.
 func searchFillBounds(lock time.Duration) searchFillReadBounds {
 	if lock <= 0 {
 		lock = searchFillTableLockTimeout

@@ -183,7 +183,7 @@ added or changed, run by name, such as
 also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
 vet the packages it touched, such as
 `go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
-vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
+vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test -tags testhooks ./...`,
 `go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package

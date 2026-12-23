@@ -4,7 +4,10 @@
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
-# carries the hold points internal/testnats/hooks.go drives. The hooks are no fork: the script
+# carries the hold points internal/testnats/hooks.go drives. In packages/envoy the tag is
+# odatrace,testhooks: every go test of that module passes its base tag, testhooks, under which its
+# test hooks and test seams build; another module (packages/daemon) builds with odatrace alone.
+# The hooks are no fork: the script
 # copies nats-server's module at that version out of the module cache, applies
 # packages/envoy/internal/testnats/testdata/hooked/v<server>/server.patch to the copy, adds the
 # shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
@@ -212,7 +215,11 @@ else
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
-flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+tags=odatrace
+if [ "$module" = "$envoy" ]; then
+  tags=odatrace,testhooks
+fi
+flags=(${modflags[@]+"${modflags[@]}"} -tags "$tags" -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, and the replacement is what the build links. A replacement
 # that is a directory is refused, since the hooks patch a released module. A replacement that is a

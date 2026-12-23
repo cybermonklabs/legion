@@ -41,9 +41,9 @@ cmd_replay_seed_patch_check() {
   mkdir -p -- "$BIN" "$LOGS"
   build_dispatch_at "$REPLAY_COMMIT" "$BIN/dispatch-seed" "$REPLAY_PATCH"
   local log=$LOGS/replay-seed-patch-check.log status=0
-  note "go test ./internal/dispatch/pmdoc -run TestLen16Seed in $BUILT_TREE, corpus $bundle; log $log"
+  note "go test -tags testhooks ./internal/dispatch/pmdoc -run TestLen16Seed in $BUILT_TREE, corpus $bundle; log $log"
   (cd -- "$BUILT_TREE" && GOWORK=off GOTOOLCHAIN=local LOADTEST_LEN16_CORPUS=$bundle \
-    go test ./internal/dispatch/pmdoc -run 'TestLen16Seed' -count=1 -v) >"$log" 2>&1 || status=$?
+    go test -tags testhooks ./internal/dispatch/pmdoc -run 'TestLen16Seed' -count=1 -v) >"$log" 2>&1 || status=$?
   grep -E 'len16 corpus:|^(--- |ok |FAIL|PASS)' -- "$log" || true
   ((status == 0)) || die "the len16 patch's tests failed (exit $status); see $log"
   note "the len16 patch's tests pass"

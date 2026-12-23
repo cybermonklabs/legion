@@ -18,7 +18,8 @@ type MountedRoute struct {
 
 // DeclaredRoutes is every (method, pattern) a Dispatch process mounts, sorted by pattern and then
 // method, each once. The route table is read from what register mounts it from (routes()) with
-// the test hooks, which register mounts under Deps.TestHooksEnabled: each route file's declaration
+// every route this build declares (everyRouteDeps), the test hooks of the testhooks build among
+// them, which register mounts under Deps.TestHooks.Enabled: each route file's declaration
 // and each /api/v2 row at every version it serves. The mounts beside the table - the two sockets,
 // the router's sign-in routes, GitHub proxy and web app files, and the process's probes and
 // metrics - are the routing declarations (routing.All) of the packages linked into the caller's
@@ -26,7 +27,7 @@ type MountedRoute struct {
 // declared beside it is in this list with no edit here.
 func DeclaredRoutes() []MountedRoute {
 	var out []MountedRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		out = append(out, MountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	for _, row := range routing.All() {

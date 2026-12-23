@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -62,7 +63,7 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
@@ -744,12 +745,10 @@ type Client struct {
 	// (WithReconnectWaitTick, export_test.go) to know a publish is inside that wait, or to act at
 	// the moment the wait ends.
 	reconnectWaitTick func()
-	// lifeEndGate, when not nil, runs right before a connection watch ends its request at the loss
-	// of its connection (connWatch.bound), on the watch's goroutine. Nothing outside a test sets it:
-	// a test sets it (withLifeEndGate, close_lost_test.go) to hold that end until a request has had
-	// nats.go's answer for its connection's close, the order nats.go gives when close clears the
-	// pending requests before its status report.
-	lifeEndGate func()
+	// testHooks are the install and life-end hooks only tests set (clientTestHooks); the
+	// production build's type is empty. It sits among the fields rather than last, since a final
+	// zero-sized field can still pad the struct.
+	testHooks clientTestHooks
 	// jetStreamWatchTaken runs as a call takes its connection's watch, before it reads it: through
 	// watchOwnedConnection (a watched call of a JetStream context or a bucket handle, watchedBy, and
 	// BoundedOn) or RequestOnConnectionWithoutWait. Nothing outside a test sets it: a test counts
@@ -765,10 +764,6 @@ type Client struct {
 	// and before its closed-connection retry waits for a connection (resend true).
 	// Nothing outside a test sets it.
 	beforeStoredSend func(resend bool)
-	// afterInstall, when not nil, runs once an install has set the connected flag and let go of
-	// mu (afterInstallForTest). It is nil outside tests: a test sets it to deliver a connection
-	// event in that moment.
-	afterInstall func(*nats.Conn)
 	// beforeRequestSend, when not nil, runs on a request's goroutine (requestConfirmed,
 	// RequestCore, RequestOnConnection, RequestOnConnectionWithoutWait). It runs after any
 	// default-policy connection wait (ensureConnWithContext) and after the connection watch is
@@ -1345,7 +1340,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
-		lifeEndGate:                 opts.lifeEndGate,
+		testHooks:                   opts.testHooks,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		watchRead:                   opts.watchRead,
 		beforeStoredSend:            opts.beforeStoredSend,
@@ -1942,15 +1937,6 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 		return
 	}
 	c.connectedConn.Store(nil)
-}
-
-// afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
-// has set the connected flag and let go of c.mu: the moment a connection event can land after the
-// install. Nothing outside a test sets it.
-func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
-	}
 }
 
 // log is the logger the client writes its lines to: WithLogger's, or followsDefault, which also

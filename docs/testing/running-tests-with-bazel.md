@@ -27,7 +27,7 @@ A mise shim (a link to mise under a tool's name) run under a test's `HOME`, from
 So `.bazelrc` runs every test under one program, `--run_under=//bazel/sh:test_path` (`bazel/sh/test-path.sh`), which takes each directory of mise shims off that `PATH` before the test starts.
 Each name is then answered by the real program elsewhere on `PATH`, such as an install directory `mise activate` put there; a `PATH` of shims alone leaves a test the host's programs, and a `PATH` with no shims, as on CI, reaches the test as it is.
 
-`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux.
+`//packages/envoy:go_vet_linux` runs the full untagged `go vet ./...` with the declared Go SDK on Linux, and `//packages/envoy:go_vet_linux_testhooks` runs it with `-tags testhooks`, which the files of the test hooks and of the tests that use them need.
 It keeps the analysis that native `go test` ran before each package's tests; rules_go's `go_test` runs no vet.
 `//packages/envoy:code_rules_vet` runs the module's code-rule analyzers (`packages/envoy/internal/lint`, through `cmd/code-rules`) as `go vet -vettool` on Linux, once for each tag set `.github/scripts/go_build_tags.py . linux <arch>` prints, from an empty Go build cache ([the lint notes](../../.github/ci-notes/ci-job-lint.md#the-code-rule-vet)).
 

@@ -1,4 +1,4 @@
-//go:build twobuild
+//go:build twobuild && testhooks
 
 // The write path of a roll: this tree and the previous build write one database at once, as a
 // rolling release runs them (twobuild_harness_test.go holds the harness both builds start with).

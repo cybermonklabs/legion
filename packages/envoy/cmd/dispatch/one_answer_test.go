@@ -4,7 +4,7 @@
 // base release the Verification document's preamble builds once per head (baseRelease), and are
 // run as
 //
-//	go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestAnAnswerIsHeldOnceOnTheAskNode$' -count=1 -v
+//	go test -tags basebuild,testhooks -timeout 30m ./cmd/dispatch -run '^TestAnAnswerIsHeldOnceOnTheAskNode$' -count=1 -v
 
 package main
 

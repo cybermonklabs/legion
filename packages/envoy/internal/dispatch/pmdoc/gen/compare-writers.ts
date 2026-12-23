@@ -24,7 +24,7 @@
 // documents, and each entry's whole document, is written by three writers, once with the base
 // checkout's code and once with the head's:
 //   go        pmdoc.Render, through render_blocks_test.go's TestRenderBlocks, which runs with
-//             `go test` in the checkout's pmdoc;
+//             `go test -tags testhooks` in the checkout's pmdoc;
 //   headless  the Proof editor's headless engine (createHeadlessProof, src/lib-headless.ts), which
 //             gen.ts writes the fixtures' rendered_by_milkdown with;
 //   live      the Proof editor's live editor (createProofEditor, src/lib.ts), whose getMarkdown is
@@ -209,21 +209,26 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
     const output = join(scratch, "renderings.json");
     writeFileSync(input, JSON.stringify(documents));
     // -count=1: a cached pass would run no test and write no renderings.
-    const run = Bun.spawn(["go", "test", "-count=1", "-run", "^TestRenderBlocks$", "."], {
-      cwd: pmdoc,
-      env: {
-        ...process.env,
-        GOFLAGS: "-p=2",
-        GOMAXPROCS: "2",
-        PMDOC_RENDER_BLOCKS_IN: input,
-        PMDOC_RENDER_BLOCKS_OUT: output,
-      },
-      stdout: "pipe",
-      stderr: "inherit",
-    });
+    const run = Bun.spawn(
+      ["go", "test", "-tags", "testhooks", "-count=1", "-run", "^TestRenderBlocks$", "."],
+      {
+        cwd: pmdoc,
+        env: {
+          ...process.env,
+          GOFLAGS: "-p=2",
+          GOMAXPROCS: "2",
+          PMDOC_RENDER_BLOCKS_IN: input,
+          PMDOC_RENDER_BLOCKS_OUT: output,
+        },
+        stdout: "pipe",
+        stderr: "inherit",
+      }
+    );
     const [log, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
     if (status !== 0)
-      throw new Error(`go test -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`);
+      throw new Error(
+        `go test -tags testhooks -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`
+      );
     const results: { markdown: string; error?: string }[] = JSON.parse(
       readFileSync(output, "utf8")
     );

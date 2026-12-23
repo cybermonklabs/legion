@@ -27,6 +27,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// historyCarries reports whether any update of history, a document's stored rows, carries text:
+// ygo keeps a string an update inserts as its UTF-8 bytes, so an edit the room took and stored is
+// found in the rows it was stored in, whatever later rows or a compaction made of them.
+func historyCarries(history []historyRow, text string) bool {
+	return slices.ContainsFunc(history, func(row historyRow) bool { return bytes.Contains(row.update, []byte(text)) })
+}
+
 // newAdmissionServer is a document service on its own database, with a document on an open issue,
 // served over HTTP. Its process stages one typed block, "future", read from one version above the
 // shipped manifest and not creatable (UseStagedBlockForTest), so the process reads V one above

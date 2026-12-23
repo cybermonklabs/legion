@@ -154,6 +154,16 @@ func TestLiveIsReady(t *testing.T) {
 		t.Fatal("not ready")
 	}
 }'
+# Two packages laid out as the envoy module's are, whose tests the change adds under
+# //go:build testhooks: the tool runs a go line of packages/envoy with -tags testhooks, as Bazel
+# builds every test of that module, and one of packages/envoy/infra, a module of its own, with none.
+write packages/envoy/hooked/hooked.go 'package hooked
+
+// Value is wrong at the base: it is one short.
+func Value() int { return 1 }'
+write packages/envoy/infra/hooked/hooked.go 'package hooked
+
+func Value() int { return 1 }'
 # Two packages whose e2e test binaries are the drivers of scripts/e2e/scratch-driver.sh, as the
 # repository's live proofs build theirs (go test -c -tags e2e): e2edriver builds at the base, and
 # e2ebroken's own e2e test file calls Three, which the base lacks, so its driver does not build
@@ -600,6 +610,31 @@ func TestFresh(t *testing.T) {
 		t.Fatal("fresh is not two")
 	}
 }'
+write packages/envoy/hooked/hooked.go 'package hooked
+
+func Value() int { return 2 }'
+write packages/envoy/hooked/hooked_testhooks_test.go '//go:build testhooks
+
+package hooked
+
+import "testing"
+
+func TestHooked(t *testing.T) {
+	if Value() != 2 {
+		t.Fatal("Value() is not 2")
+	}
+}'
+write packages/envoy/infra/hooked/hooked_testhooks_test.go '//go:build testhooks
+
+package hooked
+
+import "testing"
+
+func TestHooked(t *testing.T) {
+	if Value() != 2 {
+		t.Fatal("Value() is not 2")
+	}
+}'
 write e2ebroken/broken.go 'package e2ebroken
 
 func Two() int { return 2 }
@@ -1033,6 +1068,18 @@ run_tool "$(list goflags 'go calc ^TestTagged$ calc/tagged_test.go')" GOFLAGS="$
 expect_status 0
 expect_lines 1
 expect_verdict 1 RED 'TestTagged'
+expect_nothing_left
+
+case_name='go: a line of packages/envoy runs with -tags testhooks, and one of its infra module with none'
+run_tool "$(list envoyhooks \
+  'go packages/envoy/hooked ^TestHooked$ packages/envoy/hooked/hooked_testhooks_test.go' \
+  'go packages/envoy/infra/hooked ^TestHooked$ packages/envoy/infra/hooked/hooked_testhooks_test.go')"
+expect_status 1
+expect_lines 2
+# With the tag, the line's test builds, and the base's Value fails it.
+expect_verdict 1 RED 'TestHooked'
+# Without it, the tagged file is no part of the build: the package has no test file to run.
+expect_verdict 2 NO-TEST 'no test files'
 expect_nothing_left
 
 case_name='bun: each verdict of a bun line'

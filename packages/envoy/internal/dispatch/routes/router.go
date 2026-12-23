@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -206,11 +205,7 @@ type AppContextOptions struct {
 	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
 	// api.Deps.RewriteDefine.
-	RewriteDefine *api.RewriteDefine
-	// TestModels are the models a test request may name in its Dispatch-Test-Model header
-	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
-	// api.Deps.TestModels.
-	TestModels               map[string]reviewer.Model
+	RewriteDefine            *api.RewriteDefine
 	Events                   *events.Broker
 	ResolveWriteDestinations api.WriteDestinationResolver
 	App                      *auth.AppConfig
@@ -259,7 +254,9 @@ type AppContextOptions struct {
 	Files files.Store
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
 	LargeFileStorage string
-	TestHooksEnabled bool
+	// TestHooks is the API's test hooks' switch, handed to api.DepsInput as it is. See
+	// api.Deps.TestHooks.
+	TestHooks api.TestHooks
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -409,7 +406,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:                 opts.Answerer,
 		AnswerModel:              opts.AnswerModel,
 		RewriteDefine:            opts.RewriteDefine,
-		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		MergeWindowRepos:         opts.MergeWindowRepos,
@@ -433,7 +429,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
-		TestHooksEnabled:         opts.TestHooksEnabled,
+		TestHooks:                opts.TestHooks,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,

@@ -8,7 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"encoding/json"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // An ask block that lands in a closed issue's document after the close's sweep, and has no ask
@@ -86,4 +92,25 @@ func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.
 		t.Fatalf("the block's ask is credited to %+v, want %+v, its recorded author", opened.Author, author)
 	}
 	requireLiveText(t, handler, spec, `#closed-decision state="open"`)
+}
+
+// recordedAskAuthor is the author doc_ask_block_authors records for document's ask block
+// blockID, and whether it records one.
+func recordedAskAuthor(t *testing.T, database *store.Store, document, blockID string) (model.Actor, bool) {
+	t.Helper()
+	var raw []byte
+	err := database.Pool.QueryRow(context.Background(), `
+		select actor from doc_ask_block_authors where artifact_id = $1 and block_id = $2
+	`, document, blockID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Actor{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the recorded author of block %s: %v", blockID, err)
+	}
+	var actor model.Actor
+	if err := json.Unmarshal(raw, &actor); err != nil {
+		t.Fatalf("decode the recorded author of block %s: %v", blockID, err)
+	}
+	return actor, true
 }

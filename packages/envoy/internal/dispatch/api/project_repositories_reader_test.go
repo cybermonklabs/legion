@@ -158,6 +158,9 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, firstLine(response.Body.String()), want)
 				}
 			}
+			// 500 sits below the route table of either build, since the test hooks only add routes,
+			// so the floor holds with the hooks on or off and still fails a walk that missed most of
+			// the table.
 			if admitted != len(caller.admitted) || refused < 500 {
 				t.Fatalf("the walk sent %d routes that admit the token and %d others, want %d and the table's hundreds of others", admitted, refused, len(caller.admitted))
 			}

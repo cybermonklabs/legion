@@ -274,8 +274,8 @@ var IndexPasses = map[string]string{
 	// blocks of and the person the write was made for, under the version's event: planned into the
 	// version's index pass (removalsOf), and queued on their own for a version no pass plans.
 	"docs/removed_by.go#queueRemovals": "the answered asks a person's own write took the blocks of out and the person it was made for",
-	// The block-cut test hook's write, mounted only under the router's test hooks
-	// (Deps.TestHooksEnabled), which no deployment turns on: it sets the excerpt one block's
+	// The block-cut test hook's write, mounted only by the testhooks build with its test hooks on
+	// (Deps.TestHooks.Enabled), which no deployment runs: it sets the excerpt one block's
 	// document_blocks row holds, and with a text that block's text_sha256 and latest recorded text,
 	// to the body's, or with text_gone deletes every text recorded of the block, so a read can be
 	// held to a cut no writer of the index stores. It reads the body and the row it updates, whose

@@ -85,7 +85,7 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 
 	t.Run("every /api/v2 route that relays to the broker is listed", func(t *testing.T) {
 		var relaying []string
-		for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+		for _, route := range servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes()) {
 			if slices.Contains(route.Refusals, brokerUnconfiguredRefusal) {
 				relaying = append(relaying, route.Method+" "+route.Pattern)
 			}
@@ -370,7 +370,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 	broker := newRefusingBroker(t)
 	handler := newCredentialTestHandler(t, broker.server.URL)
 	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+	for _, route := range servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes()) {
 		operations[route.Method+" "+route.Pattern] = route
 	}
 	code := "ABCD-1234"
@@ -564,7 +564,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	broker := newRefusingBroker(t)
 	handler := newCredentialTestHandler(t, broker.server.URL)
 	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+	for _, route := range servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes()) {
 		operations[route.Method+" "+route.Pattern] = route
 	}
 	code := "ABCD-1234"

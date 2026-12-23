@@ -367,7 +367,8 @@ harness_test(
 # agent-secrets' moto run in cmd/cipher (no moto), each a go vet with its analyzers: no compile-only
 # build stands in for them, and no nogo, which would run in every Go compile of every job. Each runs
 # the declared go and module proxy over the tree of :go_vet_command's declared files (source_tree),
-# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes.
+# in the sandbox, as go_vet_linux does, so Bazel reuses its result until an input changes. Each
+# passes testhooks beside its own tag, as every test of the module builds with it.
 # go_vet_modellive_agentloop's resources and cpu (the moto vet's go stayed below 1.5 GB): what its
 # go vet's compiles hold, which Bazel would otherwise count as one test's 100 MB and one CPU:
 # 2,137 MB resident at once in run 50592398535's test-arm64 (7) (its leg's `ci-leg: machine` line,
@@ -383,7 +384,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "modellive",
+        "modellive,testhooks",
         "./agentloop/",
     ],
     deadline = 900,
@@ -408,7 +409,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "moto",
+        "moto,testhooks",
         "./cmd/cipher/",
     ],
     deadline = 900,
@@ -422,6 +423,7 @@ with_tools_test(
 # Job test-arm64: a vet of the build with no <kind> identity provider, one for each kind a build can
 # leave out with -tags cipher_no_<kind>, which drops that kind's file of
 # internal/cipher/identity/boot: each keeps every consumer of the registry compiling without it.
+# Each passes testhooks beside its own tag, as every test of the module builds with it. Their
 # resources and cpu, as go_vet_modellive_agentloop's: their compiles held 2,837 MB
 # (cipher_no_kubernetes, run 50601219288's test-arm64 (3), 08:29:19Z), 2,698 MB (cipher_no_google,
 # run 50592398535's test-arm64 (11), 06:54:38Z) and 3,122 MB (cipher_no_github, run 50592398535's
@@ -436,7 +438,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_kubernetes",
+        "cipher_no_kubernetes,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -465,7 +467,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_google",
+        "cipher_no_google,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -494,7 +496,7 @@ with_tools_test(
         "go",
         "vet",
         "-tags",
-        "cipher_no_github",
+        "cipher_no_github,testhooks",
         "./cmd/cipherd/",
         "./cmd/cipher/",
         "./cmd/cipher-helper/",
@@ -584,10 +586,47 @@ with_tools_test(
     ],
 )
 
+# The same vet with -tags testhooks: the test hooks, their seams and the tests that use them build
+# only under that tag, so go_vet_linux reads none of them, and go_vet_darwin vets darwin alone. Its
+# resources and cpu are go_vet_linux's, whose compiles the tagged build's match.
+# keep
+with_tools_test(
+    name = "go_vet_linux_testhooks",
+    timeout = "long",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "go",
+        "vet",
+        "-tags",
+        "testhooks",
+        "./...",
+    ],
+    env = {"GOOS": "linux"},
+    tags = [
+        "cpu:2",
+        "resources:memory:7100",
+    ],
+    test = ":go_vet_command",
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
 # Job test-arm64: the production unit, scripts/production-unit.sh in the module's tree: every test
 # of the test files only the untagged build compiles (the !testhooks files, which no go_test of the
 # module compiles, since each builds with testhooks), as scripts/testfuncs reads them with
-# go/parser, run untagged with the declared Go SDK, each held to its own top-level pass.
+# go/parser, run untagged with the declared Go SDK, each held to its own top-level pass. A fuzz
+# target or an example in those files, which go test -run would run beside the tests, fails it, as
+# does a test file both builds leave out whose //go:build expression negates testhooks
+# (natslive && !testhooks), whose tests no run executes; it names each by file and line. The named
+# tests after the script are the production-path tests both builds compile that must also pass
+# untagged. The Postgres service serves the tests that open a database, cmd/dispatch's
+# TestTheProductionBuildServesNoHook among them, which starts the untagged binary and fails on a
+# hook path that answers other than 404; the NATS the session tests use is the in-process server
+# testnats starts.
 # keep
 with_tools_test(
     name = "production_unit",
@@ -597,8 +636,18 @@ with_tools_test(
         "--",
         "bash",
         "scripts/production-unit.sh",
+        "./internal/dispatch/api:TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
+        "./internal/dispatch/api:TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+        "./internal/dispatch/embedqueue:TestTheCountsLoopRecountsAtLeastEveryElevenMinutes",
+        "./internal/dispatch/docs:TestARolledBackWriteIsNoAuthorOfTheNextVersion",
+        "./internal/dispatch/docs:TestFailedLiveWritesReloadTheDurableDocument",
+        "./internal/dispatch/docs:TestTheCompactionSweepFoldsADocumentTheRestartedServiceNeverOpened",
+        "./internal/session:TestADeleteOverARepublishedRecordDeletesItAtItsTrueSequence",
+        "./internal/session:TestPutClearingGapDecidesFromEachPassRecord",
+        "./internal/dispatch/api:TestThePublicDocumentsHoldNoTestHook",
     ],
-    deadline = 900,
+    deadline = 2400,
+    services = ["postgres"],
     test = ":go_vet_command",
     tools = [
         "go",

@@ -32,7 +32,7 @@ package main
 //	DISPATCH_TEST_DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 //	  [SERVED_ADDRESSES_E2E_DISPATCH_BIN=<envoy-dispatch>] [SERVED_ADDRESSES_E2E_ISSUER_BIN=<dev-oidc-issuer>] \
 //	  [SERVED_ADDRESSES_E2E_DISPATCH_CLI=<bin/dispatch.ts>] \
-//	  go test -tags e2e -count=1 -run '^TestGitHub(CountsServer|QuotaOnRunningDispatch)' ./cmd/dispatch/
+//	  go test -tags e2e,testhooks -count=1 -run '^TestGitHub(CountsServer|QuotaOnRunningDispatch)' ./cmd/dispatch/
 //
 // DISPATCH_TEST_DATABASE_URL names the Postgres server the tests make and drop a database on for
 // each process (storetest.Open). The three optional variables are the rig's (e2eDispatchBinEnv,

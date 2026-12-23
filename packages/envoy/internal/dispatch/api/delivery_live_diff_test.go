@@ -1064,7 +1064,7 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // its events and its end, and an agent view's responder verdict, the one agent frame whose data
 // Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
 // (liveLegionBoard): the delta sends the columns, the header and the event store's numbers that
-// moved, each whole. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
+// moved, each whole. `go test -tags testhooks ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
 //
 //nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).

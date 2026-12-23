@@ -500,7 +500,7 @@ func normalizedFixture(t *testing.T, name string) []byte {
 // `reopened` envelopes to what the listener's real normalizer (contracts.GithubEnvelope) makes of
 // the raw webhooks beside them, byte for byte; with -update it writes them first:
 //
-//	go -C packages/envoy test -count=1 -run '^TestCapturePullRequestEnvelopeFixtures$' ./internal/dispatch/delivery/ -update
+//	go -C packages/envoy test -tags testhooks -count=1 -run '^TestCapturePullRequestEnvelopeFixtures$' ./internal/dispatch/delivery/ -update
 //
 // Then it delivers the five normalized `pull_request` envelopes of one pull request through the
 // intake's handler: `opened`, `synchronize` and the merged `closed` of

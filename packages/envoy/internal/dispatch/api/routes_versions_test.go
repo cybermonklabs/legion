@@ -568,7 +568,7 @@ func conditionCodeConflicts(routes []apiRoute) []string {
 // scratch row that declares a second code for a condition another row declares fails it.
 func TestOneConditionOneCode(t *testing.T) {
 	t.Parallel()
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	routes := (&server{deps: everyRouteDeps()}).routes()
 	declared := 0
 	for _, route := range servedAt(apiV2, routes) {
 		declared += len(route.Refusals)

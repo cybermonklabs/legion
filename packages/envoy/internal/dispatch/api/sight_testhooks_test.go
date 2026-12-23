@@ -27,7 +27,7 @@ import (
 func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]apiRoute{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
 	compared := 0

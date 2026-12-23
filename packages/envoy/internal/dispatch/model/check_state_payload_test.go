@@ -72,7 +72,7 @@ func checkStateChangedForms() checkStateChangedFixture {
 
 // TestCheckStateChangedEventPayloadGolden holds
 // packages/contracts/fixtures/dispatch-events/check-state-changed.json to the bytes this struct
-// writes. `UPDATE_GOLDEN=1 go test ./internal/dispatch/model/ -run
+// writes. `UPDATE_GOLDEN=1 go test -tags testhooks ./internal/dispatch/model/ -run
 // TestCheckStateChangedEventPayloadGolden` writes the file again.
 func TestCheckStateChangedEventPayloadGolden(t *testing.T) {
 	encoded, err := json.MarshalIndent(checkStateChangedForms(), "", "  ")

@@ -115,8 +115,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		}
 		env.ParentStatusDeps = api.Deps{
 			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
-			Origins: origins, SpecForm: form, TestHooksEnabled: boot.TestHooksEnabled,
+			Origins: origins, SpecForm: form,
 		}
+		repairTestHooks(&env.ParentStatusDeps)
 	}
 	for _, pass := range releasePasses {
 		if pass.Name == readiness.PassDashboardAssets {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 // readersFirstVersion is the block schema version of the build that first reads decision, reading

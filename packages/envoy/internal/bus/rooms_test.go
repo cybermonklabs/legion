@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Run go test -count=1 -run '^TestRoomReplyShapes$' ./internal/bus/ -args -capture-room-replies
+// Run go test -tags testhooks -count=1 -run '^TestRoomReplyShapes$' ./internal/bus/ -args -capture-room-replies
 // from packages/envoy to capture the messages the server delivers to the reply subscription.
 var captureRoomReplies = flag.Bool("capture-room-replies", false, "write live NATS room reply fixtures")
 

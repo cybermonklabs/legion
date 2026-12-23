@@ -238,7 +238,6 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string, e
 		t.Fatalf("%s names no broker for Dispatch to publish its events on", liveNATSURLEnv)
 	}
 	options := scratchDispatchOptions{root: root, natsURL: natsURL, github: github, binary: os.Getenv(statesDispatchBinEnv), env: []string{
-		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_TEST_CI_RECONCILE_AT_START=1",
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL=" + statesReconcileInterval.String(),
 	}}

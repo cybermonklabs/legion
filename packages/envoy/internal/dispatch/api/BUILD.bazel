@@ -804,6 +804,7 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
+    gotags = ["testhooks"],
 )
 
 # The mention sender's claim model, in //go:build !race files, alone on a runner,

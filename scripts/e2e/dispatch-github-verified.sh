@@ -769,7 +769,7 @@ chromium_launch() {
   bun -e 'import("@playwright/test").then(({ chromium }) => chromium.launch()).then(async (b) => { console.log("chromium", b.version()); await b.close(); })'
 }
 
-# go_tests GO-TEST-ARGUMENT... runs go test on the run's PostgreSQL, then reads its own log:
+# go_tests GO-TEST-ARGUMENT... runs go test -tags testhooks on the run's PostgreSQL, then reads its log:
 # go test exits 0 for a -run that matches no test, so the step also needs a top-level PASS line,
 # no FAIL line, no package that ran no test, whether it had no test to run or no test file, and no
 # package go test could not build or set up, which it prints as `FAIL <package> [build failed]` or
@@ -782,7 +782,7 @@ chromium_launch() {
 go_tests() {
   set -uo pipefail
   local status=0
-  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test "$@" || status=$?
+  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test -tags testhooks "$@" || status=$?
   awk -v judge="$dgv_work/judge" '
     /^--- PASS: / { passed++ }
     /^--- FAIL: / { failed++ }

@@ -65,9 +65,7 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		}
 		take(point, view)
 	})
-	if hook := s.commitHooks.beforeReadPointDrain.Load(); hook != nil {
-		(*hook)(room)
-	}
+	s.commitHooks.readPointDrain(room)
 	_, before, after := rendering.drain(point.seq)
 	s.armDrainedSettle(room, after)
 	return point, read, before.settles, nil
@@ -113,9 +111,7 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 		if at != nil && *at != point {
 			return
 		}
-		if hook := s.commitHooks.afterForkPointPosition.Load(); hook != nil {
-			(*hook)(room)
-		}
+		s.commitHooks.forkPointPosition(room)
 		fork = view.Clone(forkOptions(client)...)
 	})
 	if settles {

@@ -385,8 +385,15 @@ harness_test(
 
 # Job test-arm64: production-unit.sh (//packages/envoy:production_unit) over fixture modules, with
 # the declared go and jq: the twin, `!(testhooks)` and test-shape reads of its run list (testfuncs),
-# with a control that runs the sed read it had before, the failure, exit-status, compile-error,
-# UNKNOWN and unreadable-file paths, and the Bazel test variables kept from its inner go test.
+# with a control copy that reads the run list with sed, the refusals of a fuzz target and of an
+# example, which Fuzzy and Examples do not trip, the refusal of a test file both builds leave out
+# under a constraint that negates testhooks, in a package both builds list, in one only the
+# untagged build lists and in one under smoke alone that neither lists, beside natslive and
+# natslive && testhooks files that pass and such files where go does not read the module's tree
+# (testdata, vendor, . and _ directories and files, a module of its own), which are not read, the
+# failure, exit-status, compile-error, UNKNOWN and unreadable-file paths, the Bazel test variables
+# kept from its inner go test, and the named tests: one runs untagged, one no package declares
+# fails the unit naming it, and a malformed argument is refused.
 tool_harness_test(
     name = "production_unit_test",
     src = "production-unit.test.sh",
@@ -696,7 +703,8 @@ exports_files(
 )
 
 # Each forced-order target links a copy of nats-server with test-only holds into
-# race-enabled Go tests. The hook sources and module proxy are declared inputs; the proxy also
+# race-enabled Go tests, which forced-order.sh builds under -tags odatrace (envoy's under
+# odatrace,testhooks). The hook sources and module proxy are declared inputs; the proxy also
 # holds the stock nats-server v2.15.4 that -server 2.15.4 hooks (bazel/tools/nats-server-modules).
 # A run that names no -server hooks the nats-server the module links: the module version its
 # go.mod replaces nats-server with, the nats-server fork's release (VERSION 2.15.4), with the

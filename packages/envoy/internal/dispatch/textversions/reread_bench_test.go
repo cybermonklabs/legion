@@ -55,7 +55,7 @@ const rereadBenchIssues = 1000
 // at ten lines otherwise). Each round of the benchmark seeds its own log, so -benchtime Nx seeds
 // twice, once for its first round of one. Run it in a build Job:
 //
-//	DISPATCH_TEST_DATABASE_URL=... go test ./internal/dispatch/textversions -run '^$' -bench BenchmarkTheRulesReRead -benchtime 3x -v -timeout 2h
+//	DISPATCH_TEST_DATABASE_URL=... go test -tags testhooks ./internal/dispatch/textversions -run '^$' -bench BenchmarkTheRulesReRead -benchtime 3x -v -timeout 2h
 //
 // and to check it works on a small log: KEYWORD_REREAD_EVENTS=2000 KEYWORD_REREAD_POSTS=5 with
 // -benchtime 1x.

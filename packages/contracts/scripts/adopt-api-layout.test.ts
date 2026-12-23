@@ -4,19 +4,21 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 // adopt-api-layout.sh run in scratch repositories that hold the shape of a branch made before main
-// stopped committing the generated modules: a base commit that tracks both modules, a main that
+// stopped committing the generated modules: a base commit that tracks all three modules, a main that
 // ignores and deletes them, and a branch that changed them, each side also changing one other file
 // so a conflict is left for the person. The generator is a stand-in that writes a known render,
 // since the script's own work is the version control, not the render.
 
 const script = resolve(import.meta.dir, "adopt-api-layout.sh");
-/** The module of each version of the API, as scripts/gen-api.ts renders them. */
+/** The module of each public API version and of the test hooks, as gen-api.ts renders them. */
 const MODULE = "packages/contracts/src/dispatch-api.generated.ts";
 const MODULE_V2 = "packages/contracts/src/dispatch-api-v2.generated.ts";
-const MODULES = [MODULE, MODULE_V2];
+const MODULE_TEST_HOOKS = "packages/contracts/src/dispatch-api-test-hooks.generated.ts";
+const MODULES = [MODULE, MODULE_V2, MODULE_TEST_HOOKS];
 const DOCUMENTS = [
   "packages/contracts/schemas/dispatch-openapi.json",
   "packages/contracts/schemas/dispatch-openapi-v2.json",
+  "packages/contracts/schemas/dispatch-openapi-test-hooks.json",
 ];
 const RENDER = "// rendered by the stand-in\n";
 /** The real jj on PATH, and whether this run is on GitHub Actions (`GITHUB_ACTIONS`, not `CI`,
@@ -94,8 +96,8 @@ function scratch(branchFiles: Record<string, string> = {}, changedDocument?: str
 }
 
 describe("adopt-api-layout.sh", () => {
-  for (const [index, document] of DOCUMENTS.entries()) {
-    it(`adopts a branch that changed only the v${index + 1} OpenAPI document`, () => {
+  for (const document of DOCUMENTS) {
+    it(`adopts a branch that changed only the ${document} OpenAPI document`, () => {
       const root = scratch({}, document);
       mkdirSync(join(root, "packages/envoy"), { recursive: true });
       write(
@@ -103,9 +105,9 @@ describe("adopt-api-layout.sh", () => {
         "bin/go",
         `#!/usr/bin/env bash
 set -euo pipefail
-[ "$*" = "run ./cmd/dispatch openapi" ]
+[ "$*" = "run -tags testhooks ./cmd/dispatch openapi" ]
 root=$(git rev-parse --show-toplevel)
-for name in dispatch-openapi dispatch-openapi-v2; do
+for name in dispatch-openapi dispatch-openapi-v2 dispatch-openapi-test-hooks; do
   mkdir -p "$root/packages/contracts/schemas/$name"
   printf '{}\\n' > "$root/packages/contracts/schemas/$name/metadata.json"
   printf 'aggregate\\n' > "$root/packages/contracts/schemas/$name.json"
@@ -114,9 +116,9 @@ done
       );
       chmodSync(join(root, "bin/go"), 0o755);
       expect(run(root, ["git", "merge", "--no-edit", "main"]).code).not.toBe(0);
-      const other = DOCUMENTS[1 - index];
-      if (!other) throw new Error("missing other API version");
-      expect(must(root, ["git", "ls-files", "--", other])).toBe("");
+      for (const other of DOCUMENTS.filter((path) => path !== document)) {
+        expect(must(root, ["git", "ls-files", "--", other])).toBe("");
+      }
       const done = run(root, [
         "env",
         `PATH=${join(root, "bin")}:${process.env.PATH}`,
@@ -125,10 +127,13 @@ done
       ]);
       expect(done.code).toBe(0);
       expect(must(root, ["git", "ls-files", "--", ...DOCUMENTS])).toBe("");
-      for (const name of ["dispatch-openapi", "dispatch-openapi-v2"]) {
-        expect(must(root, ["git", "diff", "--cached", "--name-only"])).toContain(
-          `packages/contracts/schemas/${name}/metadata.json`
-        );
+      const staged = must(root, ["git", "diff", "--cached", "--name-only"]);
+      for (const tracked of DOCUMENTS) {
+        expect(staged).toContain(`${tracked.replace(/\.json$/, "")}/metadata.json`);
+      }
+      for (const module of MODULES) {
+        expect(must(root, ["git", "ls-files", "--", module])).toBe("");
+        expect(readFileSync(join(root, module), "utf8")).toBe(RENDER);
       }
     }, 60_000);
   }

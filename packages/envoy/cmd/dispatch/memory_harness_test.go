@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -47,9 +47,11 @@ import (
 // binary that runs main as a Dispatch server on the shared test database (memoryTestServeEnv), the
 // server's resident memory read from /proc, and requests over HTTP and the document websocket.
 // These tests build only under the `memory` tag, which
-// //packages/envoy/cmd/dispatch:dispatch_memory_test sets. The package's untagged target,
-// dispatch_test, leaves them out: a run once reached go test's default deadline with them
-// included.
+// //packages/envoy/cmd/dispatch:dispatch_memory_test sets beside testhooks. The package's untagged
+// target, dispatch_test, leaves them out: a run once reached go test's default deadline with them
+// included. The server process turns the test hooks' switches off before main runs (testHooksOff)
+// while keeping the DISPATCH_TEST_* settings taken, so each measurement reads a server with no
+// hooks mounted.
 //
 // Parallel rows that start servers open databases of their own (newMemoryHarness, memorySnapshot).
 // Each server reading is that process's resident peak above its own idle (peakAboveIdle) or
@@ -174,8 +176,11 @@ type memoryServer struct {
 }
 
 func init() {
-	if os.Getenv(memoryTestServeEnv) == "1" && os.Getenv(memoryTestCollectEnv) == "1" {
-		collectOnSignal()
+	if os.Getenv(memoryTestServeEnv) == "1" {
+		testHooksOff = true
+		if os.Getenv(memoryTestCollectEnv) == "1" {
+			collectOnSignal()
+		}
 	}
 }
 

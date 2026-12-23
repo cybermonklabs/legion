@@ -119,6 +119,31 @@ func forwardRepairBrokerBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-broker", Target: "../cipherd"})
 }
 
+// forwardRepairTestRows are the DISPATCH_TEST_* rows startDispatchProcessWith gives every process.
+var forwardRepairTestRows = []string{
+	"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET",
+}
+
+// forwardRepairRefusedRows are the rows of forwardRepairTestRows a start of binary leaves out: none
+// for a build whose `settings` lists DISPATCH_TEST_HOOKS, which takes them (dispatchd-test, and an
+// image's envoy-dispatch from before the testhooks tag, which takes the rest only with it), and all
+// of them for an image's envoy-dispatch built from a tree that holds the tag: the production build,
+// which refuses each by name.
+func forwardRepairRefusedRows(t *testing.T, binary string) []string {
+	t.Helper()
+	command := exec.Command(binary, "settings")
+	command.Dir = t.TempDir()
+	command.Env = []string{"HOME=" + command.Dir}
+	listed, err := command.Output()
+	if err != nil {
+		t.Fatalf("list the settings of %s: %v", binary, err)
+	}
+	if strings.Contains(string(listed), `"DISPATCH_TEST_HOOKS"`) {
+		return nil
+	}
+	return forwardRepairTestRows
+}
+
 type forwardRepairCallout struct {
 	server *testnats.Server
 	hub    string
@@ -375,6 +400,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	}
 	// F's stamp leaves its checkout commit in server_processes.commit after the crash.
 	// N stays unstamped so its registry build is distinct (an empty commit), even on this source.
+	// Both are dispatchd-test, this tree's build every process test starts.
 	if !failedSet {
 		failed = forwardRepairBuild{executable: currentTwoBuildExecutable(t)}
 	}

@@ -9,7 +9,7 @@
  *  - `hook`: for a shape the published write refuses, or a row that needs the fixture's own block
  *    ids, the published write's answer is recorded first, and then the authenticated
  *    test hook `POST /api/v1/artifacts/{id}/_test/stored-version` (`api/stored_version_hook.go`,
- *    mounted only under `DISPATCH_TEST_HOOKS=1`) stores the file's exact bytes as a version of an
+ *    which only dispatchd-test mounts) stores the file's exact bytes as a version of an
  *    issue created with no spec, with the Yjs update the generator recorded as the document's live
  *    tree. Both the corpus and the near set carry that update. A version the hook stores is
  *    fixture provenance and says nothing of what a writer accepts.

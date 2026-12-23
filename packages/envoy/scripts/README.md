@@ -1053,7 +1053,7 @@ with none prints `UNKNOWN: no registry file` and exits 1.
 packages/envoy/scripts/backend-count.sh PACKAGE... -- TEST...
 ```
 
-It runs only the named tests in only the named packages, `go test -json -count=1 -timeout 5m
+It runs only the named tests in only the named packages, `go test -json -count=1 -tags testhooks -timeout 5m
 -run '^(TEST|…)$' PACKAGE...`, each package a `./` path under `packages/envoy`, and prints
 `TEST aws=N gcp=M memory=K` for each, then `go_test_exit=E`. It exits 1 when no package or no
 test is named, when a package is not a `./` path, when a name is not a Go test name, when a named
@@ -1082,7 +1082,7 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [-run=PATTERN] [-s
 
 `--report` names the report, and `--package` names its package by the import path the report gives it (`github.com/sjawhar/envoy/<dir>`); both are required, and events of any other package are not read.
 `database-skips-check.sh`, the `check` of the Go targets [What the database skip counter tests](../../../.github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests) names, converts the target's own `test.log` with the Go SDK's `test2json` (`//bazel/go:test2json`, in the check target's data) and reads it so, in the target's sandbox, with no `go` command.
-To read a local run, write its report with `go test -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
+To read a local run, write its report with `go test -tags testhooks -json ./internal/dispatch/api/ >REPORT.json` and name the package with `--package`.
 `-run=PATTERN` and `-skip=PATTERN` say which tests the run that wrote the report took, as a Bazel target's `-test.run` and `-test.skip` do, each in one shape only, `^(Name|Name|…)$`, each alternative a whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the rule the test groups list tests by.
 Any other shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error.
 An `EXPECTED_SKIPS` line of the package whose test the pattern leaves out is not held, and every other line of the package is, a line whose test the package no longer has among them, which reads UNKNOWN in the report whose pattern takes it.
@@ -1122,7 +1122,7 @@ It copies nats-server's module at the version it runs out of the module cache, a
 `testdata/hooked/zz_measure.go` (the event, the hook and the reporting helpers) and that version's
 `zz_measure_write.go` (its consumer state writer, and on 2.15.4 the duplicate-window
 hooks, which read that version's own fields). It then runs
-`go test -tags odatrace -race -v -run '^TestForcedOrder'` with
+`go test -tags odatrace,testhooks -race -v -run '^TestForcedOrder'` (`-tags odatrace` alone in the daemon module) with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`);
@@ -1204,12 +1204,12 @@ BROKER_ONEPASSWORD_LIVE_VAULT=<test vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-wri
 ```
 
 The store is named by its registry id. Two stores have live tests. `gcp`
-(`go test -tags gcplive -run Live ./internal/cipher/secretstore/gcp/`) runs
+(`go test -tags gcplive,testhooks -run Live ./internal/cipher/secretstore/gcp/`) runs
 `TestGCPLiveRunsTheStoreContract` and `TestGCPLiveRunsTheWriterContract`, which make each contract
 case's secrets under a random `broker-live-<hex>-` prefix of that project and delete them when
 the case ends. The writer contract signs in from the environment, as `agent-secrets` does, and
 arms its lost answers and refusals between the writer and the wire. `onepassword`
-(`go test -tags onepasswordlive -run Live ./internal/cipher/secretstore/onepassword/`) runs
+(`go test -tags onepasswordlive,testhooks -run Live ./internal/cipher/secretstore/onepassword/`) runs
 `TestOnePasswordLiveRunsTheStoreContract` and `TestOnePasswordLiveRunsTheWriterContract` against
 the vault `BROKER_ONEPASSWORD_LIVE_VAULT` names, under a random `cipher-live-<hex>-` title prefix,
 beside its read-only token's denial and its two concurrent-write cases. The tests refuse the
@@ -2187,8 +2187,10 @@ where no model can be called, and production's embedder does not answer a develo
 - `ask` first checks that the frozen answers can seed every question as the server takes them: a
   line with no words or no read, a degraded read, a read with no `took_ms` of zero or more, a
   question named twice, and a question with no answer are UNKNOWN before any server starts. It
-  then starts the server with `DISPATCH_TEST_HOOKS=1`, no embedder (`DISPATCH_TEST_EMBEDDER_OFF=1`)
-  and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's frozen answers. A run's first search
+  then starts the server, this checkout's build with `-tags testhooks` or the `--binary` given
+  (also given `DISPATCH_TEST_HOOKS=1`, for a build from before that tag), with no embedder
+  (`DISPATCH_TEST_EMBEDDER_OFF=1`) and `DISPATCH_TEST_GOING_FROZEN_SEARCH` naming the corpus's
+  frozen answers. A run's first search
   with the question's words takes production's answer, held for that read's `took_ms`, and the
   server logs which read it served the run; the n-th such search of a question takes read
   ((n - 1) mod 3) + 1. Every other search of a run, a later one with the same words included, is
@@ -2260,7 +2262,7 @@ lets a later reader check a fact.
 ## build-dispatch-build.sh
 
 Builds one Dispatch build from a commit of this repository into a directory, for the two-build
-test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild`), which runs it beside this tree
+test (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks`), which runs it beside this tree
 on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
@@ -2514,7 +2516,7 @@ captures=$(mktemp -d "$TMPDIR/scalar-captures.XXXXXX")
 bash packages/envoy/scripts/build-released-scalar-client.sh --commit "$release" --with-broker --out "$released"
 BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="$released" \
   BROKER_TEST_SCALAR_CAPTURE_DIR="$captures" \
-  go -C packages/envoy test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+  go -C packages/envoy test -tags testhooks -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
   -run '^(TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|TestThePreviousScalarProducerResponse)$'
 ```
 
@@ -2594,16 +2596,16 @@ PY
 introspect=$root/packages/envoy/internal/cipher/oauth/introspect.go
 wire=$root/packages/envoy/internal/cipher/oauthwire/oauthwire.go
 scalar_api() {
-  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m \
+  BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" go -C "$root/packages/envoy" test -tags testhooks -count=1 -v -parallel=1 -timeout=10m \
     ./cmd/cipherd -run '^(TestTheBinaryBoundsScalarValidity|TestTheBinaryRevokesOneOfItsOwnAccessTokens)$'
 }
 boundary() {
-  go -C "$root/packages/envoy" test "$@" -count=1 -v ./internal/cipher/oauth \
+  go -C "$root/packages/envoy" test -tags testhooks "$@" -count=1 -v ./internal/cipher/oauth \
     -run '^TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown$'
 }
 released_live() {
   BROKER_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" BROKER_TEST_RELEASED_CLIENT="${released:?}" \
-    go -C "$root/packages/envoy" test -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
+    go -C "$root/packages/envoy" test -tags testhooks -count=1 -v -parallel=1 -timeout=10m ./cmd/cipherd \
     -run '^TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer$'
 }
 ```
@@ -2716,7 +2718,7 @@ p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSU
 
 ```bash
 cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
+  go test -tags testhooks ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
 ```
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
@@ -2749,7 +2751,7 @@ A database seeded before the seed wrote deliveries holds no answers subjects, so
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
-  go test -run TestStatementTimings -v -count=1 -timeout 90m \
+  go test -tags testhooks -run TestStatementTimings -v -count=1 -timeout 90m \
   ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
 ```
 
@@ -2769,7 +2771,7 @@ does, so it also needs `DISPATCH_BENCH_TIMING` set, and it skips without it.
 
 ```bash
 cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
+  go test -tags testhooks -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
 ### The write routes
@@ -2821,17 +2823,17 @@ database measured.
 ```bash
 cd packages/envoy
 # 1. Write subjects.sql: benchtime's rules for the project, its issue's vector and the three words.
-DISPATCH_SEARCH_SPLIT_OUT=$OUT go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+DISPATCH_SEARCH_SPLIT_OUT=$OUT go test -tags testhooks -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
 # 2. Read the subjects of the database measured.
 psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
 # 3. Write split.sql and split.json. The test prepares each statement on a migrated database of its own
 #    to learn its parameter types; on the seeded database it also holds subjects.json to benchtime's rules.
 DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_BENCH_DATABASE_URL="$URL" \
-  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+  go test -tags testhooks -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
 # 4. Explain every run; psql writes each plan under $OUT/plans.
 psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
 # 5. Print each part's medians, spreads and match counts, and apply the rule.
-DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+DISPATCH_SEARCH_SPLIT_IN=$OUT go test -tags testhooks -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
 ```
 
 Each run is `explain (analyze, buffers, verbose, format json) execute` of a statement prepared once,
@@ -2928,12 +2930,12 @@ read_file() {
 }
 # 1. Write subjects.sql and subjects-read.sql.
 DISPATCH_SEARCH_SPLIT_PASS_OVER='<word>,...' DISPATCH_SEARCH_SPLIT_OUT=$OUT \
-  go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+  go test -tags testhooks -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
 # 2. Read the subjects: one run of the command.
 (cd "$OUT" && read_file subjects-read.sql subjects.json) || cat "$OUT/subjects.json.err"
 # 3. Write split.sql, split.json and split-read/.
 DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_SEARCH_SPLIT_RUNS=3 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+  go test -tags testhooks -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
 # 4. One run of the command for each file, in turn, in list.tsv's order.
 (cd "$OUT" && while IFS=$'\t' read -r file output part <&3; do
   if [ -s "$output" ] || [ -e "$output.refused" ]; then continue; fi    # written, or recorded as cut, by an earlier pass of this loop
@@ -2952,7 +2954,7 @@ DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_SEARCH_SPLIT_RUNS=3 DISPATCH_TEST_DATABA
   rm -f "$output.err"
 done 3< split-read/list.tsv)
 # 5. Print each part's medians, spreads and match counts, apply the rule, and print the joined plans.
-DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+DISPATCH_SEARCH_SPLIT_IN=$OUT go test -tags testhooks -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
 ```
 
 Step 4 keeps the read login's rules. Runs take turns: it runs one file at a time, one `psql` for

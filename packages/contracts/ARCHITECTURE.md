@@ -16,7 +16,7 @@ The side that defines a shape holds its source; the other side is generated from
   The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; and `receipt.go` of `envoy-native-receipts.ts`.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
-  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
+  `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and `go run -tags testhooks ./cmd/dispatch openapi` into those and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
 
 - The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
 
@@ -51,7 +51,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 ## Build and deploy
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
-In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a stale generated file.
+In CI, `bun run check:go`, `go run ./cmd/dispatch openapi --check` over the two public trees and the api package's tagged go_test over all three refuse a stale generated file.
 
 ## Where to start
 

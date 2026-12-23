@@ -391,22 +391,6 @@ func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database
 	requireLiveText(t, handler, copied, `#close-decision state="resolved" copied_from="`+decision+`"`)
 }
 
-// versionMarkdowns is the markdown of every stored version of document, oldest first.
-func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number
-	`, document)
-	if err != nil {
-		t.Fatalf("read the versions of %s: %v", document, err)
-	}
-	markdowns, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the versions of %s: %v", document, err)
-	}
-	return markdowns
-}
-
 // awaitRequests releases start, then waits for requests to answer. Its one bound is the test
 // binary's deadline (testwait.Receive): a deadlock between them fails the test by name, and a pair
 // a loaded machine merely slows still answers.
@@ -475,4 +459,20 @@ func awaitLockWaiters(t *testing.T, database *store.Store, count int) {
 func awaitAnswer(t *testing.T, answered <-chan *httptest.ResponseRecorder, what string) *httptest.ResponseRecorder {
 	t.Helper()
 	return testwait.Receive(t, what+" to answer", answered)
+}
+
+// versionMarkdowns is the markdown of every stored version of document, oldest first.
+func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number
+	`, document)
+	if err != nil {
+		t.Fatalf("read the versions of %s: %v", document, err)
+	}
+	markdowns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the versions of %s: %v", document, err)
+	}
+	return markdowns
 }

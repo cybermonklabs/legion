@@ -45,7 +45,7 @@ func (r versionTextRoute) returnsText() bool {
 }
 
 // versionTextRoutes classes every production GET row mounted by (&server{}).routes() (test hooks
-// excluded, since Deps.TestHooksEnabled is false and test hooks are never served in production).
+// excluded, since Deps.TestHooks.Enabled is false and the production build mounts none).
 // Entries are ordered by pattern, matching the route table's order.
 var versionTextRoutes = []versionTextRoute{
 	// /api/v1 routes.
@@ -450,7 +450,7 @@ func productionGETHandlers() map[string]string {
 
 // TestEveryGETRowIsClassifiedForVersionText holds the classification table (versionTextRoutes) to
 // the production route table ((&server{}).routes(), which excludes test hooks because
-// Deps.TestHooksEnabled is false). A GET row added to the server fails here until someone reads
+// Deps.TestHooks.Enabled is false). A GET row added to the server fails here until someone reads
 // its handler and classes it, and an entry naming a removed route fails too.
 func TestEveryGETRowIsClassifiedForVersionText(t *testing.T) {
 	t.Parallel()

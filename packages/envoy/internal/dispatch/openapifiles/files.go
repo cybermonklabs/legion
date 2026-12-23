@@ -172,7 +172,7 @@ func Check(path string, data []byte) error {
 	}
 	for name, expected := range want {
 		if !bytes.Equal(got[name], expected) {
-			return fmt.Errorf("%s is stale: regenerate with envoy-dispatch openapi", filepath.Join(Directory(path), name))
+			return fmt.Errorf("%s is stale", filepath.Join(Directory(path), name))
 		}
 	}
 	for name := range got {

@@ -1126,8 +1126,8 @@ class RefusalTest(CommandTest):
                                  refusal, client=client)
         self.assertFalse(self.uploads)
 
-    def test_an_unknown_row_and_DISPATCH_TEST_HOOKS_reach_the_build_unchanged(self):
-        rows = AZURE | {"FUTURE_SETTING": " keep this $literal ", "DISPATCH_TEST_HOOKS": "1"}
+    def test_an_unknown_row_reaches_the_build_unchanged(self):
+        rows = AZURE | {"FUTURE_SETTING": " keep this $literal "}
         manifest = self.manifest(spec(builds=[build(rows=rows)], rates_issue="ACME-1"))
         plan = copy_run.decode_run_plan(container(manifest)["args"][0])
         self.assertEqual(plan["builds"][0]["rows"], rows | {

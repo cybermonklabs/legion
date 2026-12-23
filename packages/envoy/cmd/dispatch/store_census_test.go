@@ -28,7 +28,7 @@
 // They carry a build tag of their own, and no CI job runs them: each is run on the pod, one at a
 // time and by name, as
 //
-//	BASELINE_SHA=<that base> go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
+//	BASELINE_SHA=<that base> go test -tags basebuild,testhooks ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
 
 package main
 
@@ -267,8 +267,10 @@ func baseBuild(t *testing.T) string {
 // with `git archive` into a directory of this test's own, so the build is that commit's and not
 // this working copy's. The binary is stamped with that commit as the image build stamps one,
 // `-ldflags "-X main.buildCommit=<commit>"`, so the process registers and reports the build it is
-// (processes.Live reads two unstamped builds as one fleet). The directory and the binary go when
-// the test ends, so every run extracts and builds again, which is about a minute.
+// (processes.Live reads two unstamped builds as one fleet), and built with serverTag, as
+// dispatchd-test: a tree from before the tag holds no testhooks file, so the tag changes nothing
+// of its build. The directory and the binary go when the test ends, so every run extracts and
+// builds again, which is about a minute.
 func baseBuildOf(t *testing.T, commit, variable string) string {
 	t.Helper()
 	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
@@ -1250,7 +1252,7 @@ type kindCensus struct {
 	addressesPastBound int64
 }
 
-// runStoreCensus runs `envoy-dispatch census --store` on this build and answers what it printed,
+// runStoreCensus runs `dispatchd-test census --store` on this build and answers what it printed,
 // one entry per kind. A census that refuses fails the run, with its whole report.
 func runStoreCensus(t *testing.T, databaseURL string) []kindCensus {
 	t.Helper()

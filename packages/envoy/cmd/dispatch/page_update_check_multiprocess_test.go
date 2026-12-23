@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 // A page's update that puts into a document what the Proof schema never admits has no effect, on
 // two real envoy-dispatch processes of this tree over one database and one NATS: refused at its

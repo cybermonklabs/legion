@@ -2776,13 +2776,13 @@ check_k15() {
 		"${bad:-every one of the $count rests on propext, Classical.choice and Quot.sound alone, and none on sorryAx}"
 
 	echo "airlock-check: fuzzing the Go airlock against the model for ten minutes..." >&2
-	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/seed-corpus.log" 2>&1
+	(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" go test -tags testhooks -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/seed-corpus.log" 2>&1
 	local seed_status=$?
 	# GOMAXPROCS goes with the workers, since each is a Go process whose scheduler and garbage
 	# collector size themselves from it (fuzz_workers says why the count is given at all).
 	local workers fuzz_status=1 fuzzed
 	if workers="$(fuzz_workers)"; then
-		(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" GOMAXPROCS="$workers" go test -fuzz FuzzAirlock -fuzztime=600s -parallel "$workers" -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
+		(cd "$ENVOY_DIR" && AIRLOCK_MODEL="$model" GOMAXPROCS="$workers" go test -tags testhooks -fuzz FuzzAirlock -fuzztime=600s -parallel "$workers" -run FuzzAirlock ./internal/cipher/proxyrules/) >"$WORK_DIR/fuzz.log" 2>&1
 		fuzz_status=$?
 		fuzzed="-fuzztime=600s with $workers workers exited $fuzz_status"
 	else
@@ -2929,7 +2929,7 @@ k47_field() { # <line> <name>
 # build directory, which no build of cmd/cipherd reads.
 k47_control_tree() { # <directory> <kind-allow|lifetime>
 	mkdir -p "$1"
-	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules --exclude=./internal/cipher/proxyrules/lean/.lake .) | tar -xf - -C "$1"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./dispatchd-test --exclude=./node_modules --exclude=./internal/cipher/proxyrules/lean/.lake .) | tar -xf - -C "$1"
 	k47_control_edit "$1" "$2"
 }
 

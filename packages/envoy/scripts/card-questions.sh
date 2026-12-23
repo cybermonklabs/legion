@@ -32,10 +32,12 @@
 #
 # load and ask start envoy-dispatch (built from this checkout, or --binary) against DATABASE_URL
 # with a throwaway HOME, a made-up agent token, a trusted identity header, NATS off and the test
-# hooks on, as search-smoke.sh does, with no embedder (DISPATCH_TEST_EMBEDDER_OFF=1), so every
-# search but the card's frozen seed is the local keyword search. Of the caller's environment ask
-# passes only the chat-model settings (those that start DISPATCH_ANSWERER, DISPATCH_CHAT_ or
-# DISPATCH_COMMAND_BAR_MODEL_), so one script serves builds with either form. --server and
+# hooks on (this checkout's build has them; DISPATCH_TEST_HOOKS=1 turns them on in a --binary from
+# before the testhooks tag), as search-smoke.sh does, with no embedder
+# (DISPATCH_TEST_EMBEDDER_OFF=1), so every search but the card's frozen seed is the local keyword
+# search. Of the caller's environment ask passes only the chat-model settings (those that start
+# DISPATCH_ANSWERER, DISPATCH_CHAT_ or DISPATCH_COMMAND_BAR_MODEL_), so one script serves builds
+# with either form. --server and
 # --server-log point ask at a server already running and the file that server logs to instead.
 #
 # Exit codes: 0 a measurement; 1 a bar missed (--bar), and nothing else; 2 UNKNOWN (no question
@@ -134,7 +136,10 @@ start_server() {
   rm -f "${workdir}/port"
   local settings=("HOME=${workdir}/home" "DATABASE_URL=${DATABASE_URL}" DISPATCH_AGENT_TOKEN=card-questions-not-a-credential
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
-    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_EMBEDDER_OFF=1 "$@")
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_TEST_EMBEDDER_OFF=1
+    # A --binary may be a build from before the testhooks tag, which mounts its hooks and takes the
+    # DISPATCH_TEST_* settings only with this switch; a build with the tag ignores it.
+    DISPATCH_TEST_HOOKS=1 "$@")
   local passed=(--pass PATH) setting
   [[ -z "${TMPDIR:-}" ]] || settings+=("TMPDIR=${TMPDIR}")
   for setting in "${settings[@]}"; do

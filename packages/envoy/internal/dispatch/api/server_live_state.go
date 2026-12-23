@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverLiveState holds live socket subscriptions and their test-hook fanout.
+// serverLiveState holds live socket subscriptions and the test hooks' state on this server.
 type serverLiveState struct {
 	// liveSockets is every open GET /ws/live socket, which the test hooks close.
 	liveSockets liveSocketSet
@@ -46,8 +46,8 @@ type serverLiveState struct {
 	// the checks, so a finished check does not show what its read answered.
 	roomReadsStarted  atomic.Int64
 	roomReadsAnswered atomic.Int64
-	// testHooks carries every test hook to every process serving the database
-	// (test_hooks_fanout.go); nil without Deps.TestHooksEnabled, and on a server with no Store,
-	// which shares nothing with another process and runs a hook on itself.
-	testHooks *testHookFanout
+	// hooks is the test hooks' state on this server (serverHooks): their fan-out to every process
+	// serving the database, the slow-write hook's armed delays and its records, and what the
+	// new-issue hook last set. The production build's serverHooks is empty.
+	hooks serverHooks
 }

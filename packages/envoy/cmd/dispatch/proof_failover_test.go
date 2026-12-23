@@ -5,7 +5,7 @@
 // its own. It runs in a Job, never in a
 // pod beside other agents, with
 //
-//	go test -tags failover,multiprocess -count=1 -v -run '^(TestAProofSpentBeforeAFailoverIsRefusedAfterIt|TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore|TestAMemoryProofStoreAcceptsTheReplayAfterARestart)$' ./cmd/dispatch
+//	go test -tags failover,multiprocess,testhooks -count=1 -v -run '^(TestAProofSpentBeforeAFailoverIsRefusedAfterIt|TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore|TestAMemoryProofStoreAcceptsTheReplayAfterARestart)$' ./cmd/dispatch
 //
 // from packages/envoy: multiprocess builds the broker-token and proof helpers the drill shares with
 // the multiprocess rows (broker_rig_test.go). The two drills start Postgres servers of their own

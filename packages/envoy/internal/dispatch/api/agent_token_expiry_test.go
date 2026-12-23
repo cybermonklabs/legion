@@ -112,7 +112,7 @@ func TestEveryAgentTokenAnswerCarriesItsExpiry(t *testing.T) {
 // "<method> <pattern>".
 func routesAnsweringAgentTokens() map[string]apiRoute {
 	answering := map[string]apiRoute{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: everyRouteDeps()}).routes() {
 		bodies := []any{route.Shape.Response}
 		for _, also := range route.Shape.Also {
 			bodies = append(bodies, also.Body)

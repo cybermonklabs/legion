@@ -219,7 +219,7 @@ status=0
     SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
     SERVED_ADDRESSES_E2E_DISPATCH_CLI="$dispatch_cli" \
     TMPDIR="$work/tmp" \
-    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch
+    go -C "$root/packages/envoy" test -tags e2e,testhooks -count=1 -v -timeout 30m -run "$run" ./cmd/dispatch
 ) 2>&1 | tee "$log" || status=$?
 # The verdict is the tests' own lines: a subtest that failed or was skipped is named, and a run
 # whose two tests did not each print `--- PASS` fails whatever go test exited with.

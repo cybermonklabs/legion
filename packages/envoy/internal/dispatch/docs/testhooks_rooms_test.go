@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -30,7 +32,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
-	service.hooks = newTestHooks()
+	service.hooks = newTestHooks(TestHooks{Enabled: true})
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")

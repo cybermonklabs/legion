@@ -246,7 +246,7 @@ const projectCopiesLock = `select pg_advisory_xact_lock($1, hashtext($2))`
 // locks (store.LockOwner, "OWNR"), duty's leases (duty.leaseNamespace, "LOOP"), a conditional
 // edit's admission
 // (conditionalEditQueueLockNamespace), the test hooks (the api package's
-// testHookLockNamespace, "HOOK", taken only under DISPATCH_TEST_HOOKS), a person's marks (the
+// testHookLockNamespace, "HOOK", taken only by dispatchd-test, the testhooks build), a person's marks (the
 // api package's personMarksLockNamespace, "MARK") and the HNSW freeze's backend guard
 // (hnswfreeze.WorkNamespace, "FRZE", key zero), and with the hashtext of a name by the
 // issue-dependency locks (api's lockProjectIssueDependencies and the deployment's own,
@@ -274,7 +274,7 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // server's other namespaces of it are the owner locks' (store.OwnerLockNamespace), which every
 // writer of an owner's rows takes, internal/dispatch/duty's (duty.leaseNamespace), under which a
 // background loop holds the lease that keeps one process at a time running its periodic pass, the
-// test hooks' (the api package's testHookLockNamespace, under DISPATCH_TEST_HOOKS alone), under
+// test hooks' (the api package's testHookLockNamespace, in dispatchd-test alone), under
 // which each process marks itself as one a hook call must reach, a person's marks' (the api
 // package's personMarksLockNamespace), under which one person's writes of several mark rows take
 // turns, a conditional edit's admission's (conditionalEditQueueLockNamespace), the issue

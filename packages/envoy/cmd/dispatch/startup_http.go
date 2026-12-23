@@ -50,9 +50,7 @@ func (state *startupState) listenWhileStarting() {
 	// path; none of those responses writes an access line.
 	state.observer = accesslog.NewObserver(state.met, nil)
 	state.server = newHTTPServer(state.gate, time.Now, state.observer)
-	if state.boot.TestHooksEnabled {
-		state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-	}
+	state.server.Handler = recordRequestStarts(state.server.Handler)
 	state.serveErr = startServing(state.cancel, state.server, listener)
 }
 
@@ -232,9 +230,9 @@ func (state *startupState) prepareServer() {
 	// count and the route answers 503 SEARCH_COVERAGE_NOT_FILLED until the first fill ends. Every
 	// way out from here waits for it (waitCounts) before the pool closes: once ctx is cancelled it
 	// returns at once, rolling back the fill, fold or recount in flight. The four
-	// DISPATCH_TEST_COVERAGE_* settings shorten the fill's timeout, its first retry bound and the
-	// route's bound, and make fills fail, for a test of each (applyCoverageSettings, which the
-	// production build answers with nothing).
+	// DISPATCH_TEST_COVERAGE_* settings, which only dispatchd-test takes, shorten the fill's
+	// timeout, its first retry bound and the route's bound, and make fills fail, for a test of each
+	// (applyCoverageSettings, which the production build answers with nothing).
 	applyCoverageSettings(boot)
 	countsStopped := make(chan struct{})
 	// Timer that stays.
@@ -301,9 +299,7 @@ func (state *startupState) serve() {
 		// Every route's request is timed into the request series as its line is written; the probes
 		// and /metrics write no line, so neither they nor a scrape are timed.
 		state.server = newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
-		if boot.TestHooksEnabled {
-			state.server.Handler = accesslog.RecordRequestStart(state.server.Handler)
-		}
+		state.server.Handler = recordRequestStarts(state.server.Handler)
 		var err error
 		if state.listener, err = listenDispatch(boot); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)

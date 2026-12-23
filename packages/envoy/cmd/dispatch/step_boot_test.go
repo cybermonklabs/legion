@@ -566,7 +566,7 @@ func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
 			if row.hold {
-				env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+				env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			}
 			if n := migrateRead[int](t, db, `select count(*) from asks`); n != 0 {
 				t.Fatalf("test database has %d asks", n)

@@ -99,7 +99,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	default:
 		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
 	}
-	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
+	boot.MergeBotBroker = mergeBotBroker(env, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
@@ -115,22 +115,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		} else {
 			boot.ClosePullRequests = true
 		}
-	}
-	for _, setting := range []struct {
-		name   string
-		target *bool
-	}{
-		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
-		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
-		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
-		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
-		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
-		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},
-	} {
-		problems.invalid(setting.name, testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target))
 	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
@@ -251,8 +235,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	if problems.stop() {
 		return boot
 	}
-	boot.Writing = resolveWritingSettings(env, boot.TestHooksEnabled, problems)
-	signInHasNoReader(env, boot.Embedder.Place, boot.TestHooksEnabled, problems)
+	boot.Writing = resolveWritingSettings(env, problems)
+	signInHasNoReader(env, boot.Embedder.Place, problems)
 	// The dev embedder's vectors mean nothing beyond the words a text and a query share, so a
 	// deployment that set it would answer meaning search with them and never know.
 	if !devSignIn && boot.Embedder.Place == embed.PlaceDev && !problems.has("DISPATCH_DEV_SIGNIN") {
@@ -359,22 +343,16 @@ var rumIntakeHosts = map[string]string{
 }
 
 // resolveRUMConfig refuses unsafe test overrides even when the production settings disable RUM.
-// Neither a refusal nor a warning includes setting values.
+// Neither a refusal nor a warning includes setting values. The override, dispatchd-test's
+// DISPATCH_TEST_RUM_INTAKE_ORIGIN, is read by rumIntakeOverride; the production build's twin reads
+// none, since refuseTestSettings has refused the setting by then.
 func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, error) {
 	var config routes.RUMConfig
-	const overrideSetting = "DISPATCH_TEST_RUM_INTAKE_ORIGIN"
-	if override := env.get(overrideSetting); override != "" {
-		if !localFixture {
-			return nil, errors.New(overrideSetting + " requires a loopback listener with trusted-header identity or fenced dev sign-in")
-		}
-		origin, err := url.Parse(strings.TrimSpace(override))
-		if err != nil || origin.Scheme != "http" || !routes.LoopbackName(origin.Hostname()) ||
-			origin.User != nil || origin.RawQuery != "" || origin.ForceQuery || strings.Contains(override, "#") ||
-			(origin.EscapedPath() != "" && origin.EscapedPath() != "/") {
-			return nil, errors.New(overrideSetting + " must be a loopback HTTP origin, with no credentials, path other than /, query or fragment")
-		}
-		config.IntakeOrigin = url.URL{Scheme: origin.Scheme, Host: origin.Host}
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
 	}
+	config.IntakeOrigin = override
 	const siteSetting = "DISPATCH_RUM_SITE"
 	missing := make([]string, 0, 4)
 	for _, setting := range []struct {

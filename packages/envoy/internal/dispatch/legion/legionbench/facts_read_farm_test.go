@@ -26,7 +26,7 @@ import (
 // database:
 //
 //	LEGIONBENCH_DATABASE_URL=<url> LEGIONBENCH_FACTS_READ=<drive's facts-read.json> \
-//	  go test -tags farm -run '^TestFarmBoardFactsRead$' -v ./internal/dispatch/legion/legionbench
+//	  go test -tags farm,testhooks -run '^TestFarmBoardFactsRead$' -v ./internal/dispatch/legion/legionbench
 
 // boardReadRuns is how many times the read runs under its generic plan, of which the median is
 // taken: the board's read-path test's boardReadRuns.

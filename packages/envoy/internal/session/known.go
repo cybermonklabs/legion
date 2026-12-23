@@ -282,9 +282,12 @@ var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
 type KnownSessionsOption func(*knownSessionsOpts)
 
 type knownSessionsOpts struct {
-	replicas int
-	log      *slog.Logger
-	now      func() time.Time
+	// bucketWrap is the test build's bucket wrapper, empty in production. It comes first because
+	// a final zero-sized field can still pad the production struct.
+	bucketWrap bucketWrapHook
+	replicas   int
+	log        *slog.Logger
+	now        func() time.Time
 	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
 	// marker-pass ticks (repairUntilStopped, retryRepair, sweepUntilStopped): the wall clock unless
 	// a test sets a fake (WithKnownSessionTimers).
@@ -309,9 +312,6 @@ type knownSessionsOpts struct {
 	touches KnownSessionTouches
 	// counters are WithKnownSessionCounters', none unless the listener passes them.
 	counters KnownSessionCounters
-	// bucketWrap wraps the bucket's handle (WithKnownSessionBucketWrap), nil unless a test sets
-	// it.
-	bucketWrap func(bus.KeyValue) bus.KeyValue
 	// censusView keeps the census's rows (WithKnownSessionCensusView).
 	censusView bool
 	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
@@ -399,18 +399,6 @@ type KnownSessionCounters struct {
 // productionCheckCounters).
 func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.counters = counters }
-}
-
-// WithKnownSessionBucketWrap wraps the handle of the bucket each attempt of the store opens
-// (openBucket), at the start and in the background repair alike, so a test sees or holds each call
-// the store makes through it: wrap is given the handle the attempt opened, and answers the handle
-// the store uses in its place, which a test builds over the given handle's own jetstream handle
-// and connection (bus.NewKeyValue), wrapping its legacy handle and the jetstream handle a write
-// under its caller's context goes through (bus.KeyValue.WatchHandle) alike. A watcher's move to
-// another connection (Rewatch) opens a handle of its own, which the wrap does not reach. The
-// listener passes none.
-func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
 }
 
 // WithKnownSessionCensusView keeps the absence census's rows (CensusKeyPrefix) in a view of their
@@ -514,12 +502,14 @@ type KnownSessions struct {
 	// touches are the sessions whose records the sweep touches (touchDue), none unless the
 	// listener passed them (WithKnownSessionTouches).
 	touches KnownSessionTouches
-	// counters count the sweep's bucket writes (WithKnownSessionCounters), and bucketWrap wraps
-	// the handle each attempt opens (WithKnownSessionBucketWrap); neither is set unless the
-	// listener or a test passed it.
-	counters   KnownSessionCounters
-	bucketWrap func(bus.KeyValue) bus.KeyValue
-	repairs    func(error)
+	// counters count the sweep's bucket writes (WithKnownSessionCounters), none unless the
+	// listener passed them.
+	counters KnownSessionCounters
+	// bucketWrap is the test build's bucket wrapper, empty in production.
+	bucketWrap bucketWrapHook
+	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
+	// deployment sets it.
+	repairs func(error)
 
 	// mu guards records, chunks, markers, topics and unknown, which are kept in step: every record
 	// the copy stores or removes for the bucket's sake is indexed or unindexed, and its unknown keys

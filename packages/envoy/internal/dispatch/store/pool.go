@@ -472,9 +472,9 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // held only while something subscribes to them, the events outbox's listener, the process's shared
 // listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) and the document
-// rooms' NOTIFY sender - and a sixth, the
-// test hooks' (api/test_hooks_fanout.go), under DISPATCH_TEST_HOOKS alone, which production never
-// sets. Each connection is hijacked as soon as it is opened, so it leaves with its caller and the
+// rooms' NOTIFY sender - and a sixth, the test hooks' (api/test_hooks_fanout.go), in
+// dispatchd-test alone, the build with -tags testhooks, which no deployment runs. Each connection
+// is hijacked as soon as it is opened, so it leaves with its caller and the
 // pool holds none between dials: what one bounds is dials in flight, not connections held. A
 // caller redialling while another dials waits that dial out, which is what a loop that dials and
 // then waits for notifications for the life of the process can afford, and what the sender's
@@ -484,7 +484,7 @@ const listenerPoolSize = 1
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // The events outbox (outbox/lease.go) holds one for the life of the process, as does the test
-// hooks' fan-out (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
+// hooks' fan-out (api/test_hooks_fanout.go) in dispatchd-test; the delivery hub
 // (api/delivery_live_hub.go) and the event stream relay (api/event_stream_relay.go) each hold one
 // while something subscribes to them, and close it when the last subscriber leaves. A connection
 // of the shared pool held that long would be one fewer for every request, and a LISTEN on a
@@ -850,8 +850,8 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // outbox's LISTEN is its own rather than a registration on the hub, as the delivery hub's and the
 // relay's are: cmd/dispatch builds the outbox only with NATS, and the LISTEN starts and stops
 // inside outbox.Outbox.Run, while the hub takes no registration once it runs. The test hooks'
-// fan-out (api/test_hooks_fanout.go) holds a sixth under DISPATCH_TEST_HOOKS alone, which
-// production never sets, so it is not counted here.
+// fan-out (api/test_hooks_fanout.go) holds a sixth in dispatchd-test alone, the build with
+// -tags testhooks, which no deployment runs, so it is not counted here.
 const listenerConnections = 5
 
 // HNSWFreezeConnections counts the one direct per-pass connection on which hnswfreeze
@@ -927,16 +927,16 @@ var productionPoolSizes = PoolSizes{
 var minimumPoolSizes = PoolSizes{Shared: 2, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 // testHooksListenerConnections is the listener connection a process holds beyond
-// listenerConnections under DISPATCH_TEST_HOOKS: the test hooks' fan-out
-// (api/test_hooks_fanout.go). No deployment sets the hooks, so ConnectionsPerProcess leaves it out;
-// a connection budget is only ever a test process's, which runs with them, so a budget counts it.
+// listenerConnections in dispatchd-test, the build with -tags testhooks: the test hooks' fan-out
+// (api/test_hooks_fanout.go). No deployment runs that build, so ConnectionsPerProcess leaves it
+// out; a connection budget is only ever a test process's, which runs it, so a budget counts it.
 const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
-// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
-// process started without the hooks it is one more than it opens, an upper bound. It is the
-// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
+// (testHooksListenerConnections), which dispatchd-test holds. For a production build a test starts
+// it is one more than that build opens, an upper bound. It is the smallest connection budget that
+// keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // unscaledConnections is what a process given a connection budget reserves outside PoolSizes,

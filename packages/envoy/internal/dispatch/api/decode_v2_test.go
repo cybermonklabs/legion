@@ -597,7 +597,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 // versions are decoded and gated.
 func TestEveryRowTheTableMountsIsDecodable(t *testing.T) {
 	t.Parallel()
-	served := &server{deps: Deps{TestHooksEnabled: true}}
+	served := &server{deps: everyRouteDeps()}
 	routes := served.routes()
 	if faults := undecodableRoutes(routes); len(faults) > 0 {
 		t.Fatalf("%d route(s) the table mounts are undecodable:\n%s", len(faults), strings.Join(faults, "\n"))
@@ -721,7 +721,7 @@ func TestEveryListThatRendersItsRowsSaysItsPage(t *testing.T) {
 	tree, _ := readOpenAPITreeOf(t, apiV2)
 	document, _ := tree.(map[string]any)
 	var rendering []string
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+	for _, route := range servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes()) {
 		if !route.v2Bound() {
 			continue
 		}

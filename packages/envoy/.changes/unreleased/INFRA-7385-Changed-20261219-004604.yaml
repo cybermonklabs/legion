@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The production build of Dispatch's server (`go build ./cmd/dispatch`, `envoy-dispatch`) holds no
+  test hook: each hook path under `/api/v1` and `/api/v2/_test/` answers 404, and the server
+  refuses to start when any of dispatchd-test's `DISPATCH_TEST_*` settings is set, naming it.
+  `DISPATCH_TEST_HOOKS=1` no longer turns the hooks on. The server built with `-tags testhooks`
+  (`dispatchd-test`) serves them; every launcher of the hooks starts it, and the acceptance
+  compose file builds it from the `dispatchd-test` stage of `docker/Dockerfile`, which the release
+  image does not copy. `envoy-dispatch openapi` writes the two public documents with no hook, and
+  `dispatchd-test openapi` also writes the hooks' own document.
+time: 2026-12-19T00:46:04Z
+custom:
+    Issue: INFRA-7385

@@ -16,7 +16,7 @@ import (
 
 // updateGoldens has a test that holds this build to a golden write the golden instead:
 //
-//	go test ./internal/dispatch/pmdoc/ -run '^TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine$' -update
+//	go test -tags testhooks ./internal/dispatch/pmdoc/ -run '^TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine$' -update
 var updateGoldens = flag.Bool("update", false, "rewrite testdata/hard-break-before-html-grid.json from what TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine computes")
 
 // hardBreakGridPath is the golden of the grid (hardBreakGrid), which
@@ -626,7 +626,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 		t.Fatalf("read %s: %v", hardBreakGridPath, err)
 	}
 	if !bytes.Equal(committed, encoded) {
-		t.Errorf("%s differs from the rows this build computes: run `go test ./internal/dispatch/pmdoc/ -run '^%s$' -update`", hardBreakGridPath, t.Name())
+		t.Errorf("%s differs from the rows this build computes: run `go test -tags testhooks ./internal/dispatch/pmdoc/ -run '^%s$' -update`", hardBreakGridPath, t.Name())
 	}
 }
 

@@ -1102,7 +1102,18 @@ async function classifyCorpus(corpus: string, work: string): Promise<ClassedText
       // dropped. It is one package, never ./... : packages/daemon holds a test that pushes this
       // pod's workspace.
       await run(
-        ["go", "test", GO_PACKAGE, "-run", "^TestDifferentialDump$", "-count=1", "-timeout", "0"],
+        [
+          "go",
+          "test",
+          "-tags",
+          "testhooks",
+          GO_PACKAGE,
+          "-run",
+          "^TestDifferentialDump$",
+          "-count=1",
+          "-timeout",
+          "0",
+        ],
         GO_MODULE,
         join(shard.dir, "go.log"),
         {

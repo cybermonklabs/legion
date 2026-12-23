@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -9,16 +11,16 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-// contextEndLine is the line a server under Deps.TestHooksEnabled writes when a request's context
+// contextEndLine is the line a server under Deps.TestHooks.Enabled writes when a request's context
 // ends while its route's handler still runs (reportsContextEnd).
 const contextEndLine = "dispatch: test hook: a request's context ended while its handler ran"
 
 // routeOwnHandler is route's handler as routeLayers puts every layer around it: under
-// Deps.TestHooksEnabled, the handler that reports its context's end (reportsContextEnd), and on
+// Deps.TestHooks.Enabled, the handler that reports its context's end (reportsContextEnd), and on
 // every other server route.Handler itself, so a server without test hooks serves the handler as
-// it is.
+// it is. The production build's twin answers route.Handler.
 func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
-	if s.deps.TestHooksEnabled {
+	if s.deps.TestHooks.Enabled {
 		return s.reportsContextEnd(route.Handler)
 	}
 	return route.Handler
@@ -38,7 +40,7 @@ func (s *server) routeOwnHandler(route apiRoute) http.HandlerFunc {
 //
 // The handler runs on a child of that context of this function's own, which carries a
 // dispatchenvoy.SendRecorder; the listener client of a test-hooked server lists in it every send
-// made on a context made from the child (dispatchenvoy.WithSendRecorder). When this function's
+// made on a context made from the child (dispatchenvoy.WithSendRecorder, testHookEnvoyOptions). When this function's
 // goroutine runs, that context has ended, and that end cancels its children, the child among them,
 // in the same call as it starts the goroutine, in no fixed order. So the goroutine cancels the
 // child itself before it reads the recorder: a send made on a context the standard library derived
@@ -81,4 +83,15 @@ func sendsAttr(sends []dispatchenvoy.RecordedSend) slog.Attr {
 		attrs[i] = slog.String(send.Key, state)
 	}
 	return slog.Group("sends", attrs...)
+}
+
+// testHookEnvoyOptions are the listener client's options a test-hooked server adds (NewDeps):
+// with input.TestHooks.Enabled, the client lists each send in the SendRecorder its context
+// carries (dispatchenvoy.WithSendRecorder), which reportsContextEnd reads. The production build's
+// twin adds none.
+func testHookEnvoyOptions(input DepsInput) []dispatchenvoy.Option {
+	if !input.TestHooks.Enabled {
+		return nil
+	}
+	return []dispatchenvoy.Option{dispatchenvoy.WithSendRecorder()}
 }

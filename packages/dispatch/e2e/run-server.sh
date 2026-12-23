@@ -82,7 +82,7 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
 #
 # The CI reconcile: DISPATCH_TEST_CI_RECONCILE_INTERVAL and DISPATCH_TEST_CI_RECONCILE_AT_START pass
-# through, under DISPATCH_TEST_HOOKS=1, to a server whose caller sets them. Unset is the server's
+# through, as settings of dispatchd-test, to a server whose caller sets them. Unset is the server's
 # own five minutes and a first pass five minutes after startup; a driver of the CI reconcile
 # (acceptance/ci-reconcile-reads.sh) sets both.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
@@ -344,16 +344,17 @@ fi
 # group also needs the keyless Azure sign-in (DISPATCH_AZURE_*), which the sweep removes, so the
 # server refuses it at boot. Otherwise the group is the stand-in's: FAKE_MODEL_PORT names
 # e2e/fake-model.ts, which the harness starts beside the fake Envoy (e2e/harness-listeners.ts),
-# and the server takes it as DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so
-# every model group a run sets calls it, over plain HTTP and with no credential. The one group set
-# then is Rewrite and Define's, which a person chooses to use and which answers 503 with no group:
+# and dispatchd-test takes it as DISPATCH_TEST_MODEL_URL, a setting the production build refuses,
+# so every model group a run sets calls it, over plain HTTP and with no credential. The one group
+# set then is Rewrite and Define's, which a person chooses to use and which answers 503 with no
+# group:
 # its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
 # script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
 # Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
 # server no group, so it calls no model.
 #
-# With the stand-in, the server also ends a Define at 10s (DISPATCH_TEST_DEFINE_BOUND, under the
-# same DISPATCH_TEST_HOOKS=1) in place of its own 150 s (api.DefineBound,
+# With the stand-in, the server also ends a Define at 10s (DISPATCH_TEST_DEFINE_BOUND, a setting
+# dispatchd-test takes) in place of its own 150 s (api.DefineBound,
 # internal/dispatch/api/definitions.go), and with a model of the caller's it keeps its own, since a
 # real model can take longer. The rows of e2e/ask-card-define-ends.e2e.ts hold a Define in the
 # database until Dispatch ends it, and move the page's clock (page.clock) through the page's own
@@ -391,13 +392,16 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
 fi
 
 # The server binary, read before the sweep below: DISPATCH_E2E_SERVER_BIN names a prebuilt
-# envoy-dispatch this run executes instead of building one from this checkout
-# (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent), which
-# scripts/e2e/dispatch-two-builds.sh gives the build of an older commit so a base build and this
-# one run against one database, and which the browser harness gives B from DISPATCH_E2E_BINARY_B,
-# a previous release's build (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives
-# two builds at once. That build gets the same environment: a release ignores a setting it does
-# not know and refuses only the ones it removed, none of which is set here. A build the harness
+# Dispatch server this run executes instead of building dispatchd-test from this checkout
+# (scripts/e2e/dispatch-claimant-delivery.sh's DISPATCH_BIN is the precedent). The browser harness
+# sets it for Dispatch B to DISPATCH_E2E_BINARY_B, a previous release's build
+# (packages/envoy/scripts/build-dispatch-build.sh), so a browser drives two builds at once, and
+# boot_server in packages/dispatch/e2e/acceptance/lib-processes.sh sets it to the binary an
+# acceptance driver boots, this head's build or a base build. The build it names gets the same
+# environment. No removed setting is set here,
+# but the production build also refuses every named DISPATCH_TEST_* setting with a nonempty
+# value. A build from before the testhooks tag mounts its hooks and takes the DISPATCH_TEST_*
+# settings below only with the setting test_hooks_env gives it. A build the harness
 # gives must be legion-envoy-v30.11.0 or later (build-dispatch-build.sh refuses an older one):
 # that release adopts the held socket (DISPATCH_LISTEN_FD) and knows
 # DISPATCH_DEV_SIGNIN_SHARED_KEY, so it starts on the port the caller holds for it and signs
@@ -436,14 +440,15 @@ spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
 # sweep below: a settlement is when an `:::ask` block becomes an ask row and when live typing is
 # written as a version, so it is what every row that waits for one waits for. 250ms in place of
 # the document service's own 2 s default (internal/dispatch/docs/service.go), passed as
-# DISPATCH_TEST_SETTLE_DELAY under the DISPATCH_TEST_HOOKS=1 below, which the server requires with
-# it. The one class of row it changes is a row that proves a settlement did NOT happen inside a
-# window: that window must now be shorter than this delay, which the slow-row work owns. A caller
-# that set the variable itself keeps its own value, as it does for DISPATCH_E2E_SERVER_WEB_DIST.
+# DISPATCH_TEST_SETTLE_DELAY, a setting of dispatchd-test (test_hooks_env below says what an older
+# build needs with it). The one class of row it changes is a row that proves a settlement did NOT
+# happen inside a window: that window must now be shorter than this delay, which the slow-row work
+# owns. A caller that set the variable itself keeps its own value, as it does for
+# DISPATCH_E2E_SERVER_WEB_DIST.
 settle_delay="${DISPATCH_TEST_SETTLE_DELAY:-250ms}"
 
 # The two waits a provisional comment, ask or suggestion mark lives by, read before the sweep
-# below and passed under the same DISPATCH_TEST_HOOKS=1. A mark no row records is swept one
+# below and passed as dispatchd-test's settings. A mark no row records is swept one
 # unrecorded-mark TTL after the settlement that first saw it: 4s in place of the document
 # service's own minute (internal/dispatch/docs/service.go), which is the shortest value that
 # still lets a row tell that sweep from a socket reconnect - a reconnect takes about two seconds
@@ -456,7 +461,7 @@ mark_wait="${DISPATCH_TEST_MARK_WAIT:-250ms}"
 unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 
 # How long a sender keeps trying a listener that is being replaced before a send settles failed,
-# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 500ms in place of
+# read before the sweep below and passed as a setting of dispatchd-test. 500ms in place of
 # the server's own 12 s (listenerTakeoverWindow, internal/dispatch/api/envoy_resolve.go), which a
 # production sender spends so a send made as a listener hands over still reaches the session. No
 # row here proves that hand-off - the Go tests of internal/dispatch/api do - while a row whose
@@ -468,7 +473,7 @@ unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
 # How long an idle Postgres connection stays open in the server's pools before pgxpool closes it,
-# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 15s in place of
+# read before the sweep below and passed as a setting of dispatchd-test. 15s in place of
 # DATABASE_URL's idle time, else pgxpool's 30 minutes, retires idle backends across a long browser
 # shard while leaving active connections pooled and pool sizes unchanged. No colon, as for
 # DISPATCH_E2E_SPEC_ROOTS above, so empty and unset differ: a caller that set the variable keeps
@@ -477,12 +482,12 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
 # How many Postgres connections the server's pools open in all, read before the sweep below and
-# passed under the same DISPATCH_TEST_HOOKS=1: each pool is scaled down toward, never below, the
+# passed as a setting of dispatchd-test: each pool is scaled down toward, never below, the
 # smallest size that still serves its callers (store.ScaledPoolSizes), so at 30 the shared pool
 # holds 7 connections in place of production's 64 and the lease pool 7 in place of 36. Postgres
 # plans a statement once for each connection it runs on, and a prepared statement again on each
 # of its first five runs there, so a server that spreads a shard's statements over more
-# connections plans them more often. Medians of five runs of shard 20 (INFRA-8839): in
+# connections plans them more often. Medians of five runs of shard 20: in
 # ask-body-today at production's sizes a stack kept about 19 request connections, and its server
 # planned 44k of its 150k statements in 14.6 s; at 30 it planned 36k in 12.9 s. The shard's rows
 # took 714.5 s in place of 725.5 s, and no spec of it took more than 0.3 s longer. No colon, as
@@ -490,8 +495,8 @@ pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 # keeps its value, and an empty value keeps production's pool sizes.
 pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
 
-# How often the delivery reconcile pass runs, read before the sweep below and passed under the
-# same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
+# How often the delivery reconcile pass runs, read before the sweep below and passed as a setting
+# of dispatchd-test. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
 # caller that does not ask. A caller that sets it (a run proving a row survives a pass landing
 # inside its window) gets passes at that interval instead. Beside it, and the same way,
@@ -508,7 +513,7 @@ if [ -n "${DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY:-}" ]; then
 fi
 
 # How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
-# below and passed under the same DISPATCH_TEST_HOOKS=1.
+# below and passed as settings of dispatchd-test.
 ci_reconcile_env=()
 for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
   if [ -n "${!name:-}" ]; then
@@ -517,7 +522,7 @@ for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_ST
 done
 
 # How often the server stamps its row in the registry of live processes, read before the sweep
-# below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five seconds
+# below and passed as a setting of dispatchd-test. Unset is the server's own five seconds
 # (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
 # (docs.Service.RunSchemaAdmission), stays three beats of it (cmd/dispatch/startup_preflight.go).
 # The concurrent-edit witness's targets set it (packages/dispatch/BUILD.bazel), since each of their
@@ -570,7 +575,7 @@ fi
 # and logs it (merge-base run 41085647285 did that 1,522 times with the canary alone). Almost no
 # row reads a meaning-search result - the suite has no model service, so search answers
 # keyword-only whether the call is made and refused or never made at all - so
-# DISPATCH_TEST_EMBEDDER_OFF=1, under the DISPATCH_TEST_HOOKS=1 below, builds no embedder: the
+# DISPATCH_TEST_EMBEDDER_OFF=1, a setting of dispatchd-test, builds no embedder: the
 # queue's Run returns at once and no query is embedded. A caller that set the variable itself
 # keeps its own value, as it does for the settle delay above.
 #
@@ -679,6 +684,11 @@ if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
+# The switch below is for a server from before the testhooks tag, which DISPATCH_E2E_SERVER_BIN
+# may name (a previous release's build): such a build mounts its hooks and takes the DISPATCH_TEST_*
+# settings below only with it. dispatchd-test, the build above, takes it and ignores it.
+test_hooks_env=(DISPATCH_TEST_HOOKS=1)
+
 migrate_env=()
 if [ "$migrate_step" = "1" ]; then
   if ! env -i "$server_bin" migrate --help >/dev/null; then
@@ -697,7 +707,6 @@ if [ "$migrate_step" = "1" ]; then
   )
   migrate_env=(DISPATCH_MIGRATE_STEP=on)
 fi
-
 # The server inherits the database URL, App key and sign-in keys through its
 # process environment, not through command arguments. The two-build fixture
 # also exports its public browser monitoring application ID and client token.
@@ -741,7 +750,7 @@ exec "${listen[@]}" env \
   "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
-  DISPATCH_TEST_HOOKS=1 \
+  "${test_hooks_env[@]}" \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \

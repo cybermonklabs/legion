@@ -1,8 +1,7 @@
-//go:build !race
+//go:build !race && testhooks
 
 // The decode cap is 1 << 20 items, which a document cannot shrink below under the race detector.
 // docs_norace_placement_test runs this regression at full size.
-
 package docs
 
 import (

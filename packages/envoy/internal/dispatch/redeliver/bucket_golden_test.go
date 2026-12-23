@@ -31,7 +31,7 @@ var updateBucketGolden = flag.Bool("update", false, "rewrite testdata/bucket-gol
 // the rules the bytes do not.
 const bucketGolden = "testdata/bucket-golden.json"
 
-const rewriteBucketGolden = "go -C packages/envoy test -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
+const rewriteBucketGolden = "go -C packages/envoy test -tags testhooks -count=1 -run '^TestTheRedeliveryBucketKeepsItsFormat$' ./internal/dispatch/redeliver/ -args -update"
 
 // The deliveries of the golden, one for each state a record takes, by GUIDs fixed in the shape
 // GitHub gives an X-GitHub-Delivery.

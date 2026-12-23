@@ -134,8 +134,10 @@ build() {
   checkpoint "$output/binary-sha256.txt" binary-sha256.txt
 }
 
-# Every server build has -tags testhooks: freeze-test starts each with DISPATCH_TEST_HOOKS=1. Seed
-# mode also stamps its server builds as the image build does (packages/envoy/docker/Dockerfile), so
+# Every server build has -tags testhooks, the build that takes the DISPATCH_TEST_* settings.
+# freeze-test also starts each with DISPATCH_TEST_HOOKS=1, for seed mode's main build, which may
+# predate the tag and takes those settings only with it; a tagged build ignores it. Seed mode also
+# stamps its server builds as the image build does (packages/envoy/docker/Dockerfile), so
 # every process of one binary names one build to the Legion facts consumer; scenario mode's do not.
 if [ "$mode" = seed ]; then
   build dispatch-head "$root" ./cmd/dispatch -tags testhooks -ldflags "-X main.buildCommit=$head"

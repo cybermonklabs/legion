@@ -164,7 +164,9 @@ run() {
   pattern=${GO_TEST_NAMES//,/|}
   export CGO_ENABLED=1 LEGION_GO_JOB_ARTIFACTS="$evidence/artifacts"
   mkdir "$LEGION_GO_JOB_ARTIFACTS"
-  go -C "$GO_MODULE_DIR" test -json -count=1 -timeout 60m "${race[@]}" -run "^($pattern)\$" "$GO_PACKAGE_ARG" \
+  # testhooks is the tag every test of the Envoy module builds with; a module that names no such
+  # tag builds as it would without it.
+  go -C "$GO_MODULE_DIR" test -json -count=1 -timeout 60m -tags testhooks "${race[@]}" -run "^($pattern)\$" "$GO_PACKAGE_ARG" \
     > "$evidence/go.jsonl" 2> "$evidence/go.stderr.log" || status=$?
   report "$evidence" "$package" "$GO_TEST_NAMES" "$status" "$GO_MODULE_DIR"
 }

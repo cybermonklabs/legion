@@ -32,13 +32,14 @@ type lintInput struct {
 // lint with, so that a local run sees what CI sees. It runs check, or check --exact with --exact,
 // and then, whatever else check found, golangci-lint: it writes the lint file that check filled
 // with its two sections from write's model into a temporary directory, and runs golangci-lint run
-// -c <that file> from packages/envoy over the markers' patterns that cover a package, its output
-// and errors on stdout. It runs no golangci-lint where check gives it no input: where check could
-// not read the notes, the tree or the markers, or fill the lint file, or where the notes have an
-// order problem, which write refuses. It fails where check fails, or where golangci-lint reports a
-// finding or fails. golangci-lint is the executable that --golangci-lint names, else one that
-// buildGolangci builds into the temporary directory, and findGolangci refuses one that is not the
-// pinned release. It writes nothing in the checkout.
+// -c <that file> from packages/envoy over the markers' patterns that cover a package, once for each
+// build of golangciBuilds, its output and errors on stdout. It runs no golangci-lint where check
+// gives it no input: where check could not read the notes, the tree or the markers, or fill the
+// lint file, or where the notes have an order problem, which write refuses. It fails where check
+// fails, or where golangci-lint reports a finding or fails in either build. golangci-lint is the
+// executable that --golangci-lint names, else one that buildGolangci builds into the temporary
+// directory, and findGolangci refuses one that is not the pinned release. It writes nothing in the
+// checkout.
 func runLint(dir string, args []string, stdout io.Writer) error {
 	exact, exeFlag, err := lintArgs(args)
 	if err != nil {
@@ -85,21 +86,36 @@ func golangciRun(repo repository, input *lintInput, exeFlag string, stdout io.Wr
 		return err
 	}
 	fmt.Fprintf(stdout, "golangci-lint: %s, version %s\n", lint.path, lint.version)
-	cmd := exec.Command(lint.path, append([]string{"run", "-c", file}, patterns...)...)
-	cmd.Dir = repo.envoy
-	cmd.Stdout, cmd.Stderr = stdout, stdout
-	err = cmd.Run()
-	var exitErr *exec.ExitError
-	switch {
-	case err == nil:
-		return nil
-	case errors.As(err, &exitErr) && exitErr.Exited() && exitErr.ExitCode() == 1:
-		return errors.New("golangci-lint reports the findings above")
-	case errors.As(err, &exitErr) && exitErr.Exited():
-		return fmt.Errorf("golangci-lint exited %d", exitErr.ExitCode())
-	default:
-		return fmt.Errorf("run %s run -c %s in %s: %w", lint.path, file, repo.envoy, err)
+	var failed []error
+	for _, build := range golangciBuilds {
+		args := append(append([]string{"run", "-c", file}, build.flags...), patterns...)
+		cmd := exec.Command(lint.path, args...)
+		cmd.Dir = repo.envoy
+		cmd.Stdout, cmd.Stderr = stdout, stdout
+		err := cmd.Run()
+		var exitErr *exec.ExitError
+		switch {
+		case err == nil:
+		case errors.As(err, &exitErr) && exitErr.Exited() && exitErr.ExitCode() == 1:
+			failed = append(failed, fmt.Errorf("golangci-lint reports the findings above in %s", build.name))
+		case errors.As(err, &exitErr) && exitErr.Exited():
+			failed = append(failed, fmt.Errorf("golangci-lint exited %d in %s", exitErr.ExitCode(), build.name))
+		default:
+			failed = append(failed, fmt.Errorf("run %s %s in %s: %w", lint.path, strings.Join(args[:len(args)-len(patterns)], " "), repo.envoy, err))
+		}
 	}
+	return errors.Join(failed...)
+}
+
+// golangciBuilds are the two builds golangciRun lints over the same patterns, in this order: the
+// untagged one reads the production build and its !testhooks twins, and the testhooks one reads
+// the test hooks' own files, which the untagged run never loads.
+var golangciBuilds = []struct {
+	name  string
+	flags []string
+}{
+	{"the production build", nil},
+	{"the testhooks build", []string{"--build-tags", "testhooks"}},
 }
 
 // runBuildGolangci is build-golangci-lint: it builds the pinned golangci-lint at the path its one

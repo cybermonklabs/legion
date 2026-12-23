@@ -530,13 +530,6 @@ func typedParagraph(t *testing.T, text string) []byte {
 	return update
 }
 
-// historyCarries reports whether any update of history, a document's stored rows, carries text:
-// ygo keeps a string an update inserts as its UTF-8 bytes, so an edit the room took and stored is
-// found in the rows it was stored in, whatever later rows or a compaction made of them.
-func historyCarries(history []historyRow, text string) bool {
-	return slices.ContainsFunc(history, func(row historyRow) bool { return bytes.Contains(row.update, []byte(text)) })
-}
-
 // requireTheRevokesCloseFrame fails unless the socket's end is the revoke's own close
 // (revokesCloseBeganBeforeTheEnd).
 func requireTheRevokesCloseFrame(t *testing.T, writes []socketWrite, revokedAt, closedAt time.Time) {

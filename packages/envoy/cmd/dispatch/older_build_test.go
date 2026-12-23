@@ -122,7 +122,7 @@ func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
-// buildAtNewerVersion is this tree's envoy-dispatch with an embedded blocks.json one schema version
+// buildAtNewerVersion is this tree's dispatchd-test with an embedded blocks.json one schema version
 // ahead and declaring the typed block newer at that version, as the release introducing it would
 // ship it. The change is a Go overlay of the one file, so the tree itself is not touched: Bazel's
 // envoy-dispatch-newer (checkoutBuildsEnv), or under go test a cmdtest build with the overlay
@@ -174,7 +174,7 @@ var newerBuildOverlay struct {
 }
 
 // newerBuildCommand writes the overlay for the next schema version once per test process and
-// returns the command that builds envoy-dispatch with it.
+// returns the command that builds dispatchd-test with it.
 func newerBuildCommand() (cmdtest.Command, error) {
 	newerBuildOverlay.once.Do(func() {
 		newerBuildOverlay.dir, newerBuildOverlay.err = os.MkdirTemp("", "dispatch-newer-overlay-")

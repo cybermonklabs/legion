@@ -3,7 +3,7 @@
 // The program that captures the two STREAM.INFO answers TestStoredKeysTakesThePageOfTheLeaderAlone
 // reads, run by hand, and only when the module's nats-server changes, from packages/envoy:
 //
-//	go test -tags capture -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
+//	go test -tags capture,testhooks -run '^TestCaptureStreamInfoAnswers$' ./internal/bus/
 //
 // The test target //.github/scripts:check_biome_tree (.github/scripts/check-biome-tree.sh) holds
 // every JSON file of the repository to Biome's layout, and the server sends an answer on one line,

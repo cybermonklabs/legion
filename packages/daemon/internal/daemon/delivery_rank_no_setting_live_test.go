@@ -878,7 +878,7 @@ func (b *rankBoardRig) projectsSchema() string {
 }
 
 // rankTwoBuildsTest is the repository's two-build test of the cutover, and the next three are its
-// migration controls (cmd/dispatch/twobuild_delivery_rank_migrations_test.go).
+// migration controls (cmd/dispatch/twobuild_delivery_rank_migrations_testhooks_test.go).
 const (
 	rankTwoBuildsTest                = "TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone"
 	rankMigrationRunnerControlTest   = "TestTheDeliveryRankMigrationRunnerControlNamesTheProjectsLock"
@@ -888,7 +888,7 @@ const (
 
 // noSettingTwoBuilds is c-no-setting's "Two builds". The release before this change and the
 // release of this change serve one database side by side through the repository's two-build test
-// (cmd/dispatch/twobuild_delivery_rank_cutover_test.go), whose previous build is the earlier
+// (cmd/dispatch/twobuild_delivery_rank_cutover_testhooks_test.go), whose previous build is the earlier
 // release (DISPATCH_PREVIOUS_BUILD): before the cutover the earlier release's project reads and
 // rank route keep working, after it its project reads still work and its rank route answers no
 // decision, and after the rollback script it serves alone and answers board_rank_alone. Then the
@@ -909,14 +909,14 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 		rankZeroRowForeignKeyWriteTest,
 	}
 	pattern := "^(" + strings.Join(tests, "|") + ")$"
-	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
+	test := exec.CommandContext(t.Context(), "go", "test", "-tags", "twobuild,testhooks", "-count=1", "-timeout", "15m", "-v", "-run", pattern, "./cmd/dispatch")
 	test.Dir = filepath.Join(p.root, "packages/envoy")
 	// The test database's DSN goes in the environment alone, so a failure line names no credential.
 	test.Env = append(os.Environ(), "DISPATCH_PREVIOUS_BUILD="+dir, "DISPATCH_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"))
 	raw, err := test.CombinedOutput()
 	out := string(raw)
 	if err != nil {
-		t.Fatalf("go test -tags twobuild -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v\n%s", pattern, dir, err, out)
+		t.Fatalf("go test -tags twobuild,testhooks -run %s ./cmd/dispatch with DISPATCH_PREVIOUS_BUILD=%s: %v\n%s", pattern, dir, err, out)
 	}
 	for _, name := range tests {
 		if !strings.Contains(out, "--- PASS: "+name+" (") {
@@ -931,7 +931,7 @@ func (p *deliveryRankProof) noSettingTwoBuilds() {
 			p.note("two-build test: %s", strings.TrimSpace(line))
 		}
 	}
-	p.note("go test -tags twobuild -run %s with DISPATCH_PREVIOUS_BUILD=%s passed in %s", pattern, dir, time.Since(started).Round(time.Millisecond))
+	p.note("go test -tags twobuild,testhooks -run %s with DISPATCH_PREVIOUS_BUILD=%s passed in %s", pattern, dir, time.Since(started).Round(time.Millisecond))
 
 	board := p.earlierBoard()
 	binary, env := p.earlierServer()

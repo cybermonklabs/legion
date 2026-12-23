@@ -75,9 +75,12 @@
 # extensions that schema holds, and it leaves what the run wrote there for inspection. The driver
 # uses isolated SQL fixtures for head and delivery rows, a retained event with its issue sequence,
 # and the advisory lease that holds the delivery reconcile while another writer is tested.
-# DISPATCH_BIN is optional and names a prebuilt envoy-dispatch: built from the base commit it is
+# DISPATCH_BIN is optional and names a prebuilt Dispatch server: built from the base commit it is
 # this change's negative control, and it fails at the first result write, the route it does not
-# serve; unset, the script builds ./cmd/dispatch from this checkout.
+# serve; unset, the script builds dispatchd-test (./cmd/dispatch with -tags testhooks) from this
+# checkout. The negative control predates the tag and needs DISPATCH_TEST_HOOKS=1 to turn its
+# hooks on. When the last pin to a build from before the tag moves to a tagged build, remove the
+# setting from the launchers and remove its row from dispatchd-test's settings table.
 # VERIFICATION_RESULTS_E2E_DISPATCH_CLI is optional and names the bin/dispatch.ts the driver runs
 # in place of this checkout's packages/envoy-client/bin/dispatch.ts; the run refuses a value that
 # is not a readable file and makes it absolute, since `dash-refused` runs the command in another
@@ -221,9 +224,9 @@ evidence=$work
 note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
-  dispatch_bin=$work/bin/envoy-dispatch
+  dispatch_bin=$work/bin/dispatchd-test
   go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  note "built dispatchd-test (-tags testhooks) from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
@@ -284,11 +287,13 @@ begin dispatch
 # harness's own server runs with (packages/dispatch/e2e/run-server.sh): it is what makes the
 # delivery intake run at all, and every call it makes goes to the fake GitHub above.
 #
-# The delivery reconcile runs every two seconds here, under the test hooks, in place of the five
-# minutes a deployment runs it at (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
+# The delivery reconcile runs every two seconds here, in place of the five minutes a deployment
+# runs it at (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, a setting of dispatchd-test;
 # packages/dispatch/e2e/run-server.sh runs it the same way), and its first pass runs as the server
 # starts: the attribution case waits for a pass to re-judge two stored rows, and a run that waited
-# five minutes for one would be no proof a reader runs.
+# five minutes for one would be no proof a reader runs. DISPATCH_BIN may name a base build from
+# before the testhooks tag, which takes those settings only with the DISPATCH_TEST_HOOKS=1 below;
+# dispatchd-test takes the switch and ignores it.
 agent_token=$(openssl rand -hex 24)
 app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throwaway App key"
 # Its settings are this shell's and reach the server through the environment

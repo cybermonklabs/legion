@@ -420,7 +420,7 @@ It fails if Quint or its pinned evaluator is missing.
 Run it from the repository root:
 
 ```sh
-go -C packages/envoy test -count=1 -v ./modelreplay/fixturelock
+go -C packages/envoy test -tags testhooks -count=1 -v ./modelreplay/fixturelock
 ```
 
 ### Build Jobs

@@ -103,18 +103,24 @@ The committed file holds nothing between those markers, so `golangci-lint run -c
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-The test hooks, and every test that uses one, build only under `testhooks`, so the tests run
-with it, as Bazel builds every test of this module. Without the tag, `go test` builds the
-production code and skips each test that uses a hook, and still prints `ok`; the untagged
-`go vet ./...` checks that the production build compiles.
+The test hooks build only under `testhooks`; a test that uses one builds only under that tag,
+skips without it, or runs untagged against a production twin that does nothing; so run the
+module's tests with the tag, as Bazel builds every test of this module. Without the tag, `go test`
+checks the production build and still prints `ok`; the untagged `go vet ./...` checks that the
+production build compiles.
 
 A test split out of `<name>_test.go` because it uses a hook goes in `<name>_testhooks_test.go`,
 under `//go:build testhooks` or the origin file's constraint `&& testhooks`; a file whose every
 test uses a hook keeps its name under the tag. A test of the production path a hook replaces goes
-in a file under `//go:build !testhooks` (`<name>_nohooks_test.go`), which no tagged run compiles:
+in a file under `//go:build !testhooks` (such as `<name>_nohooks_test.go`), which no tagged run compiles:
 `bash scripts/production-unit.sh`, Bazel's `//packages/envoy:production_unit`, runs every test of
 the test files only the untagged build compiles (`scripts/testfuncs` reads them with go/parser,
-as `go test` does), untagged, and fails unless each reports its own pass and `go test` exits 0.
+as `go test` does), and each production-path test its target names (`<package directory>:<test>`,
+a test both builds compile), untagged, and fails unless each reports its own pass and `go test`
+exits 0.
+It also fails on a fuzz target or an example in such a file, which `go test -run` would run beside
+the tests, and on a test file of the module that neither build compiles whose `//go:build` line
+negates `testhooks` (such as `natslive && !testhooks`), whose tests no run compiles.
 
 The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
 `go vet ./...` runs none of them, so the last line builds the tool and vets the module with
@@ -137,7 +143,7 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
+Build tags hold the slow and live suites, which `go test -tags testhooks ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
 The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.

@@ -22,7 +22,7 @@ import (
 // api hold a settlement there to race an issue's close against it. It is set before the service
 // settles anything, since a settlement reads it unlocked.
 func (s *Service) AfterSettleLockForTest(hook func(room string)) {
-	s.afterSettleLock = hook
+	s.settleSeams.afterSettleLock = hook
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption

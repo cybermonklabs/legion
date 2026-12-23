@@ -20,8 +20,8 @@ command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
-(cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
-(cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
+(cd "$base_envoy" && go test -c -tags testhooks -o "${workdir}/base.test" ./internal/dispatch/api)
+(cd "$head_envoy" && go test -c -tags testhooks -o "${workdir}/head.test" ./internal/dispatch/api)
 
 # Appends one run's "p50=<duration> p95=<duration>" line to runs.txt, read whether or not the test
 # passed: an older checkout's test also fails on an absolute bound after logging it.

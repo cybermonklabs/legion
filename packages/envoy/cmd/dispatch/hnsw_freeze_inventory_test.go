@@ -141,8 +141,8 @@ func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 		},
 	})
 	process.waitHealthy(t)
-	// Only the threshold is overridden, under the fixture's DISPATCH_TEST_HOOKS=1. An hourly
-	// loop must make its first pass at startup; shortening its interval would hide that defect.
+	// Only the threshold is overridden. An hourly loop must make its first pass at startup;
+	// shortening its interval would hide that defect.
 	inventory := testwait.Until(t,
 		"the first HNSW freeze pass to log its complete startup inventory (including below-threshold tables, distinct from vacuum run lines)",
 		func() (withOutput[string], bool) {

@@ -169,7 +169,7 @@ func smokeImage(t *testing.T) string {
 			"  img=$(docker buildx build --load -q " +
 			"-f packages/envoy/docker/Dockerfile .)\n" +
 			"then, in packages/envoy:\n" +
-			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
+			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke,testhooks -v ./internal/smoke/\n" +
 			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
 			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
 			"image that had since changed. In CI the build is a step of its own: in ci.yaml's " +

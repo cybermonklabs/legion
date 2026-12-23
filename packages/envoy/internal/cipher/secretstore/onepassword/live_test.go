@@ -31,7 +31,7 @@ import (
 //
 //	BROKER_ONEPASSWORD_LIVE_VAULT=<vault id> OP_SERVICE_ACCOUNT_TOKEN=<read-write token> \
 //	OP_SERVICE_ACCOUNT_TOKEN_READONLY=<read-only token> \
-//	  go test -v -tags onepasswordlive ./internal/cipher/secretstore/onepassword/ -run OnePassword -count=1
+//	  go test -v -tags onepasswordlive,testhooks ./internal/cipher/secretstore/onepassword/ -run OnePassword -count=1
 //
 // Never point them at the vault named Agent: it holds the website logins the agents use, and these
 // tests create, change and archive items.

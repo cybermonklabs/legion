@@ -484,6 +484,9 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 	}
 	portFile := filepath.Join(dir, label+".port")
 	cmd := exec.CommandContext(ctx, python, filepath.Join(root, "scripts/e2e/lib/held-port.py"), "exec", "--port-file", portFile, "--fd-env", "DISPATCH_LISTEN_FD", "--env", "DISPATCH_PORT={port}", "--", binary)
+	// DISPATCH_TEST_HOOKS=1 is for seed mode's main build, which may predate the testhooks tag and
+	// takes the DISPATCH_TEST_* settings only with it; the head's builds, built with
+	// -tags testhooks, take the setting and ignore it.
 	env := map[string]string{"PATH": os.Getenv("PATH"), "TMPDIR": os.Getenv("TMPDIR"), "HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
 		"DATABASE_URL": dsn, "DISPATCH_AGENT_TOKEN": "freeze-proof-local-agent", "DISPATCH_IDENTITY": "header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_WEB_DIST": home, "DISPATCH_TEST_HOOKS": "1", "DISPATCH_NATS_DISABLED": "1"}
