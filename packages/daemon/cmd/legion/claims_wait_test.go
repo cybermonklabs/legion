@@ -120,7 +120,7 @@ func TestClaimsWaitDefaultsToOneMinute(t *testing.T) {
 // then holds is refused once the command's own minute-or-less is gone, counted from its first
 // request rather than restarted by each list it makes. The lists it made say so without a clock:
 // one every suspendPoll of the call's own clock, whose every wait returns at once (steppedClock),
-// so a call held to its minute makes a minute / suspendPoll of them, no more and no fewer. The
+// so a call held to its 10 s makes 10 s / suspendPoll of them, no more and no fewer. The
 // refusal names the claim's state and why a held suspension can outlast the stop timeout.
 func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
 	t.Parallel()
@@ -132,21 +132,21 @@ func TestTheWaitBoundsTheWholeSuspendCall(t *testing.T) {
 		suspend = claimsSuspend(c)
 		return suspend
 	}, &out, &errb)
-	if err := cmd.ParseFlags([]string{"--port", port, "--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", "1m"}); err != nil {
+	if err := cmd.ParseFlags([]string{"--port", port, "--operator-token-file", operatorTokenFile(t), "--claim", string(architectClaim), "--wait", "10s"}); err != nil {
 		t.Fatalf("the flags were refused: %v", err)
 	}
 	done := make(chan int, 1)
 	go func() { done <- suspend(context.Background(), nil) }()
 
-	code := testwait.Receive(t, "legion claims suspend with --wait 1m while its suspension stays held", done)
+	code := testwait.Receive(t, "legion claims suspend with --wait 10s while its suspension stays held", done)
 
 	if code != 1 || out.String() != "" {
 		t.Fatalf("suspend exited %d printing %q while its suspension stayed held, want 1 and nothing printed", code, out.String())
 	}
-	if want := "is still working after the --wait bound of 1m0s, its suspension held"; !strings.Contains(errb.String(), want) {
+	if want := "is still working after the --wait bound of 10s, its suspension held"; !strings.Contains(errb.String(), want) {
 		t.Fatalf("suspend said %q, want %q", errb.String(), want)
 	}
-	if got, want := lists(), int(time.Minute/suspendPoll); got != want {
-		t.Fatalf("the command listed the claims %d times, want %d, one every suspendPoll of its minute", got, want)
+	if got, want := lists(), int(10*time.Second/suspendPoll); got != want {
+		t.Fatalf("the command listed the claims %d times, want %d, one every suspendPoll of its 10 s", got, want)
 	}
 }

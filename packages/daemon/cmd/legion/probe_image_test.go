@@ -1355,3 +1355,15 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeImageRefusesThePodsOwnTestDatabaseItCannotStartInTheBootRun(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv, inImage); it changes the whole process's working directory (inImage).
+	img := inImage(t, thisBinarysContract, imageOmp(t))
+	t.Setenv(bootprobe.ImageProbeRunVariable, bootprobe.ImageProbeRunBoot)
+
+	code, stdout, stderr := probeImage(img.flags("--test-postgres", t.TempDir())...)
+
+	if code != 1 || strings.Contains(stdout, bootprobe.OKPrefix) || !strings.Contains(stdout+stderr, "the pod's own test database") {
+		t.Errorf("probe-image --test-postgres in the boot run over an image whose PATH holds no legion-testpg = %d, stdout %q, stderr %q; want exit 1 naming the pod's own test database and no OK line", code, stdout, stderr)
+	}
+}
