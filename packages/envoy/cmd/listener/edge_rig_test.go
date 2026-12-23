@@ -227,7 +227,7 @@ func (r *edgeRig) placeBoundElsewhere(t *testing.T, id string, projects []string
 		MachineID: "shared-listener", Projects: projects, SelfSubscribed: true, Title: id,
 		Edge: session.NewEdgeBinding("token-"+id, "outside@example.com", time.Now().UnixMilli()),
 	}
-	if _, revision, err := r.deps.sessions.BindEdgeWithin(t.Context(), id, entry, func() error { return nil }, nil); err != nil || revision == 0 {
+	if _, revision, err := r.deps.sessions.ReserveRegistration(t.Context(), id, entry, func() error { return nil }, nil); err != nil || revision == 0 {
 		t.Fatalf("bind previous session %s: revision %d, error %v", id, revision, err)
 	}
 	entry.Delivery = session.DeliveryConsumer

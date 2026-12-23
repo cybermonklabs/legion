@@ -124,13 +124,14 @@ export async function bootConsumer(
     /** The first consumer answer reports a gap: messages aged out before the consumer's start. */
     readonly gap?: boolean;
     /**
-     * The listener refuses every registration with this status and reason until `accept()`,
-     * with `error` as its message (`this session was given no durable consumer` without it).
+     * The listener refuses every registration with this answer until `accept()`.
      */
     readonly refuse?: {
       readonly status: number;
+      readonly code?: string;
       readonly reason?: string;
       readonly error?: string;
+      readonly retryAfter?: string;
     };
     readonly entries?: readonly unknown[];
     readonly turn?: "idle" | "streaming";
@@ -209,9 +210,15 @@ export async function bootConsumer(
         return new Response(
           JSON.stringify({
             error: refusing.error ?? "this session was given no durable consumer",
+            code: refusing.code,
             reason: refusing.reason,
           }),
-          { status: refusing.status }
+          {
+            status: refusing.status,
+            ...(refusing.retryAfter === undefined
+              ? {}
+              : { headers: { "Retry-After": refusing.retryAfter } }),
+          }
         );
       }
       for (const topic of body.topics) options.registry?.topics.add(topic);
@@ -351,11 +358,7 @@ export async function bootConsumer(
       refusing = undefined;
     },
     /** The listener refuses every registration from here on, as `options.refuse` does. */
-    refuse: (refusal: {
-      readonly status: number;
-      readonly reason?: string;
-      readonly error?: string;
-    }) => {
+    refuse: (refusal: NonNullable<typeof options.refuse>) => {
       refusing = refusal;
     },
     /** The listener holds each registration from here on on the wire, until `release`. */

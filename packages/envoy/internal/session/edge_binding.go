@@ -4,7 +4,7 @@ package session
 // listener: an agent token names a person, not a session, so the session's record is the one
 // place that says which token's session it is (SessionEntry.Edge). The first edge-forwarded
 // registration creates the record bound to its token before it changes anything else of the
-// session (BindEdgeWithin). Registration and claim refresh write over a binding only on behalf of
+// session (ReserveRegistration). Registration and claim refresh write over a binding only on behalf of
 // the bound token (write, PutClaimRefresh), so another credential cannot move the session onto
 // unbound delivery. Deleting the record removes the binding; a conditional delete for an edge
 // token can remove only its own binding (DeleteConditions.EdgeToken).
@@ -113,7 +113,7 @@ func (k edgeKeys) binding(key string) (*EdgeBinding, error) {
 }
 
 // EdgePlaceholder reports whether e is the record a first edge-forwarded registration holds its
-// session's binding with (BindEdgeWithin) until that registration's own entry write lands: bound
+// session's binding with (ReserveRegistration) until that registration's own entry write lands: bound
 // to an agent token and naming no consumer delivery, which no registration this build answers
 // leaves, since an edge registration is refused where it can give no consumer. It holds the
 // binding and nothing else, so no reader of a session takes it for one: Get, Refresh and
@@ -148,77 +148,37 @@ func (r *SessionRegistry) EdgeBound(sessionID string) bool {
 // survives this long can be reclaimed without a live request still using it.
 const registrationPlaceholderAbandoned = 30 * time.Second
 
-// ErrSharedRegistrationPending means a first shared registration holds the session ID but has
-// not settled its record. A competing request must retry rather than change that session.
-var ErrSharedRegistrationPending = errors.New("the session's first shared registration is pending")
+// ErrRegistrationPending means a first registration holds the session ID but has
+// not settled its record. A competing request must retry.
+var ErrRegistrationPending = errors.New("the session's first registration is pending")
 
-// ReserveSharedRegistration reserves a missing session ID before the first shared registration can
-// change interests, filters, or the known-session record. The compare-and-swap fences against
-// BindEdgeWithin on every listener. A settled shared record needs no reservation and returns zero.
-// A pending shared record can be replaced after its request budget and cleanup have expired.
-func (r *SessionRegistry) ReserveSharedRegistration(ctx context.Context, sessionID, machineID, admissionToken string, sent bus.Sent) (uint64, error) {
-	if machineID == "" || admissionToken == "" {
-		return 0, fmt.Errorf("reserve session %s: %w: the registration must name a machine and admission token", sessionID, ErrEntryUnbound)
-	}
-	kv, epoch := r.watcher.Handle()
-	for range entryWriteLosses {
-		stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
-		if err != nil {
-			return 0, fmt.Errorf("read session %s from the bucket's stream leader to reserve it: %w", sessionID, err)
-		}
-		now := r.now()
-		if found {
-			switch {
-			case stored.Edge != nil:
-				return 0, ErrEdgeNotBound
-			case !stored.RegistrationPending:
-				return 0, nil
-			case now.Sub(time.UnixMilli(stored.UpdatedAt)) < registrationPlaceholderAbandoned:
-				return 0, ErrSharedRegistrationPending
-			}
-		}
-		entry := SessionEntry{
-			SessionID: sessionID, MachineID: machineID, UpdatedAt: now.UnixMilli(),
-			AdmissionToken: admissionToken, RegistrationPending: true,
-		}
-		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, sent)
-		if err != nil {
-			return 0, fmt.Errorf("reserve session %s for shared registration: %w", sessionID, err)
-		}
-		if !lost {
-			return written, nil
-		}
-	}
-	return 0, fmt.Errorf("%w: reserve session %s for shared registration", ErrWriteConflict, sessionID)
-}
-
-// BindEdgeWithin is the first step of an edge-forwarded registration of sessionID, taken before
-// the registration changes anything of the session (its known-session record, its role claims, its
-// interest row, its consumer): it acquires the binding. It reads the record from the bucket
-// stream's leader. It returns any settled record or another active edge placeholder with
-// revision zero and refuses a fresh shared reservation. Where no record stands, or a shared
-// reservation or an edge placeholder of this token has been abandoned, it asks admit once.
-// If admit passes, it writes the placeholder at the revision it read, so only one competing
-// first registration can hold the session ID. The caller receives the new revision for cleanup.
+// ReserveRegistration acquires the session ID before changing its known record,
+// interests, claims or consumer. A shared registration supplies MachineID and
+// AdmissionToken. An edge registration supplies MachineID, Edge and Projects,
+// and a check of its token's recorded principal to run before the first write.
+// A matching settled record needs no reservation and returns revision zero.
+// Either credential may replace an abandoned unbound reservation; only the
+// matching token may replace its own abandoned bound placeholder.
 //
-// The record it writes names no delivery, so no relay starts for it and the topic fan-out
-// delivers it nothing (SessionEntry.Delivery) until the registration's own write: it exists to
-// hold the binding. A read the leader did not answer is the error, and so is admit's. After
-// entryWriteLosses writes another writer beat, each followed by a read that found no writer's
-// record, it answers ErrWriteConflict. sent counts each placeholder write attempt.
-func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, entry SessionEntry, admit func() error, sent bus.Sent) (stored SessionEntry, created uint64, err error) {
-	if entry.Edge == nil {
-		return SessionEntry{}, 0, fmt.Errorf("bind session %s to an agent token: the entry names no token", sessionID)
+// An acquired reservation has no consumer. Its revision allows cleanup of
+// only that reservation if the registration fails. A check runs at most once
+// even if a competing write makes the operation read the leader again.
+func (r *SessionRegistry) ReserveRegistration(ctx context.Context, sessionID string, entry SessionEntry, checkEdgePrincipal func() error, sent bus.Sent) (SessionEntry, uint64, error) {
+	edge := entry.Edge != nil
+	if entry.MachineID == "" || (!edge && entry.AdmissionToken == "") || edge != (checkEdgePrincipal != nil) {
+		return SessionEntry{}, 0, fmt.Errorf("reserve session %s: %w: incomplete registration authority", sessionID, ErrEntryUnbound)
 	}
-	if entry.MachineID == "" {
-		return SessionEntry{}, 0, fmt.Errorf("bind session %s to an agent token: %w: the entry names no machine", sessionID, ErrEntryUnbound)
+	placeholder := SessionEntry{
+		SessionID: sessionID, MachineID: entry.MachineID,
+		AdmissionToken: entry.AdmissionToken, RegistrationPending: !edge,
+		Edge: entry.Edge, Projects: entry.Projects,
 	}
 	kv, epoch := r.watcher.Handle()
-	admitted := false
+	checked := false
 	for range entryWriteLosses {
 		stored, revision, found, err := readEntryFromLeader(ctx, kv, sessionID)
 		if err != nil {
-			return SessionEntry{}, 0, fmt.Errorf("read session %s from the bucket's stream leader to bind it: %w", sessionID, err)
+			return SessionEntry{}, 0, fmt.Errorf("read session %s from the bucket's stream leader to reserve it: %w", sessionID, err)
 		}
 		now := r.now()
 		if found {
@@ -226,34 +186,38 @@ func (r *SessionRegistry) BindEdgeWithin(ctx context.Context, sessionID string, 
 			switch {
 			case stored.RegistrationPending:
 				if !abandoned {
-					return SessionEntry{}, 0, ErrSharedRegistrationPending
+					return stored, 0, ErrRegistrationPending
 				}
-			case abandoned && stored.EdgePlaceholder() && stored.BoundTo(entry.Edge.token):
+			case edge != (stored.Edge != nil), edge && !stored.BoundTo(entry.Edge.Token()):
+				return stored, 0, ErrEdgeNotBound
+			case stored.EdgePlaceholder():
+				if !abandoned {
+					return stored, 0, ErrRegistrationPending
+				}
 			default:
 				return stored, 0, nil
 			}
 		}
-		if !admitted {
-			if err := admit(); err != nil {
+		if edge && !checked {
+			if err := checkEdgePrincipal(); err != nil {
 				return SessionEntry{}, 0, err
 			}
-			admitted = true
+			checked = true
 		}
-		entry.SessionID = sessionID
-		entry.UpdatedAt = now.UnixMilli()
-		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision, sent)
+		placeholder.UpdatedAt = now.UnixMilli()
+		written, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, placeholder, stored.UpdatedAt, stored.WrittenAt, revision, sent)
 		if err != nil {
-			return SessionEntry{}, 0, fmt.Errorf("bind session %s to an agent token: %w", sessionID, err)
+			return SessionEntry{}, 0, fmt.Errorf("reserve session %s: %w", sessionID, err)
 		}
 		if !lost {
-			return entry, written, nil
+			return placeholder, written, nil
 		}
 	}
-	return SessionEntry{}, 0, fmt.Errorf("%w: bind session %s to an agent token", ErrWriteConflict, sessionID)
+	return SessionEntry{}, 0, fmt.Errorf("%w: reserve session %s", ErrWriteConflict, sessionID)
 }
 
 // EdgeSessionsAheadOf is how many live sessions bound to an agent token of owner stand ahead of
-// sessionID's first edge-forwarded registration, whose record BindEdgeWithin created at revision,
+// sessionID's first edge registration, whose record ReserveRegistration created at revision,
 // in the order of the bucket's stream: the count that registration is admitted or refused on
 // (cmd/listener's bindEdgeRegistration). It first waits until this registry's copy follows the
 // bucket and has applied a record at or past revision (kvwatch.Watcher.WaitApplied), so every
@@ -312,7 +276,7 @@ func (r *SessionRegistry) LiveEdgeSessionsOf(owner string) int {
 	return live
 }
 
-// ReleaseEdgeBinding deletes the placeholder BindEdgeWithin or ReserveSharedRegistration created
+// ReleaseEdgeBinding deletes the placeholder ReserveRegistration created
 // if that first registration fails. A record written since (the registration's own
 // write, another registration's) is kept: the delete is fenced on revision (bus.KeyValue.DeleteAt),
 // and its refusal is no error. sent counts each delete sent, including a refusal.

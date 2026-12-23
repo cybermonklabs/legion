@@ -30,9 +30,6 @@ func (a listenerAPIAuth) admitEdge(w http.ResponseWriter, r *http.Request) (agen
 	}
 	caller, err := a.edgeTokens.Admit(r.Context(), raw)
 	if err == nil {
-		err = EdgeAdmits(caller)
-	}
-	if err == nil {
 		return caller, true
 	}
 	var unavailable *agenttoken.UnavailableError
@@ -126,7 +123,7 @@ func interestChangeAuthority(r *http.Request, sessions *session.SessionRegistry,
 			return session.ErrEdgeNotBound
 		}
 		if found && entry.RegistrationPending {
-			return session.ErrSharedRegistrationPending
+			return session.ErrRegistrationPending
 		}
 		return nil
 	}
@@ -139,46 +136,38 @@ func firstRegistrationInFlight() *edgeRefusal {
 }
 
 func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request, id, machine, admissionToken string) (uint64, *edgeRefusal, error) {
-	caller, ok := agentCallerOf(r)
-	if !ok {
-		revision, err := d.sessions.ReserveSharedRegistration(ctx, id, machine, admissionToken,
-			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
-		switch {
-		case errors.Is(err, session.ErrEdgeNotBound):
-			return 0, wrongEdgeBinding(), nil
-		case errors.Is(err, session.ErrSharedRegistrationPending):
-			return 0, firstRegistrationInFlight(), nil
-		default:
-			return revision, nil, err
+	caller, edge := agentCallerOf(r)
+	entry := session.SessionEntry{MachineID: machine, AdmissionToken: admissionToken}
+	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
+	var checkEdgePrincipal func() error
+	if edge {
+		if !bus.SubjectToken(id) {
+			return 0, refuseEdge(http.StatusBadRequest, edgeSessionNotBoundReason, "session_id must be one subject token", "session_id"), nil
+		}
+		entry.Projects, entry.Edge = caller.Projects, edgeBindingOf(caller)
+		entry.AdmissionToken = ""
+		sent = sentSeries(d.checkCounters.EdgeSessionWrites, "kind", "binding_create")
+		checkEdgePrincipal = func() error {
+			principal, state, err := recordedPrincipal(ctx, d.clk(), d.known, id)
+			if err != nil {
+				return err
+			}
+			if state == principalRecorded && principal != edgeTokenPrincipalPrefix+caller.TokenID {
+				return session.ErrEdgeNotBound
+			}
+			return nil
 		}
 	}
-	if !bus.SubjectToken(id) {
-		return 0, refuseEdge(http.StatusBadRequest, edgeSessionNotBoundReason, "session_id must be one subject token", "session_id"), nil
-	}
-	entry := session.SessionEntry{MachineID: machine, Projects: caller.Projects, Edge: edgeBindingOf(caller)}
-	stored, created, err := d.sessions.BindEdgeWithin(ctx, id, entry, func() error {
-		principal, state, err := recordedPrincipal(ctx, d.clk(), d.known, id)
-		if err != nil {
-			return err
-		}
-		if state == principalRecorded && principal != edgeTokenPrincipalPrefix+caller.TokenID {
-			return session.ErrEdgeNotBound
-		}
-		return nil
-	}, sentSeries(d.checkCounters.EdgeSessionWrites, "kind", "binding_create"))
-	if errors.Is(err, session.ErrSharedRegistrationPending) {
+	_, created, err := d.sessions.ReserveRegistration(ctx, id, entry, checkEdgePrincipal, sent)
+	switch {
+	case errors.Is(err, session.ErrRegistrationPending):
 		return 0, firstRegistrationInFlight(), nil
-	}
-	if errors.Is(err, session.ErrEdgeNotBound) || (err == nil && !stored.BoundTo(caller.TokenID)) {
+	case errors.Is(err, session.ErrEdgeNotBound):
 		return 0, wrongEdgeBinding(), nil
-	}
-	if err != nil {
+	case err != nil:
 		return 0, nil, err
 	}
-	if created == 0 && stored.EdgePlaceholder() {
-		return 0, firstRegistrationInFlight(), nil
-	}
-	if created != 0 {
+	if edge && created != 0 {
 		countCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, 2*time.Second)
 		defer cancel()
 		ahead, err := d.sessions.EdgeSessionsAheadOf(countCtx, caller.Owner, id, created)

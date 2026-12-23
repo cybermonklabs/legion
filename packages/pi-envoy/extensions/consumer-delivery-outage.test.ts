@@ -339,11 +339,11 @@ describe("consumer delivery", () => {
         if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
       });
       const session = await bootConsumer("consumer-registration-deferred");
-      const error = "the agent token has made too many requests";
-      const why = `${error} (reason: agent_token_rate_limited)`;
+      const error = "Dispatch could not check the agent token; try again shortly";
+      const why = `${error} (the listener names a wait of 1 s)`;
       try {
-        session.refuse({ status: 429, reason: "agent_token_rate_limited", error });
-        await session.tick();
+        session.refuse({ status: 503, code: "agent_token_unanswered", error, retryAfter: "1" });
+        await refusedTick(session);
         expect(session.cards("Envoy registration deferred")).toHaveLength(1);
         expect(session.cards("Envoy inbound unavailable")).toEqual([]);
         expect(session.notifications).toContain(
@@ -359,7 +359,7 @@ describe("consumer delivery", () => {
           rowProbe(() => session.replies(inbox).includes("done"))
         );
         expect(session.cards("evt-during-deferral")).toHaveLength(1);
-        await session.tick();
+        await refusedTick(session);
         expect(session.cards("Envoy registration deferred")).toHaveLength(1);
 
         session.accept();

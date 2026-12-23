@@ -67,11 +67,8 @@ function refusalKind(error: unknown): InboundOutageKind {
   if (isBusUnanswered(error)) return "unrecorded";
   if (error instanceof EnvoyApiError) {
     if (
-      (error.details.status === 429 && error.reason === "agent_token_rate_limited") ||
-      (error.details.status === 503 &&
-        (error.reason === "agent_tokens_at_bound" ||
-          error.reason === "first_registration_in_flight" ||
-          error.code === "agent_token_unanswered"))
+      error.details.status === 503 &&
+      (error.reason === "first_registration_in_flight" || error.code === "agent_token_unanswered")
     ) {
       return "deferred";
     }

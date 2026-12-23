@@ -1007,48 +1007,6 @@ func (r *Registry) removeInterestTopicsChecked(ctx context.Context, sessionID st
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 
-// TakeBack writes back the row w replaced over the row w stored, conditional on the revision w
-// landed at (putInterestAt), or, where w replaced no row of the session's (no entry, a marker, or a
-// record this build cannot decode, which no write can put back as it was), deletes the row there
-// (deleteInterestAt). Either is refused where another writer wrote the row since, whose write then
-// keeps its own and nothing is written. A zero w takes nothing back. A write back that did not land for another reason is logged at WARN naming
-// the session, since the write then stands until the session's next write of its row, and one a
-// later write refused at INFO.
-func (r *Registry) TakeBack(ctx context.Context, w RowWrite) {
-	if w.written.Revision == 0 {
-		return
-	}
-	if !w.priorHeld {
-		deleted, err := r.deleteInterestAt(ctx, w.sessionID, w.written.Revision, w.written.Layout, w.sent)
-		r.tookBack(w, deleted, err)
-		return
-	}
-	buf, err := encodeInterest(w.prior.Interest)
-	if err != nil {
-		r.tookBack(w, false, err)
-		return
-	}
-	restored, epoch, err := r.putInterestAt(ctx, w.sessionID, w.prior.Interest, buf, w.written.Revision, w.written.Layout, w.sent)
-	if err == nil && restored.Stored {
-		r.mu.Lock()
-		r.cache.Put(r.watcher, epoch, w.sessionID, storedRow{Interest: w.prior.Interest, layout: restored.Layout}, restored.Revision)
-		r.mu.Unlock()
-	}
-	r.tookBack(w, restored.Stored, err)
-}
-
-// tookBack logs the end of TakeBack's write back of w that landed as landed, or failed with err.
-func (r *Registry) tookBack(w RowWrite, landed bool, err error) {
-	switch {
-	case err != nil:
-		r.logger().Warn("registry could not take back a write of an interest row; the write stands",
-			slog.String("session_id", w.sessionID), slog.Uint64("revision", w.written.Revision), slog.String("error", err.Error()))
-	case !landed:
-		r.logger().Info("registry left a write of an interest row it took back to the write that landed over it since",
-			slog.String("session_id", w.sessionID), slog.Uint64("revision", w.written.Revision))
-	}
-}
-
 func first(value string, fallback string) string {
 	if value != "" {
 		return value

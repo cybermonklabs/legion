@@ -1263,7 +1263,7 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 				read, fromLeader = true, true
 				continue
 			}
-			return 0, 0, ErrSharedRegistrationPending
+			return 0, 0, ErrRegistrationPending
 		}
 		entry.RegistrationPending = false
 		if (cur.Edge != nil || entry.Edge != nil) && (!found || !cur.BoundTo(entry.Edge.Token())) {
@@ -1689,7 +1689,7 @@ func (r *SessionRegistry) PutClaimRefresh(ctx context.Context, sessionID, machin
 		// relay delivers the message then (cmd/listener's
 		// TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat).
 		if stored.RegistrationPending {
-			return SessionEntry{}, false, 0, ErrSharedRegistrationPending
+			return SessionEntry{}, false, 0, ErrRegistrationPending
 		}
 		own = found && stored.SessionID == sessionID
 		if (stored.Edge != nil || edge != nil) && (!own || !stored.BoundTo(edge.Token()) || stored.EdgePlaceholder()) {
@@ -1722,7 +1722,7 @@ func (r *SessionRegistry) PutClaimRefresh(ctx context.Context, sessionID, machin
 	}
 	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID {
 		if stored.RegistrationPending {
-			return SessionEntry{}, false, 0, ErrSharedRegistrationPending
+			return SessionEntry{}, false, 0, ErrRegistrationPending
 		}
 		if (edge == nil && stored.Edge == nil || stored.BoundTo(edge.Token()) && !stored.EdgePlaceholder()) &&
 			stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {

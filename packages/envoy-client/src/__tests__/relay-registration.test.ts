@@ -662,11 +662,12 @@ describe("a relay socket", () => {
     await restoredOnlyOnceAccepted(outage, told);
   });
 
-  test("the edge accepts only the Dispatch bearer and keeps delivery through a deferral", async () => {
+  test("the edge accepts the Dispatch bearer and keeps relay delivery when Dispatch cannot check it", async () => {
     const agentToken = `dsp_${"a".repeat(43)}`;
     const kept = "notifications.dispatch.issue.PRIV-1.>";
     const refusedRoot = "notifications.github.acme.priv";
     const registered: (readonly string[])[] = [];
+    let atSessionBound = true;
     let deferred = false;
     const server = startRelaySocketStandIn({
       agentToken,
@@ -681,10 +682,22 @@ describe("a relay socket", () => {
             { status: 401 }
           );
         }
+        if (atSessionBound) {
+          return Response.json(
+            {
+              error: "an agent token's person may hold at most 16 live edge sessions",
+              reason: "edge_sessions_at_bound",
+            },
+            { status: 429, headers: { "Retry-After": "60" } }
+          );
+        }
         if (deferred) {
           return Response.json(
-            { error: "registration delayed", reason: "agent_token_rate_limited" },
-            { status: 429, headers: { "Retry-After": "7" } }
+            {
+              error: "Dispatch could not check the agent token; try again shortly",
+              code: "agent_token_unanswered",
+            },
+            { status: 503, headers: { "Retry-After": "1" } }
           );
         }
         const body = (await request.json()) as {
@@ -791,12 +804,22 @@ describe("a relay socket", () => {
             plugin: { name: "test", version: "0.0.0" },
             delivery: request,
           }),
-        answered: () => undefined,
+        answered: (answer) => delivery.answered(answer.delivery),
         drop: (topics) => {
           for (const topic of topics) followed.delete(topic);
         },
         log: (line) => logs.push(line),
       });
+
+    await expect(heartbeat()).rejects.toMatchObject({
+      details: { status: 429 },
+      reason: "edge_sessions_at_bound",
+      retryAfterSeconds: 60,
+    });
+    const refusal =
+      "refused: an agent token's person may hold at most 16 live edge sessions (reason: edge_sessions_at_bound)";
+    expect(told).toEqual([refusal]);
+    atSessionBound = false;
 
     await heartbeat();
     await heartbeat();
@@ -823,15 +846,20 @@ describe("a relay socket", () => {
     expect(logs).toEqual([
       `the listener refused ${expandSubscriptionTopics([`${refusedRoot}.>`]).join(", ")} because it serves no GitHub topic to this session (github_not_served); the session no longer follows them and registers the rest`,
     ]);
-    expect(told).toEqual([]);
+    expect(told).toEqual([refusal, "restored"]);
     expect(server.tradesAsked).toBe(0);
     expect(opens(server).map(({ token, proof }) => [token, proof])).toEqual([[agentToken, ""]]);
 
     deferred = true;
-    await expect(heartbeat()).rejects.toMatchObject({ reason: "agent_token_rate_limited" });
-    expect(told).toEqual([
-      "deferred: registration delayed (reason: agent_token_rate_limited) (the listener names a wait of 7 s)",
-    ]);
+    await expect(heartbeat()).rejects.toMatchObject({
+      details: { status: 503 },
+      code: "agent_token_unanswered",
+      reason: undefined,
+      retryAfterSeconds: 1,
+    });
+    const deferral =
+      "deferred: Dispatch could not check the agent token; try again shortly (the listener names a wait of 1 s)";
+    expect(told).toEqual([refusal, "restored", deferral]);
 
     // A frame on the topic the session kept still reaches it, through its own consumer.
     const reply = server.deliver(
@@ -848,6 +876,7 @@ describe("a relay socket", () => {
     expect(handed).toEqual(["notifications.dispatch.issue.PRIV-1.comment"]);
     deferred = false;
     await heartbeat();
-    expect(told.at(-1)).toBe("restored");
+    expect(told).toEqual([refusal, "restored", deferral, "restored"]);
+    expect(opens(server)).toHaveLength(1);
   });
 });

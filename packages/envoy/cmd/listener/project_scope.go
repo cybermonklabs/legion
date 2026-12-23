@@ -27,15 +27,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-var ErrEdgeNotAdmitted = errors.New("this edge listener admits only agent tokens of at least one project")
-
-func EdgeAdmits(caller agenttoken.Caller) error {
-	if len(caller.Projects) == 0 {
-		return ErrEdgeNotAdmitted
-	}
-	return nil
-}
-
 // The reasons an edge refusal carries (listenerwire.EdgeRefusal.Reason).
 const (
 	edgeGitHubNotServed          = "github_not_served"

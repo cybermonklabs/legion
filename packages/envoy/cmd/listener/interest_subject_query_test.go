@@ -55,7 +55,7 @@ func TestTheInterestsQueryForASubjectEqualsTheMatchOverAllInterests(t *testing.T
 		MachineID: "machine-a", Projects: []string{"TEST"},
 		Edge: session.NewEdgeBinding("token-"+ownSession, "outside@example.com", time.Now().UnixMilli()),
 	}
-	if _, revision, err := rig.sessions.BindEdgeWithin(t.Context(), ownSession, bound, func() error { return nil }, nil); err != nil || revision == 0 {
+	if _, revision, err := rig.sessions.ReserveRegistration(t.Context(), ownSession, bound, func() error { return nil }, nil); err != nil || revision == 0 {
 		t.Fatalf("bind %s: revision %d, error %v", ownSession, revision, err)
 	}
 	bound.Delivery = session.DeliveryConsumer

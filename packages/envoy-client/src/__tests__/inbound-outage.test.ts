@@ -15,36 +15,32 @@ import { AGENT, SESSION } from "./consumer-session";
 
 // The outage report a registration tells (`inboundUnavailable`), through `registerWithRelay`.
 describe("one registration", () => {
-  test.each([
-    [429, { reason: "agent_token_rate_limited" }],
-    [503, { reason: "agent_tokens_at_bound" }],
-    [503, { reason: "first_registration_in_flight" }],
-    [503, { code: "agent_token_unanswered" }],
-  ] as const)("registration deferral %i %j preserves current delivery", (status, refusal) => {
+  test("a first registration in flight is reported once and clears on acceptance", () => {
     const told: InboundOutage[] = [];
     const restored: InboundOutage[] = [];
     const outage = inboundUnavailable((event) => told.push(event), {
       restored: (event) => restored.push(event),
     });
     const answer = (status: number) =>
-      new EnvoyApiError(
-        {
-          method: "POST",
-          url: "http://listener/v1/interests/subscribe",
-          status,
-          responseBody: JSON.stringify({ error: "registration delayed", ...refusal }),
-          retryAfter: "7",
-        }
-      );
+      new EnvoyApiError({
+        method: "POST",
+        url: "http://listener/v1/interests/subscribe",
+        status,
+        responseBody: JSON.stringify({
+          error: "this session's first registration has not finished",
+          reason: "first_registration_in_flight",
+        }),
+        retryAfter: "1",
+      });
     outage.accepted();
-    outage.refused(answer(status));
-    outage.refused(answer(status));
+    outage.refused(answer(503));
+    outage.refused(answer(503));
     expect(told.map((event) => event.kind)).toEqual(["deferred"]);
-    expect(told[0]?.why).toContain("7 s");
+    expect(told[0]?.why).toContain("1 s");
     outage.accepted();
     expect(restored).toEqual(told);
 
-    outage.refused(answer(status === 503 ? 429 : 503));
+    outage.refused(answer(429));
     expect(told.map((event) => event.kind)).toEqual(["deferred", "refused"]);
   });
 

@@ -57,7 +57,7 @@ func TestASharedReservationDoesNotInvalidateItsOwnRegistration(t *testing.T) {
 
 	// The watcher can report the first-registration placeholder after this listener
 	// has started retaining the result of its full path.
-	revision, err := d.sessions.ReserveSharedRegistration(t.Context(), id, machine, "reservation", nil)
+	_, revision, err := d.sessions.ReserveRegistration(t.Context(), id, session.SessionEntry{MachineID: machine, AdmissionToken: "reservation"}, nil, nil)
 	if err != nil || revision == 0 {
 		t.Fatalf("reserve %s: revision %d, error %v", id, revision, err)
 	}

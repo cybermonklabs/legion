@@ -128,7 +128,7 @@ func admitAll() error { return nil }
 func settleBound(t *testing.T, r *SessionRegistry, sessionID string, edge *EdgeBinding, projects ...string) {
 	t.Helper()
 	entry := SessionEntry{MachineID: "example-shared", Projects: projects, Edge: edge}
-	if _, created, err := r.BindEdgeWithin(t.Context(), sessionID, entry, admitAll, nil); err != nil || created == 0 {
+	if _, created, err := r.ReserveRegistration(t.Context(), sessionID, entry, admitAll, nil); err != nil || created == 0 {
 		t.Fatalf("bind %s to token %s answered revision %d and %v, want a created record", sessionID, edge.Token(), created, err)
 	}
 	entry.Delivery = DeliveryConsumer
@@ -150,7 +150,7 @@ func TestARecheckWritesNothingOverAPlaceholder(t *testing.T) {
 	const sessionID = "ses_recheck_placeholder"
 	asked := NewEdgeBinding("tok-recheck", "ada", 1_000)
 	entry := SessionEntry{MachineID: "example-shared", Projects: []string{"PSEEN", "PTAKEN"}, Edge: asked}
-	_, created, err := r.BindEdgeWithin(ctx, sessionID, entry, admitAll, nil)
+	_, created, err := r.ReserveRegistration(ctx, sessionID, entry, admitAll, nil)
 	if err != nil || created == 0 {
 		t.Fatalf("bind %s answered revision %d and %v, want a created record", sessionID, created, err)
 	}
@@ -218,12 +218,12 @@ func TestFirstSharedAndEdgeRegistrationsFenceOnTheSameRevision(t *testing.T) {
 	t.Run("shared lands after the edge read", func(t *testing.T) {
 		const id = "ses_shared_wins"
 		var reserved uint64
-		_, revision, err := edge.BindEdgeWithin(ctx, id, entry, func() error {
+		_, revision, err := edge.ReserveRegistration(ctx, id, entry, func() error {
 			var err error
-			reserved, err = shared.ReserveSharedRegistration(ctx, id, "shared", "shared-admission", nil)
+			_, reserved, err = shared.ReserveRegistration(ctx, id, SessionEntry{MachineID: "shared", AdmissionToken: "shared-admission"}, nil, nil)
 			return err
 		}, nil)
-		if reserved == 0 || revision != 0 || !errors.Is(err, ErrSharedRegistrationPending) {
+		if reserved == 0 || revision != 0 || !errors.Is(err, ErrRegistrationPending) {
 			t.Fatalf("shared revision %d, edge revision %d and error %v; want only the shared reservation", reserved, revision, err)
 		}
 		if got, actual := newestRecord(t, client, id); actual != reserved || !got.RegistrationPending || got.Edge != nil {
@@ -236,10 +236,10 @@ func TestFirstSharedAndEdgeRegistrationsFenceOnTheSameRevision(t *testing.T) {
 		var bound uint64
 		var bindErr error
 		seam := &raceOnFirstUpdate{KeyValue: shared.watcher.KV().Legacy(), before: func() {
-			_, bound, bindErr = edge.BindEdgeWithin(ctx, id, entry, admitAll, nil)
+			_, bound, bindErr = edge.ReserveRegistration(ctx, id, entry, admitAll, nil)
 		}}
 		useKV(t, shared, seam)
-		revision, err := shared.ReserveSharedRegistration(ctx, id, "shared", "another-admission", nil)
+		_, revision, err := shared.ReserveRegistration(ctx, id, SessionEntry{MachineID: "shared", AdmissionToken: "another-admission"}, nil, nil)
 		if bindErr != nil || bound == 0 || revision != 0 || !errors.Is(err, ErrEdgeNotBound) {
 			t.Fatalf("edge revision %d (%v), shared revision %d (%v); want only the edge binding", bound, bindErr, revision, err)
 		}
@@ -255,7 +255,7 @@ func TestOnlyTheReservingRegistrationCanSettleASharedPlaceholder(t *testing.T) {
 	other := openBindingRegistry(t, client)
 	ctx := t.Context()
 	const id, token = "ses_pending_shared", "shared-admission"
-	reserved, err := shared.ReserveSharedRegistration(ctx, id, "shared", token, nil)
+	_, reserved, err := shared.ReserveRegistration(ctx, id, SessionEntry{MachineID: "shared", AdmissionToken: token}, nil, nil)
 	if err != nil || reserved == 0 {
 		t.Fatalf("reserve %s: revision %d, error %v; want a reservation", id, reserved, err)
 	}
@@ -276,21 +276,21 @@ func TestOnlyTheReservingRegistrationCanSettleASharedPlaceholder(t *testing.T) {
 	if got, found, err := other.StoredByWriter(ctx, id); err != nil || !found || !got.RegistrationPending || got.AdmissionToken != token {
 		t.Fatalf("authority read %+v, found %t, error %v; want the stored reservation", got, found, err)
 	}
-	if revision, err := other.ReserveSharedRegistration(ctx, id, "other", "another-admission", nil); revision != 0 || !errors.Is(err, ErrSharedRegistrationPending) {
-		t.Errorf("reserve a pending shared registration: revision %d, error %v; want ErrSharedRegistrationPending", revision, err)
+	if _, revision, err := other.ReserveRegistration(ctx, id, SessionEntry{MachineID: "other", AdmissionToken: "another-admission"}, nil, nil); revision != 0 || !errors.Is(err, ErrRegistrationPending) {
+		t.Errorf("reserve a pending shared registration: revision %d, error %v; want ErrRegistrationPending", revision, err)
 	}
 
 	entry := SessionEntry{MachineID: "shared", Delivery: DeliveryConsumer, AdmissionToken: "another-admission"}
-	if _, _, err := other.PutWithin(ctx, id, entry, nil); !errors.Is(err, ErrSharedRegistrationPending) {
+	if _, _, err := other.PutWithin(ctx, id, entry, nil); !errors.Is(err, ErrRegistrationPending) {
 		t.Errorf("settling another registration's reservation: %v", err)
 	}
-	if _, _, _, err := other.PutClaimRefresh(ctx, id, "shared", true, nil, nil); !errors.Is(err, ErrSharedRegistrationPending) {
+	if _, _, _, err := other.PutClaimRefresh(ctx, id, "shared", true, nil, nil); !errors.Is(err, ErrRegistrationPending) {
 		t.Errorf("refreshing a claim over the reservation: %v", err)
 	}
-	if err := other.Delete(ctx, id); !errors.Is(err, ErrSharedRegistrationPending) {
+	if err := other.Delete(ctx, id); !errors.Is(err, ErrRegistrationPending) {
 		t.Errorf("deleting the reservation: %v", err)
 	}
-	if got, err := other.DeleteIf(ctx, id, DeleteConditions{}); got != EntryUnanswered || !errors.Is(err, ErrSharedRegistrationPending) {
+	if got, err := other.DeleteIf(ctx, id, DeleteConditions{}); got != EntryUnanswered || !errors.Is(err, ErrRegistrationPending) {
 		t.Errorf("conditionally deleting the reservation: %s, %v", got, err)
 	}
 	if _, outcome, err := other.RewriteUnchanged(ctx, id, nil); err != nil || outcome != RewriteEntryGone {
@@ -308,7 +308,7 @@ func TestOnlyTheReservingRegistrationCanSettleASharedPlaceholder(t *testing.T) {
 	if err := shared.ReleaseEdgeBinding(ctx, id, reserved, nil); err != nil {
 		t.Fatal(err)
 	}
-	if revision, err := other.ReserveSharedRegistration(ctx, id, "shared", "heartbeat", nil); revision != 0 || err != nil {
+	if _, revision, err := other.ReserveRegistration(ctx, id, SessionEntry{MachineID: "shared", AdmissionToken: "heartbeat"}, nil, nil); revision != 0 || err != nil {
 		t.Errorf("reserve a settled session: revision %d, error %v; want no write", revision, err)
 	}
 	if got, actual := newestRecord(t, client, id); actual != settled || got.RegistrationPending || got.AdmissionToken != token || got.Delivery != DeliveryConsumer {
@@ -322,12 +322,12 @@ func TestAnAbandonedSharedReservationCanBeReclaimed(t *testing.T) {
 	r := openBindingRegistry(t, client, WithSessionClock(now.Now))
 	ctx := t.Context()
 	const id = "ses_abandoned_shared"
-	original, err := r.ReserveSharedRegistration(ctx, id, "shared", "first-admission", nil)
+	_, original, err := r.ReserveRegistration(ctx, id, SessionEntry{MachineID: "shared", AdmissionToken: "first-admission"}, nil, nil)
 	if err != nil || original == 0 {
 		t.Fatalf("first reservation: %d, %v", original, err)
 	}
 	now.advance(30 * time.Second)
-	reclaimed, err := r.ReserveSharedRegistration(ctx, id, "shared", "second-admission", nil)
+	_, reclaimed, err := r.ReserveRegistration(ctx, id, SessionEntry{MachineID: "shared", AdmissionToken: "second-admission"}, nil, nil)
 	if err != nil || reclaimed <= original {
 		t.Fatalf("reclaim abandoned reservation: %d, %v; want a revision past %d", reclaimed, err, original)
 	}
@@ -339,7 +339,7 @@ func TestAnAbandonedSharedReservationCanBeReclaimed(t *testing.T) {
 	}
 	now.advance(30 * time.Second)
 	edge := SessionEntry{MachineID: "edge", Edge: NewEdgeBinding("tok-edge", "owner", 1_000)}
-	got, revision, err := r.BindEdgeWithin(ctx, id, edge, admitAll, nil)
+	got, revision, err := r.ReserveRegistration(ctx, id, edge, admitAll, nil)
 	if err != nil || revision <= reclaimed || !got.BoundTo(edge.Edge.Token()) || got.RegistrationPending {
 		t.Fatalf("edge reclaim: %+v at revision %d (%v), want an edge placeholder replacing revision %d", got, revision, err, reclaimed)
 	}
@@ -352,11 +352,11 @@ func TestTheReaperDoesNotTreatRegistrationPlaceholdersAsHeartbeats(t *testing.T)
 		WithSessionLiveWindow(time.Second), WithSessionGoneHorizon(2*time.Second))
 	ctx := t.Context()
 	const shared, edge, settled = "ses_pending_shared", "ses_pending_edge", "ses_settled"
-	sharedRevision, err := r.ReserveSharedRegistration(ctx, shared, "shared", "first-admission", nil)
+	_, sharedRevision, err := r.ReserveRegistration(ctx, shared, SessionEntry{MachineID: "shared", AdmissionToken: "first-admission"}, nil, nil)
 	if err != nil || sharedRevision == 0 {
 		t.Fatalf("reserve shared registration: %d, %v", sharedRevision, err)
 	}
-	_, edgeRevision, err := r.BindEdgeWithin(ctx, edge, SessionEntry{
+	_, edgeRevision, err := r.ReserveRegistration(ctx, edge, SessionEntry{
 		MachineID: "edge", Edge: NewEdgeBinding("tok-edge", "owner", 1_000),
 	}, admitAll, nil)
 	if err != nil || edgeRevision == 0 {
@@ -455,23 +455,30 @@ func TestAPlaceholderItsRegistrationLeftIsBoundAgainByItsTokensNextFirstRegistra
 		t.Error("a registration that found the placeholder standing asked its first registration's checks")
 		return errors.New("not a first registration")
 	}
-	_, created, err := r.BindEdgeWithin(ctx, sessionID, first("tok-left"), admitAll, nil)
+	_, created, err := r.ReserveRegistration(ctx, sessionID, first("tok-left"), admitAll, nil)
 	if err != nil || created == 0 {
 		t.Fatalf("bind %s answered revision %d and %v, want a created record", sessionID, created, err)
 	}
-	stored, again, err := r.BindEdgeWithin(ctx, sessionID, first("tok-left"), refuseAdmit, nil)
-	if err != nil || again != 0 || !stored.EdgePlaceholder() || !stored.BoundTo("tok-left") {
+	stored, again, err := r.ReserveRegistration(ctx, sessionID, first("tok-left"), refuseAdmit, nil)
+	if !errors.Is(err, ErrRegistrationPending) || again != 0 || !stored.EdgePlaceholder() || !stored.BoundTo("tok-left") {
 		t.Fatalf("a second first registration of %s while its placeholder is young answered %+v at revision %d and %v, want the placeholder and nothing written", sessionID, stored, again, err)
 	}
 
 	now.advance(registrationPlaceholderAbandoned)
-	stored, other, err := r.BindEdgeWithin(ctx, sessionID, first("tok-other"), refuseAdmit, nil)
-	if err != nil || other != 0 || !stored.BoundTo("tok-left") {
+	stored, other, err := r.ReserveRegistration(ctx, sessionID, first("tok-other"), refuseAdmit, nil)
+	if !errors.Is(err, ErrEdgeNotBound) || other != 0 || !stored.BoundTo("tok-left") {
 		t.Fatalf("another token's first registration of %s over an old placeholder answered %+v at revision %d and %v, want the placeholder bound to tok-left and nothing written", sessionID, stored, other, err)
+	}
+	principalRefused := errors.New("the recorded principal does not match")
+	if _, revision, err := r.ReserveRegistration(ctx, sessionID, first("tok-left"), func() error { return principalRefused }, nil); revision != 0 || !errors.Is(err, principalRefused) {
+		t.Fatalf("reclaim with a refused principal: revision %d, error %v", revision, err)
+	}
+	if _, revision := newestRecord(t, client, sessionID); revision != created {
+		t.Fatalf("a refused reclaim changed the row from revision %d to %d", created, revision)
 	}
 	asked := false
 	before := now.Now().UnixMilli()
-	stored, retaken, err := r.BindEdgeWithin(ctx, sessionID, first("tok-left"), func() error { asked = true; return nil }, nil)
+	stored, retaken, err := r.ReserveRegistration(ctx, sessionID, first("tok-left"), func() error { asked = true; return nil }, nil)
 	if err != nil || retaken <= created || !asked || !stored.BoundTo("tok-left") || stored.UpdatedAt < before {
 		t.Fatalf("the token's first registration of %s over its placeholder of %s ago answered %+v at revision %d (checks asked %v) and %v, want a new placeholder past revision %d",
 			sessionID, registrationPlaceholderAbandoned, stored, retaken, asked, err, created)

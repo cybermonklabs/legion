@@ -33,23 +33,29 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	revision := r.cache.FenceFor(epoch, sessionID)
+	cached, cachedKnown := r.cache.Get(sessionID)
 	r.beginOwnDeleteLocked(sessionID)
 	r.mu.Unlock()
 	defer r.endOwnDelete(sessionID)
 	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) {
 		leader, err := kv.ReadFromLeader(ctx, sessionID)
 		switch {
+		case errors.Is(err, bus.ErrTooLarge) && revision != 0 && cachedKnown:
+			// The leader-read request has a longer subject than its fenced delete.
+			// A legacy key can still be deleted at the cached revision, never over
+			// a later write, and only if that revision held an unbound entry.
+			leader = bus.LeaderEntry{Kind: bus.LeaderPut, Revision: revision}
+			if err := sharedDeleteRefusal(cached.entry); err != nil {
+				return leader, err
+			}
 		case err != nil:
 			return bus.LeaderEntry{}, err
 		case leader.Kind == bus.LeaderAbsent || leader.Kind == bus.LeaderMarker:
 			return bus.LeaderEntry{}, nil
 		case leader.Kind == bus.LeaderPut:
 			if stored, err := DecodeEntry(sessionID, leader.Value); err == nil {
-				if stored.RegistrationPending {
-					return leader, ErrSharedRegistrationPending
-				}
-				if stored.Edge != nil {
-					return leader, ErrEdgeNotBound
+				if err := sharedDeleteRefusal(stored); err != nil {
+					return leader, err
 				}
 			}
 		}
@@ -67,6 +73,17 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision))
 	return nil
+}
+
+func sharedDeleteRefusal(entry SessionEntry) error {
+	switch {
+	case entry.RegistrationPending:
+		return ErrRegistrationPending
+	case entry.Edge != nil:
+		return ErrEdgeNotBound
+	default:
+		return nil
+	}
 }
 
 // recordOf is whether a value is a record of sessionID (DecodeEntry), the test a read fenced on a
@@ -257,7 +274,7 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 				fromLeader = true
 				continue
 			}
-			return EntryUnanswered, ErrSharedRegistrationPending
+			return EntryUnanswered, ErrRegistrationPending
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {

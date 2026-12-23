@@ -19,7 +19,7 @@ func TestAnEdgeRelayNeedsACurrentStoredBinding(t *testing.T) {
 	entry := session.SessionEntry{MachineID: "edge-a", Delivery: session.DeliveryConsumer, Projects: []string{"PRIV"}}
 	entry.Edge = session.NewEdgeBinding("token-a", "person", time.Now().UnixMilli())
 	ctx := t.Context()
-	if _, revision, err := registry.BindEdgeWithin(ctx, id, entry, func() error { return nil }, nil); err != nil || revision == 0 {
+	if _, revision, err := registry.ReserveRegistration(ctx, id, entry, func() error { return nil }, nil); err != nil || revision == 0 {
 		t.Fatalf("bind the registration: revision=%d err=%v", revision, err)
 	}
 	if _, _, err := registry.PutWithin(ctx, id, entry, nil); err != nil {

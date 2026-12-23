@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A listener built before the KV key check registered sessions under ids this one refuses to write
@@ -62,8 +63,30 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 			t.Fatalf("get the deleted %d-byte session = %v, want ErrKeyNotFound", len(sessionID), err)
 		}
 	}
+	// The old key is too long for a leader read, but the cached revision does
+	// not authorize deleting a bound record.
+	bound, err := encodeSessionEntry(SessionEntry{
+		MachineID: "edge", UpdatedAt: time.Now().UnixMilli(), Delivery: DeliveryConsumer,
+		Edge: NewEdgeBinding("token", "person", time.Now().UnixMilli()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Put(unreadable, bound); err != nil {
+		t.Fatalf("store a legacy-length bound entry: %v", err)
+	}
+	testwait.Until(t, "the registry to observe the bound legacy-length entry", func() (bool, bool) {
+		stored, err := reg.Get(unreadable)
+		return true, err == nil && stored.BoundTo("token")
+	})
+	if err := reg.Delete(ctx, unreadable); !errors.Is(err, ErrEdgeNotBound) {
+		t.Fatalf("delete a bound legacy-length session: %v, want ErrEdgeNotBound", err)
+	}
 	keys, err := raw.Keys()
-	if err != nil || !slices.Equal(keys, []string{"ses_ordinary"}) {
-		t.Fatalf("the bucket holds %d keys (%v) after both deletes, want only ses_ordinary", len(keys), err)
+	want := []string{"ses_ordinary", unreadable}
+	slices.Sort(keys)
+	slices.Sort(want)
+	if err != nil || !slices.Equal(keys, want) {
+		t.Fatalf("the bucket has %d keys after deletion attempts; want the ordinary and bound keys: %v", len(keys), err)
 	}
 }

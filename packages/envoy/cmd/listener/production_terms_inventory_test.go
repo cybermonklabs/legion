@@ -89,7 +89,6 @@ type bucketWriterTerm struct {
 var bucketWriterTerms = []bucketWriterTerm{
 	{member: "session.SessionRegistry.PutAt", term: termUnchangedRegistration, series: `Registrations{path="unchanged"}`},
 	{member: "session.SessionRegistry.PutWithin", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="sessions"}`},
-	{member: "session.SessionRegistry.ReserveSharedRegistration", caller: "main.listenerDeps.bindEdgeRegistration", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.Put", caller: writerOnlyMembersCall, term: termFullRegistrationWrites},
 	{member: "session.KnownSessions.AdmitRegistration", caller: "main.subscribeHandler", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="known_sessions"}`},
 	{member: "store.Registry.UpsertPlanned", caller: "main.listenerDeps.registerPass", term: termFullRegistrationWrites, series: `FullRegistrationWrites{bucket="interests"}`},
@@ -121,7 +120,7 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "store.Registry.collectInterestChunks", caller: "store.Registry.StartReaper", term: termInterestChunkCollection},
 	{member: "session.KnownSessions.collectChunks", caller: "session.KnownSessions.pass", term: termKnownChunkCollection},
 	{member: "session.KnownSessions.touch", caller: "session.KnownSessions.touchDue", term: termKnownRefresh},
-	{member: "session.SessionRegistry.BindEdgeWithin", caller: "main.listenerDeps.bindEdgeRegistration", term: termEdgeBindingCreate, series: `EdgeSessionWrites{kind="binding_create"}`},
+	{member: "session.SessionRegistry.ReserveRegistration", caller: "main.listenerDeps.bindEdgeRegistration", term: termEdgeBindingCreate + " or " + termFullRegistrationWrites, series: `EdgeSessionWrites{kind="binding_create"}`, alternateSeries: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.ReleaseEdgeBinding", caller: "main.listenerDeps.releaseEdgeBinding", term: termEdgeBindingRelease + " or " + termFullRegistrationWrites, series: `EdgeSessionWrites{kind="binding_release"}`, alternateSeries: `FullRegistrationWrites{bucket="sessions"}`},
 	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.edgeCheckHandler", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},
 	{member: "session.SessionRegistry.RecheckEdgeWithin", caller: "main.relaySockets.checkBinding", term: termEdgeBindingRecheck, series: `EdgeSessionWrites{kind="binding_recheck"}`},

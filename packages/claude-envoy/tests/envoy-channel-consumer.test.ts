@@ -752,16 +752,17 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
 test("a deferred registration reports the deferral once and then reports acceptance", async () => {
   const nats = new FakeNats()
   const notifier = heldNotifier()
-  const error = "the agent token has made too many requests"
-  const why = `${error} (reason: agent_token_rate_limited)`
+  const error = "Dispatch could not check the agent token; try again shortly"
+  const why = `${error} (the listener names a wait of 1 s)`
   let deferred = false
   const { client, registrations } = listener(() => {
     if (!deferred) return { ...noInterest(), delivery: CONSUMER }
     throw new EnvoyApiError({
       method: "POST",
       url: "http://127.0.0.1:4000/v1/interests/subscribe",
-      status: 429,
-      responseBody: JSON.stringify({ error, reason: "agent_token_rate_limited" }),
+      status: 503,
+      responseBody: JSON.stringify({ error, code: "agent_token_unanswered" }),
+      retryAfter: "1",
     })
   })
   const written: string[] = []
