@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -115,6 +116,15 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		}
 	}
 
+	if !build.HoldDecisionsStep {
+		owed, err := graphcensus.AsksOwed(ctx, &store.Store{Pool: pool})
+		if err != nil {
+			return Report{}, fmt.Errorf("check pass %s: %w", PassDecisionsPhase1, err)
+		}
+		if owed {
+			report.Missing = append(report.Missing, "pass "+PassDecisionsPhase1)
+		}
+	}
 	for _, pass := range [...]struct {
 		name, table, query string
 		args               []any
@@ -131,7 +141,7 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 			query: `select not exists (select 1 from public.issue_sessions_fill)`},
 		{name: PassDecisionsPhase1, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
-			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: build.HoldDecisionsStep},
+			args:  []any{PassDecisionsPhase1, build.ReleaseBuild}, skip: true},
 		{name: PassParentStatusRepair, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassParentStatusRepair, build.ReleaseBuild}, skip: !build.ParentStatusRepair},
