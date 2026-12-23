@@ -1,0 +1,504 @@
+import Engine.Proofs.R12b.ParentFork
+import Engine.Proofs.R12b.ReplayHistory
+import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R12b.SettledClock
+
+namespace Engine.V7.Proofs.R12b.ParentTrace
+
+open Engine.V6 Contracts TimedFleet ReplayTrace
+
+private def parent : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def child : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+private def childKey : EscalationKey := ⟨1, 0⟩
+private def wait : WaitDeclaration := ⟨7, 3, key, 1, 1⟩
+private def stamp : OpaqueModeDrain.Effect := ⟨7, .wait 1, .a2, 0⟩
+private def verdict : RuleRunner.EligibilityVerdict :=
+  { issue := 1, eligibility := ⟨child.row.basis, true⟩, source := .other, ordinal := 1 }
+
+def duty : ParentDutyKey := ⟨key, childKey, .childOverdue, 0⟩
+private def rules (v : ParentCapacityControls.Variant) : Rules := { parent := v }
+private def createLabel : TimedFleet.Event := .base (.engine (.engine (.create 1)))
+private def declareLabel : TimedFleet.Event := .base (.engine (.engine (.waitDeclared 0)))
+private def acceptLabel : TimedFleet.Event := .base (.engine (.engine (.waitAccepted 0)))
+private def eligibleLabel : TimedFleet.Event := .base (.engine (.eligibleChild childKey))
+private def enqueueLabel : TimedFleet.Event := .base (.engine (.enqueue duty))
+
+private def withWorld (s : RuleRunner.State) (w : World) : TimedFleet.State :=
+  { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with world := w } } }
+
+private def capture (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State) : RuleRunner.State :=
+  { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+
+private def created (merge : OpaqueMerge.State) :=
+  let s := configuredArchitect merge
+  let dispatch := (world s).dispatch.createIssue 1 (some 0) child.row
+  capture s createLabel (withWorld s { (world s) with dispatch })
+
+private def publishedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let s := created merge
+  { s.fleet with fleet := { (fleet s) with eligibility := put (fleet s).eligibility 1 (some verdict.eligibility) } }
+
+private def published (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := created merge
+  let t := publishedFleet merge
+  { s with fleet := t, native := { s.native.captureFleet s.fleet verdict.event t with
+    blockers := fun i => if i = verdict.issue then verdict.nextBlockers s else s.native.blockers i
+    lastVerdict := put s.native.lastVerdict verdict.issue (some verdict.ordinal) } }
+
+private def declared (merge : OpaqueMerge.State) :=
+  let s := published merge
+  capture s declareLabel (withWorld s { (world s) with agents := { (world s).agents with
+    waitRequests := put (world s).agents.waitRequests 0 (some wait) } })
+
+private def waiting (merge : OpaqueMerge.State) :=
+  let s := declared merge
+  capture s acceptLabel (withWorld s { (world s) with daemon := { (world s).daemon with
+    acceptedWaits := put (world s).daemon.acceptedWaits 0 (some wait)
+    clocks := put (world s).daemon.clocks 3 (some 0) } })
+
+private def eligible (merge : OpaqueMerge.State) :=
+  let s := waiting merge
+  capture s eligibleLabel { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with
+    eligibleSince := put (fleet s).engine.eligibleSince childKey (some 0) } } }
+
+def due (merge : OpaqueMerge.State) :=
+  let s := eligible merge
+  capture s .tick { s.fleet with now := 1 }
+
+private def queued (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let s := due merge
+  { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with
+    pending := put (fleet s).engine.pending duty (some ⟨1, 2⟩) } } }
+
+private theorem liftNative (v : ParentCapacityControls.Variant) {s : RuleRunner.State} {p e t}
+    (move : TimedFleet.Step s.fleet p e t) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (ordinary : v.keeps e) (notice : (rules v).permitsFleetEvent s e)
+    (native : (rules v).permitsNativeFleet s e t) (drain : (rules v).permitsDrainFleet s e t) :
+    RuleRunner.Step (rules v) s p (.fleet e) (capture s e t) :=
+  .fleet _ (.native move) (by intro i h; rw [unattached] at h; cases h) ungapped notice
+    ordinary native drain
+
+private theorem createChild (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (configuredArchitect merge) .dispatch (.fleet createLabel) (created merge) := by
+  let s := configuredArchitect merge
+  let t := (created merge).fleet
+  have create : TimedFleet.Step s.fleet .dispatch createLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 1 (some 0) child.row rfl rfl) rfl)
+      trivial trivial) trivial trivial
+  apply liftNative v create rfl rfl
+    (by cases v <;> simp [ParentCapacityControls.Variant.keeps, ParentCapacityControls.removedRule, createLabel])
+    trivial ⟨trivial, trivial⟩
+  refine ⟨?_, ?_, ?_⟩
+  · intro i x found
+    by_cases new : i = 1
+    · subst i
+      cases found
+    · have unchanged : (NativeDrain.world t).dispatch.issues i = (world s).dispatch.issues i := by
+        change put (world s).dispatch.issues 1 (some child) i = _
+        simp [put, new]
+      exact ⟨x, unchanged.trans found, rfl, rfl⟩
+  · rintro i ⟨kind, id⟩ effect wrote; cases kind <;> cases wrote
+  · rintro i ⟨kind, id⟩ wrote; cases kind <;> cases wrote
+
+private theorem publishChild (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (created merge) .dispatch (.eligibility verdict) (published merge) := by
+  let s := created merge
+  let t := publishedFleet merge
+  have authorization : verdict.authorized s := ⟨rfl,
+    ⟨(fun _ => by intro _ impossible; cases impossible), (fun _ => rfl)⟩, child, rfl, rfl, trivial⟩
+  have actual : TimedFleet.Step s.fleet .dispatch verdict.event t :=
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 1 child true rfl) trivial trivial) trivial trivial
+  have drain : (rules v).permitsDrainFleet s verdict.event t := by
+    refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect wrote; cases kind <;> cases wrote
+    · rintro i ⟨kind, id⟩ wrote; cases kind <;> cases wrote
+  exact .eligibility _ _ authorization (.native actual) rfl (Or.inl ⟨(by intro h; cases h), rfl⟩)
+    (by intro _ h; cases h) drain
+
+private theorem declareWait (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (published merge) .agent (.fleet declareLabel) (declared merge) := by
+  let s := published merge
+  let t := (declared merge).fleet
+  have actual : TimedFleet.Step s.fleet .agent declareLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.declareWait _ wait ⟨_, rfl, rfl, rfl⟩) rfl)
+      trivial trivial) trivial trivial
+  apply liftNative v actual rfl rfl
+    (by cases v <;> simp [ParentCapacityControls.Variant.keeps, ParentCapacityControls.removedRule, declareLabel])
+    trivial ⟨trivial, trivial⟩
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured
+    cases kind <;> try cases captured
+    rename_i deadline
+    by_cases hi : i = 0 <;> by_cases hd : id = 7 <;> by_cases ht : deadline = 1
+    · subst i; subst id; subst deadline
+      have equal : stamp = effect := Option.some.inj captured
+      subst effect
+      exact ⟨rfl, rfl, parent, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+    all_goals
+      change (if (decide (0 = i ∧ (none : Option WaitDeclaration) ≠ put (fun _ => none) 0 (some wait) i) &&
+        ((put (fun _ => none) 0 (some wait) i).any
+          (fun w => decide (w.id = id ∧ w.key.issue = i ∧ w.deadline = deadline))))
+        then _ else none) = some effect at captured
+      simp [hi, hd, ht, Ne.symm, put, wait, key] at captured
+  · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired
+
+private theorem acceptWait (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (declared merge) .daemon (.fleet acceptLabel) (waiting merge) := by
+  let s := declared merge
+  let t := (waiting merge).fleet
+  have actual : TimedFleet.Step s.fleet .daemon acceptLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.acceptWait _ wait parent 0 rfl rfl rfl
+      (by intro h; cases h)) rfl) trivial trivial) trivial trivial
+  apply liftNative v actual rfl rfl
+    (by cases v <;> simp [ParentCapacityControls.Variant.keeps, ParentCapacityControls.removedRule, acceptLabel])
+    trivial ⟨trivial, trivial⟩
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
+  · rintro i ⟨kind, id⟩ fired
+    cases kind <;> try cases fired
+    rename_i deadline
+    by_cases hi : i = 0 <;> by_cases hd : id = 7 <;> by_cases ht : deadline = 1
+    · subst i; subst id; subst deadline
+      refine ⟨?_, fun _ => rfl⟩
+      intro effect found
+      have equal : stamp = effect := Option.some.inj found
+      subst effect
+      exact ⟨parent, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    all_goals
+      change (decide (0 = i ∧ (none : Option WaitDeclaration) ≠ put (fun _ => none) 0 (some wait) i) &&
+        ((put (fun _ => none) 0 (some wait) i).any
+          (fun w => decide (w.id = id ∧ w.key.issue = i ∧ w.deadline = deadline)))) = true at fired
+      simp [hi, hd, ht, Ne.symm, put, wait, key] at fired
+
+private theorem markEligible (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (waiting merge) .daemon (.fleet eligibleLabel) (eligible merge) := by
+  have actual : TimedFleet.Step (waiting merge).fleet .daemon eligibleLabel (eligible merge).fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.eligibleChild _ childKey 0 child rfl rfl rfl rfl rfl) trivial trivial)
+      trivial trivial
+  apply liftNative v actual rfl rfl
+    (by cases v <;> simp [ParentCapacityControls.Variant.keeps, ParentCapacityControls.removedRule, eligibleLabel])
+    trivial ⟨trivial, trivial⟩
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
+  · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired
+
+private theorem waitUntilDue (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (eligible merge) .daemon (.fleet .tick) (due merge) := by
+  apply liftNative v (.tick (eligible merge).fleet) rfl rfl
+    (by cases v <;> simp [ParentCapacityControls.Variant.keeps, ParentCapacityControls.removedRule])
+    trivial ⟨trivial, trivial⟩
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
+  · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired
+
+/-- A configured running architect keeps the sole slot, obtains a real
+accepted wait on its own child, and carries the child's eligible age to
+the admission deadline. No request or duty is seeded. -/
+theorem configuredOneSlotParentWait (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Path (rules v) (configuredArchitect merge) (due merge) ∧
+      (fleet (due merge)).engine.capacity = 1 ∧ (fleet (due merge)).occupied.length = 1 ∧
+      (world (due merge)).daemon.acceptedWaits 0 = some wait ∧ wait.child = duty.child.issue ∧
+      NativeTiming.parentDue {} (due merge).fleet duty ∧ (fleet (due merge)).engine.owed duty = none := by
+  have unheld : duty.child.issue ∉ (world (due merge)).daemon.slots := by
+    change 1 ∉ [0]
+    decide
+  have dueNow : NativeTiming.parentDue {} (due merge).fleet duty :=
+    ⟨⟨rfl, parent, child, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => unheld⟩,
+      ⟨⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
+      Or.inl rfl, 0, rfl, Nat.le_refl 1⟩
+  refine ⟨?_, rfl, rfl, rfl, rfl, dueNow, rfl⟩
+  exact .next (.next (.next (.next (.next (.next .initial (createChild merge v)) (publishChild merge v))
+    (declareWait merge v)) (acceptWait merge v)) (markEligible merge v)) (waitUntilDue merge v)
+
+/-- Exact native fork from the authored one-slot wait rather than from an
+initialized overdue child record. -/
+private theorem configuredOneSlotParentEdges (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (due merge) .daemon (.fleet enqueueLabel)
+      (parentEnqueueState (due merge) duty (queued merge)) ∧
+    RuleRunner.Step (rules .dropsOverdueChildDuty) (due merge) .daemon (.fleet enqueueLabel)
+      (parentEnqueueState (due merge) duty (due merge).fleet) ∧
+    (queued merge).fleet.engine.pending duty ≠ none := by
+  have dueNow := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
+  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := dueNow.1
+  have actual : TimedFleet.Step (due merge).fleet .daemon enqueueLabel (queued merge) :=
+    .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ duty 0 1 1 2 rfl dueNow.1 rfl
+      (unheld rfl) (Nat.le_refl 1) (Or.inl rfl) rfl) trivial trivial) trivial trivial
+  have envelope : NativeTiming.parentEnvelope (due merge).fleet (queued merge) duty {} := by
+    intro entry _ found
+    have equal : (⟨1, 2⟩ : ParentDuty) = entry := Option.some.inj found
+    subst entry
+    exact ⟨dueNow, rfl, rfl⟩
+  have drain : Original.permitsDrainFleet (due merge) enqueueLabel (queued merge) := by
+    refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
+    · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired
+  exact nativeParentEnqueueExact duty rfl rfl rfl rfl {} rfl actual envelope drain
+
+theorem configuredOneSlotParentFork (merge : OpaqueMerge.State) :
+    ∃ good bad,
+      RuleRunner.Step Original (due merge) .daemon (.fleet enqueueLabel) good ∧
+      RuleRunner.Step (rules .dropsOverdueChildDuty) (due merge) .daemon (.fleet enqueueLabel) bad ∧
+      (fleet good).engine.pending duty ≠ none ∧ (fleet bad).engine.pending duty = none := by
+  obtain ⟨good, bad, pending⟩ := configuredOneSlotParentEdges merge
+  exact ⟨_, _, good, bad, pending, rfl⟩
+
+private def commitLabel : TimedFleet.Event := .base (.engine (.commit duty))
+
+private def owedState (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := parentEnqueueState (due merge) duty (queued merge)
+  capture s commitLabel { s.fleet with fleet := { (fleet s) with engine := {
+    (fleet s).engine with owed := put (fleet s).engine.owed duty (some ⟨1, 2⟩) } } }
+
+theorem configuredOneSlotParentRecordsDuty (merge : OpaqueMerge.State) :
+    ∃ pending owed,
+      RuleRunner.Step Original (due merge) .daemon (.fleet enqueueLabel) pending ∧
+      RuleRunner.Step Original pending .dispatch (.fleet commitLabel) owed ∧
+      (fleet owed).engine.owed duty = some ⟨1, 2⟩ := by
+  let s := parentEnqueueState (due merge) duty (queued merge)
+  let t := (owedState merge).fleet
+  have current : duty.current (world s) :=
+    (configuredOneSlotParentWait merge .original).2.2.2.2.2.1.1
+  have commit : TimedFleet.Step s.fleet .dispatch commitLabel t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.commitDuty _ duty ⟨1, 2⟩ rfl current rfl rfl) trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s commitLabel t := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  exact ⟨s, owedState merge, (configuredOneSlotParentEdges merge).1,
+    liftNative .original commit rfl rfl (Or.inl rfl) trivial ⟨trivial, trivial⟩ drain, rfl⟩
+
+#print axioms configuredOneSlotParentRecordsDuty
+
+private theorem liftBootFleet (v : ParentCapacityControls.Variant) {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p (.fleet e) t) (kept : v.keeps e) :
+    RuleRunner.Step (rules v) s p (.fleet e) t := by
+  cases move with
+  | fleet native mode gap guard _ allow drain => exact .fleet _ native mode gap guard kept allow drain
+  | admission observed mode gap guard _ allow drain => exact .admission _ observed mode gap guard kept allow drain
+  | parent native mode gap guard allow drain =>
+    cases native with
+    | native actual _ => exact .parent _ (.native actual kept) mode gap guard allow drain
+    | observed observed => exact .parent _ (.observed observed) mode gap guard allow drain
+    | dropsOverdueChildDuty _ _ fault => cases fault
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem liftBootEligibility (v : ParentCapacityControls.Variant)
+    {s t : RuleRunner.State} {verdict : RuleRunner.EligibilityVerdict}
+    (edge : RuleRunner.Step Original s .dispatch (.eligibility verdict) t) :
+    RuleRunner.Step (rules v) s .dispatch (.eligibility verdict) t := by
+  cases edge
+  exact .eligibility _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption)
+
+private theorem liftBootReady (v : ParentCapacityControls.Variant)
+    {s t : RuleRunner.State} {id : SessionId}
+    (edge : RuleRunner.Step Original s .daemon (.acceptReady id) t) :
+    RuleRunner.Step (rules v) s .daemon (.acceptReady id) t := by
+  cases edge
+  exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private def bootSample (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 7 => configuredReady merge
+  | 8 => configuredArchitect merge
+  | 9 => created merge
+  | 10 => published merge
+  | 11 => declared merge
+  | 12 => waiting merge
+  | 13 => eligible merge
+  | 14 => due merge
+  | n => RuleRunner.grantLaunchState merge n
+
+private def bootOwner : Nat → Part
+  | 0 | 1 | 3 | 8 | 9 => .dispatch
+  | 10 => .agent
+  | _ => .daemon
+
+private def bootEvent (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 => RuleRunner.grantLaunchEvent n
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet createLabel
+  | 9 => .eligibility verdict
+  | 10 => .fleet declareLabel
+  | 11 => .fleet acceptLabel
+  | 12 => .fleet eligibleLabel
+  | _ => .fleet .tick
+
+private theorem keepsBootFleet (v : ParentCapacityControls.Variant) (e : TimedFleet.Event)
+    (ordinary : ¬ ParentCapacityControls.removedRule e)
+    (notFailure : ¬ ParentCapacityControls.childFailureEnqueue e)
+    (notRearm : ParentCapacityControls.Variant.dropsRefusedParentRearm.keeps e) :
+    v.keeps e := by
+  cases v
+  · exact Or.inl rfl
+  · exact Or.inr ordinary
+  · exact notRearm
+  · exact Or.inr notFailure
+
+private theorem bootStep (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) (n : Nat)
+    (prior : n < 14) :
+    RuleRunner.Step (rules v) (bootSample merge n) (bootOwner n) (bootEvent n) (bootSample merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 0 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
+  · exact liftBootEligibility v (RuleRunner.grantLaunchStep merge 1 (by decide))
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 2 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 3 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 4 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 5 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) (Or.inr trivial))
+  · exact .ingress _ _ rfl
+  · exact liftBootReady v (configuredArchitectStarts merge).2
+  · exact createChild merge v
+  · exact publishChild merge v
+  · exact declareWait merge v
+  · exact acceptWait merge v
+  · exact markEligible merge v
+  · exact waitUntilDue merge v
+  · omega
+
+/-- The common one-slot history includes the actual configured boot and the
+entire accepted wait; both parent variants reach the identical due cut. -/
+def configuredParentDuePrefix (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    FairContinuation.Prefix (rules v) 14 where
+  state := bootSample merge
+  sender _ := {}
+  owner := bootOwner
+  event := bootEvent
+  senderEvent _ := none
+  valid n prior := by
+    refine ⟨bootStep merge v n prior, rfl, ?_⟩
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | exact Or.inr (Or.inl trivial) | exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩) | omega
+
+theorem configuredParentDuePrefixEnds (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    (configuredParentDuePrefix merge v).state 14 = due merge := rfl
+
+/-- The one-slot comparison's trigger at the actual end of the common history. -/
+theorem configuredParentCapacityTrigger {rules : Rules} (merge : OpaqueMerge.State)
+    (r : Runner rules) (b : Boundary) (index : Nat) (atCut : r.state index = due merge)
+    (admissionLimit : b.admissionLimit duty.child.issue = 1) :
+    AtCapacity r b index duty ∧
+      ∃ w, (world (r.state index)).daemon.acceptedWaits duty.parent.issue = some w ∧
+        w.key = duty.parent ∧ w.child = duty.child.issue := by
+  unfold AtCapacity
+  rw [atCut]
+  have native := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
+  refine ⟨⟨rfl, rfl, rfl, ⟨native.1, native.2.1, native.2.2.1, ?_⟩, rfl⟩, wait, rfl, rfl, rfl⟩
+  change ∃ t, (fleet (due merge)).engine.eligibleSince duty.child = some t ∧
+    t + b.admissionLimit duty.child.issue ≤ (timed (due merge)).now
+  rw [admissionLimit]
+  exact ⟨0, rfl, Nat.le_refl 1⟩
+
+private def laterDue (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  Settled.atClock (due merge) (1 + n)
+
+private def laterQueued (merge : OpaqueMerge.State) (n : Nat) : TimedFleet.State :=
+  let s := laterDue merge n
+  { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with
+    pending := put (fleet s).engine.pending duty (some ⟨1 + n, 1 + n + 1⟩) } } }
+
+private theorem staysDue (merge : OpaqueMerge.State) (n : Nat) :
+    NativeTiming.parentDue {} (laterDue merge n).fleet duty := by
+  have dueNow := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1
+  exact ⟨dueNow.1, dueNow.2.1, Or.inl rfl, 0, rfl, Nat.le_add_right 1 n⟩
+
+/-- Every later clock sample of the retained one-slot fixture can take the
+mutated enqueue. Its fleet leaves the exact parent current and unowed. -/
+theorem laterMutantEnqueueOmitsDuty (merge : OpaqueMerge.State) (n : Nat) :
+    let s := laterDue merge n
+    let next := parentEnqueueState s duty s.fleet
+    RuleRunner.Step (rules .dropsOverdueChildDuty) s .daemon (.fleet enqueueLabel) next ∧
+      duty.current (world next) ∧ (fleet next).engine.pending duty = none ∧
+      (fleet next).engine.owed duty = none := by
+  let s := laterDue merge n
+  have nowDue := staysDue merge n
+  obtain ⟨_, _, _, _, _, _, _, _, unheld⟩ := nowDue.1
+  have actual : TimedFleet.Step s.fleet .daemon enqueueLabel (laterQueued merge n) :=
+    .base _ _ _ _ (.engine _ _ _ _ (.overdueChild _ duty 0 (1 + n) 1 (1 + n + 1)
+      rfl nowDue.1 rfl (unheld rfl) (Nat.le_add_right 1 n) (Or.inl rfl) rfl) trivial trivial) trivial trivial
+  have envelope : NativeTiming.parentEnvelope s.fleet (laterQueued merge n) duty {} := by
+    intro entry _ found
+    have equal : (⟨1 + n, 1 + n + 1⟩ : ParentDuty) = entry := Option.some.inj found
+    subst entry
+    exact ⟨nowDue, rfl, rfl⟩
+  have drain : Original.permitsDrainFleet s enqueueLabel (laterQueued merge n) := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  have fork := nativeParentEnqueueExact duty rfl rfl rfl rfl {} rfl actual envelope drain
+  exact ⟨fork.2.1, nowDue.1, rfl, rfl⟩
+
+private def choiceDebt : OwedRecord := ⟨key, 0, 1⟩
+
+private theorem noOpenDuty (f : TimedFleet.State)
+    (work : ∀ id, (NativeDuties.world f).dispatch.obligations id = none)
+    (refusal : ∀ id, f.refusalDuties id = none) (parents : ∀ id, f.fleet.engine.owed id = none) :
+    ∀ d, ¬ NativeDuties.Open f key d := by
+  intro d openDuty
+  cases d with
+  | work id =>
+    obtain ⟨_, found, _⟩ := openDuty
+    rw [work id] at found
+    cases found
+  | refusal id =>
+    obtain ⟨_, found, _⟩ := openDuty
+    rw [refusal id] at found
+    cases found
+  | parent id =>
+    obtain ⟨_, _, ⟨_, found⟩, _⟩ := openDuty
+    rw [parents id] at found
+    cases found
+
+private theorem heldAtChoice (merge : OpaqueMerge.State) :
+    (fleet (due merge)).hasAdmittedSlot key :=
+  ⟨⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+
+private theorem idleAtChoice (merge : OpaqueMerge.State) : NativeChoice.idleScope (due merge).fleet key :=
+  ⟨⟨parent, rfl, rfl, Or.inl rfl⟩, heldAtChoice merge, (fun _ _ found => by cases found),
+    (fun _ _ found => by cases found), noOpenDuty _ (fun _ => rfl) (fun _ => rfl) (fun _ => rfl)⟩
+
+private theorem choiceSeed (merge : OpaqueMerge.State) : (due merge).native.choice.candidate key 0 := by
+  change (NativeChoice.State.capture {} (configuredReady merge).fleet (configuredArchitect merge).fleet).candidate key 0
+  refine Or.inr ⟨?_, ?_, (fun _ impossible => impossible), rfl⟩
+  · exact ⟨idleAtChoice merge, 3, rfl, rfl⟩
+  · rintro ⟨_, attempt, _, found⟩
+    by_cases atId : attempt = 3
+    · subst attempt; cases found
+    · change put (fun _ : SessionId => (none : Option Attempt)) 3
+        (some ⟨key, .architect, .pending⟩) attempt = some ⟨key, .architect, .running⟩ at found
+      simp [put, atId] at found
+
+private def openedChoice (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := due merge
+  { s with fleet := NativeChoice.openOwed s.fleet key 8 0 1
+           native := { s.native with choice := s.native.choice.openChoice key 8 } }
+
+/-- A child wait does not disable the unrelated native idle offer. The
+mutated history can actually service that offer without paying the child duty. -/
+theorem oneSlotOpensIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (due merge) .dispatch (.openChoice key 8) (openedChoice merge) ∧
+      (world (openedChoice merge)).dispatch.obligations 8 = some choiceDebt ∧
+      duty.current (world (openedChoice merge)) ∧ (fleet (openedChoice merge)).engine.owed duty = none := by
+  have current := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1.1
+  exact ⟨.openChoice _ key 8 0 {} rfl (choiceSeed merge) (idleAtChoice merge) ⟨rfl, rfl⟩ rfl,
+    rfl, current, rfl⟩
+
+#print axioms oneSlotOpensIdleChoice
+
+#print axioms laterMutantEnqueueOmitsDuty
+
+#print axioms configuredParentCapacityTrigger
+
+#print axioms configuredParentDuePrefix
+#print axioms configuredParentDuePrefixEnds
+
+#print axioms configuredOneSlotParentWait
+#print axioms configuredOneSlotParentFork
+
+end Engine.V7.Proofs.R12b.ParentTrace
