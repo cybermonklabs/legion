@@ -25,6 +25,7 @@ import Engine.Proofs.R9BSilent.PeripheralTypedSources
 import Engine.Proofs.R9BSilent.TypedProvenance
 import Engine.Proofs.R9BSilent.SilentFence
 import Engine.Proofs.R9BSilent.RetentionClock
+import Engine.Proofs.R9BSilent.AbortRetirement
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
