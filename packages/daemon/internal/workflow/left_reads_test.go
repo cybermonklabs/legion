@@ -61,6 +61,7 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A leave deletes, of an issue's rows that wait to run, only the rows its decisions drop: a root's
 // move to the backlog keeps each row of a kind leaveDecisions keeps, and each row of every other
 // kind is gone once the move commits. The decisions name every kind of every lane whose rows an

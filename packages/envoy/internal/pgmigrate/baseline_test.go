@@ -202,8 +202,6 @@ func TestTheLoaderRefusesABaselineItsFilesRefuse(t *testing.T) {
 	}
 }
 
-// Exec refuses a baseline and ExecBaseline an ordinary file, each before it sends a statement: the
-// transaction they are given is nil, so a statement would panic.
 func TestExecRefusesABaseline(t *testing.T) {
 	t.Parallel()
 	ordinary := loadSet(t, craftedOrdinary())
@@ -334,9 +332,6 @@ func TestABaselinePlanAppliesALateLowerFile(t *testing.T) {
 	}
 }
 
-// A run of exactly the versions a caller lists, on an empty table, starts from a baseline only
-// where the list holds it, every file it covers and each older baseline, since the baseline records
-// all of them; otherwise it applies each listed version, the baselines among them as steps.
 func TestAnExactSelectionPlansABaselineOnlyWhereItHoldsEverythingTheBaselineRecords(t *testing.T) {
 	t.Parallel()
 	set := planSet()
