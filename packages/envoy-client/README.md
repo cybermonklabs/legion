@@ -487,8 +487,7 @@ document (Retired documents, below); each is the real CLI reading from or writin
 the server's record and the client's sentence together. They share `test/dispatch-cli-live.ts`
 (also imported by relative path, not a package export), which holds the real CLI's `docEdit`,
 `docEditOps` (one edit of the operations a row names) and `read`, `runAs` (one run of the CLI as
-the session a row names, with its exit status and both streams), `holdRoles` (an issue's role
-holders, published as the Legion daemon publishes them), the person's and the machine's writes,
+the session a row names, with its exit status and both streams), the person's and the machine's writes,
 and the issue and document a row writes about; each file keeps the constants and the sentences
 that are its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built
 `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a

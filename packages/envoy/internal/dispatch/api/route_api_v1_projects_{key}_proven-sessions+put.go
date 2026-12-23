@@ -16,6 +16,7 @@ var _ = declareRoute(routeDecl{
 		"as architect where the child-status rule applies, filing a child with no priority under a P0 parent " +
 		"without the p0 scope, and recording a result with a role require proof of both the acting session and " +
 		"the daemon that published its holder. Existing holders without proof stay listed but grant no authority. " +
+		"Results recorded with the shared token have no role until a settings-scoped caller or the project's registered controller turns the setting off. " +
 		"After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker " +
 		"token and wait for its boot publications to prove the holders of live claims before enabling the setting. " +
 		"The route needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). " +
