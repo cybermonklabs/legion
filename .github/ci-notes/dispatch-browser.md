@@ -60,7 +60,7 @@ its hash: a change that adds one names each such spec in the group it ran in fir
 group holds are `e2e/browser-step-specs.bzl`'s, which the step targets run. The stub specs, the
 layout rows among them, are one group, which serves the web build and starts no server; a
 real-stack group starts its own file store, database and servers. The concurrent-edit witness,
-the lane's longest spec, runs in two parts (Playwright's `--shard`). A group target that is not
+the lane's longest spec, runs in three parts (Playwright's `--shard`). A group target that is not
 `external` may be served from the cache, and the daily run with no cache compares it.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
@@ -230,7 +230,7 @@ The publish took 20 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read
 ## Shard container
 
 One group target of a lane's rows. Each runs its group's specs in its stack's projects of the
-lane, as `--shard=1/1` (the witness's two parts as `1/2` and `2/2`), over four Playwright
+lane, as `--shard=1/1` for a whole group or `--shard=N/M` for one part of a split spec, over four Playwright
 workers, and the run's `globalSetup` starts one stack per worker, each
 with a Postgres, a harness and a file-store bucket of its own (packages/dispatch/e2e/
 harness-pool.ts), so this job has no `postgres:` service and no job-level DATABASE_URL:
@@ -259,10 +259,9 @@ puts the heaviest leg at 1.03 times the mean at those runs' four legs, and at 1.
 packages/dispatch/e2e/shard-split.ts says why Playwright 1.64.1 has no split by time of its own,
 what the unit is and why, how every leg computes one placement, and what a row with no
 measured time is placed by; `bun e2e/tools/shard-weights.ts --main <count>` reads the table
-again, and `--run <id>` adds a named full-lane run's report. A run of more than one part, which
-only the concurrent-edit witness's two parts are, prints its own line before its first row,
-`shard N of M, placed by measured row time: ...`, with the rows of it that were placed by an
-estimate; a whole group (`--shard=1/1`) places nothing, and neither reads the table nor prints it.
+again, and `--run <id>` adds a named full-lane run's report. Each part of a split spec prints
+its own line before its first row, `shard N of M, placed by measured row time: ...`, with the
+rows it placed by an estimate. A whole group (`--shard=1/1`) neither reads the table nor prints the line.
 
 Each leg also writes two row lists into the rows/ directory its blob upload carries: every row
 of the selection it read, and the rows Playwright gave it to run
