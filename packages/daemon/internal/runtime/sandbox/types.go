@@ -318,13 +318,10 @@ type Options struct {
 	ControllerSlackChannels []string
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
-	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
-	// role the plan in force of an issue defines, which acts as the App of its type there. The
-	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
-	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
-	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
-	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Plan reads a role the plan in
+	// force of an issue defines, which acts as the App of its type there. The runtime reads the App
+	// of a slot's role on its issue over it (namesApp), and the daemon builds the runtime's bundle
+	// source over the same reader (internal/daemon's sandboxRuntime, appauth.GitHubBundles).
 	RoleApps appauth.RoleApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
