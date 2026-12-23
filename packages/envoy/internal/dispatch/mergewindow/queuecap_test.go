@@ -168,6 +168,35 @@ func TestQueueCapFreesTheHighestRankedReadyPullRequestForEachFreePlace(t *testin
 	requireKind(t, v, 2, mergewindow.Queued, queuedTitle(2))
 }
 
+func TestQueuedSharedHeadDoesNotAdmitItsUnjudgedSibling(t *testing.T) {
+	t.Parallel()
+	const shared = "h1"
+	for _, read := range []bool{false, true} {
+		q := pull(1, issueAt("ACME", 40), queued)
+		sibling := pull(2, issueAt("ACME", 20), atHead(shared))
+		sibling.Mergeable = mergewindow.MergeableYes
+		peer := pull(3, issueAt("ACME", 10))
+		take := mergewindow.BotTake{Unread: mergewindow.PendingMergeability(3)}
+		want := mergewindow.NotJudged
+		if read {
+			peer.Mergeable = mergewindow.MergeableYes
+			take, want = mergewindow.BotTake{Take: true}, mergewindow.Held
+		}
+		s := window(q, sibling, peer)
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{2: {Take: true}, 3: take}}
+		e := evaluate(s, edge{shared, peer.Head})
+		h, v := verdictOf(t, e.Heads, sibling.Number)
+		if v.Kind != want || h.Conclusion != "success" || h.Title != queuedTitle(q.Number) {
+			t.Fatalf("read=%t: sibling=%+v, shared check=%q %q; want %v and queued success", read, v, h.Conclusion, h.Title, want)
+		}
+		if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
+			return a.Number == sibling.Number && a.Kind == mergewindow.Free
+		}) {
+			t.Errorf("read=%t: the queued check admitted sibling #%d despite its %v judgement: %+v", read, sibling.Number, want, e.Admissions)
+		}
+	}
+}
+
 // A queue at its cap frees no ready pull request, however high its rank.
 func TestQueueCapFreesNoReadyPullRequestWhileTheQueueIsAtItsCap(t *testing.T) {
 	t.Parallel()

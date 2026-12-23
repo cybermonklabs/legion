@@ -3,13 +3,15 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
@@ -181,52 +183,97 @@ func TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes(t *testing.T) {
 
 func TestStagingConclusionKeepsCompletedRunDuringPeerRead(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-	r.step(t)
-	original := r.readiness
-	s := original.Snapshot
-	peer := readyPull(5, 1)
-	peer.Mergeable = mergewindow.MergeableUnknown
-	s.PullRequests = append(append([]mergewindow.PullRequest(nil), s.PullRequests...), peer)
-	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{5: {Unread: "GitHub's mergeable answer of #5"}}}
-	answers := mergewindow.Answers{}
-	for i := range s.PullRequests {
-		s.PullRequests[i].StackKnown = true
+	t.Run("recovers", func(t *testing.T) { testStagingPeerRead(t, false) })
+	t.Run("expires", func(t *testing.T) { testStagingPeerRead(t, true) })
+}
+
+func testStagingPeerRead(t *testing.T, expires bool) {
+	t.Helper()
+	w := newBotWindow(t, mergebot.ModeStage)
+	w.h.Clock = clocktest.New(w.h.Clock.Now().UTC().Truncate(time.Microsecond))
+	w.h.Evaluator.Clock = w.h.Clock
+	w.bot.Now = w.h.Clock.Now
+	const repo = mergewindowtest.Repo
+	builder := &stagingBuilder{runs: &stagingPushRuns{}}
+	reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
+	w.bot.Stagings, w.bot.StagingGitHub = w.store, reads
+	w.bot.Builder, w.bot.Tokens = builder, &stagingTokens{}
+	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store}
+	w.h.Pass()
+	w.bot.Step(t.Context())
+	staged, _, active, err := w.store.InFlightStaging(t.Context(), repo)
+	if err != nil || !active || len(staged.Pushes) != 1 || len(staged.Members) != 1 || staged.Members[0].Head != w.head {
+		t.Fatalf("the ready member did not start a staging: %+v, active=%t err=%v", staged, active, err)
 	}
-	for _, pr := range s.PullRequests[:len(s.PullRequests)-1] {
-		s.Bot.Takes[pr.Number] = mergewindow.BotTake{Take: true}
-		answer := conflicts.Answer{Verdict: conflicts.VerdictClean}
-		if pr.Number == 1 {
-			answer.Verdict = conflicts.VerdictConflict
-		}
-		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Head: pr.Head, Protected: peer.Head}] = answer
-	}
-	a := mergewindow.Evaluate(s, answers)
-	found := false
-	for _, head := range a.Heads {
-		for i := range head.PullRequests {
-			v := &head.PullRequests[i]
-			if v.Number == 1 && v.Kind == mergewindow.NotJudged {
-				v.PeerReadUntil = time.Now().Add(mergewindow.GitHubReadBound)
-				found = true
+
+	// The staged pull request does not ask about peers by rank. Its shared head
+	// is judged at #2's higher rank, where #3 may be a holder.
+	w.h.Issue("ACME-2", "ACME", 1, "B")
+	w.h.OpenLinked(2, "ACME-2", w.head, "b2", "main")
+	w.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
+	w.h.Approve(2, w.head)
+	w.h.Settle(2, w.head)
+	w.h.Issue("ACME-3", "ACME", 1, "A")
+	peer := w.h.Commit(w.h.Origin.SHA("main"), "conflict with the shared head", map[string]string{"p.txt": "peer\n"})
+	w.h.OpenLinked(3, "ACME-3", peer, "b3", "main")
+	w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
+	w.h.Approve(3, peer)
+	w.h.Settle(3, peer)
+	w.h.Reconcile()
+
+	forward := w.h.Evaluator.OnEvaluation
+	var deadline time.Time
+	var verdict mergewindow.VerdictKind
+	var sawMember bool
+	w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+		sawMember = slices.Contains(s.Bot.InFlight, mergewindow.HeadRef{Number: 1, Head: w.head})
+		for _, h := range e.Heads {
+			for _, v := range h.PullRequests {
+				if h.Head == w.head && v.Number == 1 {
+					deadline, verdict = v.PeerReadUntil, v.Kind
+				}
 			}
 		}
+		forward(ctx, repo, s, e)
 	}
-	if !found {
-		t.Fatal("the window did not report the subject as Not judged")
+	w.h.Pass()
+	if !sawMember || verdict != mergewindow.NotJudged || !deadline.Equal(w.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+		t.Fatalf("the evaluator did not bound a peer gap on the in-flight head: in flight=%t, verdict=%v, deadline=%v", sawMember, verdict, deadline)
 	}
-	a.InputFingerprint = original.Evaluation.InputFingerprint
-	a.Judgement, a.PassAt = original.Evaluation.Judgement, original.Evaluation.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, s, a)
-	r.g.jobs[100] = greenStagingJobs()
-	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
-	if st := r.first(t); st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || len(st.Cancels) != 0 {
-		t.Fatalf("the peer read removed a member or restarted a completed run: %+v", st)
+	reads.jobs[100] = greenStagingJobs()
+	w.bot.Step(t.Context())
+	mergebot.StagingStepForTest(t.Context(), w.bot, repo)
+	got, found, err := w.store.Staging(t.Context(), repo, staged.ID)
+	if err != nil || !found || got.Verdict != "" || !got.EndedAt.IsZero() || len(got.Pushes) != 1 ||
+		len(got.Cancels) != 0 || got.Pushes[0].Run != 100 || got.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("the peer gap discarded or restarted the completed run: %+v, found=%t err=%v", got, found, err)
 	}
-	r.step(t)
-	if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 {
-		t.Fatalf("the saved conclusion was not used once the window freed the members: %+v", st)
+
+	if !expires {
+		w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
+		w.h.Reconcile()
+		w.h.Pass()
+		w.bot.Step(t.Context())
+		mergebot.StagingStepForTest(t.Context(), w.bot, repo)
+		got, found, err := w.store.Staging(t.Context(), repo, staged.ID)
+		if err != nil || !found || got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 {
+			t.Fatalf("the recovered peer read did not use the same staging run: %+v, found=%t err=%v", got, found, err)
+		}
+		return
+	}
+
+	bound := deadline
+	w.h.Clock.Set(bound.Add(time.Microsecond))
+	w.h.Exec(`update merge_window_repositories set read_at = $1`, w.h.Clock.Now())
+	w.h.Pass()
+	if verdict != mergewindow.NotJudged || !deadline.Equal(bound) {
+		t.Fatalf("the unfinished peer read at expiry changed its deadline or verdict: until=%v verdict=%v", deadline, verdict)
+	}
+	w.bot.Step(t.Context())
+	mergebot.StagingStepForTest(t.Context(), w.bot, repo)
+	got, found, err = w.store.Staging(t.Context(), repo, staged.ID)
+	if err != nil || !found || got.Verdict != mergebot.StagingNotReady || len(got.Pushes) != 1 {
+		t.Fatalf("the expired peer read did not end the same staging normally: %+v, found=%t err=%v", got, found, err)
 	}
 }
 

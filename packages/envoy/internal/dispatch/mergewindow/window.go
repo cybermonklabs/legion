@@ -921,8 +921,14 @@ func (w *window) addPeerUnread(f *facts, q question) {
 
 func (w *window) canDeferPeerRead(i int) bool {
 	p := w.prs[i]
-	return w.readiness[i].Ready && !QueuePlaceUnread(p) &&
-		(w.s.Bot == nil || p.Mergeable == MergeableYes && w.botUnread(i) == "")
+	if !w.readiness[i].Ready || QueuePlaceUnread(p) {
+		return false
+	}
+	if w.s.Bot == nil {
+		return true
+	}
+	take, answered := w.s.Bot.Takes[p.Number]
+	return p.Mergeable == MergeableYes && (!answered || take.Take)
 }
 
 // judge is subject i's verdict before subjects at a shared head are combined. A subject of a

@@ -225,10 +225,14 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 }
 
 type stagingTokens struct {
-	err error
+	onAccess func()
+	err      error
 }
 
 func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	if g.onAccess != nil {
+		g.onAccess()
+	}
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
@@ -298,6 +302,11 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	}
 	r.group.PassAt = now
 	r.group.Judgement = storetest.Judgement(t, r.p, now)
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_decision_inputs (repo,input,decided_at,judgement) values ($1,$2,$3,$4)
+		on conflict (repo) do update set input=excluded.input, decided_at=excluded.decided_at, judgement=excluded.judgement`,
+		stagingRepo, r.readiness.Evaluation.InputFingerprint, now, r.group.Judgement); err != nil {
+		t.Fatal(err)
+	}
 	if ok, err := r.s.RecordGroup(t.Context(), r.group); err != nil || !ok {
 		t.Fatalf("record group = %v %v", ok, err)
 	}

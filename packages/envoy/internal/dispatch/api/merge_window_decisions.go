@@ -21,7 +21,7 @@ type mergeWindowDecisionsV2 struct {
 type mergeWindowDecisionEventV2 struct {
 	Number        int                   `json:"number"`
 	Head          string                `json:"head"`
-	Kind          string                `json:"kind" enum:"push,closed,reopened,convert_to_draft,ready_for_review,approved,changes_requested,review_dismissed,added_to_merge_queue,removed_from_merge_queue,base_ref_changed,main_push,check_run,labeled,unlabeled,rank,issue_link,result,design_gate,group_started,group_ended"`
+	Kind          string                `json:"kind" enum:"push,closed,reopened,convert_to_draft,ready_for_review,approved,changes_requested,review_dismissed,added_to_merge_queue,removed_from_merge_queue,base_ref_changed,main_push,check_run,labeled,unlabeled,rank,issue_link,result,design_gate,group_started,group_ended,peer_read_decision"`
 	Source        string                `json:"source" enum:"github,dispatch"`
 	SourceID      string                `json:"source_id"`
 	EventAt       time.Time             `json:"event_at"`

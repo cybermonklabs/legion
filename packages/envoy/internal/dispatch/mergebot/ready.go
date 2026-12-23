@@ -138,6 +138,15 @@ type Readiness struct {
 //     and has no result at the head keeps no pull request out, until any check of its issue names
 //     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
+	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
+}
+
+func readyAtSnapshot(pr mergewindow.PullRequest, admission *mergewindow.Admission, results IssueResults, s mergewindow.Snapshot) Readiness {
+	return readiness(pr, admission, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
+}
+
+// A nil admission checks only this head's own facts; it grants no window slot.
+func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	if defaultBranch == "" {
 		return notRead(LeftOutFactDefaultBranch)
 	}
@@ -149,16 +158,18 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if pr.ClaimIssueMissing {
 		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
 	}
-	switch admission.Kind {
-	case mergewindow.Free:
-	case mergewindow.Held:
-		return Readiness{Reason: LeftOutHeld}
-	case mergewindow.WaitsForCap:
-		return Readiness{Reason: LeftOutWaitsForCap}
-	case mergewindow.WaitsForLayer:
-		return Readiness{Reason: LeftOutWaitsForLayer}
-	default:
-		return Readiness{Reason: LeftOutNotJudged}
+	if admission != nil {
+		switch admission.Kind {
+		case mergewindow.Free:
+		case mergewindow.Held:
+			return Readiness{Reason: LeftOutHeld}
+		case mergewindow.WaitsForCap:
+			return Readiness{Reason: LeftOutWaitsForCap}
+		case mergewindow.WaitsForLayer:
+			return Readiness{Reason: LeftOutWaitsForLayer}
+		default:
+			return Readiness{Reason: LeftOutNotJudged}
+		}
 	}
 	switch {
 	case !pr.Rank.Known:

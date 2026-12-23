@@ -172,8 +172,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
 	}
-	free := mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free}
-	r := Ready(pr, free, IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
+	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
 	if !r.Ready {
 		return takeOf(r, pr)
 	}
@@ -191,7 +190,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
 	}
-	take, unread := takeOf(Ready(pr, free, results, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck), pr)
+	take, unread := takeOf(readyAtSnapshot(pr, nil, results, s), pr)
 	if cached && unread == "" {
 		v.Takes.keep(key, digest, take)
 	}
