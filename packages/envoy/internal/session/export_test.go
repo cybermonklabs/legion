@@ -9,6 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
+// SetupNATS is setupNATS for the package's external tests, so they connect to the package's shared
+// test NATS in an account of their own.
+var SetupNATS = setupNATS
+
 // GivenUpClient is givenUpClient for the package's external tests.
 var GivenUpClient = givenUpClient
 
