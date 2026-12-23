@@ -34,14 +34,15 @@
 // merger's launch carries. Facts enter only as production's do: GitHub envelopes on the
 // ENVOY_NOTIFICATIONS stream for the push onto the base, the merger's push and its synchronize,
 // CI's settlement and the merge; the daemon's own HTTP routes for each role's registration,
-// readiness, grants, the architect's sign-off and the implementer's completion of retro; and the
-// daemon's worker stream for each role's turns, which this driver speaks as `legion worker-shim`
-// does (shimwire frames). Every assertion is a read of GET /legion/v1/state, of the operator's
-// claim listing, of what the daemon published to the Envoy listener stand-in, of what it sent — or
-// did not send — to a role's own connection, of the launch the fake runtime recorded, of the
-// writes it made to the Dispatch stand-in, or of the lines the daemon logged for its decisions
-// (recordingLog). The store is read only for what no route shows: the pull request's record of the
-// conflict and of the merge forward.
+// readiness, grants, the architect's sign-off and the implementer's completion of retro; each task
+// the daemon publishes to a role's Envoy topic, which the listener stand-in hands the role's
+// session; and the daemon's worker stream for each role's turns and its take of each task (the
+// task's card), which this driver speaks as `legion worker-shim` does (shimwire frames). Every
+// assertion is a read of GET /legion/v1/state, of the operator's claim listing, of what the daemon
+// published to the Envoy listener stand-in, of what it sent — or did not send — to a role's own
+// connection, of the launch the fake runtime recorded, of the writes it made to the Dispatch
+// stand-in, or of the lines the daemon logged for its decisions (recordingLog). The store is read
+// only for what no route shows: the pull request's record of the conflict and of the merge forward.
 //
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
@@ -191,7 +192,8 @@ func (r *conflictMergerLive) seed() {
 // conflict, and the daemon records it (record.PullRequest.ConflictingHead) and asks nobody
 // (classify.ConflictNeedsMerge answers none in accepting), logging a confirmed conflict that needs
 // no merge yet. The architect gets one informational message, not a checks-red notice.
-// Its connection receives nothing. The record holds no merge forward and stays in accepting.
+// Its connection receives nothing, and no task reaches its role. The record holds no merge
+// forward and stays in accepting.
 func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	t := r.t
 	r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
@@ -223,7 +225,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	}
 
 	r.arch.silent(liveSettle)
-	r.note("read back over %s: the daemon sent the architect's connection nothing at all", liveSettle)
+	r.note("read back over %s: the daemon sent the architect's connection nothing at all, and published its role no task", liveSettle)
 	r.published(r.key)
 	r.heard[claim.RoleArchitect]++
 	if heard := r.heardOn(r.key); !maps.Equal(heard, r.heard) {
@@ -262,7 +264,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 // merger takes its merging task. Nothing repeats.
 func (r *conflictMergerLive) mergingAsksTheMerger() {
 	t := r.t
-	r.arch.startTurn("")
+	r.arch.startTurn()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", r.key, status, body)
@@ -273,8 +275,8 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	r.note("read back: %s is in %s, status %s", r.key, retro.Phase, retro.Status)
 
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	prompt := r.imp.takeTask("Phase: retro")
-	r.note("read back: the implementer was launched, registered and prompted its retro task (%s)", firstLine(prompt.Message))
+	task := r.imp.takeTask("Phase: retro")
+	r.note("read back: the implementer was launched, registered and took its retro task (%s)", firstLine(task.Message))
 	r.published(r.key)
 	if asked := r.loggedFor(conflictAskedLine, r.key); len(asked) != 0 {
 		t.Fatalf("the daemon logged %q for %s with %v, want no merge forward asked in retro", asked[0].Message, r.key, asked[0].Attrs)
@@ -350,7 +352,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	}
 	r.note("read back: one checks-red notice on the architect's role topic, naming %s — %s", red[0].Phase, red[0].Reason)
 
-	task := r.merger.takeTask("Phase: merging")
+	task = r.merger.takeTask("Phase: merging")
 	r.note("read back: the merger took its merging task — %s", task.Message)
 	r.published(r.key)
 	time.Sleep(liveSettle)
@@ -380,7 +382,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 // landed message the daemon composes for it (record.MergeForwardMessage), which names both heads.
 // The record holds the
 // merge forward asked of the merger, landed at the new head. The merger's connection is sent
-// nothing, and the issue stays in merging.
+// nothing, its role is published no task, and the issue stays in merging.
 func (r *conflictMergerLive) mergerMergeLands() {
 	t := r.t
 	r.github.conflicts(false)
@@ -404,7 +406,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	r.note("read back: the record holds the merge forward asked of the %s in %s, of %s, landed at %s", pr.MergeForward.Asked(),
 		pr.MergeForward.Phase, pr.MergeForward.Head, pr.MergeForward.Landed)
 	r.merger.silent(liveSettle)
-	r.note("read back over %s: the daemon sent the merger's connection nothing", liveSettle)
+	r.note("read back over %s: the daemon sent the merger's connection nothing, and published its role no task", liveSettle)
 	if got := r.issue(r.key); got.Phase != phase.Merging || got.PullRequest == nil || got.PullRequest.Head != mergerMergeHead {
 		t.Fatalf("%s is in %s at %+v after the landing, want merging at %s", r.key, got.Phase, got.PullRequest, mergerMergeHead)
 	}

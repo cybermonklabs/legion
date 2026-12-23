@@ -8,30 +8,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-func TestAReplacementHoldRestoresBeforeAResultCanRetireItsTask(t *testing.T) {
+// A replacement's hold is read back from the store by a restarted daemon before any turn's end can
+// retire the task it keeps: whether the restart comes with the hold put and the turn still running,
+// or after the dying process's turn ended under the hold, the end the new daemon reads leaves the
+// task confirmed for the displacement, which takes it back for the relaunch.
+func TestAReplacementHoldRestoresBeforeATurnsEndCanRetireItsTask(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []string{"prepared", "aborted result persisted"} {
+	for _, stage := range []string{"prepared", "turn end persisted"} {
 		t.Run(stage, func(t *testing.T) {
 			h := newHarness(t)
 			h.inPod(testRoundPod)
 			h.openUpdate(testRound, testReasons)
 			h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			ended := h.locator()
 			if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 				t.Fatal(err)
 			}
-			if stage == "aborted result persisted" {
-				if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			if stage == "turn end persisted" {
+				if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 					t.Fatal(err)
 				}
-				h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 			}
 			h.restart()
-			if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+			if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 				t.Fatal(err)
 			}
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 			h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
 			if p := h.claim().Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() {
 				t.Fatalf("after restart at %s the task is %+v, want outbox:42 still confirmed for the displacement", stage, p)
@@ -53,23 +56,22 @@ func TestAReplacementHoldSurvivesARefusedDepartureAfterItsTaskWasTakenBack(t *te
 	h.openUpdate(testRound, testReasons)
 	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	ended := h.locator()
 	if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); err != nil {
 		t.Fatal(err)
 	}
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
 	refusal := checkRefusal()
 	h.store.fail("PutClaim", refusal)
 	gone := RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}
-	if err := h.handleQuiet(gone); !errors.Is(err, refusal) {
+	if err := h.handle(gone); !errors.Is(err, refusal) {
 		t.Fatalf("departure returned %v, want the refused claim write", err)
 	}
 	h.store.fail("PutClaim", nil)
 	h.restart()
-	h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "completed"})
 	c := h.claim()
 	if !c.PodReplacement.Matches(c.Locator) || c.Locator.Incarnation != ended.Incarnation ||
 		c.Pending == nil || c.Pending.ID != "outbox:42" || !c.Pending.Interrupted {

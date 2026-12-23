@@ -97,9 +97,8 @@ export function defaultCallBoundMs(role: string | undefined): number {
 }
 
 /** One variable's value: the default when it is unset, and the default with one `warn` naming the
- * variable when it is not an integer of `least` or more. The claim boot's first-turn bound is read
- * through it too (`src/claim-first-turn-bound.ts`), so one wording warns about any of them. */
-export function integerSetting(
+ * variable when it is not an integer of `least` or more. */
+function integerSetting(
   env: Record<string, string | undefined>,
   log: StallLimitsLog,
   name: string,

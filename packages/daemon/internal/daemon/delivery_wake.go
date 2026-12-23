@@ -137,10 +137,8 @@ type claimWake struct {
 	parked bool
 	// bootStart is a claim the daemon's boot starts after a project release, which a delivery
 	// waits for until its session holds its role again and which nothing here wakes
-	// (bootStartComing); bootUntil is the moment a claim that stands ready holds its role by, zero
-	// for none.
+	// (bootStartComing).
 	bootStart bool
-	bootUntil time.Time
 }
 
 // claimWakeOf reads the claim of token from its machine's View and decides whether a wake of it
@@ -160,7 +158,7 @@ func (r *outbox) claimWakeOf(ctx context.Context, token claim.Token) (claimWake,
 	}
 	wake := claimWake{machine: machine, view: machine.View()}
 	var err error
-	if wake.bootUntil, wake.bootStart, err = r.bootStartComing(ctx, wake.view); err != nil {
+	if wake.bootStart, err = r.bootStartComing(ctx, wake.view); err != nil {
 		return claimWake{}, err
 	}
 	if !wake.view.Released() && !wake.view.ExitSuspended() {
@@ -207,7 +205,7 @@ func (r *outbox) deliveryWake(ctx context.Context, token claim.Token, wake claim
 		return r.launchParked(wake.view, detail)
 	}
 	if wake.bootStart {
-		return bootStartWait(detail, wake.view, wake.bootUntil)
+		return bootStartWait(detail, wake.view)
 	}
 	if !wake.resume {
 		return nil

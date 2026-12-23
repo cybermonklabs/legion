@@ -146,9 +146,9 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	}
 
 	sessionFile := t.TempDir() + "/implementer.jsonl"
-	ready := func(conn *fake.Conn) {
+	ready := func() {
 		t.Helper()
-		sup.deps.Conns.(*fake.Conns).Register(token, conn)
+		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		generation := machine.Claim().Generation
 		for _, ev := range []supervise.Event{
 			supervise.StreamHello{Claim: token, Generation: generation},
@@ -162,10 +162,9 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	}
 	// Neither queued row has run: readiness must exercise the delivery fence, not the stop's retirement.
-	oldConn := fake.NewConn()
-	ready(oldConn)
-	if prompts := oldConn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("stopped entry %d reached the worker before step_stop or the replacement start ran: %+v", entry, prompts)
+	ready()
+	if sent := tasksOf(sup).to(token); len(sent) != 0 {
+		t.Fatalf("stopped entry %d was published to the worker before step_stop or the replacement start ran: %+v", entry, sent)
 	}
 	if held := machine.Claim().Pending; held != nil {
 		t.Fatalf("pending after the old launch became ready = %+v, want its superseded entry retired", held)
@@ -182,19 +181,17 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	if held := machine.Claim(); held.State != supervise.StateLaunching || held.Generation <= oldLaunch {
 		t.Fatalf("claim after the replacement start = %+v, want a new launch", held)
 	}
-	conn := fake.NewConn()
-	ready(conn)
-	prompts := conn.Prompts()
+	ready()
+	// Every task of the claim goes to its role, whichever launch holds it, so this one publish in
+	// all is also the old launch's being published nothing after its replacement.
+	sent := tasksOf(sup).to(token)
 	got := machine.Claim().Pending
-	if len(prompts) != 1 || got == nil || prompts[0].DeliveryID != got.ID || got.Entry != entry+1 ||
+	if len(sent) != 1 || got == nil || sent[0].DeliveryID != got.ID || got.Entry != entry+1 ||
 		got.Generation != issue.Generation || got.PlanTask != "a" || got.Phase != phase.Implementing || got.DeliveredAt.IsZero() {
-		t.Fatalf("replacement prompts = %+v, pending %+v; want the delivered prompt of task a at entry %d in run %d", prompts, got, entry+1, issue.Generation)
+		t.Fatalf("published = %+v, pending %+v; want the one publish of task a at entry %d in run %d", sent, got, entry+1, issue.Generation)
 	}
-	holdsText(t, "replacement implementer", prompts[0].Message, newText, oldText)
-	if !strings.Contains(prompts[0].Message, newSteps) || strings.Contains(prompts[0].Message, oldSteps) {
-		t.Fatalf("replacement prompt = %q, want the new three-step list and never the old two-step list", prompts[0].Message)
-	}
-	if prompts := oldConn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("old launch received prompts after its replacement: %+v", prompts)
+	holdsText(t, "replacement implementer", sent[0].Message, newText, oldText)
+	if !strings.Contains(sent[0].Message, newSteps) || strings.Contains(sent[0].Message, oldSteps) {
+		t.Fatalf("replacement task = %q, want the new three-step list and never the old two-step list", sent[0].Message)
 	}
 }

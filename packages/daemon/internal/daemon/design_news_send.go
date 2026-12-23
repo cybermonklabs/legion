@@ -59,10 +59,10 @@ import (
 //     delivery's credit can have told part of the news, or a credit the item was rendered against
 //     can have been given back, and the pair the send names is the pair the audience is owed now;
 //   - every item and opening it keeps is marked with the run its issue stands in now (inRun): the
-//     issue's generation and its tree root's. The credit of the prompt that carries it counts only
-//     while the record still holds that run (the SQL function design_news_current), so what a
-//     prompt sent before a clear of a generation told counts nothing for the run after it, and a
-//     send after the clear tells the next run what that run is owed;
+//     issue's generation and its tree root's. The credit of the task that carries it counts only
+//     while the record still holds that run (the SQL function design_news_current), so news from
+//     a task published before a generation's credit was cleared counts nothing for the run after
+//     it, and a publication after the clear can tell the next run what it is owed;
 //   - an item that names its pair (From) is told with that pair's change set, and is dropped as well
 //     where none is recorded yet: nothing else can say what changed, and the item stays owed for a
 //     later start, or the reconcile, to carry;
@@ -85,10 +85,8 @@ import (
 // whose news all stands as it is carried is answered with the bytes it carries, so a send of a task
 // the record has not moved under writes nothing; one whose items the send dropped, re-keyed or told
 // by another state than they carry, or whose openings it dropped, took on, numbered anew or said
-// closed, is answered with its news encoded again, so any later send reads what this send told. The
-// confirmation of a turn credits this send's news only where every prompt of the delivery's id sent
-// to the process carried the same news, and none otherwise (supervise's creditNews), since the
-// shim answers every prompt of an id after the first from its record.
+// closed, is answered with its news encoded again. The daemon records the news beside the stored
+// event and credits only the news on the card the role took (supervise's taskPublished and takeTask).
 //
 // An item dropped from the text and the delivery queues one design_changes row for its tree
 // (record.QueueDesignNews) where a reconcile has something to send it: the item no longer stands,

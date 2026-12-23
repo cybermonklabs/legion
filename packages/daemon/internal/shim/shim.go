@@ -3,10 +3,9 @@
 // listener, never the shim's — authenticates with the pane's boot token, and spawns OMP only
 // once the daemon has acked it. From then on it carries OMP's stdio NDJSON to the stream and
 // back. It answers the frames that are its own (fromDaemon): `shutdown`, `workspace-work`,
-// `agent-secrets-enrollment`, `agent-secrets-token`, a repeated delivery, and a read of its
-// launch's model totals (`model_totals`). It outlives any one
-// connection. A dropped stream is redialled, and what OMP says meanwhile waits in a bounded
-// backlog.
+// `agent-secrets-enrollment`, `agent-secrets-token`, and a read of its launch's model totals
+// (`model_totals`). It outlives any one connection. A dropped stream is redialled, and what
+// OMP says meanwhile waits in a bounded backlog.
 //
 // The behaviour was ported from the TypeScript shim's `--connect` mode, which LEGION-223 removed; a
 // `worker-shim.ts:N` citation at a rule names its source in this repository's history. The wire
@@ -283,7 +282,6 @@ type shim struct {
 	grace     time.Duration
 	stopGrace time.Duration
 	log       *log.Logger
-	dedupe    shimwire.Dedupe
 	out       outbox
 	// totals is what the shim counted of its launch's calls, which the daemon reads (totals.go).
 	totals          totals
@@ -294,11 +292,6 @@ type shim struct {
 	// stateSizeLogged logs the size of the harness's first answer to a get_state of the shim's
 	// own, once (ownAnswer).
 	stateSizeLogged sync.Once
-
-	// order makes a dedupe decision and the daemon-bound frames it implies one step, as they are
-	// in the single-threaded shim this is ported from: a start replayed for a retried delivery
-	// never overtakes OMP's own start on its way to the daemon.
-	order sync.Mutex
 
 	// children is the guard every child the shim starts and waits for itself starts through: Oh
 	// My Pi (spawnOnce), the secrets keygen and renewer (identity, startRenewer), every command the
@@ -495,8 +488,8 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 }
 
-// fromDaemon routes one daemon frame: those the shim acts on or answers itself, a delivery the
-// dedupe answers, and everything else to OMP unchanged (createShimBridge's onLine, worker-shim.ts).
+// fromDaemon routes one daemon frame: those the shim acts on or answers itself, and everything
+// else to OMP unchanged (createShimBridge's onLine, worker-shim.ts).
 func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
@@ -529,15 +522,7 @@ func (s *shim) fromDaemon(line []byte) {
 		s.readTotals(f)
 		return
 	}
-	s.order.Lock()
-	forward, replies := s.dedupe.DaemonFrame(frame)
-	for _, reply := range replies {
-		s.toDaemon(reply)
-	}
-	s.order.Unlock()
-	if forward {
-		s.toChild(line)
-	}
+	s.toChild(line)
 }
 
 func frameType(line []byte) string {
@@ -754,15 +739,13 @@ func sessionOf(argv []string) string {
 	return ""
 }
 
-// pump carries OMP's stdout to the daemon, frame by frame and unchanged, after the dedupe has
-// seen each frame. The answers the dedupe owes other requests follow the frame that settled them
-// (createShimBridge's forwardToSocket, worker-shim.ts). The child's first line is also when the
-// workspace's CodeGraph warm-up starts (Config.WarmCodegraph), in its own goroutine so the pump
-// never waits on it.
+// pump carries OMP's stdout to the daemon, frame by frame and unchanged (createShimBridge's
+// forwardToSocket, worker-shim.ts). The child's first line is also when the workspace's CodeGraph
+// warm-up starts (Config.WarmCodegraph), in its own goroutine so the pump never waits on it.
 //
 // The pump reads whole frames. It holds the chunk lines of an rpc_chunk sequence until the
-// sequence is whole. Then it counts the frame (totals.go), shows it to the dedupe, and sends its
-// lines on unchanged in one write. So a frame of the shim's own goes to the daemon before or after
+// sequence is whole. Then it counts the frame (totals.go) and sends its lines on unchanged in one
+// write. So a frame of the shim's own goes to the daemon before or after
 // a whole sequence, never inside one. One written inside a sequence makes the daemon's reader drop
 // the sequence (internal/stream's read). And no part of a get_state answer of the shim's own
 // reaches the daemon, chunked or not. A line that is not a frame goes on at once, held sequence or
@@ -851,9 +834,8 @@ func (s *shim) harnessLine(h *harnessFrames, line, original []byte) {
 	s.out.send(lines)
 }
 
-// harnessFrame takes one whole frame of the harness, its unmodified JSON, and the lines that carried
-// it. A frame of the shim's own goes no further. Every other frame is counted, shown to the
-// dedupe and sent on, followed by what the dedupe owes.
+// harnessFrame sends the lines that carried the frame unless the shim handles it itself.
+// The evidence recorder needs the unmodified JSON: decoding agent_end drops its messages.
 func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, size int) {
 	switch f := frame.(type) {
 	case shimwire.AgentEnd:
@@ -891,17 +873,7 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 			}
 		}
 	}
-	s.order.Lock()
-	owed := s.dedupe.AgentFrame(frame)
-	written := make([][][]byte, 0, 1+len(owed))
-	written = append(written, lines)
-	for _, f := range owed {
-		if line := s.encode(f); line != nil {
-			written = append(written, [][]byte{line})
-		}
-	}
-	s.out.send(written...)
-	s.order.Unlock()
+	s.out.send(lines)
 	if summary := summarize(frame); summary != "" {
 		s.log.Print(summary)
 	}
@@ -912,9 +884,7 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 func (s *shim) ownAnswer(response shimwire.Response, size int) {
 	s.stateSizeLogged.Do(func() { s.log.Printf("[worker-shim] the harness's state answer is %d bytes", size) })
 	if result := s.totals.answered(response); result != nil {
-		s.order.Lock()
 		s.toDaemon(*result)
-		s.order.Unlock()
 	}
 }
 
@@ -992,12 +962,10 @@ func (s *shim) reap(cmd *exec.Cmd, stdout *os.File, pumped <-chan struct{}) {
 		<-pumped
 	}
 	refused, final := s.totals.exit()
-	s.order.Lock()
 	for _, result := range refused {
 		s.toDaemon(result)
 	}
 	s.toDaemon(final)
-	s.order.Unlock()
 	if s.evidenceErr != nil {
 		s.finish(1, s.evidenceErr)
 		return

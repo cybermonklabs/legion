@@ -5,14 +5,17 @@ import (
 )
 
 // framesThrough is each frame the bridge writes for a replayed stream, up to and with the nth frame
-// of type last. Pane summaries and names of models are included. The gate is open, so the replay
-// writes its last line too.
+// of type last. Pane summaries and names of models are included; a taken delivery's card is not
+// (cardFrame). The gate is open, so the replay writes its last line too.
 func framesThrough(r *rig, n int, last string) []map[string]any {
 	r.t.Helper()
 	r.open()
 	var frames []map[string]any
 	for seen := 0; seen < n; {
 		frame := r.nextRaw()
+		if cardFrame(frame) {
+			continue
+		}
 		frames = append(frames, frame)
 		if frame["type"] == last {
 			seen++
@@ -75,7 +78,7 @@ func holdsSetModel(t *testing.T, frames []map[string]any, want string) {
 // response. Its first init line names the model the launch runs on.
 func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundTurn)
+	r.task("t1", backgroundTurn)
 	frames := framesThrough(r, 2, "agent_end")
 	holdsSetModel(t, frames, "anthropic/claude-sonnet-4-5")
 	answers := answersOf(frames)
@@ -91,11 +94,12 @@ func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 
 // refusal-turn.jsonl is a recording of Claude Code against a stand-in endpoint. A model wrote one
 // response, then refused, and Claude Code wrote its own answer, whose model is `<synthetic>`. Only
-// the response a model wrote is an answer. The result's error message_end names no model.
+// the response a model wrote is an answer. The result's error message_end names the model that
+// wrote it, the last to answer the turn, so the daemon reads that the provider failed the turn.
 func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "replay refusal-turn.jsonl")
-	frames := framesThrough(r, 1, "prompt_result")
+	r.task("t1", "replay refusal-turn.jsonl")
+	frames := framesThrough(r, 1, "agent_end")
 	holdsSetModel(t, frames, "anthropic/claude-sonnet-4-5")
 	if answers := answersOf(frames); len(answers) != 1 || answers[0] != "anthropic/claude-sonnet-4-5" {
 		t.Errorf("the message_end frames name %q, want one naming anthropic/claude-sonnet-4-5 and none naming <synthetic>", answers)
@@ -107,8 +111,8 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 			continue
 		}
 		failures++
-		if _, named := message["model"]; named {
-			t.Errorf("the result's error message_end %v names a model, want none", frame)
+		if message["provider"] != "anthropic" || message["model"] != "claude-sonnet-4-5" {
+			t.Errorf("the result's error message_end %v, want it naming anthropic's claude-sonnet-4-5", frame)
 		}
 	}
 	if failures != 1 {
@@ -127,8 +131,8 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 // conversation, so it ends no response. So the shim is told of four answers.
 func TestASubagentLineEndsNoResponse(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "replay subagent-turn.jsonl")
-	frames := framesThrough(r, 1, "prompt_result")
+	r.task("t1", "replay subagent-turn.jsonl")
+	frames := framesThrough(r, 1, "agent_end")
 	holdsSetModel(t, frames, "anthropic/claude-model")
 	answers := answersOf(frames)
 	if len(answers) != 4 {
@@ -147,8 +151,8 @@ func TestASubagentLineEndsNoResponse(t *testing.T) {
 // once.
 func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", backgroundDuringPrompt)
-	if answers := answersOf(framesThrough(r, 1, "prompt_result")); len(answers) != 2 {
+	r.task("t1", backgroundDuringPrompt)
+	if answers := answersOf(framesThrough(r, 1, "agent_end")); len(answers) != 2 {
 		t.Errorf("%d message_end frames name a model, want 2, one for each response: %q", len(answers), answers)
 	}
 }
@@ -159,6 +163,6 @@ func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
 // first init names the set model even when it is a command's, and the turn's init after it does not.
 func TestACommandsInitBeforeAnyTurnNamesTheSetModel(t *testing.T) {
 	r := newRig(t, "-p", "--resume", sessionID)
-	r.prompt("p1", "replay command-init-first.jsonl")
-	holdsSetModel(t, framesThrough(r, 1, "prompt_result"), "anthropic/claude-command-stand-in")
+	r.task("t1", "replay command-init-first.jsonl")
+	holdsSetModel(t, framesThrough(r, 1, "agent_end"), "anthropic/claude-command-stand-in")
 }

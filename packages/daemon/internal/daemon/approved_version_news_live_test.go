@@ -17,9 +17,11 @@
 // booted with dispatch_url at that server, on a database of its own on the same PostgreSQL, and it
 // hears every document event Dispatch publishes over JetStream, as it does in production. Each
 // role the proof acts as speaks the daemon's worker stream as `legion worker-shim` speaks it
-// (shimwire frames) and calls the daemon's HTTP routes as the plugin does: registration,
-// readiness, turn-end activity (`POST /legion/v1/claims/activity`), grants, register_gate,
-// handoff_complete and request_backward_move.
+// (shimwire frames), takes each task the daemon publishes to its role as the card Envoy hands its
+// session, which it writes on the worker stream as Oh My Pi does, and calls the daemon's HTTP
+// routes as the plugin does: registration, readiness, turn-end activity
+// (`POST /legion/v1/claims/activity`), grants, register_gate, handoff_complete and
+// request_backward_move.
 //
 // What is stood in for lies outside the approval path. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is versionNewsGitHub, which the daemon
@@ -27,7 +29,8 @@
 // answers it, the ref of main, which each launch of a role reads before its repository role
 // file, the pull request of each member seeded in testing or reviewing at its head on a base tip
 // of its own, which a reviewer's launch reads, and every other request answered 404.
-// Envoy's listener is the package's noticeListener, the two
+// Envoy's listener is the package's noticeListener, which stores each task the daemon publishes to
+// a claim's role for the session that holds the role and hands it to that session, the two
 // Apps' tokens are workflowTokenRecorder's placeholders, and no agent runs: each claim is launched
 // by the package's fake runtime, which provisions each workspace in its own pod. A merged pull
 // request is GitHub's own fact, an envelope on the ENVOY_NOTIFICATIONS stream as Envoy relays a
@@ -56,10 +59,10 @@
 // checks it in SETUP against the row the start path writes for the same holder while its tree's
 // gate stands approved at version 1 (seedHolderRow). A difference fails the run, and the FAIL line
 // names the issue, the field and both values. A schema without the table, which is a release from
-// before that record, is seeded and checked nothing there. The driver uses no Go symbol the change
-// adds: the start path's functions are main's own, and it reads and writes the told record in SQL
-// alone, so the script can build it against a base commit's daemon, which is the run's negative
-// control.
+// before that record, is seeded and checked nothing there. The script's negative control runs
+// this driver on this checkout with one fault planted in the daemon
+// (scripts/e2e/controls/approved-version-news/no-changed-sections.patch), and A2 must fail at the
+// check that fault breaks.
 //
 // No session of part one runs the legion plugin or writes a transcript, so part one has no
 // contract refusal of the plugin to read, which part two fails a run on (sessionsContractRefusal).
@@ -108,11 +111,9 @@ import (
 )
 
 // The steps of part one, in the order they run: A2's approval of a new version is the run's first
-// one-approval step, on a tree that registers its spec alone, because a daemon from before the
-// change refuses A1's criteria registration under root-issues (GATE_STEP_NOT_CONFIGURED), and a
-// run that began there would end before any delivery was tested, so the negative control would
-// fail for a reason the change does not touch. The script counts each step's checks under these
-// names.
+// one-approval step, on a tree that registers its spec alone, so the script's negative control,
+// whose planted fault takes the changed sections out of the news, fails there before any other
+// step reads the news. The script counts each step's checks under these names.
 const (
 	versionNewsA2  = "a2-the-reviewer-is-told-the-changed-sections"
 	versionNewsA1  = "a1-one-request-opens-both-rows"
@@ -514,7 +515,7 @@ func versionNewsVerification(check, words string) string {
 // it stops on a failure that printed none of its own, so that every stopped step is named. That is
 // a failure outside the step's checks, such as the harness failing a read of a daemon that died,
 // and its line holds no check's words: the script's negative control bites only on the words of
-// A2's one-approval check (awaitQueued), so a harness failure there is no control.
+// A2's check that the news names the changed section, so a harness failure there is no control.
 func (r *versionNewsLive) run(name string, body func()) {
 	r.t.Helper()
 	r.running, r.named = name, false
@@ -590,8 +591,9 @@ func (r *versionNewsLive) launches(token claim.Token, calls []fake.Call) int {
 
 // connect waits for the daemon to launch role's claim on member once more than the calls before
 // held, and brings it to ready as its pane does: the shim dials the worker stream with the
-// launch's boot token, the session registers, the reader starts, and the session reports ready.
-// The reader uses this daemon run and store to work prompts and report activity at turn end.
+// launch's boot token, the session registers, the reader starts, the session takes its role's
+// tasks, and the session reports ready. The takes use this daemon run and store to work tasks and
+// report activity at turn end.
 func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, before []fake.Call) *versionNewsClaimant {
 	t := r.t
 	t.Helper()
@@ -624,7 +626,12 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 	}
 	c.secret = registered.Secret
 	d, st := r.d, r.st
-	c.sh.serve(func() { c.serve(d, st) })
+	shimLife, cancel := context.WithCancel(context.Background())
+	c.sh.serve(func() {
+		defer cancel()
+		c.serve()
+	})
+	c.listen(shimLife, cancel, d, st)
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: launch.Generation,
 	}, false); status != http.StatusNoContent {
@@ -635,13 +642,17 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 }
 
 // versionNewsClaimant is one role's claim as its pane reaches the daemon: the shim on the worker
-// stream, the registered session, and a reader that answers what the daemon asks of the shim and
-// keeps every prompt with the moment it arrived. A prompt that reaches it between turns is worked
-// at once, as Oh My Pi works a prompt. The claimant tracks a prompt's turn apart from the step's
-// own turn so the two never overlap. Like a real agent's plugin, it reports activity at every
-// turn's end, before the AgentEnd frame. The daemon holds the issue's next phase task until the
-// report arrives, and this proof's clock never fires the grace timer. The report must already be
-// recorded when AgentEnd wakes the waiting claims.
+// stream, the registered session, a reader that answers what the daemon asks of the shim, and the
+// session's hold of its claim's role on the proof's Envoy stand-in, which hands it each task the
+// daemon publishes there (listen). The claimant keeps every task with the moment it arrived. A
+// task that reaches it in no turn of the step's is worked at once, in a turn its card opens, as Oh
+// My Pi runs a card handed to an idle session; each such turn waits for the one before it. A task
+// that reaches it while the step's own turn runs is read at that turn's next step: the agent
+// writes its card and the model answers it, and the step's end of that turn settles it. Like a
+// real agent's plugin, it reports activity at every turn's end, before the AgentEnd frame. The
+// daemon holds the issue's next phase task until the report arrives, and this proof's clock never
+// fires the grace timer. The report must already be recorded when AgentEnd wakes the waiting
+// claims.
 type versionNewsClaimant struct {
 	r       *versionNewsLive
 	token   claim.Token
@@ -651,32 +662,32 @@ type versionNewsClaimant struct {
 	session string
 	secret  string
 	sh      *shim
-	// wmu orders frame writes. mu guards both kinds of turn and the prompt history.
-	wmu        sync.Mutex
-	mu         sync.Mutex
-	turn       bool
-	promptTurn bool
-	promptDone chan struct{} // Closes after the last prompt turn has written its frames.
-	prompts    []versionNewsPrompt
-	arrived    chan struct{}
+	// wmu orders frame writes. mu guards both kinds of turn and the task history, and is held
+	// across the frames that begin or end the step's own turn and across a card read in it, so a
+	// card never lands between the step's turn's end and its flag.
+	wmu  sync.Mutex
+	mu   sync.Mutex
+	turn bool
+	// deferNextCard lets a running tool finish before the agent reads the card at its next step.
+	deferNextCard bool
+	// taskTurns counts the turns on tasks begun or waiting their turn, and taskDone closes once
+	// the last of them has written its frames.
+	taskTurns int
+	taskDone  chan struct{}
+	tasks     []versionNewsTask
+	arrived   chan struct{}
 }
 
-// versionNewsPrompt is one task the daemon sent a claim: the moment it arrived, the delivery it
-// carries and its text.
-type versionNewsPrompt struct {
-	at       time.Time
-	delivery string
-	message  string
+// versionNewsTask is one task the daemon published to a claim's role and Envoy handed its session:
+// the moment it arrived, its delivery and card event IDs, and its text.
+type versionNewsTask struct {
+	at                         time.Time
+	delivery, eventID, message string
 }
 
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
-// protocol negotiation and state probes and keeps every prompt. Between turns it starts work
-// on a prompt separately, so state probes still receive answers while the turn reports activity.
-// Its context is the shim's life: it ends when the connection closes, which ends every prompt
-// turn's waits; each request a turn makes takes a replyContext of its own (workPrompt).
-func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// protocol negotiation and state probes: streaming while the step's turn or a turn on a task runs.
+func (c *versionNewsClaimant) serve() {
 	reader := c.sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -692,52 +703,91 @@ func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := c.turn || c.promptTurn
+			streaming := c.turn || c.taskTurns > 0
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
-		case shimwire.Prompt:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
-			c.mu.Lock()
-			var before, done chan struct{}
-			if !c.turn && !c.promptTurn {
-				before, done = c.promptDone, make(chan struct{})
-				c.promptDone = done
-				c.promptTurn = true
-			}
-			c.prompts = append(c.prompts, versionNewsPrompt{at: time.Now(), delivery: f.DeliveryID, message: f.Message})
-			c.mu.Unlock()
-			select {
-			case c.arrived <- struct{}{}:
-			default:
-			}
-			// A prompt into a running turn is kept and left unworked: the step watching that turn
-			// fails on it, since the daemon sends nothing into a turn.
-			if done != nil {
-				c.sh.serving.Add(1)
-				go c.workPrompt(ctx, d, st, f, before, done)
-			}
 		}
 	}
 }
 
-// workPrompt waits for the previous prompt's frames before it starts its turn. It reports
-// activity once the daemon records AgentStart, then writes AgentEnd and PromptResult before
-// releasing the next turn. Closing the shim cancels its waits and its report; the report also
-// ends at its own replyContext's end. A failed wait or report is printed, not failed on.
-func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *store.Store, prompt shimwire.Prompt, before <-chan struct{}, done chan struct{}) {
-	defer c.sh.serving.Done()
-	defer func() {
-		c.mu.Lock()
-		c.promptTurn = false
+// listen makes the session the holder of its claim's role for the tasks the daemon publishes there
+// (noticeListener.takeTasks), as its plugin claims the role, and takes each task Envoy stores for
+// it as it arrives (arrive). Ending that subscription or the shim cancels the turns' waits.
+// connect calls listen before the session says ready, since ready lets the daemon publish its task.
+func (c *versionNewsClaimant) listen(ctx context.Context, cancel context.CancelFunc, d *daemon, st *store.Store) {
+	queue := c.r.notices.takeTasks(c.token, c.session)
+	c.sh.serving.Add(1)
+	go func() {
+		defer c.sh.serving.Done()
+		defer cancel()
+		for {
+			select {
+			case task, held := <-queue:
+				if !held || ctx.Err() != nil {
+					return
+				}
+				c.arrive(ctx, d, st, task)
+			case <-ctx.Done():
+				return
+			case <-c.sh.stopping:
+				return
+			}
+		}
+	}()
+}
+
+// arrive keeps task and takes it: into the step's own turn where one runs, its card and the
+// model's answer to it, or else in a turn of its own (workTask), behind any turn on a task still
+// writing its frames.
+func (c *versionNewsClaimant) arrive(ctx context.Context, d *daemon, st *store.Store, task rigTask) {
+	c.mu.Lock()
+	c.tasks = append(c.tasks, versionNewsTask{at: time.Now(), delivery: task.DeliveryID, eventID: task.EventID, message: task.Message})
+	select {
+	case c.arrived <- struct{}{}:
+	default:
+	}
+	if c.turn {
+		if c.deferNextCard {
+			c.deferNextCard = false
+			c.mu.Unlock()
+			return
+		}
+		c.send(envoyCard(task.EventID))
+		c.send(workedAnswer())
 		c.mu.Unlock()
-		if ctx.Err() == nil {
-			c.send(shimwire.AgentEnd{})
-			c.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+		return
+	}
+	before, done := c.taskDone, make(chan struct{})
+	c.taskDone = done
+	c.taskTurns++
+	c.mu.Unlock()
+	c.sh.serving.Add(1)
+	go c.workTask(ctx, d, st, task, before, done)
+}
+
+// workTask is the turn a task that reached the agent in no turn of the step's runs in: it waits
+// for the turn on a task before it to write its frames, then writes the task's card, which opens
+// the turn, and the run's start. It reports activity once the daemon records the claim working,
+// then writes the model's answer and the run's end, the last of the turn, which settles the task,
+// before it releases the next turn. Closing the shim cancels its waits and its report, which
+// also has a replyContext of its own. A failed wait or report is printed, not failed on.
+func (c *versionNewsClaimant) workTask(ctx context.Context, d *daemon, st *store.Store, task rigTask, before <-chan struct{}, done chan struct{}) {
+	defer c.sh.serving.Done()
+	begun := false
+	defer func() {
+		if begun && ctx.Err() == nil {
+			c.send(workedAnswer())
 		}
 		c.mu.Lock()
-		if c.promptDone == done {
-			c.promptDone = nil
+		c.taskTurns--
+		c.mu.Unlock()
+		if begun && ctx.Err() == nil {
+			c.send(shimwire.AgentEnd{})
+		}
+		c.mu.Lock()
+		if c.taskDone == done {
+			c.taskDone = nil
 		}
 		close(done)
 		c.mu.Unlock()
@@ -753,7 +803,9 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 		return
 	}
 	sentAt := time.Now().UTC()
-	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	c.send(envoyCard(task.EventID))
+	c.send(shimwire.AgentStart{})
+	begun = true
 	wait, cancel := context.WithTimeout(ctx, versionNewsWait)
 	started := testwait.Holds(versionNewsWait, 20*time.Millisecond, func() bool {
 		var working bool
@@ -767,7 +819,7 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 		return
 	}
 	if !started {
-		fmt.Printf("   %s was not recorded working on %s within %s of AgentStart\n", c.name(), prompt.DeliveryID, versionNewsWait)
+		fmt.Printf("   %s was not recorded working on %s within %s of its card\n", c.name(), task.DeliveryID, versionNewsWait)
 	}
 	replies, cancelReplies := replyContext(d.t)
 	defer cancelReplies()
@@ -777,9 +829,9 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 	}
 }
 
-// send writes one frame to the daemon. The reader, the prompt turn and the step all write.
-// It prints write failures, including when the first daemon closes the connection. The step
-// waits for the effect of any frame it needs on the daemon.
+// send writes one frame to the daemon. The reader, the takes and the step all write. It prints
+// write failures, including when the first daemon closes the connection. The step waits for the
+// effect of any frame it needs on the daemon.
 func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -789,8 +841,8 @@ func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 }
 
 // reportActivity posts that no background work remains, after the daemon records the start and
-// before AgentEnd. The request waits only while ctx permits it. It returns any failure so a
-// prompt turn can print it and a step can fail.
+// before AgentEnd. The request waits only while ctx permits it. It returns any failure so a turn
+// on a task can print it and a step can fail.
 func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
@@ -819,36 +871,37 @@ func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) err
 // name is the claim as a check names it.
 func (c *versionNewsClaimant) name() string { return fmt.Sprintf("the %s of %s", c.role, c.issue) }
 
-// startTurn waits for the prompt turns to finish writing their frames before it starts the
+// startTurn waits for the turns on tasks to finish writing their frames before it starts the
 // agent's own turn. It returns once the daemon records the claim working.
 func (c *versionNewsClaimant) startTurn() {
 	c.r.t.Helper()
 	c.mu.Lock()
-	if c.promptDone != nil {
+	if c.taskDone != nil {
 		timeout := time.NewTimer(versionNewsWait)
 		defer timeout.Stop()
-		for c.promptDone != nil {
-			done := c.promptDone
+		for c.taskDone != nil {
+			done := c.taskDone
 			c.mu.Unlock()
 			select {
 			case <-done:
 			case <-timeout.C:
-				c.r.fail("waited %s for %s to finish its prompt turns; last seen: a prompt turn still open", versionNewsWait, c.name())
+				c.r.fail("waited %s for %s to finish its turns on tasks; last seen: a turn on a task still open", versionNewsWait, c.name())
 			}
 			c.mu.Lock()
 		}
 	}
 	c.turn = true
-	c.mu.Unlock()
 	c.send(shimwire.AgentStart{})
+	c.mu.Unlock()
 	c.r.await(c.name()+" in a turn", versionNewsWait, func() (bool, string) {
 		state := c.r.d.claim(c.token).State
 		return state == string(supervise.StateWorking), "state " + state
 	})
 }
 
-// endTurn reports activity while the agent's own turn is still open, then sends AgentEnd and
-// waits for the daemon to record the claim out of the turn.
+// endTurn reports activity while the agent's own turn is still open, then sends AgentEnd, the
+// last of the turn, which settles a task the turn read, and waits for the daemon to record the
+// claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
 	replies, cancel := replyContext(c.r.t)
@@ -859,40 +912,40 @@ func (c *versionNewsClaimant) endTurn() {
 	}
 	c.mu.Lock()
 	c.turn = false
-	c.mu.Unlock()
 	c.send(shimwire.AgentEnd{})
+	c.mu.Unlock()
 	c.r.await(c.name()+" out of its turn", versionNewsWait, func() (bool, string) {
 		state := c.r.d.claim(c.token).State
 		return state != string(supervise.StateWorking), "state " + state
 	})
 }
 
-// since is every prompt that arrived after mark, oldest first.
-func (c *versionNewsClaimant) since(mark time.Time) []versionNewsPrompt {
+// since is every task that arrived after mark, oldest first.
+func (c *versionNewsClaimant) since(mark time.Time) []versionNewsTask {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var kept []versionNewsPrompt
-	for _, prompt := range c.prompts {
-		if prompt.at.After(mark) {
-			kept = append(kept, prompt)
+	var kept []versionNewsTask
+	for _, task := range c.tasks {
+		if task.at.After(mark) {
+			kept = append(kept, task)
 		}
 	}
 	return kept
 }
 
-// awaitPrompt waits for the first prompt after mark, and fails naming what it waited for.
-func (c *versionNewsClaimant) awaitPrompt(what string, mark time.Time) versionNewsPrompt {
+// awaitTask waits for the first task after mark, and fails naming what it waited for.
+func (c *versionNewsClaimant) awaitTask(what string, mark time.Time) versionNewsTask {
 	c.r.t.Helper()
 	deadline := time.Now().Add(versionNewsWait)
 	for {
-		if prompts := c.since(mark); len(prompts) > 0 {
-			return prompts[0]
+		if tasks := c.since(mark); len(tasks) > 0 {
+			return tasks[0]
 		}
 		if time.Now().After(deadline) {
 			c.mu.Lock()
-			count := len(c.prompts)
+			count := len(c.tasks)
 			c.mu.Unlock()
-			c.r.fail("waited %s for %s on %s's connection: it was sent %d prompts in all, none after %s",
+			c.r.fail("waited %s for %s on %s's session: it was handed %d tasks in all, none after %s",
 				versionNewsWait, what, c.name(), count, mark.UTC().Format(time.RFC3339Nano))
 		}
 		select {

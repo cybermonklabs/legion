@@ -16,7 +16,8 @@ func TestAForcedStopWhoseTaskWriteFailsKeepsTheTaskForTheResume(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "Continue testing.", ID: "outbox:7", Phase: phase.Testing, Generation: 1})
-	h.must(StreamTurnStart{Claim: testToken, DeliveryID: "outbox:7"})
+	h.must(StreamTurnStart{Claim: testToken})
+	h.take()
 	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("operator suspend = %v, want ErrSuspendHeld", err)
 	}

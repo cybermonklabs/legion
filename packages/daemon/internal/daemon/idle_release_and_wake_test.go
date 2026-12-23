@@ -314,7 +314,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 
 	run("AResumeWithNoFirstTurnAfterTenMinutesIsWarnedAndRecordedStuck", func(t *testing.T) {
 		issue := rig.issue(idleRigStuck)
-		// From here its session acknowledges the task its wake gives it and takes no turn.
+		// From here its session is handed the task its wake gives it and takes nothing: no card, no turn.
 		rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: false})
 		// A role message, because R5's resume is what the daemon records for a wake it answered
 		// (store.RecordPodWakeTx); a delivery the daemon already held is its own account of why
@@ -332,7 +332,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		})
 		// The clock the stuck pass reads is the resume's stuck clock against the daemon's now
 		// (warnStuckResumes), so the test moves the wake and its clock ten minutes into the past.
-		// The role process acknowledged its task and started no turn, so no first turn was ever
+		// The role process took no task and started no turn, so no first turn was ever
 		// stamped.
 		rig.ageResume(issue, 11*time.Minute)
 		idleRigEventually(t, "the warning about the resume with no first turn", func() bool {

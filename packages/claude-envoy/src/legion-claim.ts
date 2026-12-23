@@ -5,14 +5,12 @@ import { daemonContract } from "@legion/contracts/daemon-contract"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
-import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
 import { configuredValue, findClaudeTranscript } from "./claude-session"
 import type { ChannelSession } from "./envoy-channel-server"
-import { paneReminderLog } from "./legion-phase-hook"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)
@@ -130,10 +128,8 @@ export function startLegionClaim(deps: {
   readonly signal: AbortSignal
   readonly log: (line: string) => void
   readonly stop: () => void
-  readonly onFirstTurn: (claim: () => void) => void
   readonly roleWaitMs?: number
   readonly roleRetryMs?: number
-  readonly env?: NodeJS.ProcessEnv
   readonly pollMs?: number
   readonly delay?: Delay
 }): LegionClaim {
@@ -202,8 +198,6 @@ export function startLegionClaim(deps: {
         }
         await deps.session.rememberRole(role)
       },
-      onFirstTurn: deps.onFirstTurn,
-      firstTurnBoundMs: claimFirstTurnBoundMs(deps.env ?? process.env, paneReminderLog(deps.log)),
       onRoleRegained: (listener) => deps.session.onRoleRegained(listener),
       log: deps.log,
       signal: deps.signal,

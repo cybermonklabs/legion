@@ -471,15 +471,15 @@ func TestABootEnablesStreamPasses(t *testing.T) {
 }
 
 // A read of an agent's calls ends at its bound while the daemon's writer to that agent is held. The
-// planner's shim reads 4096 bytes of a prompt just under a frame's limit and then reads nothing. The
-// daemon's write of that prompt stays unfinished, and the completion's read waits behind it. Once
-// the walk fires the read's bound on the held clock, the completion answers and planning ends with
-// no counts.
+// planner's shim reads 4096 bytes of a handoff request just under a frame's limit and then reads
+// nothing. The daemon's write of that request stays unfinished, and the completion's read waits
+// behind it. Once the walk fires the read's bound on the held clock, the completion answers and
+// planning ends with no counts.
 func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("the completion answers once the read's bound fires", func(t *testing.T) {
 		proof := newLiveProofOn(t, workflowNATS(t))
-		// The prompt the held socket never takes must not end on the worker stream's own bound.
+		// The request the held socket never takes must not end on the worker stream's own bound.
 		proof.cfg.WorkerRPCTimeout = time.Hour
 		r := newStepRecordsRigWith(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1)
 		clock := holdReadClock(r)
@@ -498,22 +498,21 @@ func TestATotalsReadEndsAtItsBoundWhileItsAgentsWriterIsHeld(t *testing.T) {
 		if err != nil {
 			t.Fatalf("get_state on the connection of %s: %v", planner.token, err)
 		}
-		send := runtime.NewSend("held-writer-" + randomSuffix(t)[:6])
 		message := strings.Repeat("x", shimwire.MaxFrameBytes-4096)
-		if size, err := shimwire.FrameLen(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message}); err != nil || size >= shimwire.MaxFrameBytes {
-			t.Fatalf("the prompt's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
+		if size, err := shimwire.FrameLen(shimwire.Handoff{ID: "held-writer", CustomInstructions: message}); err != nil || size >= shimwire.MaxFrameBytes {
+			t.Fatalf("the handoff's frame is %d bytes (%v), want one under the limit of %d", size, err, shimwire.MaxFrameBytes)
 		}
 		ctx := t.Context()
-		go func() { _ = conn.Prompt(ctx, send, message) }()
+		go func() { _ = conn.Compact(ctx, message, time.Hour) }()
 		planner.mu.Lock()
 		held := planner.held
 		planner.mu.Unlock()
 		select {
 		case <-held:
 		case <-time.After(stepRecordsWait):
-			t.Fatalf("the shim of %s never read the head of the prompt within %s", planner.token, stepRecordsWait)
+			t.Fatalf("the shim of %s never read the head of the handoff within %s", planner.token, stepRecordsWait)
 		}
-		completeAtTheBound(r, clock, planner, "plan", plannedRound, "the daemon's writer to the planner was held behind a prompt the planner does not read")
+		completeAtTheBound(r, clock, planner, "plan", plannedRound, "the daemon's writer to the planner was held behind a handoff the planner does not read")
 		if read := r.waitEmptyRead(planner.token, "no answer within the bound"); read.Waited != streamDrainBound {
 			t.Fatalf("the read of %s behind the held writer waited %s on the held clock, want exactly the bound, %s", planner.token, read.Waited, streamDrainBound)
 		}

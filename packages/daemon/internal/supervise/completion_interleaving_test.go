@@ -15,13 +15,9 @@ func owedCompletedAssignment(t *testing.T) (*harness, PhaseCompletion) {
 	h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
 		Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 	h.must(StreamTurnStart{Claim: h.token})
-	delivery := h.promptInTurn()
-	if delivery == "" {
-		t.Fatal("the assignment has no outstanding prompt")
-	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.take()
 	h.store.fail("RetireDelivery", errBoom)
-	if err := h.handle(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"}); !errors.Is(err, errBoom) {
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
 		t.Fatalf("the retirement returned %v, want the lost answer", err)
 	}
 	h.m.mu.Lock()
@@ -185,10 +181,7 @@ func TestAHeldPauseCannotCertifyLostBackgroundWork(t *testing.T) {
 			h.must(RequestDeliver{Claim: h.token, Task: "test the change", Phase: "testing", Generation: 1,
 				Entry: 4, PhaseAssignment: true, PhaseAssignmentEntry: 4})
 			h.must(StreamTurnStart{Claim: h.token})
-			delivery := h.promptInTurn()
-			if delivery == "" {
-				t.Fatal("the assignment has no outstanding prompt")
-			}
+			h.take()
 			if tc.background {
 				h.reportActivity("subagent")
 			} else {
@@ -198,8 +191,7 @@ func TestAHeldPauseCannotCertifyLostBackgroundWork(t *testing.T) {
 			if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("the pause returned %v, want the held stop", err)
 			}
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
-			h.must(StreamPromptResult{Claim: h.token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
+			h.must(StreamTurnEnd{Claim: h.token})
 			h.wantState(StateSuspended)
 			got := h.store.load(h.token).CompletedPhase
 			if tc.background && got.Session != "" {

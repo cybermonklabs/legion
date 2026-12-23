@@ -97,6 +97,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: stillClock{}, Log: quietLogger(),
+		Tasks:          supervisorTasks(sup),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -113,8 +114,8 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
 	}
-	conn := fake.NewConn()
-	conns.Register(token, conn)
+	conns.Register(token, fake.NewConn())
+	tasks := tasksOf(sup)
 	handle := func(events ...supervise.Event) {
 		t.Helper()
 		for _, ev := range events {
@@ -135,19 +136,23 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	handle(supervise.RequestSpawn{Claim: token})
 	ready()
 	handle(supervise.RequestDeliver{Claim: token, Task: "review round one", Phase: phase.Reviewing, Generation: 1})
-	handle(supervise.StreamTurnStart{Claim: token}, supervise.StreamTurnEnd{Claim: token})
+	testwait.Eventually(t, "round one to be published", func() bool {
+		p := machine.Claim().Pending
+		return p != nil && !p.DeliveredAt.IsZero()
+	})
+	handle(tookAndWorked(token, machine.Claim().Generation, tasks.eventOf(machine.Claim().Pending.ID))...)
 	if got := cloned(); !slices.Equal(got, []string{first}) {
 		t.Fatalf("the reviewer prepared %q, want once at the first head", got)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 1 || !strings.Contains(prompts[0].Message, "review round one") {
-		t.Fatalf("the reviewer was sent %+v, want round one", prompts)
+	if sent := tasks.to(token); len(sent) != 1 || !strings.Contains(sent[0].Message, "review round one") {
+		t.Fatalf("the reviewer was published %+v, want round one", sent)
 	}
 
 	// The implementer pushes the review's fixes; the reviewer's next round is handed to it.
 	recorded.set(second)
 	handle(supervise.RequestDeliver{Claim: token, Task: "review round two", Phase: phase.Reviewing, Generation: 1})
-	if prompts := conn.Prompts(); len(prompts) != 1 {
-		t.Fatalf("round two reached the process launched at the first head: %+v", prompts)
+	if sent := tasks.to(token); len(sent) != 1 {
+		t.Fatalf("round two was published for the process launched at the first head: %+v", sent)
 	}
 	if got := cloned(); !slices.Equal(got, []string{first, second}) {
 		t.Fatalf("the reviewer prepared %q, want the first head and then the second", got)
@@ -158,9 +163,9 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	}
 
 	ready()
-	prompts := conn.Prompts()
-	if len(prompts) != 2 || !strings.Contains(prompts[1].Message, "review round two") {
-		t.Fatalf("the reviewer was sent %+v, want round two once its process at the second head is ready", prompts)
+	sent := tasks.to(token)
+	if len(sent) != 2 || !strings.Contains(sent[1].Message, "review round two") {
+		t.Fatalf("the reviewer was published %+v, want round two once its process at the second head is ready", sent)
 	}
 }
 
@@ -193,6 +198,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: stillClock{}, Log: quietLogger(),
+		Tasks:          supervisorTasks(sup),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
@@ -206,8 +212,7 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("re-adopt the reviewer past its step: %v", err)
 	}
-	conn := fake.NewConn()
-	conns.Register(token, conn)
+	conns.Register(token, fake.NewConn())
 	handle := func(events ...supervise.Event) {
 		t.Helper()
 		for _, ev := range events {
@@ -233,8 +238,8 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 	if launch.Env[workspace.ReviewHeadEnv] != second || launch.Env[workspace.ReviewBaseEnv] != base {
 		t.Fatalf("the reviewer's relaunch environment = %+v; want the new head and base", launch.Env)
 	}
-	if sent := conn.Prompts(); len(sent) != 0 {
-		t.Fatalf("the old reviewer process was sent %+v before the relaunch was ready; want nothing", sent)
+	if sent := tasksOf(sup).to(token); len(sent) != 0 {
+		t.Fatalf("the old reviewer process was published %+v before the relaunch was ready; want nothing", sent)
 	}
 	generation := machine.Claim().Generation
 	handle(supervise.RequestRegister{Claim: token, Generation: generation, Session: live.Session,

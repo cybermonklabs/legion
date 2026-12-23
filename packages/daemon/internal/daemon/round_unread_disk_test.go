@@ -204,8 +204,8 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 		rig.handle(claim.RoleArchitect, supervise.RequestDeliver{Claim: rig.tokens[claim.RoleArchitect], ID: roundHeldTask,
 			Task: "Carry the design on.", Generation: 1})
 		rig.settle(claim.RoleArchitect)
-		if sent := promptsOf(rig.workers[claim.RoleArchitect], roundHeldTask); len(sent) != 0 {
-			t.Fatalf("the architect was sent %+v while it stood answered in the round, want the task held", sent)
+		if sent := rig.publishedOf(claim.RoleArchitect, roundHeldTask); len(sent) != 0 {
+			t.Fatalf("the architect was published %+v while it stood answered in the round, want the task held", sent)
 		}
 
 		rig.roundEndsKept("over a workspace that holds an unpushed commit", live...)
@@ -213,8 +213,8 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 			t.Fatalf("the round read the workspace %d times, want once before its replacement", reads)
 		}
 		rig.settle(claim.RoleArchitect)
-		if sent := promptsOf(rig.workers[claim.RoleArchitect], roundHeldTask); len(sent) == 0 {
-			t.Fatalf("the architect was sent %+v once the round ended, want the task the round held", rig.workers[claim.RoleArchitect].Prompts())
+		if sent := rig.publishedOf(claim.RoleArchitect, roundHeldTask); len(sent) == 0 {
+			t.Fatalf("the architect was published %+v once the round ended, want the task the round held", rig.published(claim.RoleArchitect))
 		}
 		if reason, pod := rig.keptReason(); reason != pods.DeclineUnpushedWork || pod != podUpdatePod {
 			t.Fatalf("the decline row reads %q of pod %q, want unpushed_work of the round's pod %s", reason, pod, podUpdatePod)
@@ -227,9 +227,13 @@ func TestAnUpdateRoundKeepsAPodWhoseDiskHoldsUnpushedWork(t *testing.T) {
 			t.Fatalf("the implementer was told %q, want nothing: it runs no process in the pod", messages)
 		}
 
-		// The held task's turn runs and ends, and nobody is told again.
+		// The held task's turn, which its card's take opens, runs and ends, and nobody is told
+		// again.
 		rig.clock.advance(time.Minute)
-		rig.envoyTurn(claim.RoleArchitect)
+		rig.awaitClaim(claim.RoleArchitect, "the held task to be published", func(c supervise.Claim) bool {
+			return c.Pending != nil && c.Pending.ID == roundHeldTask && !c.Pending.DeliveredAt.IsZero()
+		})
+		rig.takesTask(claim.RoleArchitect)
 		rig.endTurn(claim.RoleArchitect, roundHeldTask)
 		rig.noRoundOver("after the held task's turn, with the commit still unpushed", live...)
 		if told := rig.architectNotices(record.WorkspaceKeptNotice); len(told) != 1 {

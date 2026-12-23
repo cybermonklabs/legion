@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -141,12 +139,13 @@ func TestAProjectReleaseSaysTheNextBootStartsAClaimOnlyWhereTheBootDoes(t *testi
 // sent the retro's task, and the release stopped it before a turn took the task. The next process
 // builds the claim from the store, stopped `project_release`, and its boot writes the claim's one
 // start: the retro's, naming its run and carrying no task (workflow's startReleaseStopped). The
-// outbox's start resumes the claim in the session it kept, the resumed process is sent the retro's
-// task the claim kept, and the report its turn makes is taken as that retro's, rated. A retro that
-// ended before the boot leaves the closed issue nothing to run: the boot starts nothing of it, and
-// the agent stays stopped.
+// outbox's start resumes the claim in the session it kept. The publish repeats under the same
+// key, so Envoy stores no second card. The resumed session takes the first card, and the report
+// its turn makes is taken as that retro's, rated. A retro that ended before the boot leaves the
+// closed issue nothing to run: the boot starts nothing of it, and the agent stays stopped.
 func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *testing.T) {
 	t.Parallel()
+	const deliveryID = "outbox:77"
 	for _, tc := range []struct {
 		name  string
 		ended bool
@@ -184,6 +183,7 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 			}
 			restarted := newSupervisor(r.ctx, r.st, "legion", "LEGION", t.TempDir(), quietLogger())
 			restarted.deps = r.sup.deps
+			tasksOf(restarted).heldThrough(restarted)
 			t.Cleanup(restarted.stop)
 			if _, err := restarted.restore(r.ctx, stored); err != nil {
 				t.Fatalf("restore the stored claims: %v", err)
@@ -243,12 +243,30 @@ func TestTheNextBootStartsTheRetrosAgentAProjectReleaseStoppedForItsReport(t *te
 				t.Fatalf("the runtime resumed the agent %d times in its kept session and spawned it %d times, want it resumed there by the retro's start and again by the boot's",
 					resumes, spawns)
 			}
-			bringUp(r.ctx, t, again, token)
-			testwait.Eventually(t, "the retro's task sent again to the resumed process", func() bool { return len(r.promptsOf(token)) == 2 })
-			if sent := r.promptsOf(token)[1]; sent.DeliveryID != "outbox:77" || !strings.HasPrefix(sent.Message, retroTaskLine(closed)) {
-				t.Fatalf("the resumed process was sent %+v, want the retro's task the claim kept, under outbox:77", sent)
+			readyUp(r.ctx, t, again, token)
+			sends := r.publishedTo(token)
+			if len(sends) != 2 {
+				t.Fatalf("the retro's task publishes = %+v, want the initial publish and one repeat on resume", sends)
+			}
+			first, repeat := sends[0], sends[1]
+			if first.DeliveryID != deliveryID || first.DedupeKey != deliveryID || first.Holder != retroAgentSession ||
+				first.EventID == "" || first.Message != retroTaskLine(closed) {
+				t.Fatalf("the retro's initial publish = %+v, want %s stored with its task text for %s", first, deliveryID, retroAgentSession)
+			}
+			if repeat.DeliveryID != first.DeliveryID || repeat.DedupeKey != first.DedupeKey || repeat.Holder != first.Holder ||
+				repeat.Message != first.Message || repeat.EventID != "" {
+				t.Fatalf("the retro's publish on resume = %+v, want a repeat of %+v that stores no new card", repeat, first)
+			}
+			held := again.Claim()
+			if p := held.Pending; held.Session != retroAgentSession || p == nil || p.ID != deliveryID ||
+				p.PublishedGeneration != held.Generation || p.EventID != first.EventID || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the resumed claim in session %q holds %+v, want %s untaken and naming the stored card %s",
+					held.Session, p, deliveryID, first.EventID)
 			}
 			takeHeldTask(r.ctx, t, again, token)
+			if p := again.Claim().Pending; p == nil || p.ID != deliveryID || p.EventID != first.EventID || p.ConfirmedAt.IsZero() {
+				t.Fatalf("the claim holds %+v after taking the card, want %s confirmed by %s", p, deliveryID, first.EventID)
+			}
 			if status, body := r.completionRoute()(again, retroReport()); status != http.StatusOK {
 				t.Fatalf("the retro's report after the boot = %d %s, want 200", status, body)
 			}

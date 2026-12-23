@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import { legacyAgentSubject, roleToken } from "@legion/contracts";
 import {
+  DEFAULT_HEARTBEAT_MS,
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
 } from "@legion/envoy-client/envoy-settings";
@@ -157,6 +158,10 @@ type Handler = (event: unknown, context: Context) => Promise<unknown>;
 const originalFetch = globalThis.fetch;
 const originalEnvironment = {
   ENVOY_NATS_URL: process.env.ENVOY_NATS_URL,
+  ENVOY_HEARTBEAT_MS: process.env.ENVOY_HEARTBEAT_MS,
+  NATS_AUTH: process.env.NATS_AUTH,
+  AGENT_SECRETS_URL: process.env.AGENT_SECRETS_URL,
+  AGENT_SECRETS_MACHINE_IDENTITY: process.env.AGENT_SECRETS_MACHINE_IDENTITY,
   ENVOY_URL: process.env.ENVOY_URL,
   LEGION_BOOT_TOKEN: process.env.LEGION_BOOT_TOKEN,
   LEGION_DAEMON_URL: process.env.LEGION_DAEMON_URL,
@@ -175,6 +180,10 @@ const originalEnvironment = {
 // state (the session title file legion.ts writes) goes to a scratch directory.
 let dispatchState = "";
 beforeEach(() => {
+  delete process.env.ENVOY_HEARTBEAT_MS;
+  delete process.env.NATS_AUTH;
+  delete process.env.AGENT_SECRETS_URL;
+  delete process.env.AGENT_SECRETS_MACHINE_IDENTITY;
   process.env.HOME = "/nonexistent-home-for-legion-tests";
   Object.assign(process.env, bunCacheOff);
   delete process.env.DISPATCH_URL;
@@ -192,7 +201,7 @@ afterEach(() => {
 });
 test("keeps a Legion role claimant fresh regardless of extension initialization order", async () => {
   const handlers = new Map<string, Handler[]>();
-  const intervals: (() => void)[] = [];
+  const intervals: { readonly callback: () => void; readonly delayMs: number }[] = [];
   // The extra heartbeat call a failed pass arms on the host's managed timer, as the host would
   // hold it: recorded rather than run, so a test runs it when it means to.
   const retries: { readonly callback: () => void | Promise<void>; readonly delayMs: number }[] = [];
@@ -200,8 +209,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   const heartbeatOutage = Promise.withResolvers<string>();
   const registrations: { readonly session_id: string; readonly topics: readonly string[] }[] = [];
   const heartbeatRegistration = Promise.withResolvers<void>();
-  // The registration the role claim refreshes right after it takes the role: the claim runs at
-  // the session's first turn, and nothing of the host awaits it.
+  // The role claim refreshes registration after it takes the role, independently of the host.
   const roleClaimed = Promise.withResolvers<void>();
   const tree = "REPO-42";
   const sessionID = "ses_legion_root";
@@ -300,7 +308,7 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
       ensureOnDisk: async () => undefined,
       getEntries: () => [],
     },
-    setInterval: (callback) => intervals.push(callback),
+    setInterval: (callback, delayMs) => intervals.push({ callback, delayMs }),
     setTimeout: (callback, delayMs) => retries.push({ callback, delayMs }),
     ui: {
       notify: (message) => {
@@ -322,28 +330,16 @@ test("keeps a Legion role claimant fresh regardless of extension initialization 
   }
   await sessionStart({}, context);
 
-  // The boot is over and the name is not taken (INFRA-1573): the claim runs at the session's
-  // first turn, so nothing has reached the listener yet and the only managed intervals are the
-  // stall watch's sweep every Legion session arms, the session activity report every claimed
-  // session sends on change (INFRA-945), and the capability schedule's own 5 s ticks every claimed
-  // session measures on (INFRA-927).
-  expect(registrations).toHaveLength(0);
-  expect(intervals).toHaveLength(3);
-
-  // The first turn: `legion.ts` answers `agent_start` by telling the claim session its turn has
-  // started, and the claim runs behind that signal, awaited by nothing of the host.
-  const agentStart = handlers.get("agent_start")?.[0];
-  if (agentStart === undefined) throw new Error("Legion's agent_start handler was not registered");
-  await agentStart({}, context);
   await roleClaimed.promise;
 
-  // Four managed intervals now: the three the boot armed, and the role claimant's own heartbeat,
-  // armed by the claim. The heartbeat is the one this test drives.
+  // The boot's three managed intervals and the role claimant's heartbeat.
   expect(intervals).toHaveLength(4);
   // Establishing the role claimant registers before the role is applied, then
   // refreshes it after the claim.
   expect(registrations).toHaveLength(2);
-  intervals[3]?.();
+  const heartbeats = intervals.filter(({ delayMs }) => delayMs === DEFAULT_HEARTBEAT_MS);
+  expect(heartbeats).toHaveLength(1);
+  heartbeats[0]?.callback();
   await heartbeatRegistration.promise;
   expect(registrations).toHaveLength(3);
   expect(registrations[2]).toMatchObject({

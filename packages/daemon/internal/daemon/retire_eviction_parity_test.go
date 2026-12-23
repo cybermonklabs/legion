@@ -66,7 +66,7 @@ func requireRetiredMachines(t *testing.T, sup *supervisor, keep bool) {
 // row, the parent comes back to implementing at the same run, and the operator retries the claim,
 // which comes up. It returns the task the store holds after the row, and the prompts the worker
 // was sent once it came up.
-func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Prompt) {
+func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []rigTask) {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -148,7 +148,7 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 		}
 	}
 	testwait.Returns(t, "the retried implementer's machine's decisions in flight to end", retried.Wait)
-	return held.Pending, conn.Prompts()
+	return held.Pending, tasksOf(sup).to(token)
 }
 
 // A `retire_task` row retires the stopped phase's task of a retired claim the supervisor no longer

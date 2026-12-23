@@ -737,7 +737,7 @@ func (r *keptRun) namesWhatAFailedTellingTold(c keptSoughtCatchUp) bool {
 	own := c.telling()
 	for _, decision := range c.notice.CatchUp.Kept.Decisions {
 		for _, telling := range r.told[decision.Ref] {
-			if telling.tree == c.tree.key && !telling.prompt && telling.row != own && r.records.tellingFailed(telling.row) {
+			if telling.tree == c.tree.key && !telling.task && telling.row != own && r.records.tellingFailed(telling.row) {
 				return true
 			}
 		}

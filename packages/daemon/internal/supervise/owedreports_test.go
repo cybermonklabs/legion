@@ -86,14 +86,9 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// A claim write that lands while a write is owed is the repair, whichever decision made it:
-	// the mark goes, the report the failed decision owed is made, and no later repair is left
-	// anything to do. Here the delivery's table is the one the outage is on, so the
-	// confirmation's write — the claim and the delivery together — is refused while the claim's
-	// own writes land, and the foreign turn that follows writes the claim alone and settles it.
-	// What the delivery's own write still owes is untouched by that: the outage on its table
-	// outlives the claim write, and when it lifts the delivery is written with nothing reported,
-	// since a report belongs to a claim write and this one was made long ago.
+	// A claim-only write can make the owed report even while the delivery's table is down.
+	// Recording another entry writes the claim alone. The take is still owed on the delivery
+	// row, but writing that row once the outage lifts must not report the working state twice.
 	t.Run("a claim write that lands makes the owed report", func(t *testing.T) {
 		h := newHarness(t)
 		reports := watchReports(h)
@@ -101,21 +96,23 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		h.store.fail("PutDelivery", brokenConnection())
 
-		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
+		if err := h.handle(StreamCardTaken{Claim: testToken, EventID: h.pending().EventID}); err == nil {
 			t.Fatal("the confirmation whose write failed returned no error")
 		}
 		if h.m.owedWrite == nil {
 			t.Fatal("the failed confirmation left no mark")
 		}
-		// No prompt result follows this turn's end, so the task is still the claim's and the
-		// repair still owes both rows; the claim goes idle, then its agent starts a turn of its
-		// own, which confirms nothing and whose claim-only write lands.
-		_ = h.handleQuiet(StreamTurnEnd{Claim: testToken})
-		h.wantState(StateIdle)
-		h.must(StreamTurnStart{Claim: testToken})
-		h.wantState(StateWorking)
-		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking, StateWorking}) {
-			t.Fatalf("the daemon was told %v, want the ready, the confirmation's owed working, and the foreign turn's own", seen)
+		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady}) {
+			t.Fatalf("the failed take reported %v, want only the ready", seen)
+		}
+		if err := h.m.EntryGiven(h.ctx, "", 1); err != nil {
+			t.Fatalf("record a new entry on the claim: %v", err)
+		}
+		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking}) {
+			t.Fatalf("the claim write reported %v, want the ready and the confirmation's owed working", seen)
+		}
+		if stored := h.store.load(testToken); stored.GivenEntry != 1 || stored.Pending == nil || !stored.Pending.ConfirmedAt.IsZero() {
+			t.Fatalf("stored entry %d, pending %+v, want entry 1 and the delivery still unconfirmed", stored.GivenEntry, stored.Pending)
 		}
 		if h.m.owedWrite != nil {
 			t.Fatal("the claim write that landed left the write owed; a landing claim write is the repair")
@@ -123,9 +120,19 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 
 		h.store.fail("PutDelivery", nil)
 		h.observe(runtime.Alive)
+		if p := h.store.load(testToken).Pending; p == nil || p.ConfirmedAt.IsZero() {
+			t.Fatalf("stored pending = %+v, want the take written after the outage ended", p)
+		}
+		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking}) {
+			t.Fatalf("repairing the delivery reported %v, want no second working report", seen)
+		}
+		h.must(StreamTurnEnd{Claim: testToken})
+		h.wantState(StateIdle)
+		h.must(StreamTurnStart{Claim: testToken})
+		h.wantState(StateWorking)
 
 		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady, StateWorking, StateWorking}) {
-			t.Fatalf("the daemon was told %v; the owed report was made when the claim write landed, and nothing is owed since", seen)
+			t.Fatalf("the daemon was told %v, want ready, the confirmation's owed working, and the foreign turn's own working", seen)
 		}
 	})
 
@@ -152,10 +159,9 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatal("the turn start whose write failed returned no error")
 		}
 		h.wantState(StateWorking)
-		// The task is queued while the agent is in a turn, so nothing is sent and the only write
-		// is the delivery's own, which this outage is not on: the claim comes to hold a pending
-		// delivery with its claim write still owed, which is what makes the repair a write of
-		// both rows.
+		// The pod hold isolates the queue's delivery-only write from publication: the pending
+		// delivery remains beside the owed claim write, so repair will try to write both rows.
+		h.m.deps.DeliveryWaits = func(Claim, bool, string) error { return errBoom }
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		if h.claim().Pending == nil {
 			t.Fatal("the queued task left no pending delivery; a repair of both rows is what this test needs")
@@ -247,7 +253,7 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		// is still one, and the reports it holds are two, which is what the count on the drop's
 		// line is of. The turn end between them owes no report — idle is no transition the
 		// daemon is told — and its write fails with the rest.
-		if err := h.handleQuiet(StreamTurnEnd{Claim: testToken}); err == nil {
+		if err := h.handle(StreamTurnEnd{Claim: testToken}); err == nil {
 			t.Fatal("the turn end whose write failed returned no error")
 		}
 		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {

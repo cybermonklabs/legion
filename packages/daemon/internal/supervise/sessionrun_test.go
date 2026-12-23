@@ -150,6 +150,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.relaunched()
 		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantEnds(0)
 		resumes, spawns := h.startsSoFar()

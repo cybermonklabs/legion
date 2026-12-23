@@ -11,11 +11,11 @@
 // conflict and tells the tester once, on its own Envoy role topic, that the head conflicts and that
 // no merge forward request is open (record.ConflictNotice). It asks the implementer nothing, holds
 // nobody, sends the architect no checks-red notice, and sends the tester's connection, in the turn
-// its own assignment began, nothing at all. The tester then completes at the head it tested, in
-// that same turn: the completion is taken and moves the issue to reviewing, and the move asks for
-// no merge forward and tells nobody of the conflict again. The conflict stays on the record for a
-// later step that needs a head that merges. This proof drives neither the ask a review may need
-// nor the merger's ask in merging, which conflict_merger_live_test.go drives.
+// its own assignment began, nothing at all, and its role no task. The tester then completes at the
+// head it tested, in that same turn: the completion is taken and moves the issue to reviewing, and
+// the move asks for no merge forward and tells nobody of the conflict again. The conflict stays on
+// the record for a later step that needs a head that merges. This proof drives neither the ask a
+// review may need nor the merger's ask in merging, which conflict_merger_live_test.go drives.
 // scripts/e2e/conflict-no-takeover.sh builds this driver with `-tags e2e`, owns the nats-server it
 // runs against, and takes the PostgreSQL from LEGION_TEST_PG_DSN, which it starts none of.
 //
@@ -26,21 +26,22 @@
 // consumers, the real merge-state reads and the real outbox lanes — the lane that runs the second
 // read (record.ConflictConfirm) and the one that publishes a role message (record.RoleMessage)
 // among them. Facts enter only as production's do: GitHub envelopes on the ENVOY_NOTIFICATIONS
-// stream for the push onto the base; the daemon's own HTTP routes for each role's
-// registration, readiness, grants and completions; and the daemon's worker stream for each role's
-// turns, which this driver speaks as `legion worker-shim` does (shimwire frames). Every assertion
-// is a read of GET /legion/v1/state, of the operator's claim listing, of what the daemon published
-// to the Envoy listener stand-in, of what it sent — or did not send — to a role's own connection,
-// of what the fake runtime was asked to launch or suspend, or of the lines the daemon logged for
-// its decisions (recordingLog). The store is read only for what no route shows: the outbox rows of
-// the second read and of the merge forward, and the pull request's record of its conflict and its
-// merge forward.
+// stream for the push onto the base; the daemon's own HTTP routes for each role's registration,
+// readiness, grants and completions; each task the daemon publishes to a role's Envoy topic, which
+// the listener stand-in hands the role's session; and the daemon's worker stream for each role's
+// turns and its take of each task (the task's card), which this driver speaks as `legion
+// worker-shim` does (shimwire frames). Every assertion is a read of GET /legion/v1/state, of the
+// operator's claim listing, of what the daemon published to the Envoy listener stand-in, of what it
+// sent — or did not send — to a role's own connection, of what the fake runtime was asked to launch
+// or suspend, or of the lines the daemon logged for its decisions (recordingLog). The store is read
+// only for what no route shows: the outbox rows of the second read and of the merge forward, and
+// the pull request's record of its conflict and its merge forward.
 //
 // The RPC carries no abort frame, and the daemon has no quiesce of a claim and no abort of a
 // connection, so the proof holds the stronger fact that leaves — that the tester's connection is
-// sent nothing at all while the daemon reads the conflict and acts on it, and that the tester's
-// claim stays `working` on the delivery it confirmed throughout — rather than the absence of one
-// frame type.
+// sent nothing at all, and its role no task, while the daemon reads the conflict and acts on it,
+// and that the tester's claim stays `working` on the delivery it confirmed throughout — rather
+// than the absence of one frame type.
 //
 // What the proof stands in for lies outside the rule. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
@@ -151,7 +152,7 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	if status, failure := r.imp.complete("implemented it", conflictTestedHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
@@ -161,8 +162,8 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 	r.note("read back: %s is in %s, status %s", r.key, got.Phase, got.Status)
 
 	r.test = r.claimant(claim.RoleTester, "ses_tester")
-	prompt := r.test.takeTask("Phase: testing")
-	r.note("read back: the tester was launched, registered and prompted its testing task (%s)", firstLine(prompt.Message))
+	task := r.test.takeTask("Phase: testing")
+	r.note("read back: the tester was launched, registered and took its testing task (%s)", firstLine(task.Message))
 	working := r.d.claim(r.test.token)
 	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
 		t.Fatalf("the tester is %s holding %+v, want working on a confirmed delivery of its testing task", working.State, working.Pending)
@@ -178,9 +179,9 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 // and this read of the issue's head is its first conflicting one: the daemon records it, queues its
 // second read a minute on (record.ConflictConfirm), logs it and acts on nothing. No role of the
 // issue is sent anything on its role topic, the architect's included, taken or refused, and
-// neither the tester's connection nor the implementer's is sent anything at all; the issue stays
-// in testing, the tester's claim stays working on the delivery it confirmed, and nothing is
-// suspended.
+// neither the tester's connection nor the implementer's is sent anything at all, nor either role a
+// task; the issue stays in testing, the tester's claim stays working on the delivery it confirmed,
+// and nothing is suspended.
 func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	t := r.t
 	if before := r.d.claim(r.test.token); before.State != string(supervise.StateWorking) {
@@ -201,7 +202,7 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 
 	r.test.silent(liveSettle)
 	r.imp.silent(liveSettle)
-	r.note("read back over %s each: the daemon sent the tester's connection and the implementer's nothing at all", liveSettle)
+	r.note("read back over %s each: the daemon sent the tester's connection and the implementer's nothing at all, and published neither role a task", liveSettle)
 	if heard := r.heardOn(r.key); !maps.Equal(heard, r.heard) {
 		t.Fatalf("the role topics of %s took %v messages after the first read, want %v as before it: a first read sends nothing", r.key, heard, r.heard)
 	}
@@ -225,8 +226,8 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 // the one message any role topic of the issue takes: the implementer's takes no ask, the tester's
 // no hold and the architect's no checks-red notice, and no role topic refuses a publish. The
 // record holds the conflict at the head and no merge forward. The tester's connection is sent
-// nothing at all — no abort, no prompt — its claim stays working on the delivery it confirmed in
-// step 1, nothing is suspended, and the issue stays in testing.
+// nothing at all — no abort — and its role no task; its claim stays working on the delivery it
+// confirmed in step 1, nothing is suspended, and the issue stays in testing.
 func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	t := r.t
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
@@ -250,7 +251,7 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	r.note("read back: one message on the tester's role topic — %s", notice)
 
 	r.test.silent(liveSettle)
-	r.note("read back over %s: the daemon sent the tester's connection nothing at all — no abort (the frame is gone), no shutdown, no prompt", liveSettle)
+	r.note("read back over %s: the daemon sent the tester's connection nothing at all — no abort (the frame is gone), no shutdown — and published its role no task", liveSettle)
 	r.published(r.key)
 	want := maps.Clone(r.heard)
 	want[claim.RoleTester]++

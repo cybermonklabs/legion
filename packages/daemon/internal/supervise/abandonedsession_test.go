@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const (
@@ -27,8 +26,11 @@ func (h *harness) registerFresh() {
 		CapabilityHash: []byte("capability"),
 		PluginContract: h.deps.PluginContract,
 	})
+	h.tasks.answerWith(freshSessionHolder)
 	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: replacingSession})
 }
+
+func freshSessionHolder(taskPublish) (string, error) { return replacingSession, nil }
 
 // wantAbandonedToldBy is whether the claim's abandoned session has been told, and by the
 // confirmation of which delivery (AbandonedSession.ToldBy), as the machine holds it and as the
@@ -96,9 +98,10 @@ func TestTheFreshSessionsFirstTaskNamesTheSessionItReplacedAndWhatOutlivedIt(t *
 		t.Errorf("the first task of the fresh session is %q, want it to end with the task itself", first)
 	}
 
-	// The fresh agent has ended a turn, so it has read that first task: the next one is the task
+	// The fresh agent has taken that first task, so it has read it: the next one is the task
 	// alone, not the abandonment told again.
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
@@ -146,66 +149,64 @@ func TestEveryAbandonmentIsRecordedWithItsOwnReason(t *testing.T) {
 	}
 }
 
-// A prompt the agent refused reached nobody, so the abandoned session is still owed to the fresh
-// agent: the task goes back in the queue and the claim and the store both still record the
-// sentence as untold. The prompt the agent does acknowledge carries it again, and the turn that
-// takes that prompt is what marks it told — not the acknowledgement, which Oh My Pi gives at a
-// prompt's admission and can still follow with a busy answer — so the task after it is the task
-// alone. Marking it where the send started instead left the first task the fresh session actually
-// read without the branch, the handoffs and the sentence that says an older session existed at all
-// (dispatch://INFRA-714).
-func TestARefusedPromptLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
+// A publish the listener refused reached nobody, so the abandoned session is still owed to the
+// fresh agent: the task stays queued and the claim and the store both still record the sentence
+// as untold. The publish that goes carries it again, and the agent's take of that message is what
+// marks it told — not the publish, which says only that the message waits on the holder's subject
+// — so the task after it is the task alone. Marking it at the send would omit those details
+// from the first task the fresh session actually takes.
+func TestARefusedPublishLeavesTheAbandonedSessionStillToBeTold(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	refusal := h.abandonSession()
 	h.registerFresh()
 	base := len(h.prompts())
-	h.conn.RefusePrompt("the agent will not take it")
+	h.tasks.answerWith(func(taskPublish) (string, error) { return "another-session", nil })
 
 	h.must(RequestDeliver{Claim: h.token, Task: "Continue Workflow. Issue: LEGION-209. Phase: implementing."})
 
 	if first := h.wantPrompts(base + 1)[base].Message; !strings.Contains(first, session) {
-		t.Fatalf("the refused prompt is %q, want it to name the abandoned session %q", first, session)
+		t.Fatalf("the refused publish is %q, want it to name the abandoned session %q", first, session)
 	}
 	if told, stored := h.claim().Abandoned.Told, h.store.load(h.token).Abandoned.Told; told || stored {
-		t.Fatalf("after the refusal the claim records the abandonment told = %v and the store %v, want it untold in both: the agent the prompt was refused by never read it", told, stored)
+		t.Fatalf("after the refusal the claim records the abandonment told = %v and the store %v, want it untold in both: the publish reached no session of the claim's", told, stored)
 	}
 
-	// The shim's next hello sends the task again, and this time the agent takes it.
-	h.conn.FailPrompt(nil)
+	// The shim's next hello publishes the task again, and this time it reaches the claim's session.
+	h.tasks.answerWith(freshSessionHolder)
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 
-	acknowledged := h.wantPrompts(base + 2)[base+1]
+	published := h.wantPrompts(base + 2)[base+1]
 	for _, want := range []string{session, "abandoned", refusal, "legion/LEGION-209",
 		"dispatch handoff-read --issue LEGION-209 --phase", handoffWordsClause()} {
-		if !strings.Contains(acknowledged.Message, want) {
-			t.Errorf("the task the agent acknowledged does not name %q:\n%s", want, acknowledged.Message)
+		if !strings.Contains(published.Message, want) {
+			t.Errorf("the task the listener stored does not name %q:\n%s", want, published.Message)
 		}
 	}
-	h.wantAbandonedToldBy("", "at the acknowledgement")
+	h.wantAbandonedToldBy("", "at the publish")
 
-	// That task's turn takes it, which tells the abandonment, and once it is over the one after it
-	// is the task alone.
+	// The agent takes that task, which tells the abandonment, and once its turn is over the one
+	// after it is the task alone.
 	h.must(StreamTurnStart{Claim: h.token})
-	h.wantAbandonedToldBy(acknowledged.DeliveryID, "once the task's turn began")
+	h.take()
+	h.wantAbandonedToldBy(published.DeliveryID, "once the agent took the task")
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 
 	if next := h.wantPrompts(base + 3)[base+2].Message; next != "the next task" {
-		t.Errorf("the task after the one the agent acknowledged is %q, want the task alone", next)
+		t.Errorf("the task after the one the agent took is %q, want the task alone", next)
 	}
 }
 
-// The abandoned session's sentence is told at the confirmation of the prompt that carried it, by
-// the rule the record of a let-go follows (confirmCarrying). The pinned Oh My Pi acknowledges a
-// prompt at its admission and can then answer it busy (lateRefused): the fresh agent is in a turn
-// of its own and never read that prompt, so the abandonment is still untold and the task the
-// turn's end sends names the session again. The turn that takes that prompt tells it, by that
-// delivery. A late busy answer to the same prompt then says that turn was another's: the
-// confirmation goes back, and the telling with it, so the next prompt names the session again,
-// and the turn that takes it tells it.
-func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
+// The abandoned session's sentence is told at the take of the message that carried it, by the
+// rule the record of a let-go follows (confirmCarrying). A turn of the fresh agent's own takes no
+// card of it, so the abandonment is still untold after that turn, and the publication stands, so
+// nothing goes again. The agent's take of the task tells it, by that delivery. A provider error
+// that ends the turn which took it leaves the task owed: the confirmation goes back, and the
+// telling with it, so the task's next publish names the session again, and the take of that
+// message tells it.
+func TestAnAbandonedSessionsSentenceIsToldAtTheTake(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	refusal := h.abandonSession()
@@ -216,34 +217,37 @@ func TestAnAbandonedSessionsSentenceIsToldAtConfirmation(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: "Continue Workflow. Issue: LEGION-209. Phase: implementing."})
 	first := h.wantPrompts(base + 1)[base]
 	wantSays(t, first.Message, says...)
-	h.wantAbandonedToldBy("", "at the acknowledgement")
+	h.wantAbandonedToldBy("", "at the publish")
 
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: first.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
-	h.wantAbandonedToldBy("", "after the busy answer")
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	second := h.wantPrompts(base + 2)[base+1]
-	wantSays(t, second.Message, says...)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.wantAbandonedToldBy(second.DeliveryID, "once the task's turn began")
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.wantAbandonedToldBy("", "after a turn that took no card of the task")
+	h.wantPrompts(base + 1)
 
-	// Oh My Pi answers that prompt busy after all: the turn that confirmed it was another input's.
-	h.must(StreamLateRefusal{Claim: h.token, DeliveryID: second.DeliveryID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
+	h.wantAbandonedToldBy(first.DeliveryID, "once the agent took the task")
+
+	// The provider fails the last run of that turn: the task is owed still, and what its take told
+	// is taken back with the confirmation.
+	h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
+	h.must(StreamTurnEnd{Claim: h.token})
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the late busy answer = %+v, want the confirmation taken back", p)
+		t.Fatalf("pending after the turn the provider failed = %+v, want the confirmation taken back", p)
 	}
 	h.wantAbandonedToldBy("", "after the confirmation that told it was taken back")
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	third := h.wantPrompts(base + 3)[base+2]
-	wantSays(t, third.Message, says...)
+	h.advance(promptRetryDelay(1))
+	second := h.wantPrompts(base + 2)[base+1]
+	wantSays(t, second.Message, says...)
 	h.must(StreamTurnStart{Claim: h.token})
-	h.wantAbandonedToldBy(third.DeliveryID, "once the task's own turn began")
+	h.take()
+	h.wantAbandonedToldBy(second.DeliveryID, "once the agent took the task again")
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
-	if next := h.wantPrompts(base + 4)[base+3].Message; next != "the next task" {
-		t.Errorf("the task after the one whose turn told the abandonment is %q, want the task alone", next)
+	if next := h.wantPrompts(base + 3)[base+2].Message; next != "the next task" {
+		t.Errorf("the task after the one whose take told the abandonment is %q, want the task alone", next)
 	}
 }
 

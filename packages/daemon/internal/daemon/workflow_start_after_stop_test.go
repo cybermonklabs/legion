@@ -211,7 +211,7 @@ func stoppableWorker(cfg config.Config, project string, token claim.Token, tree,
 		PluginContract: api.DaemonAPIVersion(), Locator: workingPane(token),
 		Budgets: supervise.Budgets{LaunchFailures: 2, Deaths: 1, PromptFailures: 2, PromptRetires: 1},
 		Pending: &supervise.Delivery{ID: "outbox:11", Task: "Carry on.", Generation: 1, Phase: stands,
-			QueuedAt: now, DeliveredAt: now, ConfirmedAt: now}}
+			QueuedAt: now, DeliveredAt: now, ConfirmedAt: now, EventID: "phase-card", PublishedGeneration: 1}}
 }
 
 // seedSlottedMember records member as an issue of a tree seedWorkflowTree has already opened,
@@ -493,23 +493,15 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {
-		// Both rows of a stopped worker's stored confirmation:
-		//
-		//   - stored confirmation without a recorded result (Ran: false, when a claim holds a
-		//     confirmed delivery whose prompt has no clean result recorded via MarkDeliveryRan yet;
-		//     rebuilding from the store puts that confirmation in restoredDoubt): RequestStop takes
-		//     the doubtful confirmation back and keeps the testing task unconfirmed on the retired
-		//     claim, and once the merge leaves testing the look's start drops that left-phase task
-		//     in queue and delivers the look's task.
-		//   - stored confirmation with a recorded result (Ran: true): the stored result backs the
-		//     confirmation, so RequestStop retires the testing task at the stop, and the look's
-		//     start delivers the look's task to a claim holding none.
+		// The stop must not retire a published card the tester never took. The look's start
+		// drops that stale task after the merge leaves testing. A taken and worked task, by
+		// contrast, is retired at the stop.
 		for _, tc := range []struct {
-			name string
-			ran  bool
+			name   string
+			worked bool
 		}{
-			{name: "stored confirmation without a recorded result", ran: false},
-			{name: "stored confirmation with a recorded result", ran: true},
+			{name: "published testing task with no take"},
+			{name: "taken testing task whose turn ran", worked: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool, cfg, o, rt := startedAgainDaemon(t)
@@ -525,7 +517,10 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 				kept := stoppableWorker(cfg, project, tester, root, root, claim.RoleTester, phase.Testing)
-				kept.Pending.Ran = tc.ran
+				kept.Pending.Ran = tc.worked
+				if !tc.worked {
+					kept.Pending.ConfirmedAt = time.Time{}
+				}
 				seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Testing), kept)
 				writePrompt(t, cfg, tester)
 				seedMergeablePullRequest(t, pool, root)
@@ -533,12 +528,13 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 
 				before := stopTheWorker(t, pool, rt, d, root, tester)
 				stoppedPending := storedClaim(t, cfg, tester).Pending
-				if tc.ran {
+				if tc.worked {
 					if stoppedPending != nil {
-						t.Fatalf("after the stop %s still holds %+v, want a confirmed task backed by Ran retired at the stop", tester, stoppedPending)
+						t.Fatalf("after the stop %s still holds %+v, want the taken and worked task retired", tester, stoppedPending)
 					}
-				} else if stoppedPending == nil || !stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
-					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the retired claim", tester, stoppedPending)
+				} else if stoppedPending == nil || stoppedPending.ID != kept.Pending.ID ||
+					!stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
+					t.Fatalf("after the stop %s holds %+v, want untaken testing task %s kept on the retired claim", tester, stoppedPending, kept.Pending.ID)
 				}
 
 				// The issue reaches the phase a merge is taken from, as the rest of its run would leave

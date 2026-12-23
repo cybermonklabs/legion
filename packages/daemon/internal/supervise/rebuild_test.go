@@ -37,9 +37,6 @@ type refusingStore struct {
 	reads  int
 	refuse func(method string, c Claim) bool
 	now    func() time.Time
-	// readsFail makes every read of the claim fail with err, so the read a refused write owes stays
-	// owed (Machine.rereadOwed).
-	readsFail bool
 	// askedAt and readAt are the clock's times of each claim write asked for and each read, in
 	// order, where now is set.
 	askedAt, readAt []time.Time
@@ -168,11 +165,7 @@ func (s *refusingStore) ReadClaim(ctx context.Context, token claim.Token) (Claim
 	if s.now != nil {
 		s.readAt = append(s.readAt, s.now())
 	}
-	failing := s.readsFail
 	s.mu.Unlock()
-	if failing {
-		return Claim{}, false, s.err
-	}
 	return s.memStore.ReadClaim(ctx, token)
 }
 
@@ -289,17 +282,13 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 		}},
 		{"RetireDelivery", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateWorking)
-			ran := h.promptInTurn()
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 			refuse()
-			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
+			return h.handle(StreamTurnEnd{Claim: h.token})
 		}},
 		{"MarkDeliveryRan", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateWorking)
-			ran := h.promptInTurn()
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
 			refuse()
-			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
+			return h.handle(StreamTurnEnd{Claim: h.token})
 		}},
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
 			h.reach(StateSuspended)
@@ -354,10 +343,10 @@ var rebuildFields = map[string]string{
 	"deps":                  "kept: the value NewMachine was given",
 	"log":                   "kept: the value NewMachine was given",
 	"onDurableState":        "kept: the daemon installs it after NewMachine",
-	"onQuiescent":           "kept: the supervisor installs it after NewMachine, to evict the machine once it is quiescent",
-	"evicted":               "kept: an evicted machine decides nothing, whatever its row reads",
-	"evictionWaiting":       "kept: the supervisor's pending eviction of this machine, which the row's rebuild does not settle",
 	"keptPlace":             "kept: the waiting launch position, independent of a claim write",
+	"evicted":               "kept: eviction fences the machine pointer, not the claim row",
+	"evictionWaiting":       "kept: the retry still waits for this lock to be released",
+	"onQuiescent":           "kept: the daemon installs the callback after NewMachine",
 	"view":                  "kept: readers hold the pointer; the build publishes the rebuilt claim into it",
 	"stopping":              "kept: true only inside a runtime call of the decision",
 	"seq":                   "kept: a timer armed before the rebuild stays fenced out by its sequence",
@@ -367,12 +356,10 @@ var rebuildFields = map[string]string{
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
 	"turnOutcomeDecided":    "kept: a test's hook",
-	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
-	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
 	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
@@ -399,9 +386,15 @@ var rebuildFields = map[string]string{
 	"timers":                built + ": the rebuild disarms every timer, the window's end (TimerWindowEnd) among them, and the build arms none of that kind",
 	"send":                  built,
 	"helloDuringSend":       built,
-	"heldSend":              built,
-	"refusedEarly":          built,
-	"unansweredPrompt":      built,
+	"publishRetry":          built,
+	"published":             built + ": read off the row's delivery, as a daemon start reads it, whose event id says whether a publication of it stands",
+	"lapsed":                built + ": read off the row's delivery, as a daemon start reads it, whose event id says whether a publication of it stands",
+	"cards":                 built,
+	"runStopReason":         built,
+	"runEnded":              built,
+	"repeatEventID":         built,
+	"answeredSinceTake":     built,
+	"belowEnvoyContract":    built,
 	"unsaved":               built,
 	"owedWrite":             built,
 	"rowState":              built,
@@ -414,21 +407,15 @@ var rebuildFields = map[string]string{
 	"reviewRefused":         built,
 	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease": built,
-	"outstanding":           built,
-	"answeredBusy":          built,
-	"sends":                 "kept: Machine.sends, which the row does not hold; a confirmation or refusal after the rebuild still reads it (recordPromptConfirmed, recordPromptRefused)",
-	"ranTask":               built,
-	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
+	"completedTask":         built + ": a rebuild has no proven end of the turn that took the task",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
-	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
-	"askFirst":              built,
+	"restoredTurn":          built,
 	"unansweredAsks":        built,
 	"held":                  built,
 	"heldLaunch":            built,
 	"staleRelaunch":         built,
 	"turnRepoint":           built,
-	"busyTurn":              built,
 	"turnsDelivery":         built,
 	"turnStartRead":         built,
 	"cutTurnOf":             built,
@@ -451,11 +438,6 @@ var rebuildFields = map[string]string{
 	"admitted":              built,
 	"stale":                 built,
 	"lastSend":              "kept: a later send fences an older attempt after its outcome",
-	"markedThrough":         built,
-	"prompts":               built,
-	"waitedOut":             built,
-	"shimCopy":              built + ": read off the row's pending task, a record that may stand for a task a prompt was put to",
-	"replaced":              built,
 }
 
 // fieldValue is the value of the field numbered i of v, a Machine, unexported as it is.
@@ -476,8 +458,7 @@ func armedTimers(timers map[TimerKind]armed) map[TimerKind]string {
 // NewMachine builds over the row: the claim and everything memory alone holds, the timers by their
 // kinds and the deliveries they are for. relaunchOwed is a row that names a launch no process
 // carries, which the rebuild leaves to be made again at the probe interval, a difference from a
-// start it makes on purpose. A confirmation in doubt the row holds is built as a start builds it,
-// named by the rebuild's own event rather than a start's (Machine.restoredDoubt).
+// start it makes on purpose.
 func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 	h.t.Helper()
 	fresh, quiet := h.rowMachine()
@@ -512,14 +493,6 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 			if !reflect.DeepEqual(gotTimers, wantTimers) {
 				h.t.Errorf("timers armed %v, want a daemon start's %v", gotTimers, wantTimers)
 			}
-		case "restoredDoubt":
-			want := fresh.restoredDoubt
-			if want.delivery != "" {
-				want.event = doubtEventRefusedWrite
-			}
-			if !reflect.DeepEqual(h.m.restoredDoubt, want) {
-				h.t.Errorf("Machine.restoredDoubt is %+v, want a daemon start's named by the read after a refused write, %+v", h.m.restoredDoubt, want)
-			}
 		case "relaunch":
 			if (h.m.relaunch != nil) != relaunchOwed || fresh.relaunch != nil {
 				h.t.Errorf("a relaunch is held %v, want %v (a daemon start holds %v)", h.m.relaunch != nil, relaunchOwed, fresh.relaunch != nil)
@@ -537,20 +510,20 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 	}
 }
 
+// orderedConn is the claim's connection, which notes each ask of the agent's state, beside the
+// listener the claim's tasks are published to: take is what the agent was asked since the last
+// take, in order, and then each task published to it since then.
 type orderedConn struct {
 	*fake.Conn
-	mu    sync.Mutex
-	asked []string
+	tasks  *taskPublisher
+	mu     sync.Mutex
+	asked  []string
+	handed int
 }
 
 func (c *orderedConn) GetState(ctx context.Context) (runtime.ConnState, error) {
 	c.note("get_state")
 	return c.Conn.GetState(ctx)
-}
-
-func (c *orderedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	c.note("prompt " + send.Delivery)
-	return c.Conn.Prompt(ctx, send, message)
 }
 
 func (c *orderedConn) note(what string) {
@@ -564,28 +537,58 @@ func (c *orderedConn) take() []string {
 	defer c.mu.Unlock()
 	asked := c.asked
 	c.asked = nil
+	published := c.tasks.all()
+	for _, p := range published[c.handed:] {
+		id, _ := p.Payload["delivery_id"].(string)
+		asked = append(asked, "publish "+id)
+	}
+	c.handed = len(published)
 	return asked
 }
 
 func (h *harness) connectOrdered() *orderedConn {
 	h.t.Helper()
 	h.launch()
-	conn := &orderedConn{Conn: h.conn}
+	conn := &orderedConn{Conn: h.conn, tasks: h.tasks, handed: len(h.tasks.all())}
 	h.conns.Register(h.token, conn)
 	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 	return conn
 }
 
-func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
+// cardOfPending is the agent's take of the pending task (StreamCardTaken): the card of the
+// message its newest publication stored.
+func (h *harness) cardOfPending() StreamCardTaken {
+	h.t.Helper()
+	p := h.pending()
+	event := h.tasks.eventOf(p.ID)
+	if event == "" {
+		h.t.Fatalf("no publication of %s stored a message (%+v)", p.ID, h.tasks.all())
+	}
+	return StreamCardTaken{Claim: h.token, EventID: event}
+}
+
+// wantPublicationStands holds that a claim rebuilt over a row whose task was published and whose
+// take the store refused asks the agent nothing and publishes the task no more: the row keeps the
+// event id of the publication (Delivery.EventID), so the publication stands, and a card naming it
+// takes the task. The store must take writes again by the time it is called; the card's take is
+// made past the window in which no claim write reaches the store.
+func (h *harness) wantPublicationStands(conn *orderedConn) {
 	h.t.Helper()
 	if asked := conn.take(); len(asked) != 0 {
-		h.t.Fatalf("the refused decision asked the agent %v, want nothing", asked)
+		h.t.Fatalf("the refused decision asked or handed the agent %v, want nothing", asked)
 	}
-	h.conn.SetStreaming(false)
-	h.observe(runtime.Alive)
 	p := h.pending()
-	if asked := conn.take(); !slices.Equal(asked, []string{"get_state", "prompt " + p.ID}) {
-		h.t.Fatalf("the agent was asked %v, want its state and then the task %s", asked, p.ID)
+	if event := h.tasks.eventOf(p.ID); !p.ConfirmedAt.IsZero() || event == "" || p.EventID != event {
+		h.t.Fatalf("the rebuilt claim holds %+v, want its task untaken, keeping the event id %q of its publication", p, event)
+	}
+	h.advance(testProbe)
+	h.observe(runtime.Alive)
+	if asked := conn.take(); len(asked) != 0 {
+		h.t.Fatalf("the agent was asked or handed %v, want nothing: the task's publication stands", asked)
+	}
+	h.must(StreamCardTaken{Claim: h.token, EventID: p.EventID})
+	if got := h.pending(); got.ID != p.ID || got.ConfirmedAt.IsZero() {
+		h.t.Fatalf("the card of the stored message left %+v pending, want %s taken", got, p.ID)
 	}
 }
 
@@ -598,8 +601,9 @@ func (h *harness) wantAskedBeforeSent(conn *orderedConn) {
 //
 // A process memory records and the row does not — the locator write of a start refused — is
 // stopped and becomes the process the claim last ran, and a row live with no process is left to be
-// launched again at the probe interval. A turn start refused over a task leaves the agent asked its
-// state before the task is sent.
+// launched again at the probe interval. A take refused over a published task leaves its
+// publication standing: the rebuilt claim asks the agent nothing and publishes the task no more,
+// and the card that names the publication takes it.
 func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	t.Parallel()
 	failed := queuedClaim()
@@ -660,7 +664,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			},
 		},
 		{
-			name: "ready: a turn start that confirms the task", claim: queuedClaim(),
+			name: "ready: a card's take of the task", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn {
 				conn := h.connectOrdered()
 				h.reach(StateReady)
@@ -669,13 +673,13 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				return conn
 			},
 			refuse: refuseMethod("PutClaimAndDelivery"),
-			decide: func(h *harness) error { return h.handle(StreamTurnStart{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(h.cardOfPending()) },
 		},
 		{
 			name: "working: a turn's end", claim: queuedClaim(),
 			before: func(h *harness) *orderedConn { h.reach(StateWorking); return nil },
 			refuse: refuseMethod("PutClaim"),
-			decide: func(h *harness) error { return h.handleQuiet(StreamTurnEnd{Claim: h.token}) },
+			decide: func(h *harness) error { return h.handle(StreamTurnEnd{Claim: h.token}) },
 		},
 		{
 			name: "idle: an operator's suspension", claim: queuedClaim(),
@@ -749,7 +753,8 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 				}
 			}
 			if conn != nil {
-				h.wantAskedBeforeSent(conn)
+				s.refuseWhere(nil)
+				h.wantPublicationStands(conn)
 			}
 		})
 	}
@@ -973,12 +978,13 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			},
 		},
 		{
-			name: "a refused confirmation", claim: queuedClaim(),
+			name: "a refused take", claim: queuedClaim(),
 			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
 				h.reach(StateReady)
 				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+				card := h.cardOfPending()
 				refuse(refuseMethod("PutClaimAndDelivery"))
-				return h.handle(StreamTurnStart{Claim: h.token})
+				return h.handle(card)
 			},
 		},
 		{
@@ -1080,56 +1086,62 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 	}
 }
 
-// A claim rebuilt over a row that holds a task no turn confirmed asks its agent its state before
-// it sends that task, as a daemon start does for a restored claim (askFirst): the agent's turn
-// whose confirmation the store refused may be the task's, and a send into it would hand the agent
-// the task twice. Here the claim is idle, the task sent and acknowledged, and the turn start's
-// write of its confirmation is refused.
-func TestARebuiltClaimAsksBeforeItSends(t *testing.T) {
+// A claim rebuilt over a row that holds a published task no take confirmed publishes it no more and
+// asks its agent nothing, as a daemon start does for a restored claim: the row keeps the event id
+// of the publication (Delivery.EventID), so the publication stands, and a send again would be a
+// repeat of one message, which the agent never reads twice. Here the claim is idle, the task
+// published, and the write of the take's confirmation is refused.
+func TestARebuiltClaimPublishesItsStandingTaskNoMore(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateIdle)
 	conn.take()
 	h.must(RequestDeliver{Claim: h.token, Task: "review the plan"})
-	sent := conn.take()
-	if len(sent) != 1 || !strings.HasPrefix(sent[0], "prompt ") {
-		t.Fatalf("the idle claim's task was sent as %v, want one prompt", sent)
+	if sent := conn.take(); len(sent) != 1 || sent[0] != "publish "+h.pending().ID {
+		t.Fatalf("the idle claim's task was handed as %v, want one publish of it", sent)
 	}
 	s.refuseCalls("PutClaimAndDelivery")
 
-	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
-		t.Fatalf("the turn start returned %v, want the store's refusal of its confirmation", err)
+	if err := h.handle(h.cardOfPending()); !errors.Is(err, s.err) {
+		t.Fatalf("the card's take returned %v, want the store's refusal of its confirmation", err)
 	}
 
 	h.wantState(StateIdle)
 	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("the rebuilt claim's task is confirmed at %s, want it unconfirmed as the row holds it", p.ConfirmedAt)
+		t.Fatalf("the rebuilt claim's task is taken at %s, want it untaken as the row holds it", p.ConfirmedAt)
 	}
-	h.wantAskedBeforeSent(conn)
+	s.refuseWhere(nil)
+	h.wantPublicationStands(conn)
 }
 
 // A decision whose settle meets a refusal ends there, as one whose repair does (handle): the
 // settle's write of a delivery a failed write left unsaved is the decision's first claim write, and
-// once the store refuses it nothing more of the decision is made. Here the agent refuses the
-// prompt after its acknowledgement, and the store does not take the take-back's write, so the task
-// is left unsaved under its id (takeBackPending); an observation of the live process, whose row
-// would send that task again, then meets the refusal of the settle's write. No prompt goes to the
-// agent, no other claim write is asked for, and memory is the row.
+// once the store refuses it nothing more of the decision is made. Here the listener stores the
+// task's publish for another session than the claim's, and the store does not take the write of
+// that failed send's record on the delivery, so the task is left unsaved under its id (refused);
+// an observation of the live process, whose row would publish that task again, then meets the
+// refusal of the settle's write. Nothing is asked of the agent or published to it, no other claim
+// write is asked for, and memory is the row.
 func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	conn := h.connectOrdered()
 	h.reach(StateReady)
+	// The listener answers once the queue's write of the task has landed, so the store fails only
+	// the writes of the failed send after it.
+	h.tasks.answerWith(func(taskPublish) (string, error) {
+		h.store.fail("PutDelivery", brokenConnection())
+		return "other-session", nil
+	})
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-	h.store.fail("PutDelivery", brokenConnection())
-	_ = h.handle(StreamLateRefusal{Claim: h.token, DeliveryID: h.pending().ID, Error: "the model provider refused the request"})
 	h.store.fail("PutDelivery", nil)
+	h.tasks.answerWith(nil)
 	h.m.mu.Lock()
 	unsaved := h.m.unsaved
 	h.m.mu.Unlock()
 	if !unsaved {
-		t.Fatal("control: the take-back left the delivery saved, so no settle writes it: this test proves nothing")
+		t.Fatal("control: the failed send left the delivery saved, so no settle writes it: this test proves nothing")
 	}
 	conn.take()
 	mark := s.mark()
@@ -1141,7 +1153,7 @@ func TestARefusedSettleEndsItsDecision(t *testing.T) {
 	}
 
 	if asked := conn.take(); len(asked) != 0 {
-		t.Fatalf("the refused decision asked the agent %v, want nothing", asked)
+		t.Fatalf("the refused decision asked or handed the agent %v, want nothing", asked)
 	}
 	s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
 	h.wantMemoryIsTheRow()
@@ -1192,7 +1204,7 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 			t.Fatalf("the machine made the runtime calls %+v while its read was owed, want none", made)
 		}
 		if asked := conn.take(); len(asked) != 0 {
-			t.Fatalf("the machine asked the agent %v while its read was owed, want nothing", asked)
+			t.Fatalf("the machine asked or handed the agent %v while its read was owed, want nothing", asked)
 		}
 		if got := h.claim(); !reflect.DeepEqual(got, before) {
 			t.Fatalf("Claim answers\n%+v\nwant the claim published before the refused decision\n%+v", got, before)

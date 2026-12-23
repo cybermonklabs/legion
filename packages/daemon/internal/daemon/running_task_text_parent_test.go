@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -82,17 +81,17 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 
 	// The tester's agent comes up while the implementer's turn is still open.
 	agent := r.worker(claim.RoleTester)
-	var prompt shimwire.Prompt
+	var task rigTask
 	select {
-	case prompt = <-agent.prompts:
+	case task = <-agent.tasks:
 	case <-time.After(stepRecordsWait):
 		t.Fatalf("the tester was sent nothing within %s of its ready while the implementer's turn was open, want its start task at once", stepRecordsWait)
 	}
 	if state := r.d.claim(implementer.token).State; state != string(supervise.StateWorking) {
 		t.Fatalf("the implementer is %s once the tester's start task went, want its turn still open", state)
 	}
-	holdsText(t, "tester", prompt.Message, two, one)
-	if sentLine := lineAfterFence(t, "sent tester", prompt.Message, two); sentLine != storedLine {
+	holdsText(t, "tester", task.Message, two, one)
+	if sentLine := lineAfterFence(t, "sent tester", task.Message, two); sentLine != storedLine {
 		t.Fatalf("the sent tester's start task line after the closing fence = %q, want the stored line %q", sentLine, storedLine)
 	}
 }

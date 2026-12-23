@@ -521,8 +521,9 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 	r.run()
 
 	numbered, found := r.sup.Machine(tester.Token)
-	if !found || numbered.Claim().Pending == nil || len(r.worker(tester.Token).Prompts()) != 1 {
-		t.Fatal("the numbered tester did not receive the saved reassessment")
+	tasks := tasksOf(r.sup).to(tester.Token)
+	if !found || numbered.Claim().Pending == nil || len(tasks) != 1 || tasks[0].EventID == "" {
+		t.Fatalf("the numbered tester did not receive the saved reassessment: published %#v", tasks)
 	}
 	r.wantNothingSent(issue.Key, claim.RoleReviewer)
 	if response := reportHeldProductionLook(t, r, numbered.Claim()); response.Code != http.StatusOK {
@@ -646,7 +647,6 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 
 	worker := r.live(issue.Key, issue.Key, claim.RoleTester)
 	worker.Role = claim.RoleReviewer
-	conn := r.worker(worker.Token)
 	admitted := false
 	r.runner.acts = outboxActs{provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 		r.admitClaims(worker)
@@ -670,8 +670,8 @@ func TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate(t *testing.T) {
 		t.Fatalf("the ineligible claim recorded a start or delivery: start=%+v, pending=%+v, state=%s",
 			held.Start, held.Pending, held.State)
 	}
-	if got := len(conn.Prompts()); got != 0 {
-		t.Fatalf("the ineligible claim received %d prompts; want none", got)
+	if got := tasksOf(r.sup).to(worker.Token); len(got) != 0 {
+		t.Fatalf("the ineligible claim received task publications %#v; want none", got)
 	}
 }
 

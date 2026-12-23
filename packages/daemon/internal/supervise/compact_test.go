@@ -19,8 +19,9 @@ const testCompactInstructions = "Write the summary as text."
 // ladderStuck is the claim the provider-errors notice names, idle between the ladder's sends:
 // six turns of it in a row ended in a provider error, so the notice at providerErrorRunTold has
 // gone once, the task it owes is unconfirmed on the claim, and the ladder's next step is ten
-// minutes away. ladderSends is how many prompts the connection has seen by then. set, when it is
-// given, changes the dependencies before the machine is built, as workingClaim's own does.
+// minutes away. ladderSends is how many publishes of the task the listener has had by then. set,
+// when it is given, changes the dependencies before the machine is built, as workingClaim's own
+// does.
 const ladderSends = providerErrorRunTold
 
 func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
@@ -29,7 +30,7 @@ func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
 		d.ProviderErrorRunReached = func(Claim, string) { *notices++ }
 	}}, set...)...)
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.errorTurn(RequestTurnOutcome{Message: "overloaded_error", HTTPStatus: 529})
 		if turn+1 < providerErrorRunTold {
 			h.climbs(turn+1, promptRetryDelay(turn+1))
 		}
@@ -80,9 +81,10 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 	}
 	h.wantPrompts(sent + 1)
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+		h.errorTurn(RequestTurnOutcome{Message: "overloaded_error", HTTPStatus: 529})
 		if turn+1 < providerErrorRunTold {
 			h.climbs(sent+1+turn, promptRetryMax)
 		}
@@ -128,10 +130,10 @@ func runtimeRefusalReason(err error) string {
 	return ""
 }
 
-// A claim being compacted is busy exactly as a claim in a turn is: it is working, a newer task
-// waits rather than being sent into the compaction, a second compaction is refused, and the end
-// of the compaction is what releases the task.
-func TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds(t *testing.T) {
+// A claim being compacted is working, and unlike a claim in a turn it is published nothing: a
+// newer task waits rather than being published into the compaction, a second compaction is
+// refused, and the end of the compaction is what publishes the task.
+func TestAClaimBeingCompactedIsPublishedNothingUntilTheCompactionEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
@@ -219,7 +221,7 @@ func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	if got := h.state(); got != StateWorking {
 		t.Fatalf("the claim is %s after a turn ended under the compaction, want it still working", got)
@@ -253,10 +255,10 @@ func TestACompactionWithNoInstructionsIsRefusedBeforeAnythingIsSent(t *testing.T
 	}
 }
 
-// A turn Oh My Pi starts as the compaction ends — a follow-up an Envoy delivery queued while the
-// session was being compacted — leaves the claim working for that turn. Idling it there would
-// send the owed task into a running agent, and that turn's own end would then arrive at an idle
-// claim, where it means nothing.
+// A turn Oh My Pi starts as the compaction ends — an Envoy card's that the session took while it
+// was being compacted — leaves the claim working for that turn. Idling it there would leave the
+// daemon reading the agent as free while it works, and that turn's own end would then arrive at
+// an idle claim, where it means nothing. That end gives the claim back and publishes the owed task.
 func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -279,7 +281,7 @@ func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *test
 	}
 	h.wantPrompts(ladderSends)
 
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	if got := h.state(); got != StateIdle {
 		t.Fatalf("the claim is %s after that turn ended, want idle", got)
@@ -663,9 +665,8 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 // The negative control is the running verdict not giving the compaction back (no call of
 // returnDroppedCompaction in judge or ReadProcess): every row fails, the end answering
 // ErrCompactProcessGone in the rows where it comes after the verdict, and in each the claim stays
-// working with the owed task unprompted, since nothing hands a working claim its task
-// (sendPending). The clears of the dropped compaction at a turn's start and end change nothing
-// here (turnStarted, turnStartedWhileBusy, turnEnded): no turn runs.
+// working rather than given back idle. The clears of the dropped compaction at a turn's start and
+// end change nothing here (turnStarted, turnStartedWhileBusy, turnEnded): no turn runs.
 func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
 	t.Parallel()
 	verdicts := []struct {
@@ -965,7 +966,7 @@ func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNo
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
 
 	h.observe(runtime.Alive)
@@ -1357,7 +1358,7 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 
 	// The turn's end is where that hold lands, and the claim is suspended with the task still
 	// owed: what the compaction answered is what became of it.
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateSuspended)
 	h.wantPrompts(ladderSends)
@@ -1457,10 +1458,11 @@ func restartedMidCompaction(t *testing.T) *harness {
 
 // A daemon that restarts while one of its sessions is being compacted asks that session's agent
 // whether the turn an earlier daemon saw start is still running, and the agent answers that one
-// is. Nothing is sent into it: the claim stays working and the task it owes waits, exactly as it
-// waits for any turn this daemon did not see begin, and the end of that turn gives the claim
-// back and sends it.
-func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn(t *testing.T) {
+// is. The restored claim holds no compaction (restartedMidCompaction), so nothing holds its task:
+// the hello publishes the owed task into that turn (reconnectedMidTurn, sendPending), as it would
+// to a ready claim, and the claim stays working. The agent takes the card at its next step, and
+// the end of that turn settles the task, with nothing published a second time.
+func TestARestartWhileASessionIsBeingCompactedPublishesTheOwedTaskIntoTheTurnItsAgentIsIn(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
@@ -1469,25 +1471,27 @@ func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn
 	h.connect()
 
 	h.wantState(StateWorking)
-	h.wantPrompts(ladderSends)
+	wantOwedSentNext(t, h, owed)
 	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
+		t.Fatalf("the claim holds %+v, want the task %s published and not yet taken", got, owed)
 	}
 
-	// Oh My Pi is done and the turn the agent reported ends.
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	// The agent takes the card in the turn it reported, and that turn ends.
+	h.take()
+	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
-	wantOwedSentNext(t, h, owed)
+	wantTaskSettled(h, owed, "the end of the turn that took the card published at the hello")
+	h.wantPrompts(ladderSends + 1)
 }
 
-// wantOwedSentNext is the check that the next send after the restart's ladder carries owed, the
-// task the restored claim owes.
+// wantOwedSentNext is the check that the next publish after the restart's ladder carries owed,
+// the task the restored claim owes.
 func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	t.Helper()
 	prompts := h.wantPrompts(ladderSends + 1)
 	if prompts[ladderSends].DeliveryID != owed {
-		t.Fatalf("the send after the restart carried %q, want the task the claim owed, %q", prompts[ladderSends].DeliveryID, owed)
+		t.Fatalf("the publish after the restart carried %q, want the task the claim owed, %q", prompts[ladderSends].DeliveryID, owed)
 	}
 }
 
@@ -1501,9 +1505,9 @@ func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 // own answer is the whole of what it has to go on, and a daemon that distrusted that answer
 // would hold the claim working with nothing left to end it — the stuck worker this issue is
 // about. What the recovery must not do is lose the task, and it does not: the task stays
-// pending and unconfirmed under the id it was sent as, so the turn Oh My Pi starts for that
-// prompt once the handoff is over confirms it, and a prompt that starts no turn is sent again by
-// the sweep that follows (observe).
+// pending and unconfirmed under the id it was published as, so the agent's take of its card once
+// the handoff is over confirms it, and a publication the agent takes no card of within the bound
+// is published again (noTake).
 func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNoTurnIsRunning(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
@@ -1515,17 +1519,17 @@ func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNo
 	h.wantState(StateIdle)
 	wantOwedSentNext(t, h, owed)
 	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("the claim holds %+v, want the task %s kept unconfirmed until a turn of it starts", got, owed)
+		t.Fatalf("the claim holds %+v, want the task %s kept unconfirmed until the agent takes it", got, owed)
 	}
 }
 
 // The same restart, and the agent does not answer the question: its get_state fails, so the
-// restored claim stays working with the question armed. Then a turn starts that names no delivery
-// — an Envoy follow-up, or the turn of the task's prompt that Oh My Pi parked, which start alike —
-// and ends. The task stays pending and unconfirmed through the turn, and the turn's end sends it.
-// The row guards `m.askFirst = false` in turnStartedWhileBusy: without it the start confirms the
-// task, the end retires it as served, and no prompt after the restart carries it.
-func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNamesNoDelivery(t *testing.T) {
+// restored claim stays working with the question armed, and the hello publishes the owed task all
+// the same. Then a turn starts and ends with no card of the task taken in it. The task stays
+// pending and unconfirmed through the turn, and its publication stands, so the turn's end
+// publishes nothing again: a turn's start is no take, and a turn that took nothing settles
+// nothing.
+func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatTakesNoCardOfIt(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
 	owed := h.pending().ID
@@ -1533,35 +1537,16 @@ func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNa
 
 	h.connect()
 	h.wantState(StateWorking)
-	h.wantPrompts(ladderSends)
+	wantOwedSentNext(t, h, owed)
 
 	h.must(StreamTurnStart{Claim: h.token})
 	if got := h.claim().Pending; got == nil || got.ID != owed || !got.ConfirmedAt.IsZero() {
-		t.Fatalf("after a start that names no delivery the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
+		t.Fatalf("after a turn's start the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 
-	if got := h.claim().Pending; got == nil || got.ID != owed {
-		t.Fatalf("after that turn's end the claim holds %+v, want the task %s still owed", got, owed)
+	if got := h.claim().Pending; got == nil || got.ID != owed || !got.ConfirmedAt.IsZero() {
+		t.Fatalf("after that turn's end the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
-	wantOwedSentNext(t, h, owed)
-}
-
-// The same restart with the question unanswered, and the turn that starts names the owed task: the
-// shim's replay of a start it saw for that delivery (shimwire's dedupe). That start confirms the
-// task, as such a start does in a ready claim.
-func TestARestartWhileASessionIsBeingCompactedConfirmsTheOwedTaskAtAStartThatNamesIt(t *testing.T) {
-	t.Parallel()
-	h := restartedMidCompaction(t)
-	owed := h.pending().ID
-	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
-
-	h.connect()
-	h.wantState(StateWorking)
-
-	h.must(StreamTurnStart{Claim: h.token, DeliveryID: owed})
-	if got := h.claim().Pending; got == nil || got.ID != owed || got.ConfirmedAt.IsZero() {
-		t.Fatalf("after a start that names the owed task the claim holds %+v, want the task %s confirmed", got, owed)
-	}
-	h.wantPrompts(ladderSends)
+	h.wantPrompts(ladderSends + 1)
 }

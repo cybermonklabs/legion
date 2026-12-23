@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -9,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -86,10 +84,10 @@ func (h *harness) wantEndedLine(cause string) {
 	}
 }
 
-// The prompt-failure retirement: three acknowledged prompts that started no turn retire the
-// process and relaunch the same session. The process had run a turn and its own report named a
-// subagent still running, which the retirement ends with it, so the retirement records it under
-// its own cause before the relaunch's write clears that report.
+// The prompt-failure retirement: three bounds for the take of a published task that ran out with
+// no card of it taken retire the process and relaunch the same session. The process had run a
+// turn and its own report named a subagent still running, which the retirement ends with it, so
+// the retirement records it under its own cause before the relaunch's write clears that report.
 func TestARelaunchRecordsAPromptRetirement(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -262,13 +260,13 @@ func TestARelaunchRecordsAtAParkedWakesTurn(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-		sent := h.pending().ID
 		h.observe(runtime.StaleAddress)
 		waiting := h.wantWaitingWake(WakeLaunch)
 		if got := h.store.load(h.token).EndedWork; got.Cause != "" {
 			t.Fatalf("the park recorded %+v, want nothing before the turn lets the process go", got)
 		}
-		h.must(StreamTurnStart{Claim: h.token, DeliveryID: sent})
+		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.reportActivity("async-job")
 		parked := h.generation()
 
@@ -405,7 +403,7 @@ func TestARelaunchRecordsAFailure(t *testing.T) {
 	h.reportActivity("async-job")
 	failed, at := h.generation(), h.clock.Now()
 
-	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+	h.errorTurn(RequestTurnOutcome{Message: "invalid_request_error", HTTPStatus: 400})
 
 	h.wantState(StateFailed)
 	cause := endFailed(h.claim().Failure)
@@ -456,6 +454,7 @@ func TestARelaunchRecordsNoReportOfAnEarlierLaunch(t *testing.T) {
 	h.relaunched()
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	second, at := h.generation(), h.clock.Now()
 	if second == first {
 		t.Fatalf("the relaunch kept launch %d, want a new one", first)
@@ -527,6 +526,7 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 			}
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			if !row.before {
 				h.advance(time.Second)
 				h.reportActivity(row.kinds...)
@@ -543,7 +543,8 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 			if !p.Interrupted {
 				t.Fatalf("the task after the death is %+v, want it taken back from the turn", p)
 			}
-			message, _ := p.message(h.claim())
+			prefix, body, _ := p.message(h.claim())
+			message := prefix + body
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})
@@ -595,6 +596,7 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 			}
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 			if !row.before {
 				h.advance(time.Second)
 				h.reportActivity(row.kinds...)
@@ -616,38 +618,37 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 	}
 }
 
-// A turn a busy answer recorded (recordBusyTurn) starts, for the claim, at that answer: the daemon
-// never read the turn's agent_start, so the busy answer is its first word that the turn exists
+// A turn a take opens on an idle claim starts, for the claim, at that take (takeTask): the agent
+// folded the task's card into its session between runs, ahead of the run that reads it, and the
+// daemon read no agent_start before it, so the take is its first word that the turn exists
 // (Claim.LastTurnStart), and a report read before it says nothing of that turn, as a report read
 // before a start the daemon did read says nothing of its turn
 // (TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport). The process ran a turn and reported —
-// nothing running, or a subagent — and was then sent a task, which Oh My Pi answered busy: the
-// agent is in a turn of its own, an Envoy notice's, whose start the daemon never read. The process
-// dies in that turn. The record names the turn, says the daemon has no report of it
-// (EndedWork.Reported false) and keeps the old report's background work, so the task the busy
-// answer left waiting is sent naming the subagent the old report named, saying that the daemon has
+// nothing running, or a subagent — and was then published a task, whose card it took with no run
+// started. The process dies in that turn. The record names the turn and the task, says the daemon
+// has no report of it (EndedWork.Reported false) and keeps the old report's background work, so
+// the task taken back is sent naming the subagent the old report named, saying that the daemon has
 // no report of the turn and that its subagents and background jobs are gone, and — where the old
 // report named nothing — that every other one is gone too. The control is a report read after the
-// busy answer, saying nothing runs: it is the turn's own, counted as a report, and the task goes
+// take, saying nothing runs: it is the turn's own, counted as a report, and the task goes back
 // saying that the turn's subagents and background jobs are gone, with no word that the daemon has
 // no report.
-func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T) {
+func TestARelaunchRecordsAReportOlderThanATakesTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// before is whether the report is read before the busy answer.
+		// before is whether the report is read before the take.
 		before   bool
 		kinds    []string
 		reported bool
-		// says and saysNot are what the task the busy answer left waiting is sent saying, and not
-		// saying.
+		// says and saysNot are what the task taken back is sent saying, and not saying.
 		says, saysNot []string
 	}{
-		{name: "a report before the busy answer said nothing runs", before: true,
+		{name: "a report before the take said nothing runs", before: true,
 			says: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone}, saysNot: []string{"stopped with that process", saysTurnGone}},
-		{name: "a report before the busy answer named a subagent", before: true, kinds: []string{"subagent"},
+		{name: "a report before the take named a subagent", before: true, kinds: []string{"subagent"},
 			says: []string{saysSubagentStopped, saysNoReport, saysTurnGoneUnreported}, saysNot: []string{saysEveryOtherGone, saysTurnGone}},
-		{name: "a report after the busy answer said nothing runs", reported: true,
+		{name: "a report after the take said nothing runs", reported: true,
 			says: []string{saysTurnGone}, saysNot: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone, "stopped with that process"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -657,13 +658,13 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 				h.reportActivity(row.kinds...)
 				h.advance(time.Second)
 			}
-			h.conn.FailPrompt(busyRefusal())
 			h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+			h.take()
 			h.wantState(StateWorking)
-			answered := h.clock.Now()
+			taken := h.clock.Now()
 			for where, start := range map[string]time.Time{"the machine": h.claim().LastTurnStart, "the store": h.store.load(h.token).LastTurnStart} {
-				if !start.Equal(answered) {
-					t.Errorf("%s dates the turn the busy answer recorded from %v, want the answer's %v", where, start, answered)
+				if !start.Equal(taken) {
+					t.Errorf("%s dates the turn the take opened from %v, want the take's %v", where, start, taken)
 				}
 			}
 			if !row.before {
@@ -676,115 +677,16 @@ func TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport(t *testing.T
 
 			h.wantState(StateLaunching)
 			h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
-				Generation: died, Turn: true, Background: len(row.kinds) > 0, Kinds: row.kinds, Reported: row.reported})
+				Generation: died, Turn: true, TaskTurn: true, Background: len(row.kinds) > 0, Kinds: row.kinds, Reported: row.reported})
 			p := h.pending()
-			if p.Interrupted || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the task after the death is %+v, want the one the busy answer left waiting, in no turn", p)
+			if !p.Interrupted || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the task after the death is %+v, want it taken back from the turn its take opened", p)
 			}
-			message, _ := p.message(h.claim())
+			prefix, body, _ := p.message(h.claim())
+			message := prefix + body
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})
-	}
-}
-
-// A turn a restored ready or idle claim is put in on the agent's word that it is streaming starts,
-// for the claim, at that answer (Claim.LastTurnStart): the daemon never read the turn's
-// agent_start, which an earlier daemon's prompt started, so the answer is its first word of the
-// turn, and a report read before it says nothing of that turn, as a report read before a busy
-// answer says nothing of the turn the answer recorded
-// (TestARelaunchRecordsAReportOlderThanABusyAnswersTurnAsNoReport). The process ran a turn and
-// reported nothing running at its end, and was then sent a task; the daemon restarts with the task
-// pending and unconfirmed, so its first send asks the agent where it is (askFirst), and the agent
-// says it is streaming. Either the task still holds, and the answer confirms it (sendPending's
-// askFirst branch), or the issue has left its phase, and the drop puts the claim in working with
-// no task (answerAskFirstAfterDrop). The process dies in that turn. The record names the turn,
-// says the daemon has no report of it (EndedWork.Reported false), and the sentence says so. The
-// control is a report read after the answer: it is the turn's own, counted as a report, and the
-// sentence says that the turn's subagents and background jobs are gone, with no word that the
-// daemon has no report.
-func TestARelaunchRecordsAReportOlderThanATurnTheAgentSaysItIsInAsNoReport(t *testing.T) {
-	t.Parallel()
-	for _, through := range []struct {
-		name string
-		// drops is whether the send drops the task, its phase gone, rather than confirm it.
-		drops bool
-	}{
-		{name: "the answer confirms the task an earlier daemon sent"},
-		{name: "the answer follows the drop of that task", drops: true},
-	} {
-		for _, row := range []struct {
-			name string
-			// before is whether the report is read before the agent's answer.
-			before bool
-			// says and saysNot are what the sentence of the cut turn says, and does not say.
-			says, saysNot []string
-		}{
-			{name: "a report before the answer said nothing runs", before: true,
-				says: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone}, saysNot: []string{saysTurnGone}},
-			{name: "a report after the answer said nothing runs",
-				says: []string{saysTurnGone}, saysNot: []string{saysNoReport, saysTurnGoneUnreported, saysEveryOtherGone}},
-		} {
-			t.Run(through.name+": "+row.name, func(t *testing.T) {
-				h := newBareHarness(t)
-				holds := true
-				h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds, nil }
-				if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-					t.Fatal(err)
-				}
-				h.start(queuedClaim())
-				h.reach(StateIdle)
-				h.advance(time.Second)
-				if row.before {
-					h.reportActivity()
-					h.advance(time.Second)
-				}
-				h.must(RequestDeliver{Claim: h.token, Task: "the next task", Phase: phase.Implementing})
-				h.wantPrompts(2)
-
-				h.restart()
-				if _, askFirst := h.marks(); !askFirst {
-					t.Fatal("the restored claim has nothing to ask its agent; this test needs the question a restart leaves open")
-				}
-				holds = !through.drops
-				h.conn.SetStreaming(true)
-				h.advance(time.Second)
-				h.connect()
-
-				h.wantState(StateWorking)
-				h.wantPrompts(2)
-				answered := h.clock.Now()
-				for where, start := range map[string]time.Time{"the machine": h.claim().LastTurnStart, "the store": h.store.load(h.token).LastTurnStart} {
-					if !start.Equal(answered) {
-						t.Errorf("%s dates the turn the agent says it is in from %v, want the answer's %v", where, start, answered)
-					}
-				}
-				if p := h.claim().Pending; through.drops != (p == nil) || (p != nil && p.ConfirmedAt.IsZero()) {
-					t.Fatalf("after the answer the claim holds %+v, want the task dropped = %v, else confirmed", p, through.drops)
-				}
-				if !row.before {
-					h.advance(time.Second)
-					h.reportActivity()
-				}
-				died, at := h.generation(), h.clock.Now()
-
-				h.observe(runtime.Gone)
-
-				h.wantState(StateLaunching)
-				h.wantEnded(EndedWork{At: at, Cause: endDied(runtime.Observation{Kind: runtime.Gone}), Died: true,
-					Generation: died, Turn: true, TaskTurn: !through.drops, Reported: !row.before})
-				sentence := RelaunchSentence(h.claim().EndedWork)
-				if !through.drops {
-					p := h.pending()
-					if !p.Interrupted {
-						t.Fatalf("the task after the death is %+v, want it taken back from the turn", p)
-					}
-					sentence, _ = p.message(h.claim())
-				}
-				wantSays(t, sentence, row.says...)
-				wantSaysNot(t, sentence, row.saysNot...)
-			})
-		}
 	}
 }
 
@@ -1200,35 +1102,42 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 	}
 }
 
-// idleWithItsResultToCome is an idle claim holding its task confirmed: the agent's turn on the
-// task it was handed ended before Oh My Pi said which turn that prompt's was, so settle retired
-// nothing (turnEndsWithItsResultToCome). Its process's own report, read after that turn began,
-// names background work of the kinds given, or none running when it names none. task is the text
-// the task was queued with.
-func idleWithItsResultToCome(t *testing.T, kinds ...string) (h *harness, task string) {
+// takenUnderACompaction is an idle claim whose session is being compacted (compactHeld) and whose
+// agent took the card of its published task while the compaction ran, with no run started: the
+// claim holds the task confirmed and is in no turn, since a take on a claim working for a
+// compaction opens none (takeTask), and a let-go reads that working as the idle the compaction
+// took the claim from (endState). Its process's own report, read after the turn before, names
+// background work of the kinds given, or none running when it names none. task is the text the
+// task was queued with; release and compacted are compactHeld's.
+func takenUnderACompaction(t *testing.T, kinds ...string) (h *harness, task string, release func(), compacted chan error) {
 	t.Helper()
 	h = newHarness(t)
 	h.reach(StateIdle)
-	h.turnEndsWithItsResultToCome(h.taskTheAgentTook())
 	h.advance(time.Second)
 	h.reportActivity(kinds...)
-	return h, h.pending().Task
+	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
+	release, compacted = h.compactHeld()
+	h.take()
+	p := h.pending()
+	if p.ConfirmedAt.IsZero() {
+		t.Fatalf("the card taken under the compaction left %+v, want the task confirmed", p)
+	}
+	return h, p.Task, release, compacted
 }
 
 // A let-go whose own decision takes back the task the claim holds confirmed records that the
-// task's turn was cut off, whatever the claim's state. The claim is idle with its task confirmed,
-// that turn's prompt's result still to come, and its report of that turn names a subagent or says
-// nothing runs (idleWithItsResultToCome). A death, a repoint, a stale-plugin relaunch and a
-// displacement each take that task back (interrupted: died, and replaceNow for the other three),
-// and each records its own cause, the task's turn and no running turn, with what the report named
-// (EndedWork.TaskTurn without Turn: recordEnd, recordGoneEnd). Where the report says nothing
-// runs, that take-back is the whole of what the record holds, and the record is written all the
-// same. The relaunched process is then sent the task behind that record's sentence: its turn on
-// the task was interrupted, why, and the subagent where the report named one. It is never told
-// that the daemon has no report of that turn, nor that no cause was recorded, which is what a task
-// taken back with no record of its own let-go is told (interruptedTask under an older record's
-// cause, or none).
-func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *testing.T) {
+// task's turn was cut off, whatever the claim's state. The claim is working for a compaction of
+// its session with its task confirmed by a card taken under it and no turn running, and its report
+// names a subagent or says nothing runs (takenUnderACompaction). A death and a displacement each
+// drop the compaction with the process and take that task back (interrupted), and each records its
+// own cause, the task's turn and no running turn, with what the report named (EndedWork.TaskTurn
+// without Turn: recordEnd, recordGoneEnd). Where the report says nothing runs, that take-back is the
+// whole of what the record holds, and the record is written all the same. The relaunched process
+// is then sent the task behind that record's sentence: its turn on the task was interrupted, why,
+// and the subagent where the report named one. It is never told that the daemon has no report of
+// that turn, nor that no cause was recorded, which is what a task taken back with no record of its
+// own let-go is told (interruptedTask under an older record's cause, or none).
+func TestARelaunchRecordsTheTaskTakenBackFromACardTakenUnderACompaction(t *testing.T) {
 	t.Parallel()
 	for _, report := range []struct {
 		name  string
@@ -1249,17 +1158,10 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 		}{
 			{name: "a death", end: func(h *harness) { h.observe(runtime.Gone) },
 				cause: endDied(runtime.Observation{Kind: runtime.Gone}), died: true},
-			{name: "a repoint", end: func(h *harness) { h.observe(runtime.StaleAddress) }, cause: endRepointed},
-			{name: "a stale-plugin relaunch", end: func(h *harness) {
-				// The harness's register() walk records h.deps's contract, so the relaunched
-				// process comes up on the contract this daemon now speaks.
-				h.deps.PluginContract, h.m.deps.PluginContract = 25, 25
-				h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-			}, cause: endStalePlugin},
 			{name: "a displacement", end: func(h *harness) { h.observeDisplaced(runtime.Gone) }, cause: endDisplaced, displaced: true},
 		} {
 			t.Run(tc.name+": "+report.name, func(t *testing.T) {
-				h, task := idleWithItsResultToCome(t, report.kinds...)
+				h, task, release, compacted := takenUnderACompaction(t, report.kinds...)
 				cutOff, at := h.generation(), h.clock.Now()
 
 				tc.end(h)
@@ -1270,6 +1172,11 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 				}
 				h.wantEnded(EndedWork{At: at, Cause: tc.cause, Died: tc.died, Displaced: tc.displaced, Generation: cutOff, TaskTurn: true,
 					Background: len(report.kinds) > 0, Kinds: report.kinds, Reported: true})
+				release()
+				if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+					t.Fatalf("the compaction whose process was let go answered %v, want ErrCompactProcessGone", err)
+				}
+				h.m.Wait()
 				sent := len(h.prompts())
 				h.relaunched()
 				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
@@ -1284,29 +1191,4 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 			})
 		}
 	}
-}
-
-// The control: an operator's suspension of the same idle claim, its report naming a subagent, is
-// decided at once, with no turn to hold it for (suspend, suspendNow), and its let-go takes no task
-// back. So the record names the suspension, the subagent and the report, and neither a turn nor
-// the task's turn; the task the turn confirmed is retired once the let-go has ended the wait for
-// its prompt's result (settle); and the record is told as that of a process that was in no turn.
-func TestARelaunchRecordsNoTaskTurnForAnIdleClaimsSuspensionThatTakesNothingBack(t *testing.T) {
-	t.Parallel()
-	h, _ := idleWithItsResultToCome(t, "subagent")
-	stopped, at := h.generation(), h.clock.Now()
-
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"})
-
-	h.wantState(StateSuspended)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the suspended claim holds %+v, want the task its turn confirmed retired rather than taken back", p)
-	}
-	cause := endSuspended(SuspendedByOperator)
-	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped,
-		Background: true, Kinds: []string{"subagent"}, Reported: true})
-	h.wantEndedLine(cause)
-	sentence := RelaunchSentence(h.claim().EndedWork)
-	wantSays(t, sentence, saysNoTurn, saysSubagentStopped)
-	wantSaysNot(t, sentence, saysTaskTurn, saysTurnCut)
 }

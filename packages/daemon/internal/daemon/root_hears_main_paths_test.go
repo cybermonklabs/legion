@@ -102,7 +102,6 @@ type mainPathRig struct {
 	trees     *store.Store
 	sup       *supervisor
 	runner    *outbox
-	conn      *fake.Conn
 	token     claim.Token
 	asked     *rootHearsCalls
 	// ran is the newest architect start row the rig has run, and seq the newest Dispatch sequence
@@ -136,12 +135,11 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	// wired either way, as daemon_supervision.go wires it beside every workflow: an answered root's
 	// resume is queued with no text and written there (supervise.Delivery.Resume).
 	sup.deps.RootTask = (&workflowRuntime{pool: pool, records: records, gatedSteps: config.DesignGateRootIssues.Steps()}).rootTask
-	conn := fake.NewConn()
 	token := mustClaimToken(t, mainPathRoot, claim.RoleArchitect)
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	return &mainPathRig{
 		t: t, ctx: ctx, key: mainPathRoot, pool: pool, records: records, engine: engine, admission: admission,
-		trees: trees, sup: sup, conn: conn, token: token, asked: asked, seq: 10,
+		trees: trees, sup: sup, token: token, asked: asked, seq: 10,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup,
 			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
@@ -344,23 +342,19 @@ func (r *mainPathRig) bringUp() {
 	}
 }
 
-// takeTheTask is the architect working the task it has been given: the turn its prompt starts,
-// that turn's end, and the prompt's own result, after which the claim holds no delivery. A path
-// that goes on past a start runs it, because an agent given a task works it, and a claim still
-// holding one is refused the next (supervise's queue, ErrDeliveryPending). It does nothing for a
-// claim that holds no task.
+// takeTheTask is the architect working the task it has been given: the take of its card, the turn
+// that take opens, the model's answer and that turn's end, after which the claim holds no
+// delivery. A path that goes on past a start runs it, because an agent given a task works it, and
+// a claim still holding one is refused the next (supervise's queue, ErrDeliveryPending). It does
+// nothing for a claim that holds no task.
 func (r *mainPathRig) takeTheTask() {
 	r.t.Helper()
 	machine := r.machine()
-	pending := machine.Claim().Pending
-	if pending == nil {
+	held := machine.Claim()
+	if held.Pending == nil {
 		return
 	}
-	for _, ev := range []supervise.Event{
-		supervise.StreamTurnStart{Claim: r.token, DeliveryID: pending.ID},
-		supervise.StreamTurnEnd{Claim: r.token},
-		supervise.StreamPromptResult{Claim: r.token, DeliveryID: pending.ID, AgentInvoked: true},
-	} {
+	for _, ev := range tookAndWorked(r.token, held.Generation, tasksOf(r.sup).eventOf(held.Pending.ID)) {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for the architect: %v", ev, err)
 		}
@@ -381,7 +375,7 @@ func (r *mainPathRig) recordClaim() {
 }
 
 // waitMachine waits for every send the architect's machine started to have had its outcome
-// handled, which is what makes a prompt part of the step that caused it.
+// handled, which is what makes a publish part of the step that caused it.
 func (r *mainPathRig) waitMachine() {
 	r.t.Helper()
 	if machine, found := r.sup.Machine(r.token); found {
@@ -389,13 +383,14 @@ func (r *mainPathRig) waitMachine() {
 	}
 }
 
-func (r *mainPathRig) prompts() []fake.Prompt { return r.conn.Prompts() }
+// prompts is every task published to the architect's claim, refused or not, in order.
+func (r *mainPathRig) prompts() []rigTask { return tasksOf(r.sup).to(r.token) }
 
 // mainPath is one way main's own code gives a tree-root architect a task of a run that names no
 // phase, which is the only delivery Deps.RootHears is asked about.
 type mainPath struct {
 	name string
-	// run drives the path and returns the text the one prompt it causes must carry.
+	// run drives the path and returns the text the one task it publishes must carry.
 	run func(r *mainPathRig) string
 }
 
@@ -517,11 +512,11 @@ func toldInPlacePath(r *mainPathRig) string {
 // names no phase and belongs to a run, so it is the one delivery supervise puts to Deps.RootHears
 // (the daemon's rootHears, over workflow.ArchitectHears). Every one of those tasks is given to a
 // root that has an architect to hear it, so wiring that answer must change none of them: each
-// reaches its architect exactly once, the answer was asked for it and said yes, and the prompt
-// count is the same as main's own, which sends everything (Deps.RootHears nil).
+// reaches its architect exactly once, the answer was asked for it and said yes, and the count of
+// publishes is the same as main's own, which sends everything (Deps.RootHears nil).
 //
 // The negative control is the same root parked again while its start task waits on a ready claim:
-// there the answer says no, and the task is held rather than prompted to an architect no run of
+// there the answer says no, and the task is held rather than published to an architect no run of
 // the root owns. The start of the root's next run carries a task of a newer entry, which takes the
 // held task's place: the held task is retired unsent, and the decision it named is told by the
 // catch-up that start writes.
@@ -536,7 +531,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 				prompts := rig.prompts()
 				// A path that launches a fresh architect begins with the task admission gave that
 				// start (workflow.ArchitectStartTask), which the path's architect works. The
-				// path's own task is the last prompt, and no other prompt carries it.
+				// path's own task is the last publish, and no other publish carries it.
 				carried := 0
 				for _, prompt := range prompts {
 					if strings.Contains(prompt.Message, want) {
@@ -544,7 +539,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 					}
 				}
 				if len(prompts) == 0 || carried != 1 || !strings.Contains(prompts[len(prompts)-1].Message, want) {
-					t.Fatalf("RootHears wired=%t: the architect was prompted %d times with %+v, want its last prompt, and only it, carrying %q",
+					t.Fatalf("RootHears wired=%t: the architect was published %d tasks, %+v, want its last publish, and only it, carrying %q",
 						wired, len(prompts), prompts, want)
 				}
 				sent[wired] = len(prompts)
@@ -556,7 +551,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 				}
 				asked := rig.asked.about(prompts[len(prompts)-1].DeliveryID)
 				if len(asked) == 0 {
-					t.Fatalf("the task prompted as %s was never put to RootHears; every root architect's task of a run is",
+					t.Fatalf("the task published as %s was never put to RootHears; every root architect's task of a run is",
 						prompts[len(prompts)-1].DeliveryID)
 				}
 				for _, call := range asked {
@@ -566,7 +561,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 				}
 			}
 			if sent[true] != sent[false] {
-				t.Fatalf("the architect was prompted %d times with RootHears wired and %d times with main's own behaviour; "+
+				t.Fatalf("the architect was published %d tasks with RootHears wired and %d with main's own behaviour; "+
 					"a task of a root that has an architect to hear it is sent either way", sent[true], sent[false])
 			}
 		})
@@ -588,7 +583,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 			t.Fatalf("the parked root's task = %#v, want it pending and unsent on the ready claim", pending)
 		}
 		if got := rig.prompts(); len(got) != 0 {
-			t.Fatalf("the architect of a parked root was prompted %+v, want nothing: no run of the root owns it", got)
+			t.Fatalf("the architect of a parked root was published %+v, want nothing: no run of the root owns it", got)
 		}
 		refused := rig.asked.about(pending.ID)
 		if len(refused) == 0 {
@@ -605,7 +600,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		// generation 1 (workflow.ArchitectStartTask's last rule). That task supersedes the held one
 		// (supervise's supersedes), so the start does not send the held task first
 		// (supervise.Machine.StartedBy), its delivery retires the held task unsent, and the
-		// architect's first prompt is the re-admission's own task (dispatch://INFRA-2614 R3, R4).
+		// architect's first published task is the re-admission's own.
 		// The decision the held task named is released with it, so no delivery holds it, and the
 		// catch-up the start writes for the running architect (the outbox's start, workflow's
 		// claimReady) names it and claims it.
@@ -614,7 +609,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		prompts := rig.prompts()
 		if len(prompts) != 1 || prompts[0].DeliveryID == pending.ID ||
 			!strings.Contains(prompts[0].Message, workflow.ArchitectFreshTreeLabel+" 2") || strings.Contains(prompts[0].Message, ref) {
-			t.Fatalf("after the re-admission the architect was prompted %+v, want generation 2's own task alone, not the held task %s",
+			t.Fatalf("after the re-admission the architect was published %+v, want generation 2's own task alone, not the held task %s",
 				prompts, pending.ID)
 		}
 		if now := rig.machine().Claim().Pending; now == nil || now.ID != prompts[0].DeliveryID || now.Generation != 2 {
@@ -627,7 +622,7 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		}
 		asked := rig.asked.about(prompts[0].DeliveryID)
 		if len(asked) == 0 {
-			t.Fatalf("the task prompted as %s was never put to RootHears; every root architect's task of a run is", prompts[0].DeliveryID)
+			t.Fatalf("the task published as %s was never put to RootHears; every root architect's task of a run is", prompts[0].DeliveryID)
 		}
 		for _, call := range asked {
 			if !call.hears {

@@ -183,11 +183,11 @@ func TestOwnerStepsLive(t *testing.T) {
 				t.Fatalf("`dispatch handoff-read --issue %s --phase implement` printed\n%s\nwant it to hold %q", oneCall, printed, want)
 			}
 		}
-		prompt := l.worker(claim.RoleTester).take()
+		task := l.worker(claim.RoleTester).take()
 		for _, want := range []string{completion.Report, fmt.Sprintf("implement version %d", record.Version),
 			string(claim.RoleImplementer), implementer.session, "Handoff commit: " + stepRecordsHead} {
-			if !strings.Contains(prompt.Message, want) {
-				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", oneCall, prompt.Message, want)
+			if !strings.Contains(task.Message, want) {
+				t.Fatalf("the task %s's tester was given is\n%s\nwant it to carry %q", oneCall, task.Message, want)
 			}
 		}
 		l.note("one handoff_complete carrying its report finished %s's implementing step: the daemon wrote the implement record %s version %d under the implementer's session %s, `dispatch handoff-read` prints it back to the person, and the tester's task carries that report with its author, version and head",

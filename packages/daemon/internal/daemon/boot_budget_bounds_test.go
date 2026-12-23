@@ -599,18 +599,13 @@ func TestBootBudgetEachCallOfALoopOrAStepHasItsOwnBound(t *testing.T) {
 }
 
 // bootEndGuard is how long after a blocked call of the boot ended a test of its bound waits for
-// the line that end leads to: the boot's failure, or the warning of a write that only logs. Each
-// comes within moments of the end; the guard only keeps a line that never comes from holding the
-// test.
+// the boot's failure that end leads to. It comes within moments of the end; the guard only keeps a
+// failure that never comes from holding the test.
 const bootEndGuard = 5 * time.Second
 
-// The lines a let-go logs for a store call whose failure it only logs: the activity read of the
-// process it lets go (supervise's launchActivity), and settle's write of a pending delivery an
-// earlier write left unsaved.
-const (
-	activityUnreadLine  = "supervise: the activity report of the process being let go could not be read; its end records no report"
-	deliveryUnsavedLine = "supervise: the pending delivery is still not written"
-)
+// activityUnreadLine is the line a let-go logs for the activity read of the process it lets go
+// (supervise's launchActivity), a store call whose failure it only logs.
+const activityUnreadLine = "supervise: the activity report of the process being let go could not be read; its end records no report"
 
 // activityRead is the let-go's read of the activity report (store.Store.ClaimActivity) as a LIKE
 // pattern on its text.
@@ -839,29 +834,6 @@ func (b rowBoot) requireFailedAt(t *testing.T, ended, deadline, failed time.Time
 	}
 }
 
-// requireWarnedAtBound holds a row whose blocked write only logs its failure (rows 7e and 11e):
-// the write of the pending delivery that settle makes after the decision's row (putClaimAndPending)
-// waits on lock, its statement on pending_task_deliveries, and ends at the deadline bootCallBegan
-// reported for the row's call (requireEndedAt), and the daemon logs that the delivery is still not
-// written no later than a second and a half after that deadline, all while the test still holds
-// lock. Then the test lets the lock go, and the daemon starts: that handling fails nothing.
-func (b rowBoot) requireWarnedAtBound(t *testing.T, pool *store.Pool, lock *testLock) {
-	t.Helper()
-	ended := b.statementEnd(t, pool, "settle's write of the pending delivery", "%insert into pending_task_deliveries%", lock)
-	warned := awaitLogged(t, b.logs, deliveryUnsavedLine, "", ended.Add(bootEndGuard))
-	report, told := b.calls.requireBound(t, b.call, b.bound)
-	if !told {
-		t.FailNow()
-	}
-	b.requireEndedAt(t, ended, report.deadline)
-	if warned.After(report.deadline.Add(1500 * time.Millisecond)) {
-		t.Errorf("the daemon logged %q at %s, more than 1.5 s after the deadline of %q, %s",
-			deliveryUnsavedLine, warned.UTC().Format(time.RFC3339Nano), b.call, report.deadline.UTC().Format(time.RFC3339Nano))
-	}
-	lock.rollback(t)
-	awaitStarted(t, b.done, b.logs)
-}
-
 // awaitLogged waits, asking every lockPoll until until, for the daemon to log msg, and answers the
 // time of that line. A daemon that logs instead first ("" for none) fails the test at once, and so
 // does one that has logged neither by until.
@@ -992,32 +964,14 @@ func pendTask(t *testing.T, st *store.Store, token claim.Token, d supervise.Deli
 	}
 }
 
-// confirmedTask is a task of a finished phase whose turn confirmed it, with its prompt's result
-// recorded (Ran), as a daemon that stopped before a settle retired it leaves the task: the next
-// decision of a claim that is not working retires it in the settle before the decision's row
-// (supervise's settle: its turn is over). Without Ran the boot's rebuild leaves the confirmation in
-// doubt (supervise.AwaitsResultLine), and the claim's write then carries the delivery ahead of
-// that retirement.
+// confirmedTask is a task of a finished phase that its agent took from its card (ConfirmedAt)
+// and whose turn ended clean (Ran), as a daemon that stopped before a settle retired it leaves the
+// task: the next decision of a claim that is not working retires it in the settle before the
+// decision's row (supervise's settle: its turn is over).
 func confirmedTask() supervise.Delivery {
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	return supervise.Delivery{ID: "outbox:41", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,
-		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:41", Prompted: true, ConfirmedAt: at, Ran: true}
-}
-
-// taskNews is the news of the approved design a start carried (record.DeliveryNews, encoded JSON),
-// which the claim store keeps as the delivery's own.
-const taskNews = `{"task":"Implement the change."}`
-
-// acknowledgedNewsTask is a task whose prompt Oh My Pi acknowledged carrying news of the approved
-// design (Delivery.Carried) and whose turn no one confirmed, as supervise's
-// restart_news_copy_test.go describes the record of such a prompt: a daemon restarted before that
-// turn holds no prompt of it outstanding, so a let-go of its process clears the copy
-// (copyTurnNews) and leaves the delivery unsaved, which the settle after the decision's row writes
-// with the claim (putClaimAndPending).
-func acknowledgedNewsTask() supervise.Delivery {
-	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	return supervise.Delivery{ID: "outbox:42", Task: "Implement the change.", Phase: phase.Implementing, Generation: 1,
-		QueuedAt: at, DeliveredAt: at, MarkedBy: "outbox:42", Prompted: true, News: []byte(taskNews), Carried: []byte(taskNews)}
+		QueuedAt: at, DeliveredAt: at, EventID: "event-41", PublishedGeneration: 1, Prompted: true, ConfirmedAt: at, Ran: true}
 }
 
 // pendingTaskLock is the statement that holds token's pending task (its row of
@@ -1040,11 +994,11 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 
 // Each dependency call of the boot's claim steps has a bound of its own, and a call that does not
 // answer ends at that bound and fails the boot with its own error. This is the inventory of those
-// calls, one subtest (a row) for each: 1-7, 7a-7e, 8, 9, 10, 11a-11e and 12, each of which boots
+// calls, one subtest (a row) for each: 1-6, 7a-7d, 8, 9, 10, 11a-11d and 12, each of which boots
 // its own daemon, lets every call before its row's answer, and makes that one call not answer, a
 // Postgres statement waiting on a lock the test holds (lockwaittest.Waiting and pg_blocking_pids
 // naming the test's own transaction) or a runtime call waiting on its context. Each reads the
-// call's deadline from bootCallBegan — rows 7b-7e and 11b-11e, the store calls inside a Handle,
+// call's deadline from bootCallBegan — rows 7b-7d and 11b-11d, the store calls inside a Handle,
 // read the Handle's own, row 7a's or 11a's — requires it to be the row's bootCall after the moment
 // its context was made, and measures the blocked operation's own end against it, apart from the
 // daemon's stop:
@@ -1054,15 +1008,12 @@ func requireStored(t *testing.T, st *store.Store, token claim.Token, state super
 //     no later than two and a half seconds after it with the row's error, a deadline, and the
 //     daemon never says it started; rows 7c and 11c also read that the let-go logged its activity
 //     read's failure before the boot failed on the claim write that met the passed deadline;
-//   - rows 7e and 11e, whose write only logs its failure: the write ends at the Handle's deadline
-//     and the warning that the delivery is still not written comes no later than a second and a
-//     half after it, with the lock still held; once the test lets the lock go, the daemon starts;
 //   - row 12: the boot's suspension of a claim recording a name it does not hold asks the store no
 //     hold (supervise.SuspendSessionNotHeld), so with claim_sessions locked in share mode, which
 //     that ask's insert waits on and no read does, the daemon starts within twice bootCall of the
 //     suspension's start, with the claim stored suspended by the operator.
 //
-// Rows 1-7, 7a, 8-10, 11a and 12 set bootCall to 5 s; rows 7b-7e and 11b-11e to 2 s, less than
+// Rows 1-6, 7a, 8-10, 11a and 12 set bootCall to 5 s; rows 7b-7d and 11b-11d to 2 s, less than
 // half the store's own claim-write bound (5 s), so an end inside those windows is the Handle's
 // bound, never the store's or its retry. Every wait is guarded: a statement or runtime call still
 // waiting bootCall and 2 s after it began fails its row there.
@@ -1218,20 +1169,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(token), "%delete from pending_task_deliveries%", lock)
 			b.requireFailedAtBound(t, ended, lock, stoppedController(token))
 		}},
-		{"7e", "stop controller pending delivery write", func(t *testing.T) {
-			// The Release takes the lock; between it and settle's write the stop reads the activity
-			// and writes the retired claim alone (it carries no delivery).
-			cfg := testConfig(t)
-			token, base := switchedBackController(t, &cfg)
-			st := openTestStore(t, cfg)
-			pendTask(t, st, token, acknowledgedNewsTask())
-			rt := newRowRuntime(t, base, "Release", token, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), stopControllerCall(token), inside)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(token), pendingTaskLock, string(token))
-			b.requireWarnedAtBound(t, st.Pool(), lock)
-			requireStored(t, st, token, supervise.StateRetired, "")
-			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
-		}},
 		{"8", "read controller record", func(t *testing.T) {
 			// The Release takes the lock; between it and the read the stop writes the retired claim
 			// alone, which reads no controller record.
@@ -1315,20 +1252,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			b := bootRow(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), suspendCall(taker), inside)
 			ended := b.statementEnd(t, st.Pool(), "settle's retirement of the confirmed task of "+string(taker), "%delete from pending_task_deliveries%", lock)
 			b.requireFailedAtBound(t, ended, lock, suspendedTaker(taker))
-		}},
-		{"11e", "suspension pending delivery write", func(t *testing.T) {
-			// The Suspend takes the lock; between it and settle's write the suspension reads the
-			// activity and writes the suspended claim alone.
-			cfg := testConfig(t)
-			taker := seedSessionTakers(t, cfg, "LEGION-901")[0]
-			st := openTestStore(t, cfg)
-			pendTask(t, st, taker, acknowledgedNewsTask())
-			rt := newRowRuntime(t, fake.NewRuntime(), "Suspend", taker, newLockOnCall(t))
-			b := bootRow(t, cfg, fakeRuntime(rt, &built{}), suspendCall(taker), inside)
-			lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the pending task of "+string(taker), pendingTaskLock, string(taker))
-			b.requireWarnedAtBound(t, st.Pool(), lock)
-			requireStored(t, st, taker, supervise.StateSuspended, supervise.SuspendedByOperator)
-			stopRun(t, b.cancel, b.done, b.logs, stopHangGuard(stopBudget))
 		}},
 		{"12", "suspension clean stop ask", func(t *testing.T) {
 			// The Suspend takes the lock; between it and the ask the suspension reads the activity

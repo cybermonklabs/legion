@@ -34,10 +34,13 @@ type Frame = {
   id?: string;
   command?: string;
   success?: boolean;
-  agentInvoked?: boolean;
-  error?: unknown;
   data?: { isStreaming?: boolean };
-  message?: { content?: string | Block[] };
+  message?: {
+    content?: string | Block[];
+    role?: string;
+    customType?: string;
+    details?: { event_id?: string };
+  };
   session_id?: string;
   isReplay?: boolean;
   is_error?: boolean;
@@ -912,6 +915,9 @@ async function toolStopped(bridge: Bridge, shell: Shell, terminalReason: string)
   );
 }
 
+// stopDuringTool stops a turn after its foreground tool started. The turn starts from an inbox
+// delivery, the way the bridge takes a daemon task too: the daemon publishes its task over Envoy,
+// and claude-envoy writes it to this inbox. With queue, two more deliveries wait behind it.
 async function stopDuringTool(queue: boolean) {
   const session = new Session(join(work, queue ? "queue" : "mid-tool"));
   await withBridge(session, "sample", async (bridge) => {
@@ -922,10 +928,7 @@ async function stopDuringTool(queue: boolean) {
     const rpcFrom = bridge.rpc.values.length;
     const from = bridge.rows().length;
     const before = session.transcript();
-    const person = queue ? delivery(inbox, long) : undefined;
-    const prompt = person
-      ? undefined
-      : await bridge.rpcRequest("prompt", { deliveryId: randomUUID(), message: long });
+    const person = delivery(inbox, long);
     const turn = await watch.rows.wait(
       (row) => row.running === true,
       startupMs,
@@ -934,13 +937,13 @@ async function stopDuringTool(queue: boolean) {
     );
     assert(turn.turn, "tool turn did not have a bridge turn ID");
     const shell = await toolStarted(bridge, from);
+    assert(
+      (await inbox.rows.wait((row) => row.id === person.id, stopAnswerMs, "first delivery echo"))
+        .ok,
+      "first delivery was not taken"
+    );
     const pending: Delivery[] = [];
-    if (person) {
-      assert(
-        (await inbox.rows.wait((row) => row.id === person.id, stopAnswerMs, "first delivery echo"))
-          .ok,
-        "first delivery was not taken"
-      );
+    if (queue) {
       pending.push(
         delivery(inbox, "Reply with the single word WITHDRAWSECOND, and nothing else."),
         delivery(inbox, "Reply with the single word WITHDRAWTHIRD, and nothing else.")
@@ -965,7 +968,7 @@ async function stopDuringTool(queue: boolean) {
     );
     const step = await bridge.step(long, from);
     const measured = timing(bridge, stopId, step);
-    if (person) {
+    if (queue) {
       const replies = await Promise.all(
         pending.map((item) =>
           inbox.rows.wait((row) => row.id === item.id, modelMs, `answer for queued ${item.id}`)
@@ -1020,19 +1023,21 @@ async function stopDuringTool(queue: boolean) {
     await interruptedTranscript(bridge, before, step);
     await bridge.idle(watch, turnFrom);
     const frames = bridge.rpc.values.slice(rpcFrom);
-    assert(
-      frames.filter((frame) => frame.type === "agent_end").length === 1,
-      "the shim did not receive exactly one agent_end"
+    const ends = frames.flatMap((frame, i) => (frame.type === "agent_end" ? [i] : []));
+    assert(ends.length === 1, "the shim did not receive exactly one agent_end");
+    // The bridge writes the card Oh My Pi writes for an Envoy card it takes, naming the delivery
+    // Claude Code took, inside the turn that took it: the daemon reads it as the take of its task.
+    const cards = frames.flatMap((frame, i) =>
+      frame.type === "message_end" &&
+      frame.message?.customType === "envoy-message" &&
+      frame.message.details?.event_id === person.id
+        ? [i]
+        : []
     );
-    if (prompt) {
-      const results = frames.filter(
-        (frame) => frame.type === "prompt_result" && frame.id === prompt.id
-      );
-      assert(
-        results.length === 1 && results[0].agentInvoked && results[0].error === undefined,
-        "the daemon prompt did not get one prompt_result without provider failure"
-      );
-    }
+    assert(
+      cards.length === 1 && cards[0] < ends[0],
+      "the bridge did not write one card of the delivery the stopped turn took, before that turn's agent_end"
+    );
     await nextSend(bridge, inbox, watch, processIdentity(step, session));
     const input = bridge
       .stream(from)
@@ -1192,7 +1197,7 @@ const cases = [
   ["c-bridge-stop", "fresh startup", () => early("fresh")],
   ["c-bridge-stop", "resumed startup", () => early("resumed")],
   ["c-bridge-stop", "later turn", () => early("later")],
-  ["c-bridge-stop", "mid-tool daemon prompt", () => stopDuringTool(false)],
+  ["c-bridge-stop", "mid-tool delivery", () => stopDuringTool(false)],
   ["c-bridge-queue", "three deliveries", () => stopDuringTool(true)],
   ["c-bridge-nothing", "idle and stale ID", nothing],
   ["c-bridge-sign", "head MCP sign", () => sign("head")],

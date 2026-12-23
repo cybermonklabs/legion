@@ -59,12 +59,12 @@ func (r *podUpdateRig) asksOn(issue string) []record.UpdateAsk {
 	return asks
 }
 
-// prompts is how many prompts every role's connection has received, by role.
-func (r *podUpdateRig) prompts() map[claim.Role]int {
+// tasksPublished is how many tasks the daemon has published to every role's claim, by role.
+func (r *podUpdateRig) tasksPublished() map[claim.Role]int {
 	r.t.Helper()
 	sent := map[claim.Role]int{}
-	for role, conn := range r.workers {
-		sent[role] = len(conn.Prompts())
+	for role := range r.tokens {
+		sent[role] = len(r.published(role))
 	}
 	return sent
 }
@@ -76,10 +76,10 @@ func (r *podUpdateRig) prompts() map[claim.Role]int {
 // the reasons the round opened with and the moment it ends, its opening plus
 // pod_update_grace_minutes. Each row reaches its role's topic once and marks its claim asked. The
 // failed claim and the claim that left the pod are asked nothing, although each records the round
-// with no publish mark. No claim is sent a prompt for the round: the machine queues no task.
+// with no publish mark. No claim is published a task for the round: the machine queues no task.
 //
 // The negative controls are the ones c-one-channel names. A task queued beside the publish is a
-// prompt on a role's connection. A publish at every sweep is ten rows a role, not one.
+// task published to a role's claim. A publish at every sweep is ten rows a role, not one.
 func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
@@ -93,7 +93,7 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	)
 	rig.drifts(podUpdateDrift)
 	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
-	before := rig.prompts()
+	before := rig.tasksPublished()
 
 	for sweep := range 10 {
 		if sweep > 0 {
@@ -148,10 +148,10 @@ func TestPodUpdateAsksEachRoleOnceOnItsOwnTopicOverTenSweeps(t *testing.T) {
 	for role := range rig.workers {
 		rig.settle(role)
 	}
-	after := rig.prompts()
+	after := rig.tasksPublished()
 	for role, n := range after {
 		if n != before[role] {
-			t.Errorf("the %s was sent %d prompts while the round ran, want none: the round's ask is no task", role, n-before[role])
+			t.Errorf("the %s was published %d tasks while the round ran, want none: the round's ask is no task", role, n-before[role])
 		}
 	}
 	for _, role := range asked {
@@ -250,7 +250,7 @@ func TestPodUpdateWithNoOutboxPublishesNothingAndStillRunsTheRound(t *testing.T)
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.s.plan.enqueue = nil
 	rig.drifts(podUpdateDrift)
-	before := rig.prompts()
+	before := rig.tasksPublished()
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
@@ -266,8 +266,8 @@ func TestPodUpdateWithNoOutboxPublishesNothingAndStillRunsTheRound(t *testing.T)
 		t.Fatalf("the implementer = round %q asked at %v, want the round recorded and no ask marked", c.UpdateRound, c.UpdateTaskedAt)
 	}
 	rig.settle(claim.RoleImplementer)
-	if after := rig.prompts(); after[claim.RoleImplementer] != before[claim.RoleImplementer] {
-		t.Fatalf("the implementer was sent %d prompts, want none", after[claim.RoleImplementer]-before[claim.RoleImplementer])
+	if after := rig.tasksPublished(); after[claim.RoleImplementer] != before[claim.RoleImplementer] {
+		t.Fatalf("the implementer was published %d tasks, want none", after[claim.RoleImplementer]-before[claim.RoleImplementer])
 	}
 
 	rig.signal(claim.RoleImplementer, "a1b2c3d")

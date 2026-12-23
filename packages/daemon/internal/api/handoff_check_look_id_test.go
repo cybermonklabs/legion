@@ -128,17 +128,13 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 			machine, _ := h.supervisor.Machine(tester.token)
 			ctx := context.Background()
-			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-				t.Fatalf("end the tester's turn: %v", err)
-			}
+			finishesTurn(t, machine, tester.token)
 			id := "outbox:look:2"
 			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, ID: id, Task: "Production check of LEGION-208.", Generation: 1,
 				CheckLook: supervise.CheckLook{Look: 2, OpenedAt: checkOpenedAt}, LookID: checkLookID}); err != nil {
 				t.Fatalf("deliver look 2 to the tester: %v", err)
 			}
-			if err := machine.Handle(ctx, supervise.PromptAcked{Claim: tester.token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-				t.Fatalf("acknowledge look 2's prompt: %v", err)
-			}
+			publishedTask(t, machine, id)
 			if c := claimOf(t, tester); c.Pending == nil || c.Pending.DeliveredAt.IsZero() || !c.Pending.ConfirmedAt.IsZero() || c.ServingCheck() != (supervise.CheckLook{}) {
 				t.Fatalf("the tester holds %+v and serves look %+v, want look 2's task read, unconfirmed, and no look served", c.Pending, c.ServingCheck())
 			}
@@ -149,9 +145,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			machine, _ := h.supervisor.Machine(tester.token)
-			if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-				t.Fatalf("end look 2's turn: %v", err)
-			}
+			finishesTurn(t, machine, tester.token)
 			if p := claimOf(t, tester).Pending; p != nil {
 				t.Fatalf("the tester holds %+v, want no task", p)
 			}
@@ -292,14 +286,10 @@ func reportNamesOf(t *testing.T, task string) (time.Time, string) {
 	return opened, lookID
 }
 
-// The case of INFRA-5872's tester in production (dispatch://INFRA-3518/comment/d96d4672-bf10-4cb5-aa31-be0a8eabb0fc).
-// The tester had served its testing run when the task of look 2 reached its agent behind a turn
-// that no prompt of the task started: the agent began that turn itself, for an Envoy message or
-// a result of its own background work, while no send of the task was in flight and no prompt of
-// it was outstanding, and Oh My Pi ran the task in that same agent run, from its follow-up queue,
-// with no agent_start of its own. So no turn confirmed the task. It stayed the claim's unconfirmed
-// pending task, and a claim that served its testing run serves no look from an unread look task
-// (supervise.Claim.ServingCheck).
+// A tester that has served its testing run is handed the task of look 2 in a turn the agent began
+// itself, for an Envoy message or a result of its own background work, and the agent takes no
+// card of it. It stays the claim's untaken pending task, and a claim that served its testing run
+// serves no look from an untaken look task (supervise.Claim.ServingCheck).
 //
 // Here the report gives checkOpenedAt and the look id from that task's own text, and the route
 // records it on look 2, which ends with the report's verdict. The retire_look row that the report
@@ -327,17 +317,15 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		t.Fatalf("no machine for %s", tester.token)
 	}
 	takeTask(t, h, tester.token, "outbox:testing-1", "Continue Workflow. Issue: LEGION-208. Phase: testing.", 1, 1)
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the testing task's turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	if c := claimOf(t, tester); c.Pending != nil || c.ServingRun() != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
 		t.Fatalf("the tester holds %+v and serves run %d and look %+v, want nothing held, its testing run served and no look", c.Pending, c.ServingRun(), c.ServingCheck())
 	}
 
-	// 2. The agent begins a turn of its own while the claim holds no task, so no send of the look's
-	// task is in flight and no prompt of it is outstanding. Look 2 starts while that turn runs, and
-	// its start row's task reaches the claim as the outbox hands it on. No turn of the task's own
-	// ever starts: Oh My Pi runs it in the same agent run, from its follow-up queue.
+	// 2. The agent begins a turn of its own while the claim holds no task. Look 2 starts while that
+	// turn runs, and its start row's task reaches the claim as the outbox hands it on, published to
+	// the tester's role in that turn. The agent takes no card of it: the report below names its
+	// look by the look id alone.
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
 		t.Fatalf("start the agent's own turn: %v", err)
 	}
@@ -352,6 +340,7 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		CheckLook: supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, LookID: start.LookID}); err != nil {
 		t.Fatalf("hand look 2's task to the tester: %v", err)
 	}
+	publishedTask(t, machine, id)
 	held := claimOf(t, tester)
 	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.ID != id || !held.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the tester is %s holding %+v, want it in its own turn holding look 2's task unconfirmed", held.State, held.Pending)

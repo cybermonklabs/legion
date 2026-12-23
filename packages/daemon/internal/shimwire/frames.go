@@ -1,6 +1,6 @@
 // Package shimwire is the wire between a phase worker's `legion worker-shim` and the daemon:
-// the NDJSON framing both ends read and write, the frames they exchange, the rpc_chunk transport
-// for a frame too large for one line, and the shim-side delivery dedupe.
+// the NDJSON framing both ends read and write, the frames they exchange, and the rpc_chunk
+// transport for a frame too large for one line.
 //
 // It is shared by `cmd/legion worker-shim` and `internal/stream`, and it is where the protocol's
 // behaviour is kept rather than re-derived at each end. Every rule here was ported from the
@@ -41,7 +41,6 @@ const (
 	TypeAgentEnd           = "agent_end"
 	TypeToolExecutionStart = "tool_execution_start"
 	TypeToolExecutionEnd   = "tool_execution_end"
-	TypePromptResult       = "prompt_result"
 	TypeShutdown           = "shutdown"
 	TypeRPCChunk           = "rpc_chunk"
 	// hello2 is the hello every shim sends since DaemonAPIVersion 8: the boot token and, under a
@@ -816,12 +815,13 @@ type NegotiateProtocol struct {
 	ProtocolVersion int    `json:"protocolVersion"`
 }
 
-// Prompt delivers one task to OMP. DeliveryID names the logical delivery the daemon is retrying
-// — the id the dedupe keys on — while ID is this attempt's request (worker-rpc.ts:452).
+// Prompt is Oh My Pi's `prompt` RPC command. The daemon never sends one: a task reaches the agent
+// as an Envoy card. The shim forwards it to the harness unchanged, as any frame it does not answer
+// itself, and the tmux runtime's stand-in Oh My Pi reads it as its test's way to start a turn
+// (runtime/tmux/testdata/omp-standin.go).
 type Prompt struct {
-	ID         string `json:"id"`
-	DeliveryID string `json:"deliveryId"`
-	Message    string `json:"message"`
+	ID      string `json:"id"`
+	Message string `json:"message"`
 }
 
 // Response is OMP's answer to a request, carrying the request's own id. Data is the answer's
@@ -830,9 +830,8 @@ type Prompt struct {
 // Code is Oh My Pi's class of a refusal, where it gives one, and "" where it gives none: a refused
 // request's error response carries it at the top level, right after Error (`RpcResponse` in
 // packages/coding-agent/src/modes/rpc/rpc-types.ts of cybermonklabs/oh-my-pi at the pinned tag).
-// For a `prompt` or `abort_and_prompt` its one value is `session_busy`: the prompt was refused, or
-// failed, because the agent was busy (docs/rpc.md there). It is what the daemon decides on; Error
-// is words for a person (CodeSessionBusy).
+// Its values classify a refused `prompt`, which the daemon does not send, so nothing reads it; it
+// is modelled so that a response survives this package whole.
 type Response struct {
 	ID      string          `json:"id"`
 	Command string          `json:"command"`
@@ -842,23 +841,17 @@ type Response struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
-// CodeSessionBusy is the code of a refusal or a failure the agent gives because it is busy: Oh My
-// Pi's word for it on every RPC command that can meet it, and the code the Claude Code bridge
-// gives its own. At the pinned tag one code covers three refusals (rpc-busy-code.ts there): a
-// prompt sent while a turn streams, a session busy with maintenance or user work, and a prompt
-// that waited 30 s while another run held the agent. The daemon reads each as the agent's busy
-// answer, and it is the only way the daemon reads a busy agent; a refusal that says so in words
-// alone is not one (internal/stream's PromptRefusalOutcome).
-const CodeSessionBusy = "session_busy"
-
 // StateData is the get_state answer's payload. IsStreaming is absent rather than false when the
 // worker does not report it, which is the difference between "idle" and "unknown"
 // (worker-rpc.ts:476-485).
+// StartupHold is reported by the Claude Code bridge during its bounded initialize wait.
+// An answer that omits it, such as Oh My Pi's, is not holding for startup.
 type StateData struct {
 	IsStreaming *bool `json:"isStreaming"`
+	StartupHold bool  `json:"startupHold,omitempty"`
 }
 
-// GetState asks the worker whether a turn is running.
+// GetState asks the worker whether a turn is running or initialization holds deliveries.
 type GetState struct {
 	ID string `json:"id"`
 }
@@ -869,9 +862,10 @@ type GetState struct {
 // Oh My Pi has the session's own model write a handoff document over the live system prompt,
 // tools and turns, with no tool to call, and commits that document as the session's compaction
 // entry, method `handoff`, on the same session. The shim answers none of it — it forwards it to
-// Oh My Pi as it forwards a prompt — and Oh My Pi answers a `response` of the same command:
-// `success: true` with the handoff's result in `data` for a session shortened, `success: true`
-// with `data: null` for a handoff that made no document, and `success: false` with the reason
+// Oh My Pi as it forwards every frame it does not answer itself — and Oh My Pi answers a
+// `response` of the same command: `success: true` with the handoff's result in `data` for a
+// session shortened, `success: true` with `data: null` for a handoff that made no document, and
+// `success: false` with the reason
 // for one it refused, a turn in progress among them.
 //
 // The daemon sends it where it sent `compact` before dispatch://INFRA-5798, and never `compact`:
@@ -887,89 +881,28 @@ type Handoff struct {
 	CustomInstructions string `json:"customInstructions"`
 }
 
-// AgentStart is OMP beginning a turn. DeliveryID is set only on the shim's own synthetic replay
-// of a start it already observed (worker-shim.ts:365); OMP never sets it.
-type AgentStart struct {
-	DeliveryID string `json:"deliveryId,omitempty"`
+// AgentStart is OMP beginning a turn. It names nothing: which task a turn reads is the Envoy card
+// the agent takes in it.
+type AgentStart struct{}
+
+// AgentEnd is OMP finishing a run of the agent. Its real form carries the whole transcript, which
+// is why it is the frame that arrives chunked. IsTerminal and AwaitingAsyncWork are Oh My Pi's
+// word on whether the run is the last of its turn (omp://rpc.md, agent_end): IsTerminal false
+// means a continuation or an async delivery remains, and AwaitingAsyncWork true says the only
+// thing that remains is a background job's result. The Claude Code bridge writes neither, since
+// each of its runs is a turn.
+type AgentEnd struct {
+	IsTerminal        *bool `json:"isTerminal,omitempty"`
+	AwaitingAsyncWork *bool `json:"awaitingAsyncWork,omitempty"`
 }
 
-// AgentEnd is OMP finishing a turn. Its real form carries the whole transcript, which is why it
-// is the frame that arrives chunked.
-type AgentEnd struct{}
-
-// PromptStatusCompleted names the status a successfully ended prompt reports.
-const PromptStatusCompleted = "completed"
-
-// PromptResult is Oh My Pi reporting how one prompt's work ended, and the only frame that names
-// the prompt a turn belonged to: ID is the `prompt` command's own request id, where AgentEnd
-// carries no prompt identity at all ("that frame carries no prompt identity, so correlate
-// prompts through `prompt_result`", omp://rpc.md). An accepted prompt completes exactly once,
-// either as `data.agentInvoked: false` on its response — it finished locally and started no turn
-// — or as this frame, always written after that response.
-//
-// AgentInvoked is false for a prompt that ran no turn. Status is the optional result status
-// the sender reports; older senders omit it. Error is the sender's error object, when present.
-//
-// TurnSequence is the sequence of the turn report the Claude Code bridge sent for the prompt's
-// turn (claim.TurnOutcomeRequest.Sequence), and 0 where no report names the turn: Oh My Pi
-// sends none. The bridge numbers a report by when the provider answered the turn's newest own
-// step, so a clean result whose report is numbered before a refused report of another turn ended
-// before that refusal, and ends no run of provider errors that refusal is part of (supervise's
-// promptResulted).
-type PromptResult struct {
-	ID           string       `json:"id"`
-	AgentInvoked bool         `json:"agentInvoked"`
-	Status       string       `json:"status,omitempty"`
-	Error        *PromptError `json:"error,omitempty"`
-	TurnSequence uint64       `json:"turnSequence,omitempty"`
-}
-
-// PromptError is how a prompt's work failed, as the pinned Oh My Pi declares it: `{message,
-// provider?, model?, httpStatus?, retryable, code?}`, the "Failure detail for a `prompt_result`
-// with `status: \"error\"`" (`RpcPromptError` in packages/coding-agent/src/modes/rpc/rpc-types.ts
-// of cybermonklabs/oh-my-pi at the pinned tag). Oh My Pi writes it for a prompt
-// whose last assistant message ended with stopReason "error" — a provider request its own retries
-// could not get through, where Retryable says it may still succeed later — and for one it failed
-// outright before any turn.
-//
-// Code is Oh My Pi's class of the failure, when it gives one, and it declares six values there
-// (`code` in packages/coding-agent/src/modes/rpc/rpc-types.ts): `cost_cap`, the session reached
-// `session.maxCost` and Oh My Pi sent no request; `session_busy`, the agent was busy: the prompt
-// was refused, or it waited at least 30 s and another run still held the agent; `cyber_policy`,
-// OpenAI refused the session's content for cybersecurity risk; `model_cooldown`, every model the
-// turn can use is cooling past `retry.maxDelayMs`, so Oh My Pi sent nothing (retryable, after
-// `retryAtMs`); `context_overflow`, the model the turn chose cannot hold its context, so Oh My Pi
-// sent nothing; and `no_route`, no model the turn can use may serve it and none is cooling, so it
-// sent nothing.
-// A `cyber_policy` failure always has Retryable false, and the status it carries is whatever a
-// gateway relayed the refusal under, a 503 among them (`promptError` in
-// packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts there).
-//
-// Message is the reason a failed prompt is recorded with (PromptResult.Reason), for a person to
-// read, and internal/stream carries Retryable, HTTPStatus, Provider, Model and Code onto its own
-// PromptResult event. The daemon distinguishes failures by Code, not Message:
-// CodeSessionBusy is the agent's busy answer, and supervise's providerErrored decides on
-// HTTPStatus and Code: a `cyber_policy` failure clears whatever its status, and a
-// `cost_cap` one is named as the cause. Every member is modelled, read or not, so the frame
-// survives this package whole, the way every other frame does. A decode that kept only what
-// today's reader wants would quietly drop the class, the provider, the model and the status
-// behind a failure from anything that re-encodes it.
-type PromptError struct {
-	Message    string `json:"message"`
-	Provider   string `json:"provider,omitempty"`
-	Model      string `json:"model,omitempty"`
-	HTTPStatus int    `json:"httpStatus,omitempty"`
-	Retryable  bool   `json:"retryable"`
-	Code       string `json:"code,omitempty"`
-}
-
-// Reason is Oh My Pi's message for work that ended in an error, and the empty string for work
-// that did not: the reason a failed prompt is recorded with.
-func (f PromptResult) Reason() string {
-	if f.Error == nil {
-		return ""
-	}
-	return f.Error.Message
+// Terminal is whether the run that ended is the last of its turn. Only a run that leaves a
+// continuation queued — a message or an Envoy card it took too late to read — is followed by the
+// next run of the same turn. A run that waits only on background work has finished its turn's
+// input: the job's result, if it ever comes, starts a turn of the agent's own, and a job that
+// never wakes the agent leaves no next run at all.
+func (f AgentEnd) Terminal() bool {
+	return f.IsTerminal == nil || *f.IsTerminal || (f.AwaitingAsyncWork != nil && *f.AwaitingAsyncWork)
 }
 
 // ToolExecutionStart is Oh My Pi beginning one tool call of a turn, and ToolExecutionEnd that
@@ -987,9 +920,8 @@ func (f PromptResult) Reason() string {
 // the tool and the call id and nothing else of the call — no Args, no Intent — so whatever is
 // recorded of the arguments beside an end is what the start left (supervise's openCall). Oh My
 // Pi's own end carries a `result` object too, which nothing in the daemon reads; the decode
-// drops it, as it drops the members of a prompt_result nothing reads. The Claude Code bridge
-// writes a start with no call id at all (internal/claudebridge), which is a step with no call to
-// name rather than a frame to refuse.
+// drops it. The Claude Code bridge writes a start with no call id at all (internal/claudebridge),
+// which is a step with no call to name rather than a frame to refuse.
 type ToolExecutionStart struct {
 	ToolCallID string          `json:"toolCallId"`
 	ToolName   string          `json:"toolName"`
@@ -1187,7 +1119,6 @@ func (AgentStart) FrameType() string                   { return TypeAgentStart }
 func (AgentEnd) FrameType() string                     { return TypeAgentEnd }
 func (ToolExecutionStart) FrameType() string           { return TypeToolExecutionStart }
 func (ToolExecutionEnd) FrameType() string             { return TypeToolExecutionEnd }
-func (PromptResult) FrameType() string                 { return TypePromptResult }
 func (Shutdown) FrameType() string                     { return TypeShutdown }
 func (RPCChunk) FrameType() string                     { return TypeRPCChunk }
 func (r Raw) FrameType() string                        { return r.Type }
@@ -1249,12 +1180,12 @@ func (f Handoff) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeHandoff, plain(f))
 }
 
-func (f AgentStart) MarshalJSON() ([]byte, error) {
-	type plain AgentStart
-	return marshalFrame(TypeAgentStart, plain(f))
-}
+func (AgentStart) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentStart, struct{}{}) }
 
-func (AgentEnd) MarshalJSON() ([]byte, error) { return marshalFrame(TypeAgentEnd, struct{}{}) }
+func (f AgentEnd) MarshalJSON() ([]byte, error) {
+	type plain AgentEnd
+	return marshalFrame(TypeAgentEnd, plain(f))
+}
 
 func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionStart
@@ -1264,11 +1195,6 @@ func (f ToolExecutionStart) MarshalJSON() ([]byte, error) {
 func (f ToolExecutionEnd) MarshalJSON() ([]byte, error) {
 	type plain ToolExecutionEnd
 	return marshalFrame(TypeToolExecutionEnd, plain(f))
-}
-
-func (f PromptResult) MarshalJSON() ([]byte, error) {
-	type plain PromptResult
-	return marshalFrame(TypePromptResult, plain(f))
 }
 
 func (Shutdown) MarshalJSON() ([]byte, error) { return marshalFrame(TypeShutdown, struct{}{}) }
@@ -1867,8 +1793,14 @@ func Decode(line []byte) (Frame, error) {
 		// The line is the far side's: the URL rule reads it whole before it is cut (redact.Runes).
 		return nil, fmt.Errorf("%w: %q", ErrNotAFrame, redact.Runes(string(line), 80))
 	}
+	// The head is read in the one pass that finds the type. agent_end's members the daemon reads
+	// are taken in it too, since the frame carries the whole transcript and a second pass over it
+	// would read it all again; they are kept raw, so a member of those names in another frame, of
+	// whatever JSON type, decodes nothing.
 	var head struct {
-		Type string `json:"type"`
+		Type              string          `json:"type"`
+		IsTerminal        json.RawMessage `json:"isTerminal"`
+		AwaitingAsyncWork json.RawMessage `json:"awaitingAsyncWork"`
 	}
 	if err := json.Unmarshal(trimmed, &head); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrNotAFrame, err)
@@ -1889,15 +1821,24 @@ func Decode(line []byte) (Frame, error) {
 	case TypeHandoff:
 		return decodeInto[Handoff](trimmed)
 	case TypeAgentStart:
-		return decodeInto[AgentStart](trimmed)
+		return AgentStart{}, nil
 	case TypeAgentEnd:
-		return AgentEnd{}, nil
+		var end AgentEnd
+		if len(head.IsTerminal) > 0 {
+			if err := json.Unmarshal(head.IsTerminal, &end.IsTerminal); err != nil {
+				return nil, fmt.Errorf("%w: agent_end's isTerminal: %w", ErrMalformedFrame, err)
+			}
+		}
+		if len(head.AwaitingAsyncWork) > 0 {
+			if err := json.Unmarshal(head.AwaitingAsyncWork, &end.AwaitingAsyncWork); err != nil {
+				return nil, fmt.Errorf("%w: agent_end's awaitingAsyncWork: %w", ErrMalformedFrame, err)
+			}
+		}
+		return end, nil
 	case TypeToolExecutionStart:
 		return decodeInto[ToolExecutionStart](trimmed)
 	case TypeToolExecutionEnd:
 		return decodeInto[ToolExecutionEnd](trimmed)
-	case TypePromptResult:
-		return decodeInto[PromptResult](trimmed)
 	case TypeShutdown:
 		return Shutdown{}, nil
 	case TypeRPCChunk:

@@ -572,6 +572,9 @@ func TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision(t *testing.T) {
 	// would read a claim whose agent was in a turn as one waiting for work.
 	t.Run("a write of the delivery alone leaves the mark standing", func(t *testing.T) {
 		h, counted := owedTurnStart(t)
+		// The claim's connection is away, so sendPending publishes nothing: the decision's one
+		// write of its own is the delivery's.
+		h.conns.Remove(h.token)
 		attempted := counted.mark()
 
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})

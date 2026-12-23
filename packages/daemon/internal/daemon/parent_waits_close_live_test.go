@@ -274,10 +274,10 @@ func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 // mergeChildToVerifying is the merging-child setup shared by mergedChildReturnsTheParent and
 // closeBeforeTestingEcho. The child's merge is real; only the child at merging is seeded.
 // The parent's wait and return run through admission. Its implementer first takes the phase task
-// its ready is given (workflow's readyWorkerTask), so no earlier prompt is left unread on its
-// connection for a later read to take as the return's. It returns once the child is verifying,
-// the parent is back in implementing with a slot and Dispatch has accepted the daemon's testing
-// write of the child. Each caller orders the echo and acknowledges the returned task.
+// its ready is given (workflow's readyWorkerTask), so no earlier task is left in its session's
+// queue for a later take to read as the return's. It returns once the child is verifying, the
+// parent is back in implementing with a slot and Dispatch has accepted the daemon's testing write
+// of the child. Each caller orders the echo and takes the returned task.
 func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 	r.t.Helper()
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
@@ -298,7 +298,7 @@ func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 }
 
 // mergedChildReturnsTheParent applies the testing echo before the close. The return's task is
-// judged by the store, not by its words: the prompt the turn took must be the confirmed delivery
+// judged by the store, not by its words: the task the turn took must be the confirmed delivery
 // of the entry the return raised. C is in verifying, not done, so that task names no child as
 // merged (workflow's mergedChildren).
 func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {

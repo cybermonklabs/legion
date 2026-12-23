@@ -238,6 +238,7 @@ mock.module("@oh-my-pi/pi-ai/error", () => ({
 // and the next file reads the environment this one leaves.
 const environmentKeys = [
   "ENVOY_NATS_URL",
+  "NATS_AUTH",
   "ENVOY_URL",
   "LEGION_CONTROLLER",
   "LEGION_CONTROLLER_START_MESSAGE",
@@ -1023,11 +1024,6 @@ async function claimPane(options: {
   process.env.LEGION_ROLE = options.role;
   process.env.LEGION_WORKSPACE = workspace;
   process.env.LEGION_STATE_DIR = stateDir;
-  // An hour, so no pane's deferred role claim ever fires on its own bound: the cases that want
-  // the name taken drive the session's first turn themselves (`firstTurn`), and a bound firing
-  // into a later test would claim through an interface that test has reset and stop a pane
-  // nobody is watching.
-  process.env.LEGION_CLAIM_FIRST_TURN_BOUND_MS = "3600000";
 
   const requests: DaemonRequest[] = [];
   let readyAttempts = 0;
@@ -1556,16 +1552,8 @@ describe("live arm launch", () => {
 const isRoleSetPath = (path: string): boolean =>
   path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
 
-/**
- * The session's first turn, which is when the claim boot takes its Envoy name (INFRA-1573): the
- * entry's own `agent_start` handler — the last registered for the event, the Envoy entry's
- * running before it — and then the claim that signal fires, which nothing of the host awaits,
- * having reached the listener.
- */
-async function firstTurn(pane: ClaimPane): Promise<void> {
-  const agentStart = pane.handlersFor("agent_start").at(-1);
-  if (agentStart === undefined) throw new Error("the entry registered no agent_start handler");
-  await agentStart({}, pane.context);
+/** Waits for the role claim boot started before the pane's first turn. */
+async function waitForRoleClaim(pane: ClaimPane): Promise<void> {
   const claimed = (): boolean =>
     pane.requests.some(
       (request) =>
@@ -1575,7 +1563,7 @@ async function firstTurn(pane: ClaimPane): Promise<void> {
         "role" in request.body &&
         request.body.role === pane.claimToken
     );
-  await until("the session's first turn to claim its Envoy role", claimed);
+  await until("the boot to claim its Envoy role", claimed);
 }
 
 const daemonRequests = <T extends { readonly path: string }>(requests: readonly T[]) =>
@@ -1905,7 +1893,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       "LEGION_CONTROLLER_SECRET or LEGION_CONTROLLER_SECRET_FILE is required to claim the controller."
     );
   });
-  test("a claim registers, reports ready, measures nothing, and takes its Envoy role at the session's first turn", async () => {
+  test("a claim registers, reports ready, measures nothing, and takes its Envoy role during boot", async () => {
     const calls: string[] = [];
     const pane = await bootPane({
       role: "tester",
@@ -1936,13 +1924,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       },
     ]);
-    // INFRA-1573: the name is taken last, so nothing of this session holds the role until one of
-    // its turns has started. The boot is over and no role has been claimed.
-    expect(pane.requests.some((request) => isRoleSetPath(request.path))).toBe(false);
-
-    // The host's first-turn signal: `agent_start`, which `legion.ts` answers by telling the claim
-    // session its turn has started, and the claim that runs behind it.
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     // The Envoy role is the claim token, claimed after the registration issued it and after
     // ready. The claim names the process making it: the client instance the pane's own
@@ -1978,7 +1960,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     answer = { ...pane.registration, replaces: "ses_worker_before" };
     await pane.start();
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     const roleClaims = pane.requests.filter((request) => request.path === "/v1/roles/set");
     expect(roleClaims.map((request) => request.body)).toEqual([
@@ -5034,10 +5016,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
     await pane.start();
-    // There is a role to regain only once the session holds it, and it takes its name at its
-    // first turn. The heartbeat is the pane's first managed interval all the same: the Envoy
-    // registration that carries the session's title arms it, ahead of the boot.
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     holder = "";
     pane.intervals[0]?.();
@@ -9371,9 +9350,7 @@ function registrationBeforeClaim(
 describe.skipIf(skip)("a Legion session's title", () => {
   test("a phase worker is titled by its role and issue before its role claim registers it with Envoy", async () => {
     const worker = await bootPane({ role: "implementer" });
-    // The role is claimed at the session's first turn, so the registration that carries the
-    // title to the listener is the one that claim sends.
-    await firstTurn(worker);
+    await waitForRoleClaim(worker);
 
     expect(worker.title.set).toEqual(["Legion implementer · REPO-43"]);
     expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({
@@ -9396,7 +9373,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
       issue: "REPO-42",
       sessionId: "ses_root_title",
     });
-    await firstTurn(pane);
+    await waitForRoleClaim(pane);
 
     expect(pane.title.set).toEqual(["Legion architect · REPO-42"]);
     expect(registrationBeforeClaim(pane.requests, pane.claimToken)).toMatchObject({
@@ -9449,7 +9426,7 @@ describe.skipIf(skip)("a Legion session's title", () => {
       role: "reviewer",
       title: { name: "Reviewing the flaky e2e", source: "user" },
     });
-    await firstTurn(worker);
+    await waitForRoleClaim(worker);
 
     expect(worker.title.set).toEqual([]);
     expect(registrationBeforeClaim(worker.requests, worker.claimToken)).toMatchObject({

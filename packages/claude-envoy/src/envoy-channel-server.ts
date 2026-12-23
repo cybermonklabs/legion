@@ -2635,7 +2635,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const daemon = pane === undefined ? undefined : paneDaemonClient(pane.daemonUrl)
   const phaseLog = paneReminderLog(logLegionLine)
   const claimBooted = Promise.withResolvers<void>()
-  let reportFirstTurn: (() => void) | undefined
   const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
   const phaseHook =
     pane === undefined || daemon === undefined
@@ -2644,7 +2643,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
           stateFile: phaseStallFile(pane.configDir, identity.id),
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
-          firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
@@ -2970,9 +2968,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
         signal: booting.signal,
         log: logLegionLine,
         stop: endPane,
-        onFirstTurn: (started) => {
-          reportFirstTurn = started
-        },
       })
       void claim.booted.then(claimBooted.resolve)
     }

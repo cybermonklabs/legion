@@ -46,8 +46,10 @@
 // stream, the real openWorkflow, the real JetStream consumers and the real outbox lanes. Facts
 // enter only as production's do: GitHub envelopes on the ENVOY_NOTIFICATIONS stream for the
 // implementer's push and its synchronize; the daemon's own HTTP routes for each role's
-// registration, readiness, grants, completions and backward moves; and the daemon's worker stream
-// for each role's turns, which this driver speaks as `legion worker-shim` does (shimwire frames).
+// registration, readiness, grants, completions and backward moves; each task the daemon publishes
+// to a role's Envoy topic, which the harness's listener hands the role's session; and the daemon's
+// worker stream for each role's turns and its take of each task (the task's card), which this
+// driver speaks as `legion worker-shim` does (shimwire frames).
 // Almost every assertion is a read of GET /legion/v1/state or of the operator's claim listing.
 // What neither shows is what the proof reads from the daemon's own store: the tester's phases row,
 // for the fence's own input, whether the entry the row stands on was raised by a move back, and
@@ -195,7 +197,7 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	t := r.t
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	if status, failure := r.imp.complete("implemented it", behindFenceFirstHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
@@ -204,24 +206,20 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 	got := r.waitFor("the issue in testing", func(got api.Issue) bool { return got.Phase == phase.Testing })
 
 	r.test = r.claimant(claim.RoleTester, "ses_tester")
-	prompt := r.test.takeTask("Phase: testing")
+	task := r.test.takeTask("Phase: testing")
 	working := r.d.claim(r.test.token)
 	if working.State != string(supervise.StateWorking) || working.Pending == nil || working.Pending.ConfirmedAt == nil {
 		t.Fatalf("the tester is %s holding %+v, want working on a confirmed delivery of its testing task", working.State, working.Pending)
 	}
 	r.served, r.entry, r.delivery = got.PhaseEntry, got.PhaseEntry, working.Pending.ID
 	r.note("read back: %s is in %s on entry %d at head %s, and the tester is %s on the delivery %s of that entry's task (%s)",
-		r.key, got.Phase, r.entry, got.PullRequest.Head, working.State, r.delivery, firstLine(prompt.Message))
+		r.key, got.Phase, r.entry, got.PullRequest.Head, working.State, r.delivery, firstLine(task.Message))
 }
 
 // Step 2. The tester asks for the work back with its own backward move to implementing, from the
-// turn it is in, and ends that turn. The implementer is prompted, and while it works the tester
-// begins a turn of its own, as an agent that goes on working does, before any task of a later
-// entry has reached it. The implementer pushes a head of its own and completes there, which moves
-// the issue forward into testing and raises the tester's second entry, at the head the implementer
-// pushed and by no move back. That entry's task waits on the claim, since the tester is in a turn,
-// and the claim still serves the entry before it: every completion of steps 3 to 8 is reported
-// from a turn that began before its entry's task reached the session.
+// turn it is in, and ends that turn. The implementer takes the task and the tester opens its
+// own turn. The listener refuses later tester publications so its claim still serves the entry
+// before the implementer's push and completion raise the next one.
 func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	t := r.t
 	const reason = "the tests show a fault in the code; back to implementing"
@@ -232,9 +230,10 @@ func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	r.test.endTurn()
 	r.note("the tester's turn on entry %d's task ended", r.served)
 	fix := r.imp.takeTask("Phase: implementing")
-	r.note("read back: the implementer was prompted its implementing task (%s)", firstLine(fix.Message))
-	r.test.startTurn("")
+	r.note("read back: the implementer took its implementing task (%s)", firstLine(fix.Message))
+	r.test.startTurn()
 	r.note("the tester began a turn of its own while the implementer works")
+	r.notices.blockTaskStores(true, r.test.token)
 	r.push(behindFenceFirstHead, behindFenceSecondHead, "fix the fault the tests showed")
 	r.note("drove the implementer's push of %s onto %s and GitHub's synchronize of #%d to it", behindFenceSecondHead, behindFenceFirstHead, r.number)
 	if status, failure := r.imp.complete("fixed the fault the tests showed", behindFenceSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
@@ -337,9 +336,9 @@ func (r *behindEntryFenceLive) reviewerMovesTheWorkBack() {
 	r.test.endTurn()
 	r.note("the tester's own turn ended")
 	r.review = r.claimant(claim.RoleReviewer, "ses_reviewer")
-	prompt := r.review.takeTask("Phase: reviewing")
-	r.note("the reviewer is registered, ready and working the review task the tester's pass started it with (%s)", firstLine(prompt.Message))
-	r.test.startTurn("")
+	task := r.review.takeTask("Phase: reviewing")
+	r.note("the reviewer is registered, ready and working the review task the tester's pass started it with (%s)", firstLine(task.Message))
+	r.test.startTurn()
 	r.note("the tester began another turn of its own while the reviewer reviews")
 	const reason = "the fix needs a test of its own; back to testing"
 	if status, failure := r.review.moveBack(phase.Testing, reason); status != http.StatusOK {

@@ -22,11 +22,11 @@ go_test(
     name = "stream_test",
     size = "small",  # keep
     srcs = [
+        "card_test.go",
         "conn_test.go",
         "helpers_test.go",
         "integration_test.go",
         "listener_test.go",
-        "outcome_test.go",
         "paneuser_test.go",
     ],
     data = [
@@ -48,7 +48,6 @@ go_test(
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
-        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",

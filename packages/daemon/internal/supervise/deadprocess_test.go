@@ -410,7 +410,8 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 				if verdict.outOfMemory {
 					want = relaunchSentence(ended, true) + "\n\n" + outOfMemoryTask + held.Task
 				}
-				if got, _ := p.message(h.claim()); got != want {
+				prefix, body, _ := p.message(h.claim())
+				if got := prefix + body; got != want {
 					t.Errorf("the task taken back is sent as %q, want %q", got, want)
 				}
 				if stored := h.store.load(testToken).Pending; stored == nil || stored.OutOfMemory != verdict.outOfMemory {

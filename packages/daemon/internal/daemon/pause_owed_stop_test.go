@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -150,13 +151,15 @@ func (r *podUpdateRig) standingHolds() (int, error) {
 	return held, err
 }
 
-// repairOwed drives a decision of role's machine that writes nothing of its own, as owedWriteRig's
-// nudge does: a prompt result naming a delivery the claim does not hold. The repair of an owed
-// write at the head of every decision still runs (supervise's repair), which makes the owed stop's
-// transaction again. What the decision answers is the dropped event's, which this does not read.
+// repairOwed drives a stale answer through role's machine, as owedWriteRig's nudge does.
+// The event generation cannot belong to this claim, so the event writes nothing of its own.
+// The repair at the head of the decision still tries the owed stop's transaction.
 func (r *podUpdateRig) repairOwed(role claim.Role) {
 	r.t.Helper()
-	_ = r.machineOf(role).Handle(r.ctx, supervise.StreamPromptResult{Claim: r.tokens[role], DeliveryID: "no delivery of this claim", AgentInvoked: true})
+	_ = r.machineOf(role).Handle(r.ctx, supervise.StreamAnswered{
+		Claim: r.tokens[role], Model: workedProvider + "/" + workedModel, StopReason: "stop",
+		Generation: math.MaxUint64,
+	})
 }
 
 // parkLaunch launches role, a claim seeded queued with no session, and the rig's wake pacing parks

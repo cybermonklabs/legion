@@ -42,7 +42,6 @@ go_test(
         "leakcheck_test.go",
         "locator_test.go",
         "natsseeds_test.go",
-        "outcome_test.go",
         "paneenv_test.go",
         "podlacks_test.go",
         "runtime_test.go",

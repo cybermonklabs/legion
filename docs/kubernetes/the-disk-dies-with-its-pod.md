@@ -197,7 +197,8 @@ Each role the round asks that has not answered is asked once per round by an ask
 The daemon asks a role only once its agent has said it is ready (`supervise.SaidReady`).
 A claim that is queued, launching, registered but not ready, or under a suspension that holds (the operator's or the controller's) has no live session on its role's topic, so the sweep asks it nothing yet and writes no mark on it, and the round waits for it all the same.
 The first sweep after its agent is ready asks it.
-A ready session claims its role's topic inside its first turn or at the first-turn bound, so a message published inside that window finishes undelivered, and the next sweep asks that role again.
+A session starts claiming its role as soon as `claims/ready` answers, without waiting for a turn.
+An ask sent before the listener grants the role, including while a 503 is retried, finishes undelivered and the next sweep asks again.
 The message can reach a role in the middle of a turn, and it tells the role to act at once.
 The round wakes and resumes no role to read the message.
 A claim the daemon itself suspended — by its own rule, at a root's exit, at an idle release, at a project release ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)) or by an unknown source (`supervise.Claim.PassedOverByRound`) — runs no process and no turn in the pod, so the round neither asks it nor waits for it.

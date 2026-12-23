@@ -137,3 +137,62 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 		}
 	})
 }
+
+// A Claude Code launch keeps its pod's plugin, so a role that cannot take an Envoy task
+// needs the pod replaced rather than the process refreshed.
+func TestAClaudeCodePodMadeBeforeEnvoyTaskDeliveryIsReplacedByAFloorRound(t *testing.T) {
+	t.Parallel()
+	const role = claim.RoleImplementer
+	const delivery = "outbox:7"
+	entry := api.DaemonAPIEnvoyTaskDelivery()
+	made := entry - 1
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{envoyTaskContract: entry},
+		podUpdateRole{role: role, state: supervise.StateReady, session: true, inPod: true, contract: made})
+	rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{role: runtime.BackendClaude}
+	contracts := sandboxContracts()
+	reasons := []runtime.DriftReason{driftOf(runtime.DriftImage)}
+	if reason, below := contracts.Below(madeAt(made)); below {
+		reasons = append(reasons, reason)
+	}
+	rig.driftsBy(reasons...)
+
+	old := rig.claimOf(role)
+	rig.handle(role, supervise.RequestRegister{Claim: old.Token, Generation: old.Generation, Session: old.Session,
+		SessionFile: old.SessionFile, CapabilityHash: []byte("capability"), PluginContract: made})
+	rig.handle(role, supervise.RequestDeliver{Claim: old.Token, ID: delivery, Task: "Implement the plan."})
+	rig.settle(role)
+	held := rig.claimOf(role)
+	if held.PluginContract != made || held.Generation != old.Generation || held.State != supervise.StateReady ||
+		held.Pending == nil || held.Pending.ID != delivery || held.Budgets != (supervise.Budgets{}) ||
+		len(rig.published(role)) != 0 || len(rig.launchesOf(role)) != 0 {
+		t.Fatalf("the old claim = %+v, published %+v, launches %+v; want the task kept without a publish, charge or in-place relaunch",
+			held, rig.published(role), rig.launchesOf(role))
+	}
+
+	rig.sweepsSettled(2)
+	c := rig.claimOf(role)
+	if c.UpdateRound != podUpdateRound {
+		t.Fatalf("contract %d, floor %d: the task is still held in pod %s with round %q; want floor round %s to replace the pod",
+			made, contracts.Floor, podOf(c.Locator), c.UpdateRound, podUpdateRound)
+	}
+	if !strings.HasPrefix(c.UpdateReasons, runtime.BreakingDrift+"contract "+strconv.Itoa(made)+", below the floor ") {
+		t.Fatalf("round reasons = %q, want the breaking floor reason for contract %d first", c.UpdateReasons, made)
+	}
+	rig.awaitAsked(role, podUpdateRound)
+	rig.signal(role, "a1b2c3d")
+	rig.awaitReplacement(1, "after the old claim answered its floor round")
+	rig.awaitClaim(role, "its floor round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	if sent := rig.published(role); len(sent) != 0 {
+		t.Fatalf("the old process was published %+v despite its contract %d", sent, made)
+	}
+
+	rig.drifts()
+	rig.displacedInto(role, podUpdateReplacementPod)
+	rig.settle(role)
+	c = rig.claimOf(role)
+	sent := rig.published(role)
+	if c.Generation <= old.Generation || c.Session != old.Session || len(sent) != 1 || sent[0].DeliveryID != delivery || sent[0].EventID == "" {
+		t.Fatalf("the replacement claim = %+v, published %+v; want a new process on the same session to receive %s",
+			c, sent, delivery)
+	}
+}

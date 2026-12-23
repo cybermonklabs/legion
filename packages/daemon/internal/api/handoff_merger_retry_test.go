@@ -353,13 +353,13 @@ func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) 
 
 // dropTheMergeTaskAtTheNextSend gives the merger's claim a connection and runs a start against it
 // that carries no task of its own (supervise.Machine.StartedBy), which sends the task the claim
-// holds. The issue has left merging, so that send drops the merging task rather than send it
+// holds. The issue has left merging, so that send drops the merging task rather than publish it
 // (supervise's dropPhaseLeft). It fails the test unless the claim then holds no task and serves no
 // run, not even the run of generation 1's merging that a held merging task backs
-// (supervise.Claim.ServingAt), and the connection was sent nothing.
+// (supervise.Claim.ServingAt), and nothing was published to its role.
 func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	t.Helper()
-	conn := connected(h, merger.token)
+	hasConnection(h, merger.token)
 	machine, ok := h.supervisor.Machine(merger.token)
 	if !ok {
 		t.Fatalf("no machine for %s", merger.token)
@@ -378,8 +378,8 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	if run, entry := held.ServingAt(1, phase.Merging, claim.RoleMerger); run != 0 || entry != 0 {
 		t.Fatalf("the merger's claim serves run %d and entry %d of generation 1's merging after the drop, want none: it holds no task to back them", run, entry)
 	}
-	if prompts := conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the connection was sent %+v, want nothing: the merging task is dropped, not sent", prompts)
+	if published := h.tasks.to(merger.token); len(published) != 0 {
+		t.Fatalf("the daemon published %+v, want nothing: the merging task is dropped, not sent", published)
 	}
 }
 

@@ -118,15 +118,17 @@ func freshSessionToken(t *testing.T, issue string, role claim.Role) claim.Token 
 	return token
 }
 
-// idleOnTheLadder is the claim the provider-errors notice names: a phase worker that worked its
+// idleOnTheLadder is the claim the provider-errors notice names: a phase worker that took its
 // task, whose turn ended in a provider error, so the task is kept and the claim waits out the
-// ladder with nothing running. It is live and idle, which is why a recovery that reached only
-// stopped and failed claims would miss it.
+// ladder with nothing running. The turn's end on the worker stream keeps the task, and the
+// plugin's report of the refused turn counts it in the claim's run of provider errors. It is live
+// and idle, which is why a recovery that reached only stopped and failed claims would miss it.
 func idleOnTheLadder(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
 	workingIssue(t, h, phase.Implementing)
+	hasConnection(h, token)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		DeliverRequest{Task: "Continue implementing."}); recorder.Code != http.StatusOK {
 		t.Fatalf("deliver = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -136,19 +138,20 @@ func idleOnTheLadder(t *testing.T, h *harness) claim.Token {
 	if pending == nil {
 		t.Fatal("the delivered task is on no claim")
 	}
-	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID}); err != nil {
-		t.Fatalf("start the turn: %v", err)
-	}
-	if err := m.Handle(h.ctx, supervise.StreamPromptResult{
-		Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529,
-	}); err != nil {
-		t.Fatalf("the turn's provider error: %v", err)
+	startsTaskTurn(t, m, token, pending.ID)
+	generation := m.Claim().Generation
+	if err := m.Handle(h.ctx, supervise.StreamAnswered{Claim: token, Model: "anthropic/claude", StopReason: "error", Generation: generation}); err != nil {
+		t.Fatalf("the turn's last answer stopped on the provider's failure: %v", err)
 	}
 	if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
 		t.Fatalf("end the turn: %v", err)
 	}
-	if c := m.Claim(); c.State != supervise.StateIdle || c.ProviderErrorRun != 1 {
-		t.Fatalf("the claim is %s with a run of %d provider errors, want it idle on the ladder after one", c.State, c.ProviderErrorRun)
+	if err := m.Handle(h.ctx, supervise.RequestTurnOutcome{Claim: token, Generation: generation, Sequence: 1, Refused: true,
+		Message: "529 overloaded_error", HTTPStatus: 529, Unprompted: true}); err != nil {
+		t.Fatalf("the plugin's report of the refused turn: %v", err)
+	}
+	if c := m.Claim(); c.State != supervise.StateIdle || c.ProviderErrorRun != 1 || c.Pending == nil || c.Pending.ID != pending.ID || c.Pending.ProviderErrorRetries != 1 {
+		t.Fatalf("the claim is %s with a run of %d provider errors holding %+v, want it idle on the ladder after one, its task kept", c.State, c.ProviderErrorRun, c.Pending)
 	}
 	return token
 }

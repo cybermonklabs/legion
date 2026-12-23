@@ -2,67 +2,22 @@ package runtime
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Send is one send of a delivery's prompt (Conn.Prompt). One delivery can be sent more than once,
-// after a restart or a lost transport, and the worker answers each send under its own id, the
-// stream request id of that send: its delivery id, SendSeparator, and random text that never holds
-// the separator.
-type Send struct {
-	Delivery string
-	ID       string
-}
-
-// SendSeparator ends the delivery id a send's id begins with. No delivery id the daemon makes holds
-// it: each is random text or an outbox row's `outbox:<row>`, alone or behind one of supervise's
-// prefixes that end in a colon (relaunchTaskID, RetroWakeTaskID, updateTaskID).
-const SendSeparator = "."
-
-// NewSend is a send of delivery under a fresh id.
-func NewSend(delivery string) Send {
-	return Send{Delivery: delivery, ID: delivery + SendSeparator + rand.Text()}
-}
-
-// SendDelivery is the delivery a send's id names, or "" for an id that holds no separator: the id of
-// every other request the stream sends is random text, which holds none. It splits at the last
-// separator, the one NewSend put before its own suffix.
-func SendDelivery(id string) string {
-	at := strings.LastIndex(id, SendSeparator)
-	if at < 0 {
-		return ""
-	}
-	return id[:at]
-}
-
-// ErrPromptWritten marks a prompt whose frame was written but whose connection closed before an answer.
-var ErrPromptWritten = errors.New("runtime: prompt written before connection closed")
-
-// ErrPromptRefused is Oh My Pi answering a prompt frame with `success: false`. Prompt wraps it
-// for a refusal and for nothing else, because the two failures are charged differently: an agent
-// that refuses prompts spends its prompt budget (a worker that refused every prompt would
-// otherwise be retried forever), while a prompt lost to the transport was never the agent's
-// answer and is sent again at no charge. A refusal also carries the words Oh My Pi gave
-// (RefusalReason), for the log, and the stream's refusal carries the outcome it minted from the
-// code beside them (RefusalOutcome, stream.RefusedError), since one of them — a turn already
-// running — is no refusal of the work. Which outcomes charge is supervise.Charges's alone.
-var ErrPromptRefused = errors.New("runtime: the agent refused the prompt")
-
-// ErrWorkerEventUnavailable is the daemon's store failing to record a prompt on the worker lane
-// before the prompt is sent (supervise's Machine.startSend wraps it around the error the
-// Deps.WorkerEvent hook gave, and around nothing else). Like a lost frame it is charged nothing
+// ErrWorkerEventUnavailable is the daemon's store failing to record a task on the worker lane
+// before the task is published to Envoy (supervise's Machine.startSend wraps it around the error
+// the Deps.WorkerEvent hook gave, and around nothing else). No task is published that the lane does
+// not hold. Like a publish lost before the listener stored the task, it is charged nothing
 // (OutcomeWorkerEventUnavailable, supervise.Charges) — the record is the daemon's own, written
-// before the prompt leaves, so the failure is no answer about this workspace or this agent — and
-// the delivery waits for the next hello, sweep, turn end or ready. It is a sentinel of its own
-// because, reported as a transport loss, it sends the operator to the cluster's wiring while the
-// daemon's store is what failed.
-var ErrWorkerEventUnavailable = errors.New("runtime: the prompt could not be recorded on the worker lane")
+// before the task leaves, so the failure is no answer about this workspace or this agent — and the
+// delivery waits to be sent again. It is a sentinel of its own because, reported as a transport
+// loss, it sends the operator to the cluster's wiring while the daemon's store is what failed.
+var ErrWorkerEventUnavailable = errors.New("runtime: the task could not be recorded on the worker lane")
 
 // ErrNoAnswer is a request whose reply did not arrive within that request's reply deadline. The
 // deadline counts from the request's start, so it also covers the wait for the stream's writer and
@@ -73,15 +28,6 @@ var ErrWorkerEventUnavailable = errors.New("runtime: the prompt could not be rec
 // the shim's own timeout plus the RPC timeout, the round trip. It is the transport's silence,
 // which is no answer of either kind.
 var ErrNoAnswer = errors.New("no answer on the worker stream within the request's reply deadline")
-
-// ErrPromptUnanswered is a prompt whose frame the daemon wrote to the worker stream and whose
-// reply did not come within its deadline. It says the frame was written, not that the agent
-// received it. It is the one no-answer of a send that says a prompt frame went out: a protocol
-// negotiation that times out comes before the prompt is written, and carries ErrNoAnswer or the
-// context's error alone. Oh My Pi can hold a prompt it was handed and answer it only later — it
-// parks a prompt that reaches it while a handoff runs until the handoff ends — so the prompt this
-// names may still run.
-var ErrPromptUnanswered = errors.New("the prompt was written and no answer came within its wait")
 
 // RefusalReason is the words the agent refused with — Oh My Pi's `error` beside its
 // `success: false` — read from the error in err's chain that carries them, or "" when none does.
@@ -118,34 +64,16 @@ const UnpushedReadTimeout = 5 * time.Minute
 const CompactTimeout = 10 * time.Minute
 
 // Conn is one agent's live connection, as everything above the transport sees it: a way to ask
-// the agent to do something, and nothing more. The facts that come back — the acknowledgement,
-// the turn starting, the turn ending, the connection closing — are events on the stream, never
-// return values here (an acknowledged prompt is not a delivered one, and the difference is the
-// whole of LEGION-10).
+// the agent's side to do something, and nothing more. A task reaches the agent over Envoy, never
+// over this connection (supervise's Deps.Tasks), so nothing here hands the agent work. The facts
+// that come back — the agent taking a task's card, a run starting and ending, the connection
+// closing — are events on the stream, never return values here.
 //
 // The interface lives in this package so that the runtime, its fake, and the supervisor depend
 // on these methods rather than on the stream's own struct.
 type Conn interface {
-	// Prompt hands the agent a task and returns when Oh My Pi has acknowledged the frame — or
-	// refused it, or the transport failed. Its errors are of three kinds, which the supervisor
-	// tells apart (supervise's refused). A refusal wraps ErrPromptRefused. A reply deadline that
-	// passes after the prompt frame was written wraps ErrPromptUnanswered beside its own cause
-	// (ErrNoAnswer or the context's deadline), and a connection that closes after that write wraps
-	// ErrPromptWritten beside its own cause: the frame was written, not known to be received, and
-	// the agent may still run it. supervise's refused takes an ErrPromptWritten as a transport loss,
-	// and only the worker lane records it apart, as `closed` (supervise's recordPromptResult). Every
-	// other error is transport and wraps neither, a deadline or a close before the prompt frame is
-	// written among them, such as a protocol negotiation's: an implementation wraps
-	// ErrPromptUnanswered or ErrPromptWritten only once the frame is written.
-	// The turn it may start is observed on the stream. The send's delivery id is the daemon's: an
-	// agent that receives the same delivery twice answers it without starting a second turn. The
-	// send's own id is the stream request id of this send, which the agent's answer to it names,
-	// a refusal replayed on a later connection among them (Send): every prompt of a task carries
-	// the task's one delivery id, so the send's id is what tells one send's answers from another's.
-	Prompt(ctx context.Context, send Send, message string) error
-	// GetState asks the agent what it is doing. The one field the daemon reads back is whether
-	// a turn is in flight, which is how a restart tells a delivery already in progress from one
-	// that never arrived.
+	// GetState distinguishes an idle agent from one in a turn or still holding deliveries
+	// for startup, so the supervisor can decide whether to keep waiting.
 	GetState(ctx context.Context) (ConnState, error)
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error
@@ -204,9 +132,10 @@ type Conns interface {
 	Conn(claim claim.Token) (Conn, bool)
 }
 
-// ConnState is the agent's answer to `get_state`, reduced to the one field the daemon acts on.
+// ConnState is the part of the get_state answer the supervisor acts on.
 type ConnState struct {
 	IsStreaming bool
+	StartupHold bool
 }
 
 // UnpushedRead is what a read of the unpushed work of the workspace every role of an issue shares

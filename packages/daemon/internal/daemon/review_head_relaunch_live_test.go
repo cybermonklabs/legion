@@ -15,17 +15,20 @@
 // with the real `dispatch` CLI as the session its claim registered, each phase completed through
 // POST /legion/v1/handoff/complete, the review App's review, the implementer's push and GitHub's
 // synchronize published as Envoy relays them, and each claim driven over the daemon's worker
-// stream as its pane's shim drives it (handoffClaimant), the task it is prompted with read as the
-// shim reads it. GitHub's REST API is reviewRangeGitHub, which answers each pull request at the
-// head the step last set, on a base tip of its own.
+// stream as its pane's shim drives it, taking each task the daemon publishes to its role from
+// Envoy's listener stand-in as its agent takes the card (handoffClaimant). GitHub's REST API is
+// reviewRangeGitHub, which answers each pull request at the head the step last set, on a base tip
+// of its own.
 //
 // Each launch is the package's fake runtime's, which records the spec the daemon handed it: the
 // reviewer's launch head is that spec's ReviewHead, which the tmux runtime hands its pane as
 // LEGION_REVIEW_HEAD (the daemon's reviewerEnvironment) and the Sandbox runtime its pod
 // (podkind.go), and which the claims record keeps as review_launch_head beside the generation of
 // that launch (supervise.Claim.ReviewLaunchHead, ReviewLaunchGeneration). The process of a
-// generation is the shim the driver dials with that launch's boot token: a task that reaches a
-// shim reached that launch's process and no other. shared_review_live_test.go and
+// generation is the pane the driver brings up with that launch's boot token: its shim dials the
+// worker stream with it, and its session takes the claim's role from the listener stand-in once it
+// registers, which closes the queue of the pane before it, so a task that reaches a pane reached
+// that launch's process and no other. shared_review_live_test.go and
 // runtime/tmux/shared_review_live_test.go are the arms that start a real reviewer at a spec's head
 // and run its ordinary writable review of that recorded commit; this arm is the daemon's decision
 // to start it again and where it sends the task.
@@ -113,7 +116,7 @@ func (r *reviewHeadRelaunchLive) roundTwoAtTheMovedHead() {
 	r.note("generation %d resumes %s, the session generation %d registered", second.generation, spec.ResumeSessionFile, first.generation)
 	r.namesHead("the reviewer's task of round 2", task, issue.second)
 	r.sentNothingMore(first)
-	r.note("the task of round 2 reached the shim of generation %d alone, which dialled with the boot token of the launch at %s; the shim of generation %d, launched at %s, was sent nothing after its task of round 1",
+	r.note("the task of round 2 reached the pane of generation %d alone, whose shim dialled with the boot token of the launch at %s; the pane of generation %d, launched at %s, took no task after its task of round 1",
 		second.generation, issue.second, first.generation, issue.first)
 }
 
@@ -136,8 +139,8 @@ func (r *reviewHeadRelaunchLive) sendAtTheSameHead() {
 		r.t.Fatalf("deliver %q to %s = %d %s, want 200", task, reviewer.token, status, body)
 	}
 	r.note("delivered the operator's task to %s at generation %d, the record still at %s", reviewer.token, reviewer.generation, issue.second)
-	sent := reviewer.awaitPrompt(task).Message
-	r.note("the shim of generation %d was prompted: %q", reviewer.generation, sent)
+	sent := reviewer.awaitTask(task).Message
+	r.note("the pane of generation %d took the operator's task: %q", reviewer.generation, sent)
 	r.namesHead("the operator's task", sent, issue.second)
 	r.noRelaunch(issue)
 	r.launchedAt(issue, issue.second)
@@ -215,13 +218,14 @@ func (r *reviewHeadRelaunchLive) namesHead(what, task, head string) {
 	r.note("%s names %q just before %q", what, strings.TrimSpace(want), closing)
 }
 
-// sentNothingMore holds that the daemon prompted c's shim with nothing after the task its step took
-// last. A relaunch let c's pane go (relaunchClaimant, letGo): its write half is shut, so the daemon
-// closes its own side, and c's reader reads every frame the daemon wrote before that close, to the
-// connection's end. So the check waits for that reader to return, failing on any prompt it hands
-// on meanwhile, and then reads once more for a prompt handed on as it returned. The wait runs on a
-// goroutine of its own that closes ended: a reader handing a prompt to a full channel returns only
-// once the prompt is taken, which this loop does.
+// sentNothingMore holds that the daemon published c's pane no task after the task its step took
+// last. A relaunch let c's pane go (relaunchClaimant, letGo) and registered the new pane on c's
+// session, whose take of the claim's role closed the queue c's listener read (listen), so a task
+// the daemon published while c's pane held the role is in that queue. So the check waits for c's
+// listener to return at that queue's end, and c's reader at its connection's end (shim.serving),
+// failing on any task the listener hands on meanwhile, and then reads once more for a task handed
+// on as it returned. The wait runs on a goroutine of its own that closes ended: a listener handing
+// a task to a full channel returns only once the task is taken, which this loop does.
 func (r *reviewHeadRelaunchLive) sentNothingMore(c *handoffClaimant) {
 	r.t.Helper()
 	ended := make(chan struct{})
@@ -233,17 +237,18 @@ func (r *reviewHeadRelaunchLive) sentNothingMore(c *handoffClaimant) {
 	deadline := time.After(bound)
 	for {
 		select {
-		case prompt := <-c.prompts:
-			r.t.Fatalf("the shim of %s's generation %d was prompted %q after its last task", c.token, c.generation, prompt.Message)
+		case task := <-c.tasks:
+			r.t.Fatalf("the pane of %s's generation %d took task %q after its last task", c.token, c.generation, task.Message)
 		case <-ended:
 			select {
-			case prompt := <-c.prompts:
-				r.t.Fatalf("the shim of %s's generation %d was prompted %q after its last task", c.token, c.generation, prompt.Message)
+			case task := <-c.tasks:
+				r.t.Fatalf("the pane of %s's generation %d took task %q after its last task", c.token, c.generation, task.Message)
 			default:
 			}
 			return
 		case <-deadline:
-			r.t.Fatalf("the reader of %s's generation %d did not reach the end of its connection within %s, so what it was sent is unread", c.token, c.generation, bound)
+			r.t.Fatalf("the listener and the reader of %s's generation %d did not reach the end of their queue and connection within %s, so what it was sent is unread",
+				c.token, c.generation, bound)
 		}
 	}
 }

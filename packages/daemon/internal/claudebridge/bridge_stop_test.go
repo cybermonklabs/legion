@@ -113,7 +113,9 @@ func (r *rig) sawInput(text string) {
 	r.waitFor("Claude Code to read "+text, func() bool { return strings.Contains(r.recorded(), text) })
 }
 
-func (r *rig) endPrompt(id string, aborted bool) map[string]any {
+// endTurn reads the end of the turn running: its stopped message_end first where aborted, then
+// its agent_end.
+func (r *rig) endTurn(aborted bool) {
 	r.t.Helper()
 	if aborted {
 		frame := r.expect("message_end", nil)
@@ -123,18 +125,17 @@ func (r *rig) endPrompt(id string, aborted bool) map[string]any {
 		}
 	}
 	r.expect("agent_end", nil)
-	return r.expect("prompt_result", map[string]any{"id": id, "agentInvoked": true})
 }
 
-func (r *rig) beginStopPrompt(body string) string {
+func (r *rig) beginStopTurn(body string) string {
 	r.t.Helper()
 	w := r.idleWatch()
-	return r.startWatchedPrompt(w, body)
+	return r.startWatchedTurn(w, body)
 }
 
-func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
+func (r *rig) startWatchedTurn(w *inboxClient, body string) string {
 	r.t.Helper()
-	r.prompt("prompt", body)
+	r.task("task", body)
 	turn := w.turnState("watch", true)
 	r.expect("agent_start", nil)
 	switch body {
@@ -146,6 +147,21 @@ func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
 		}
 	}
 	return turn
+}
+
+func (r *rig) drainStopBurst(tools int) {
+	r.t.Helper()
+	frame := r.nextWithSummaries()
+	message, _ := frame["message"].(map[string]any)
+	details, _ := message["details"].(map[string]any)
+	if !cardFrame(frame) || details["event_id"] != "task" {
+		r.t.Fatalf("got %v before the tool burst, want the card for task", frame)
+	}
+	for i := range tools {
+		if frame := r.nextWithSummaries(); frame["type"] != "tool_execution_start" {
+			r.t.Fatalf("while draining backpressure, got %v, want tool call %d of %d", frame, i+1, tools)
+		}
+	}
 }
 
 // The feature sign is this socket's path; the old delivery shape still works.
@@ -188,6 +204,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 			if command {
 				r.sawInput(`"request_id":"command-open"`)
 			}
+			r.logged("initialize control response: success")
 			r.idleWatch()
 			r.requestStop("stop", "old").stopAnswer("stop", "nothing")
 			if r.state("idle") {
@@ -196,21 +213,21 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 			if command {
 				r.release("command-idle")
 			}
-			r.prompt("next", "say still idle until this prompt")
+			r.task("next", "say still idle until this prompt")
 			r.expect("agent_start", nil)
-			r.endPrompt("next", false)
+			r.endTurn(false)
 			r.expectInterrupts(0)
 		})
 	}
 	t.Run("another turn runs", func(t *testing.T) {
 		r := newRig(t, "--resume", sessionID)
 		w := r.idleWatch()
-		r.prompt("first", "say first")
+		r.task("first", "say first")
 		r.expect("agent_start", nil)
 		old := w.turnState("watch", true)
-		r.endPrompt("first", false)
+		r.endTurn(false)
 		w.turnState("watch", false)
-		r.prompt("second", "wait finish")
+		r.task("second", "wait finish")
 		r.expect("agent_start", nil)
 		w.turnState("watch", true)
 		r.requestStop("old-stop", old).stopAnswer("old-stop", "nothing")
@@ -218,7 +235,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 			t.Fatal("the stale stop ended the current turn")
 		}
 		r.release("finish")
-		r.endPrompt("second", false)
+		r.endTurn(false)
 		r.expectInterrupts(0)
 	})
 	t.Run("self-started", func(t *testing.T) {
@@ -239,34 +256,30 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 	t.Run("shim holds Claude output", func(t *testing.T) {
 		clock := &stopClock{}
 		r := startRig(t, []string{"FAKE_CLAUDE_STOP_BURST=1"}, clock, "--resume", sessionID)
-		turn := r.beginStopPrompt(toolStop)
+		turn := r.beginStopTurn(toolStop)
 		r.logged("Claude Code's output waits")
 		c := r.requestStop("held-stop", turn)
 		r.logged("held-stop waits for Claude Code's output")
 		r.expectInterrupts(0)
-		for range 3*framesHighWater + 1 { // the burst plus the tool call of interrupt-tool.jsonl
-			if got := r.nextWithSummaries()["type"]; got != "tool_execution_start" {
-				t.Fatalf("while draining backpressure, got %s", got)
-			}
-		}
+		r.drainStopBurst(3*framesHighWater + 1) // the burst plus the tool call of interrupt-tool.jsonl
 		r.waitInterrupts(1)
 		r.release("stop-result")
 		c.stopAnswer("held-stop", "stopped")
-		r.endPrompt("prompt", true)
+		r.endTurn(true)
 	})
 	t.Run("result already written while the shim is behind", func(t *testing.T) {
 		r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-		turn := r.beginStopPrompt("stop-backpressure")
+		turn := r.beginStopTurn("stop-backpressure")
 		r.logged("Claude Code's output waits")
 		c := r.requestStop("held-stop", turn)
 		r.logged("held-stop waits for Claude Code's output")
 		r.release("stop-result")
 		r.sawInput("out natural result")
-		r.endPrompt("prompt", false) // also drains the tool summaries
+		r.endTurn(false) // also drains the tool summaries
 		c.stopAnswer("held-stop", "nothing")
-		r.prompt("next", "say next")
+		r.task("next", "say next")
 		r.expect("agent_start", nil)
-		r.endPrompt("next", false)
+		r.endTurn(false)
 		r.expectInterrupts(0)
 	})
 }
@@ -278,27 +291,23 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 // is nothing and Claude Code reads no interrupt.
 func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-	turn := r.beginStopPrompt("stop-split-result")
+	turn := r.beginStopTurn("stop-split-result")
 	r.logged("Claude Code's output waits")
 	c := r.requestStop("held-stop", turn)
 	r.logged("held-stop waits for Claude Code's output")
 	r.release("stop-result")
 	r.sawInput("out half a result")
-	for range 3 * framesHighWater {
-		if got := r.nextWithSummaries()["type"]; got != "tool_execution_start" {
-			t.Fatalf("while draining backpressure, got %s", got)
-		}
-	}
+	r.drainStopBurst(3 * framesHighWater)
 	// The loop has taken the shim's request with the shim caught up, so it has judged the stop.
 	if !r.state("judged") {
 		t.Fatal("the turn ended before the rest of its result was written")
 	}
 	r.release("result-end")
-	r.endPrompt("prompt", false)
+	r.endTurn(false)
 	c.stopAnswer("held-stop", "nothing")
-	r.prompt("next", "say next")
+	r.task("next", "say next")
 	r.expect("agent_start", nil)
-	r.endPrompt("next", false)
+	r.endTurn(false)
 	r.expectInterrupts(0)
 }
 
@@ -313,11 +322,11 @@ func testEarlyStop(t *testing.T, command bool) {
 		r.sawInput(`"request_id":"command-open"`)
 	} else {
 		// The dropped interrupt was measured on a turn after the first.
-		r.prompt("warmup", "say first")
+		r.task("warmup", "say first")
 		r.expect("agent_start", nil)
-		r.endPrompt("warmup", false)
+		r.endTurn(false)
 	}
-	turn := r.beginStopPrompt(earlyStop)
+	turn := r.beginStopTurn(earlyStop)
 	c := r.requestStop("early", turn)
 	if command {
 		r.sawInput(`"request_id":"command-result"`)
@@ -326,10 +335,10 @@ func testEarlyStop(t *testing.T, command bool) {
 	r.waitInterrupts(2)
 	r.release("stop-result")
 	c.stopAnswer("early", "stopped")
-	r.endPrompt("prompt", true)
-	r.prompt("next", "say next")
+	r.endTurn(true)
+	r.task("next", "say next")
 	r.expect("agent_start", nil)
-	r.endPrompt("next", false)
+	r.endTurn(false)
 	r.expectInterrupts(2)
 }
 
@@ -339,31 +348,31 @@ func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
 	t.Run("command init is not the step's", func(t *testing.T) { testEarlyStop(t, true) })
 	t.Run("a result disarms the retry", func(t *testing.T) {
 		r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-		turn := r.beginStopPrompt("stop-no-init")
+		turn := r.beginStopTurn("stop-no-init")
 		c := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
 		r.release("stop-result")
 		c.stopAnswer("stop", "nothing")
-		r.endPrompt("prompt", false)
-		r.prompt("next", "say next")
+		r.endTurn(false)
+		r.task("next", "say next")
 		r.expect("agent_start", nil)
-		r.endPrompt("next", false)
+		r.endTurn(false)
 		r.expectInterrupts(1)
 	})
 	t.Run("a timeout disarms the retry", func(t *testing.T) {
 		clock := &stopClock{}
 		r := newRigOn(t, clock, "--resume", sessionID)
-		turn := r.beginStopPrompt("stoppable interrupt-dropped-before-init.jsonl")
+		turn := r.beginStopTurn("stoppable interrupt-dropped-before-init.jsonl")
 		c := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
 		clock.raise(3 * time.Second)
 		c.stopAnswer("stop", "not_taken")
 		r.release("stop-init")
 		r.release("stop-result")
-		r.endPrompt("prompt", false)
-		r.prompt("next", "say next")
+		r.endTurn(false)
+		r.task("next", "say next")
 		r.expect("agent_start", nil)
-		r.endPrompt("next", false)
+		r.endTurn(false)
 		r.expectInterrupts(1)
 	})
 }
@@ -371,14 +380,14 @@ func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
 func testAbortedResult(t *testing.T, body string, interrupts int) {
 	t.Helper()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-	turn := r.beginStopPrompt(body)
+	turn := r.beginStopTurn(body)
 	c := r.requestStop("proof", turn)
 	r.waitInterrupts(interrupts)
 	r.logged("interrupt control response")
 	c.noAnswer()
 	r.release("stop-result")
 	c.stopAnswer("proof", "stopped")
-	r.endPrompt("prompt", true)
+	r.endTurn(true)
 	r.logged("stop proof of turn " + turn + ": stopped in ")
 	r.expectInterrupts(interrupts)
 }
@@ -397,28 +406,65 @@ func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
 	}
 }
 
-// The same process takes the next prompt and delivery in the same session.
-func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
-	r := newReportingRig(t, "--resume", sessionID)
-	turn := r.beginStopPrompt(toolStop)
+func TestAnOwnStopAtTheFirstTurnsInitNamesTheInitModel(t *testing.T) {
+	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+	turn := r.beginStopTurn("stoppable interrupt-at-init.jsonl")
+	c := r.requestStop("proof", turn)
+	r.waitInterrupts(1)
+	r.logged("interrupt control response")
+	c.noAnswer()
+	r.release("stop-result")
+	c.stopAnswer("proof", "stopped")
+	end := r.expect("message_end", nil)
+	message, _ := end["message"].(map[string]any)
+	if message["stopReason"] != "aborted" || message["errorMessage"] != nil ||
+		message["provider"] != "anthropic" || message["model"] != "claude-haiku-4-5" {
+		t.Fatalf("the stopped first turn's end = %v, want stopReason aborted naming anthropic's claude-haiku-4-5 and no failure", end)
+	}
+	r.expect("agent_end", nil)
+}
+
+// A stop that ends a turn of the bridge's own writes the turn's end aborted, naming the model
+// that last answered the worker's conversation, here in an earlier turn: the daemon reads that end
+// as the turn's last answer, aborted, so it retires the task the turn took and reads no completion
+// of it. The end carries no failure.
+func TestAnOwnStopNamesTheLastAnswersModel(t *testing.T) {
+	r := newRig(t, "--resume", sessionID)
+	r.task("first", "models claude-own-1")
+	r.expect("agent_start", nil)
+	r.expect("agent_end", nil)
+	turn := r.beginStopTurn(toolStop)
 	c := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
-	r.prompt("next", "say retry")
-	r.expect("response", map[string]any{"id": "next", "success": false, "code": shimwire.CodeSessionBusy})
 	r.release("stop-result")
 	c.stopAnswer("stop", "stopped")
-	if frame := r.endPrompt("prompt", true); frame["error"] != nil {
-		t.Fatalf("stopped prompt result: %v", frame)
+	end := r.expect("message_end", nil)
+	message, _ := end["message"].(map[string]any)
+	if message["stopReason"] != "aborted" || message["errorMessage"] != nil ||
+		message["provider"] != "anthropic" || message["model"] != "claude-own-1" {
+		t.Fatalf("the stopped turn's end = %v, want stopReason aborted naming anthropic's claude-own-1 and no failure", end)
 	}
-	if got := r.reported(); got.Outcome != claim.TurnClean || got.Unprompted || got.Sequence != 1 || got.Message != "" || got.HTTPStatus != 0 {
+	r.expect("agent_end", nil)
+}
+
+// The same process takes the next task and delivery in the same session.
+func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
+	r := newReportingRig(t, "--resume", sessionID)
+	turn := r.beginStopTurn(toolStop)
+	c := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.release("stop-result")
+	c.stopAnswer("stop", "stopped")
+	r.endTurn(true)
+	if got := r.reported(); got.Outcome != claim.TurnClean || !got.Unprompted || got.Sequence != 1 || got.Message != "" || got.HTTPStatus != 0 {
 		t.Fatalf("stop report = %+v", got)
 	}
-	if strings.Contains(r.log.String(), "the turn failed") || strings.Contains(r.recorded(), "say retry") {
-		t.Fatalf("stop was logged as failure or a busy prompt reached Claude Code")
+	if strings.Contains(r.log.String(), "the turn failed") {
+		t.Fatalf("stop was logged as failure")
 	}
-	r.prompt("next", "say retry")
+	r.task("next", "say retry")
 	r.expect("agent_start", nil)
-	r.endPrompt("next", false)
+	r.endTurn(false)
 	if got := r.reported(); got.Sequence != 2 || got.Outcome != claim.TurnClean {
 		t.Fatalf("retry report = %+v", got)
 	}
@@ -476,7 +522,7 @@ func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 func TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 	w := r.idleWatch()
-	turn := r.startWatchedPrompt(w, toolStop)
+	turn := r.startWatchedTurn(w, toolStop)
 	inbox := r.dialInbox()
 	inbox.deliver("agent", "say agent message")
 	inbox.deliver("phase", "say phase notice")
@@ -485,7 +531,7 @@ func TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn(t *testing.T) {
 	r.waitInterrupts(1)
 	r.release("stop-result")
 	c.stopAnswer("stop", "stopped")
-	r.endPrompt("prompt", true)
+	r.endTurn(true)
 	w.turnState("watch", false)
 	if w.turnState("watch", true) == turn {
 		t.Fatal("the agent's delivery reused the stopped turn")
@@ -498,7 +544,7 @@ func TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn(t *testing.T) {
 
 func TestADeliveryAfterTheStopLineIsNotTheStops(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-	turn := r.beginStopPrompt(toolStop)
+	turn := r.beginStopTurn(toolStop)
 	inbox := r.dialInbox()
 	inbox.person("before", "dispatch-before", "say before stop")
 	r.logged("Envoy delivery before waits")
@@ -510,7 +556,7 @@ func TestADeliveryAfterTheStopLineIsNotTheStops(t *testing.T) {
 	c.stopAnswer("stop", "stopped", "dispatch-before")
 	inbox.deliveryAnswer("before", "withdrawn by a stop of turn "+turn, "withdrawn")
 	inbox.deliveryAnswer("after", "", "")
-	r.endPrompt("prompt", true)
+	r.endTurn(true)
 	r.expect("agent_start", nil)
 	r.expect("agent_end", nil)
 	if strings.Contains(r.recorded(), "say before stop") {
@@ -526,7 +572,7 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 		t.Run(queue, func(t *testing.T) {
 			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
 			w := r.idleWatch()
-			turn := r.startWatchedPrompt(w, "stop-no-init")
+			turn := r.startWatchedTurn(w, "stop-no-init")
 			inbox := r.dialInbox()
 			switch queue {
 			case "person":
@@ -549,7 +595,7 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 			case "agent":
 				c.stopAnswer("stop", "stopped")
 			}
-			r.endPrompt("prompt", false)
+			r.endTurn(false)
 			w.turnState("watch", false)
 			if queue == "agent" {
 				if w.turnState("watch", true) == turn {
@@ -564,7 +610,7 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 	}
 	t.Run("provider failure keeps its outcome", func(t *testing.T) {
 		r := newReportingRig(t, "--resume", sessionID)
-		turn := r.beginStopPrompt("stop-provider")
+		turn := r.beginStopTurn("stop-provider")
 		inbox := r.dialInbox()
 		inbox.person("queued", "dispatch-id", "say must not run")
 		r.logged("Envoy delivery queued waits")
@@ -577,10 +623,9 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 		if message, _ := frame["message"].(map[string]any); message["stopReason"] != "error" {
 			t.Fatalf("provider failure message_end = %v", frame)
 		}
-		result := r.endPrompt("prompt", false)
-		failure, _ := result["error"].(map[string]any)
-		if got := r.reported(); got.Outcome != claim.TurnRefused || got.HTTPStatus != 529 || got.Message == "" || failure["httpStatus"] != float64(529) {
-			t.Fatalf("provider failure report %+v, prompt result %v", got, result)
+		r.endTurn(false)
+		if got := r.reported(); got.Outcome != claim.TurnRefused || got.HTTPStatus != 529 || got.Message == "" {
+			t.Fatalf("provider failure report %+v", got)
 		}
 	})
 	t.Run("a self-started turn keeps its queue", func(t *testing.T) {
@@ -618,7 +663,7 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 			if backpressure {
 				body = "stop-backpressure"
 			}
-			turn := r.beginStopPrompt(body)
+			turn := r.beginStopTurn(body)
 			if backpressure {
 				r.logged("Claude Code's output waits")
 			}
@@ -637,14 +682,10 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 			c.stopAnswer("time-out", "not_taken")
 			r.release("stop-result")
 			if backpressure {
-				for range 3 * framesHighWater {
-					if got := r.nextWithSummaries()["type"]; got != "tool_execution_start" {
-						t.Fatalf("while draining backpressure, got %s", got)
-					}
-				}
+				r.drainStopBurst(3 * framesHighWater)
 			}
 			inbox.deliveryAnswer("keep", "", "")
-			r.endPrompt("prompt", false) // kept delivery is a step of the original turn
+			r.endTurn(false) // kept delivery is a step of the original turn
 			if backpressure {
 				r.expectInterrupts(0)
 			} else {
@@ -657,7 +698,7 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 // Both callers get the same outcome and different request ids.
 func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-	turn := r.beginStopPrompt(toolStop)
+	turn := r.beginStopTurn(toolStop)
 	c := r.requestStop("first", turn)
 	r.waitInterrupts(1)
 	second := r.requestStop("second", turn)
@@ -665,14 +706,14 @@ func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
 	r.release("stop-result")
 	c.stopAnswer("first", "stopped")
 	second.stopAnswer("second", "stopped")
-	r.endPrompt("prompt", true)
+	r.endTurn(true)
 	r.expectInterrupts(1)
 }
 
 // An earlier delivery awaiting its echo does not share the stop connection's queue.
 func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-	turn := r.beginStopPrompt(toolStop)
+	turn := r.beginStopTurn(toolStop)
 	d := r.dialInbox()
 	d.deliver("agent", "held delivery-may-echo")
 	r.logged("Envoy delivery agent waits")
@@ -680,7 +721,7 @@ func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
 	r.waitInterrupts(1)
 	r.release("stop-result")
 	c.stopAnswer("stop", "stopped")
-	r.endPrompt("prompt", true)
+	r.endTurn(true)
 	r.expect("agent_start", nil)
 	r.release("delivery-may-echo")
 	d.deliveryAnswer("agent", "", "")
@@ -698,7 +739,7 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 			if delivery {
 				inbox.deliver("delivery", "say watched")
 			} else {
-				r.prompt("prompt", "say watched")
+				r.task("task", "say watched")
 			}
 			turn := a.turnState("watch", true)
 			late := r.watch("late")
@@ -714,17 +755,17 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 				inbox.deliveryAnswer("delivery", "", "")
 				r.expect("agent_end", nil)
 			} else {
-				r.endPrompt("prompt", false)
+				r.endTurn(false)
 			}
 			a.turnState("watch", false)
 			b.turnState("second", false)
 			late.turnState("late", false)
-			r.prompt("next", "say next")
+			r.task("next", "say next")
 			if got := a.turnState("watch", true); got == turn || b.turnState("second", true) != got {
 				t.Fatalf("watches did not agree on a new id: %s after %s", got, turn)
 			}
 			r.expect("agent_start", nil)
-			r.endPrompt("next", false)
+			r.endTurn(false)
 		})
 	}
 	t.Run("self-started", func(t *testing.T) {
@@ -751,9 +792,9 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		w := r.idleWatch()
 		_ = w.conn.Close()
 		r.logged("turn watch watch closed")
-		r.prompt("next", "say next")
+		r.task("next", "say next")
 		r.expect("agent_start", nil)
-		r.endPrompt("next", false)
+		r.endTurn(false)
 	})
 	t.Run("an unread watch cannot hold shutdown", func(t *testing.T) {
 		clock := &stopClock{}
@@ -762,9 +803,9 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		// prevent a turn's edges, or keep its connection open during shutdown.
 		w := r.watch(strings.Repeat("w", 1<<20))
 		r.logged("turn watch subscribed")
-		r.prompt("next", "say next")
+		r.task("next", "say next")
 		r.expect("agent_start", nil)
-		r.endPrompt("next", false)
+		r.endTurn(false)
 		clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
 		r.stopped()
 		if err := w.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
@@ -785,9 +826,9 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		w := r.watch(strings.Repeat("w", 1<<20))
 		r.logged("turn watch subscribed")
 		for range inboxPending/2 + 2 {
-			r.prompt("next", "say next")
+			r.task("next", "say next")
 			r.expect("agent_start", nil)
-			r.endPrompt("next", false)
+			r.endTurn(false)
 		}
 		r.logged("closing a turn watch that stopped reading")
 		if err := w.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
@@ -813,7 +854,7 @@ func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 // lacks, and the bridge writes no interrupt for it, though the turn it names runs.
 func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
-	turn := r.beginStopPrompt("wait finish")
+	turn := r.beginStopTurn("wait finish")
 	c := r.dialInbox()
 	for _, tc := range []struct {
 		line    map[string]string
@@ -830,23 +871,23 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 		t.Fatal("a refused line ended the turn")
 	}
 	r.release("finish")
-	r.endPrompt("prompt", false)
+	r.endTurn(false)
 	// Claude Code reads its input in order, so an interrupt written for a refused line is read
-	// before the next prompt.
-	r.prompt("next", "say next")
+	// before the next task.
+	r.task("next", "say next")
 	r.expect("agent_start", nil)
-	r.endPrompt("next", false)
+	r.endTurn(false)
 	r.expectInterrupts(0)
 }
 
 func TestTheBridgeStillRefusesClaudeCodesControlRequests(t *testing.T) {
 	r := startRig(t, []string{"FAKE_CLAUDE_CONTROL_ON_STOP=1"}, &stopClock{}, "--resume", sessionID)
-	turn := r.beginStopPrompt(toolStop)
+	turn := r.beginStopTurn(toolStop)
 	c := r.requestStop("stop", turn)
 	r.sawInput(`"request_id":"tool-check"`)
 	r.release("stop-result")
 	c.stopAnswer("stop", "stopped")
-	r.endPrompt("prompt", true)
+	r.endTurn(true)
 	r.send(shimwire.Raw{Type: "abort", JSON: []byte(`{"type":"abort","id":"shim-abort"}`)})
 	r.expect("response", map[string]any{"id": "shim-abort", "command": "abort", "success": false})
 	r.expectInterrupts(1)
@@ -854,13 +895,26 @@ func TestTheBridgeStillRefusesClaudeCodesControlRequests(t *testing.T) {
 
 func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-	turn := r.beginStopPrompt(toolStop)
+	turn := r.beginStopTurn(toolStop)
 	c := r.requestStop("exited", turn)
 	r.waitInterrupts(1)
 	// SIGTERM ends the stand-in before it writes a result (the result gate remains closed).
 	r.stopped()
 	c.deliveryAnswer("exited", "Claude Code has exited", "")
 	r.expectInterrupts(1)
+}
+
+func TestGetStateSeparatesInitializeHoldFromStreaming(t *testing.T) {
+	r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
+	r.sawInput(`"subtype":"initialize"`)
+	if state := r.stateData("during-init"); state["isStreaming"] != false || state["startupHold"] != true {
+		t.Errorf("get_state during initialize = %v, want isStreaming=false and startupHold=true", state)
+	}
+	r.release("initialize")
+	r.logged("initialize control response: success")
+	if state := r.stateData("after-init"); state["isStreaming"] != false || (state["startupHold"] != nil && state["startupHold"] != false) {
+		t.Errorf("get_state after initialize = %v, want neither streaming nor startup hold", state)
+	}
 }
 
 func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *testing.T) {
@@ -887,20 +941,26 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			if len(inputs) != 1 || !strings.Contains(inputs[0], first) {
 				t.Fatalf("first Claude input = %q, want %s only", inputs, first)
 			}
-			r.send(shimwire.Prompt{ID: "held", DeliveryID: "held-prompt", Message: "held held-prompt"})
+			// One connection, so the task and the person's message reach the bridge in this order.
+			inbox.deliver("held", "held held-task")
 			inbox.person("queued", "dispatch-queued", "say after hold")
 			r.logged("Envoy delivery queued waits")
 			r.requestStop("during-hold", "none").stopAnswer("during-hold", "nothing")
-			if r.state("startup") || strings.Contains(r.recorded(), "held held-prompt") || strings.Contains(r.recorded(), "say after hold") {
+			r.idleWatch()
+			if strings.Contains(r.recorded(), "held held-task") || strings.Contains(r.recorded(), "say after hold") {
 				t.Fatal("a turn ran during startup")
 			}
 			switch mode {
 			case "fresh":
+				if state := r.stateData("during-seed"); state["isStreaming"] != false || (state["startupHold"] != nil && state["startupHold"] != false) {
+					t.Errorf("get_state during seeding = %v, want neither streaming nor an initialize hold", state)
+				}
 				r.release("seed")
 			case "timeout":
 				clock.raise(30*time.Second - time.Nanosecond)
-				if r.state("before-timeout") {
-					t.Fatal("initialize hold ended early")
+				r.idleWatch()
+				if state := r.stateData("before-timeout"); state["isStreaming"] != false || state["startupHold"] != true {
+					t.Errorf("get_state just before initialize timeout = %v, want isStreaming=false and startupHold=true", state)
 				}
 				clock.raise(30 * time.Second)
 				r.logged("no response to initialize within 30s")
@@ -908,15 +968,15 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 				r.release("initialize")
 			}
 			w.turnState("watch", true)
-			r.expect("response", map[string]any{"id": "held", "success": true})
 			r.expect("agent_start", nil)
-			r.sawInput("held held-prompt")
+			r.sawInput("held held-task")
 			if strings.Contains(r.recorded(), "say after hold") {
-				t.Fatal("the delivery overtook the held prompt")
+				t.Fatal("the later delivery overtook the held task")
 			}
-			r.release("held-prompt")
+			r.release("held-task")
+			inbox.deliveryAnswer("held", "", "")
 			inbox.deliveryAnswer("queued", "", "")
-			r.endPrompt("held", false)
+			r.endTurn(false)
 			w.turnState("watch", false)
 			r.expectInterrupts(0)
 			if mode == "fresh" && strings.Contains(r.recorded(), `"subtype":"initialize"`) {

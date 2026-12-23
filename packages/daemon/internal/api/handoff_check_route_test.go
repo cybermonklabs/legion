@@ -66,8 +66,8 @@ func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Option
 	return h, engine, facts
 }
 
-// worksTask hands c's claim the task deliver names (its Claim is c's) and starts its turn on that
-// task, as a start row's delivery and the turn the agent takes on it do: worksLook's look of a
+// worksTask hands c's claim the task deliver names (its Claim is c's) and has the agent take it in
+// a turn, as a start row's delivery and the turn the agent takes it in do: worksLook's look of a
 // production check and worksRetro's retro after a close. The turn the claim is in ends first,
 // which retires the task it held: a machine refuses a second delivery while one is pending, so
 // the outbox's delivery waits for that anyway. It answers the claim's machine.
@@ -79,17 +79,14 @@ func (c liveClaim) worksTask(t *testing.T, deliver supervise.RequestDeliver) *su
 	}
 	ctx := context.Background()
 	if machine.Claim().State == supervise.StateWorking {
-		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: c.token}); err != nil {
-			t.Fatalf("end the turn of %s: %v", c.token, err)
-		}
+		finishesTurn(t, machine, c.token)
 	}
 	deliver.Claim = c.token
+	hasConnection(c.h, c.token)
 	if err := machine.Handle(ctx, deliver); err != nil {
 		t.Fatalf("deliver %s to %s: %v", deliver.ID, c.token, err)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: c.token, DeliveryID: deliver.ID}); err != nil {
-		t.Fatalf("start the turn of %s on %s: %v", deliver.ID, c.token, err)
-	}
+	startsTaskTurn(t, machine, c.token, deliver.ID)
 	return machine
 }
 
@@ -231,11 +228,11 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 }
 
 // The same trace one turn later. The tester's testing turn ends, which retires its task and
-// leaves the claim serving run 1 and entry 1; look 1's task is then sent and acknowledged, and no
-// turn starts within the daemon's wait for it (the wait and its take-back are driven in
-// internal/supervise, where the clock moves: TestOnlyTheTurnBoundLeavesTheTaskMarkedAsRead). An
-// Envoy notice — a CI answer — then starts a turn of the tester's own, which confirms nothing, and
-// the tester reports the testing verdict it still owes in it.
+// leaves the claim serving run 1 and entry 1; look 1's task is then published to the tester's role,
+// and the agent takes no card of it within the daemon's wait (the wait and its publish again are
+// driven in internal/supervise, where the clock moves). An Envoy notice — a CI answer — then
+// starts a turn of the tester's own, which takes nothing, and the tester reports the testing
+// verdict it still owes in it.
 //
 // That verdict names no check and gives no look id, so it is no report on production: read as
 // one, it would close the production check as a pass with nobody having looked at production.
@@ -245,9 +242,7 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t *testing.T) {
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	ctx := context.Background()
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the tester's testing turn: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	opened := recordedCheck(t, h, "LEGION-209")
 	look := supervise.CheckLook{Look: 1, OpenedAt: opened.OpenedAt}
 	id := "outbox:look:1"
@@ -255,8 +250,9 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 		Generation: 1, CheckLook: look, LookID: opened.CurrentLookID()}); err != nil {
 		t.Fatalf("deliver look 1 to the tester: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.PromptAcked{Claim: tester.token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
-		t.Fatalf("acknowledge the look's prompt: %v", err)
+	publishedTask(t, machine, id)
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
+		t.Fatalf("start the tester's own turn: %v", err)
 	}
 	c := machine.Claim()
 	if p := c.Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() || p.CheckLook != look {
@@ -395,13 +391,11 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			t.Fatalf("the implementer's row after the refusal = %+v, want no completion recorded", *row)
 		}
 
-		// The turn ends, and the retro's task the close queued behind it is the next turn's.
+		// The turn ends, and the retro's task the close queued while it ran is the next turn's.
 		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer.token}); err != nil {
 			t.Fatalf("end the implementing turn: %v", err)
 		}
-		if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: retroID}); err != nil {
-			t.Fatalf("start the retro's turn: %v", err)
-		}
+		startsTaskTurn(t, machine, implementer.token, retroID)
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
 		want := ratedReport("LEGION-208", implementer.token, 1)
 		if got := since(); !oneRetroReport(got, want) {

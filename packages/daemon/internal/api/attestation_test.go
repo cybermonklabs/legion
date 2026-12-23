@@ -316,9 +316,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 	records := record.NewStore()
 	ctx := context.Background()
 	machine := machineOf(t, tester)
-	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
-		t.Fatalf("end the turn of entry 1's task: %v", err)
-	}
+	finishesTurn(t, machine, tester.token)
 	var run record.Run
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
@@ -356,10 +354,12 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
 		t.Fatalf("start a turn of the agent's own: %v", err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: phase.Testing,
+	id := "outbox:" + run.Kept.ID
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, ID: id, Task: run.Entry.Task, Phase: phase.Testing,
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: "c"}); err != nil {
-		t.Fatalf("queue entry 2's task: %v", err)
+		t.Fatalf("deliver entry 2's task: %v", err)
 	}
+	publishedTask(t, machine, id)
 	if serving, entry := tester.claimNow(t).ServingAt(1, phase.Testing, claim.RoleTester); serving != 1 || entry != 1 {
 		t.Fatalf("the claim serves run %d entry %d, want run 1 entry 1: the case is not INFRA-9239's", serving, entry)
 	}

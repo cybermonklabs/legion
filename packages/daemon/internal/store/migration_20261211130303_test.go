@@ -362,6 +362,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	migrateThrough(t, st, 20261211130303)
 	applyVersion(t, st, claimPodReplacementHoldVersion)
 	applyVersion(t, st, deliveryShimRecordVersion)
+	applyVersion(t, st, deliveryEnvoyEventVersion)
 	applyVersion(t, st, claimStartObligationVersion)
 	applyVersion(t, st, claimWakePlaceVersion)
 	applyVersion(t, st, claimAnsweredModelVersion)

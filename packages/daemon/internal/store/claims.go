@@ -102,13 +102,14 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
 	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
-	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
+	d.queued_at, d.delivered_at, d.event_id, d.replaces, d.publish_key, d.sent_again, d.published_generation, d.published_hash,
+	d.earlier_event_id, d.earlier_publish_key, d.earlier_carried_news, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
 	d.send_failures, d.last_send_failure_at, d.last_send_error,
 	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
 	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
 	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
-	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record, coalesce(d.prompt_reason, '')`
+	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0),
+	c.wake_place, c.answered_model, c.start_obligation, coalesce(d.prompt_reason, '')`
 
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
@@ -1538,10 +1539,6 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 	if err != nil {
 		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
 	}
-	shimRecord, err := shimRecordColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
 	unconfirmed := d.ConfirmedAt.IsZero()
 	if unconfirmed {
 		if err := putBackARetakenConfirmation(ctx, tx, token, d.ID, kept); err != nil {
@@ -1562,20 +1559,25 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		assignmentRevision = int64(d.PhaseAssignmentRevision)
 	}
 	_, err = tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task,
-		phase, generation, entry, check_look, check_opened_at, queued_at, delivered_at, marked_by,
+		phase, generation, entry, check_look, check_opened_at, queued_at, delivered_at, event_id, replaces, publish_key, sent_again, published_generation, published_hash, earlier_event_id,
 		confirmed_at, interrupted, prompted, out_of_memory,
 		send_failures, last_send_failure_at, last_send_error, kept_decisions,
 		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
 		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, prompt_reason)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42)
+		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, earlier_carried_news, prompt_reason, earlier_publish_key)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
+		coalesce($25::jsonb, '{}'::jsonb), $26, $27, $28::jsonb, $29::jsonb, $30::jsonb, $31, $32, $33, $34::jsonb, $35, nullif($36::text, ''),
+		$37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47::jsonb, $48, $49)
 		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
 		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
 		entry = excluded.entry, check_look = excluded.check_look,
 		check_opened_at = excluded.check_opened_at, retro_run = excluded.retro_run, queued_at = excluded.queued_at,
-		delivered_at = excluded.delivered_at, marked_by = excluded.marked_by, confirmed_at = excluded.confirmed_at,
+		delivered_at = excluded.delivered_at, event_id = excluded.event_id, replaces = excluded.replaces,
+		publish_key = excluded.publish_key, sent_again = excluded.sent_again,
+		published_generation = excluded.published_generation, published_hash = excluded.published_hash,
+		earlier_event_id = excluded.earlier_event_id, earlier_publish_key = excluded.earlier_publish_key,
+		earlier_carried_news = excluded.earlier_carried_news,
+		confirmed_at = excluded.confirmed_at,
 		interrupted = excluded.interrupted, prompted = excluded.prompted,
 		out_of_memory = excluded.out_of_memory, send_failures = excluded.send_failures,
 		last_send_failure_at = excluded.last_send_failure_at, last_send_error = excluded.last_send_error,
@@ -1588,14 +1590,14 @@ func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.
 		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
 		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
 		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record, prompt_reason = excluded.prompt_reason`,
+		prompt_reason = excluded.prompt_reason`,
 		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
-		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
+		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.EventID, d.Replaces, d.PublishKey, d.Again, int64(d.PublishedGeneration), d.PublishedHash, d.EarlierEventID,
 		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
 		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
 		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
 		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, d.Reason,
+		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, designNews(d.EarlierCarried), d.Reason, d.EarlierPublishKey,
 	)
 	if err != nil {
 		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
@@ -1777,7 +1779,10 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		working                                              *string
 		workingIncarnation                                   string
 		deliveryID, task                                     *string
-		markedBy                                             *string
+		eventID, replaces, publishKey                        *string
+		sentAgain                                            *bool
+		publishedGeneration                                  *int64
+		publishedHash, earlierEventID, earlierPublishKey     *string
 		deliveryPhase                                        *string
 		deliveryGeneration                                   *int64
 		deliveryEntry                                        *int64
@@ -1785,7 +1790,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		assignmentEntry                                      int64
 		completedGeneration                                  int64
 		workRevision, completionRevision, assignmentRevision int64
-		shimRecord                                           []byte
 		completedPhase                                       string
 		deliveryCheckLook                                    *int
 		deliveryCheckOpened                                  *time.Time
@@ -1817,7 +1821,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		updateOpened, updateTasked                           *time.Time
 		updateSignalled, updateTold                          *time.Time
 		repository, repositoryRound                          string
-		kept, news, carried                                  []byte
+		kept, news, carried, earlierCarried                  []byte
 		ran, newsOnly                                        bool
 		retries                                              *int64
 		note                                                 *string
@@ -1873,10 +1877,11 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&c.ProcessEnded.Incarnation, &startOwedGeneration,
 		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
 		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
-		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
+		&queuedAt, &delivered, &eventID, &replaces, &publishKey, &sentAgain, &publishedGeneration, &publishedHash,
+		&earlierEventID, &earlierPublishKey, &earlierCarried, &confirmed, &interrupted, &prompted, &outOfMemory,
 		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &promptReason)
+		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &promptReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}
@@ -2031,10 +2036,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		if err != nil {
 			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
 		}
-		shim, err := shimRecordOf(shimRecord, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
 		c.Pending = &supervise.Delivery{
 			ID:         *deliveryID,
 			Reason:     promptReason,
@@ -2049,12 +2050,19 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			PhaseAssignment:         assignmentID != "" && assignmentID == *deliveryID,
 			PhaseAssignmentEntry:    assignmentEntry,
 			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
-			ShimRecord:              shim,
 			CheckLook:               supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
 			RetroRun:                supervise.RetroRun(orZeroInt(deliveryRetroRun)),
 			QueuedAt:                *queuedAt,
 			DeliveredAt:             orZero(delivered),
-			MarkedBy:                *markedBy,
+			EventID:                 *eventID,
+			Replaces:                *replaces,
+			PublishKey:              *publishKey,
+			Again:                   *sentAgain,
+			PublishedGeneration:     uint64(*publishedGeneration),
+			PublishedHash:           *publishedHash,
+			EarlierEventID:          *earlierEventID,
+			EarlierPublishKey:       *earlierPublishKey,
+			EarlierCarried:          designNews(earlierCarried),
 			ConfirmedAt:             orZero(confirmed),
 			Interrupted:             orFalse(interrupted),
 			Prompted:                orFalse(prompted),
@@ -2206,47 +2214,6 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 		return nil, nil
 	}
 	return []byte(stored.Wait), nil
-}
-
-// storedShimRecord is pending_task_deliveries.shim_record (20261215202014_delivery_shim_record):
-// what the delivery's last write knew of the shim's record of its id (supervise.ShimRecord), under
-// that delivery's id, for the reason storedResume names its delivery: a daemon of an earlier
-// release writes the claim's next delivery over the row without naming the column, and a record
-// read under another delivery's id is that leftover and says nothing.
-type storedShimRecord struct {
-	Delivery   string `json:"delivery"`
-	Generation uint64 `json:"generation"`
-	News       []byte `json:"news,omitempty"`
-	Known      bool   `json:"known,omitempty"`
-}
-
-// shimRecordColumn is d's shim record as the column holds it, nil where d records none.
-func shimRecordColumn(d supervise.Delivery) ([]byte, error) {
-	r := d.ShimRecord
-	if r.Generation == 0 {
-		return nil, nil
-	}
-	column, err := json.Marshal(storedShimRecord{Delivery: d.ID, Generation: r.Generation, News: r.News, Known: r.Known})
-	if err != nil {
-		return nil, fmt.Errorf("encode what it knew of the shim's record: %w", err)
-	}
-	return column, nil
-}
-
-// shimRecordOf is the shim record the column holds for the delivery with id, the zero value for
-// none: a null column, and one written under another delivery's id (storedShimRecord).
-func shimRecordOf(column []byte, id string) (supervise.ShimRecord, error) {
-	if len(column) == 0 {
-		return supervise.ShimRecord{}, nil
-	}
-	var stored storedShimRecord
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return supervise.ShimRecord{}, fmt.Errorf("decode what it knew of the shim's record: %w", err)
-	}
-	if stored.Delivery != id {
-		return supervise.ShimRecord{}, nil
-	}
-	return supervise.ShimRecord{Generation: stored.Generation, News: stored.News, Known: stored.Known}, nil
 }
 
 // instant is a time as a nullable column: the zero time is "not yet", which SQL says as null.

@@ -26,7 +26,7 @@ func (c *Conn) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, time
 	if err := frame.Validate(); err != nil {
 		return runtime.UnpushedWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 	}
-	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
+	answer, err := c.request(ctx, frame, id, timeout+c.rpcTimeout)
 	if err != nil {
 		return runtime.UnpushedWork{}, err
 	}
@@ -36,12 +36,12 @@ func (c *Conn) ReadUnpushed(ctx context.Context, read runtime.UnpushedRead, time
 			return runtime.UnpushedWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.UnpushedWork{}, c.refusal(shimwire.TypeReadUnpushed, answer.Error, "")
+			return runtime.UnpushedWork{}, c.refusal(shimwire.TypeReadUnpushed, answer.Error)
 		}
 		return runtime.UnpushedWork{Commits: answer.Commits, WorkingCopyChanged: answer.WorkingCopyChanged}, nil
 	case shimwire.Response:
 		if !answer.Success {
-			return runtime.UnpushedWork{}, c.refusal(shimwire.TypeReadUnpushed, answer.Error, answer.Code)
+			return runtime.UnpushedWork{}, c.refusal(shimwire.TypeReadUnpushed, answer.Error)
 		}
 	}
 	return runtime.UnpushedWork{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeReadUnpushed, answer.FrameType())

@@ -855,22 +855,17 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 		}
 		return hello, nil
 	case stream.TurnStart:
-		return supervise.StreamTurnStart{Claim: ev.Claim, DeliveryID: ev.DeliveryID}, nil
+		return supervise.StreamTurnStart{Claim: ev.Claim}, nil
 	case stream.TurnEnd:
-		return supervise.StreamTurnEnd{Claim: ev.Claim}, nil
+		return supervise.StreamTurnEnd{Claim: ev.Claim, Continues: !ev.Terminal}, nil
+	case stream.CardTaken:
+		return supervise.StreamCardTaken{Claim: ev.Claim, EventID: ev.EventID}, nil
 	case stream.ToolStep:
 		return supervise.StreamToolStep{Claim: ev.Claim, Tool: ev.Tool, CallID: ev.CallID,
 			ArgsBytes: ev.ArgsBytes, ArgsHash: ev.ArgsHash, End: ev.End, ConnSequence: ev.ConnSequence}, nil
-	case stream.PromptResult:
-		return supervise.StreamPromptResult{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID,
-			AgentInvoked: ev.AgentInvoked, Status: ev.Status, Error: ev.Error, Retryable: ev.Retryable,
-			HTTPStatus: ev.HTTPStatus, Provider: ev.Provider, Model: ev.Model, Code: ev.Code, Outcome: ev.Outcome,
-			TurnSequence: ev.TurnSequence, Generation: ev.Generation}, nil
-	case stream.LateRefusal:
-		return supervise.StreamLateRefusal{Claim: ev.Claim, DeliveryID: ev.DeliveryID, SendID: ev.SendID, Error: ev.Error, Outcome: ev.Outcome,
-			Replayed: ev.Replayed, Unanswered: ev.Unanswered, ConnSequence: ev.ConnSequence}, nil
 	case stream.Answered:
-		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
+		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model),
+			StopReason: ev.StopReason, Generation: ev.Generation}, nil
 	case stream.Closed:
 		return supervise.StreamClosed{Claim: ev.Claim}, nil
 	}
@@ -888,9 +883,7 @@ func claimOf(ev supervise.Event) claim.Token {
 		return ev.Claim
 	case supervise.StreamToolStep:
 		return ev.Claim
-	case supervise.StreamPromptResult:
-		return ev.Claim
-	case supervise.StreamLateRefusal:
+	case supervise.StreamCardTaken:
 		return ev.Claim
 	case supervise.StreamAnswered:
 		return ev.Claim

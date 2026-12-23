@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -586,17 +585,17 @@ func (r *doneByChecksRig) reviewOf(issue string, number int, head string, next p
 }
 
 // taskOf waits for the daemon's next task of c's claim and starts the turn that works it, as take
-// does, and answers the prompt that carried it. A claim the daemon launched again since c's pane
-// came up is met in its new pane first (relaunched), so the task that launch carries reaches the
-// walk. The barrier is the prompt the pane acknowledged.
-func (r *doneByChecksRig) taskOf(c *stepClaimant) shimwire.Prompt {
+// does, and answers the task. A claim the daemon launched again since c's pane came up is met in
+// its new pane first (relaunched), so the task that launch carries reaches the walk. The barrier
+// is the card the pane wrote.
+func (r *doneByChecksRig) taskOf(c *stepClaimant) rigTask {
 	r.t.Helper()
 	return r.taskWithin(c, stepRecordsWait)
 }
 
 // taskWithin is taskOf bounded by bound: a look the daemon starts at the wake a pending named waits
 // at least workflow.CheckWakeFloor for it.
-func (r *doneByChecksRig) taskWithin(c *stepClaimant, bound time.Duration) shimwire.Prompt {
+func (r *doneByChecksRig) taskWithin(c *stepClaimant, bound time.Duration) rigTask {
 	t := r.t
 	t.Helper()
 	prompt, told := c.receiveWithin(bound, r.relaunched)
@@ -604,8 +603,7 @@ func (r *doneByChecksRig) taskWithin(c *stepClaimant, bound time.Duration) shimw
 		held := r.d.claim(c.token)
 		t.Fatalf("%s was told no task within %s: the daemon holds its claim %s at generation %d", c.token, bound, held.State, held.Generation)
 	}
-	c.answer()
-	c.startTurn(prompt)
+	c.startAnsweredTurn(prompt)
 	return prompt
 }
 

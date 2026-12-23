@@ -60,7 +60,7 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 - An idle or ready role stops at once.
 
 - A role in a turn stops when that turn ends, with no deadline.
-  The stop waits for the result of the turn's prompt, so a role whose turn a provider refused keeps its task and is owed a launch for it.
+  A role whose turn ended on a provider error or with no answer of a model keeps the task that turn took, so it is owed a launch for it.
 
 - A start still in flight is cancelled, and its claim is stopped at once.
   A launch whose start has finished is stopped when its agent is ready, before it gets a task.

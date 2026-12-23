@@ -30,7 +30,7 @@ func TestPodReplacementPreparationSurvivesDeletionOfItsNoticeRecord(t *testing.T
 	next := rig.restart()
 	next.rt.ScriptSuspendedOver(podUpdatePod)
 	next.s.reconcilePodReplacementHolds(next.ctx, next.snapshot())
-	next.dyingTurnEnds(worker, "outbox:42")
+	next.dyingTurnEnds(worker)
 	if p := next.claimOf(worker).Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() {
 		t.Fatalf("restart after notice deletion lost the task: %+v", p)
 	}
@@ -180,12 +180,12 @@ func TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered
 				t.Fatal(err)
 			}
 			hold := rig.claimOf(worker).PodReplacement
-			rig.dyingTurnEnds(worker, "outbox:42")
+			rig.dyingTurnEnds(worker)
 			if err := rig.s.releasePodReplacementHold(rig.ctx, rig.tokens[worker], hold); !errors.Is(err, errPreparationAck) {
 				t.Fatalf("release = %v, want lost acknowledgement", err)
 			}
 			rig.settleAll()
-			rig.wantHeld(worker, "outbox:42", rig.workers[worker])
+			rig.wantHeld(worker, "outbox:42")
 			rig.s.reconcilePodReplacementHolds(rig.ctx, rig.snapshot())
 			rig.awaitClaim(worker, "the acknowledged recovery to settle the finished turn", func(c supervise.Claim) bool { return c.Pending == nil })
 			if c, found, err := rig.st.ReadClaim(rig.ctx, rig.tokens[worker]); err != nil || !found || c.PodReplacement != (supervise.PodReplacementHold{}) {

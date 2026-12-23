@@ -73,6 +73,7 @@ type replayBoot struct {
 	built *built
 	d     *daemon
 	gh    *replayGitHub
+	tasks *noticeListener
 	// project is the project's claim token.
 	project string
 	mu      sync.Mutex
@@ -109,6 +110,7 @@ func newReplayBoot(t *testing.T) *replayBoot {
 		t.Cleanup(server.Close)
 		return server.URL
 	})
+	b.tasks = taskListenerFor(t, &b.cfg)
 	b.cfg.PostgresDSN = pool.Config().ConnString()
 	b.cfg.AdmissionCap = 200
 	project, err := claim.ProjectToken(b.cfg.Project)
@@ -1583,13 +1585,15 @@ func (r *replayRow) connectImplementer() {
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode %s's registration: %v", r.key, err)
 	}
+	agent.takeFrom(t.Context(), r.b.tasks.takeTasks(r.implementer, session))
 	if status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: r.implementer, SessionID: session,
 		Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s's implementer = %d %s", r.key, status, body)
 	}
 	r.agent = &replayAgent{cutoverAgent: agent, session: session, secret: registered.Secret}
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to hold its implementing task", func() bool {
-		return len(agent.told()) > 0
+	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to finish the turn that took its implementing task", func() bool {
+		held := r.b.d.claim(r.implementer)
+		return len(agent.told()) > 0 && held.State == string(supervise.StateIdle) && held.Pending == nil
 	})
 }
 

@@ -1,0 +1,25 @@
+-- 20261222235540_delivery_earlier_publish_key.up.sql — the dedupe key of the earlier copy of a
+-- pending task.
+--
+-- A task whose text changes after a publication its holder may still show goes out again under a
+-- key of its own, and the copy it takes the place of stays a take of the task: earlier_event_id
+-- names that copy's stored message (20261221162418_delivery_envoy_event), and a task sent again
+-- after the bound for its take ran out on a repeat keeps its earlier copy the same way.
+-- earlier_publish_key is the dedupe key that earlier copy went under (supervise's
+-- Delivery.EarlierPublishKey, the task's taskKey when the copy was sent), so the take of the
+-- earlier card is recorded under the key the worker lane recorded that copy's send with. It is
+-- the key itself, never publish_key's '' for the delivery id. '' is a task with no earlier copy,
+-- or a row an earlier release wrote, whose earlier card's take is then recorded under the task's
+-- current key. Adding a column with a constant default writes the catalog alone, so ACCESS
+-- EXCLUSIVE on pending_task_deliveries lasts for that write.
+--
+-- The way back is the one transaction that closes this header, its last paragraph
+-- (migrations.WayBack). It drops the column, which no release before this one reads or writes,
+-- and deletes the row schema_version records for this migration, so the roll forward applies it
+-- again, and it runs twice with no error.
+--
+-- begin;
+-- alter table pending_task_deliveries drop column if exists earlier_publish_key;
+-- delete from schema_version where version = 20261222235540;
+-- commit;
+alter table pending_task_deliveries add column earlier_publish_key text not null default '';

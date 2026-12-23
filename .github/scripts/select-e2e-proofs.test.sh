@@ -541,11 +541,11 @@ for name in $every_hosted_script; do
   check "  with every key the matrix reads" \
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
+    busy-relaunch-delivery.sh | mid-turn-task.sh) omp=true ;;
     claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | plan-guidance.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
     first-message-completion.sh | first-message-failed-keep.sh | first-message-lifecycle.sh | first-message-phase.sh) omp=true ;;
     first-message-receipt.sh | first-message-removed.sh | first-message-revalidate.sh | first-message-reviewer-wait.sh) omp=true ;;
     first-message-scope.sh | first-message-stopped.sh | first-message-suspension.sh | first-message-unkept.sh) omp=true ;;
-    missed-turn-end.sh) omp=true ;;
     *) omp=false ;;
   esac
   check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"
@@ -555,6 +555,23 @@ for name in $every_hosted_script; do
   esac
   check "  and writes head_worker_image=$head" "$(is "$head_worker_image" "$head")"
 done
+
+echo "case: the hosted Envoy proofs run only on dispatch"
+for name in busy-relaunch-delivery.sh mid-turn-task.sh; do
+  check "$name is excluded from the nightly" "$(is "$(contains "$hosted_scripts" "$name")" false)"
+  : > "$real_output"
+  out=$(EVENT=workflow_dispatch REQUESTED="$name" GITHUB_OUTPUT="$real_output" "$check_script" 2>&1)
+  proofs=$(sed -n 's/^proofs=//p' "$real_output")
+  check "$name is selected by name" "$(is "$(proof_scripts)" "$name")"
+done
+
+echo "case: approved version news needs an on-demand run"
+: > "$real_output"
+status=0
+out=$(EVENT=workflow_dispatch REQUESTED=approved-version-news GITHUB_OUTPUT="$real_output" "$check_script" 2>&1) || status=$?
+check "the hosted dispatch refuses it" "$(is "$status" 1)"
+check "the refusal names the on-demand part-one command" "$(contains "$out" 'approved-version-news.sh --part one')"
+check "it emits no matrix" "$(is "$(< "$real_output")" "")"
 
 echo "case: every kind proof that reads its own head's worker image carries head_worker_image ($head_image_rows)"
 for name in $head_image_rows; do

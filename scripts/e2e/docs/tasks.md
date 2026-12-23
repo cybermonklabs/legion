@@ -184,7 +184,7 @@ If that check passes, the run ends with `FAIL control TASKS_CONTROL=<control>: t
 | PostgreSQL, `nats-server`, `git` | real |
 | GitHub | a fake REST API over a real git repository, with opened events, reviews and merges sent as envelopes on the broker |
 | runtime | the Kubernetes runtime's fake: each issue's pod is a directory of the driver's own, and nothing calls a Kubernetes API |
-| agents and models | none run: the driver plays each agent over the worker stream |
+| agents and models | none run: the driver plays each agent, taking each task the stand-in of Envoy's listener hands the agent's session with the card it writes on the worker stream |
 | the Apps' tokens, Envoy's listener | stand-ins of the driver's own |
 | a restart | the driver stops the daemon and boots it again on the same store, and the fake pod and panes stay |
 | the old issue | rows that a fixture writes on a store with the schema of the release before |

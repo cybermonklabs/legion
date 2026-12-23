@@ -104,6 +104,7 @@ func TestAStaleControllerPluginMidTurnInterruptsTheTaskChargingNothing(t *testin
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "Legion controller start"})
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	sent := h.wantPrompts(1)[0].DeliveryID
 	h.m.deps.PluginContract = 25
 

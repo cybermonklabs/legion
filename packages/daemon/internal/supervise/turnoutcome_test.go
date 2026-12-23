@@ -9,9 +9,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// report is one turn's outcome as its producer reports it, at the claim's current generation, for
-// a turn the daemon's prompt ran: the report is not marked unprompted, so that prompt's result,
-// and never the report, judges the turn (turnOutcome).
+// report is one turn's outcome as its producer reports it, at the claim's current generation,
+// not marked unprompted: turnOutcome keeps it in the claim's window of reports and judges nothing
+// of it.
 func (h *harness) report(sequence uint64, refused bool, message string) {
 	h.t.Helper()
 	h.must(RequestTurnOutcome{
@@ -53,13 +53,13 @@ func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
 	}
 }
 
-// refusedTurn ends the turn the claim is working as an Oh My Pi worker's refused turn ends: its
-// producer reports the turn refused (turnOutcome), and the result of the prompt the turn ran names
-// the status the provider answered, which alone decides what the error does (providerErrored).
+// refusedTurn ends the turn the claim is working on the task it took, as an Oh My Pi worker's
+// refused turn ends: the run's last answer stopped on the provider's error, which keeps the task
+// (taskErrored), and the turn's producer reports it refused with the status the provider
+// answered, which alone decides what the error does (unpromptedTurnEnded).
 func (h *harness) refusedTurn(sequence uint64, status int, message string) {
 	h.t.Helper()
-	h.report(sequence, true, message)
-	h.errorTurn(StreamPromptResult{Error: message, HTTPStatus: status})
+	h.errorTurn(RequestTurnOutcome{Sequence: sequence, Message: message, HTTPStatus: status})
 }
 
 // refusedUntilA400 is a working claim whose provider refused launch_failure_limit turns in a row:
@@ -79,12 +79,12 @@ func refusedUntilA400(t *testing.T) (*harness, int) {
 }
 
 // A run of refused turns fails no claim, however long it is (dispatch://INFRA-4508). Each turn
-// here ends as an Oh My Pi worker's turn ends when its provider is overloaded: the producer
-// reports it refused, and the prompt's result names a 529, an error that can clear. Twenty-five
-// such turns in a row, far past the launch failure limit at which the run used to fail the claim,
-// leave the claim working in the session it had: the task goes to that session again after every
-// turn, on the ladder's waits and with no attempt limit, and the run is handed on once
-// (Deps.ProviderErrorRunReached), at the sixth turn (providerErrorRunTold).
+// here ends as an Oh My Pi worker's turn ends when its provider is overloaded: its last answer
+// stops on the error, and the producer reports it refused with a 529, an error that can clear.
+// Twenty-five such turns in a row, far past the launch failure limit at which the run used to
+// fail the claim, leave the claim working in the session it had: the task goes to that session
+// again after every turn, on the ladder's waits and with no attempt limit, and the run is handed
+// on once (Deps.ProviderErrorRunReached), at the sixth turn (providerErrorRunTold).
 func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -131,7 +131,7 @@ func TestARunOfRefusedTurnsThatCanClearHasNoAttemptLimit(t *testing.T) {
 
 // One refused turn whose provider error cannot clear fails the claim at once. The turns before it
 // here are refused with a 529, which can clear, so the 400's turn is the launch_failure_limit-th
-// refusal in a row: the claim's failure names the status the prompt's result gave, not a run of
+// refusal in a row: the claim's failure names the status the turn's report gave, not a run of
 // refused turns, the claim keeps the task it owes for its architect, and nothing is sent again.
 func TestARefusedTurnWhoseErrorCannotClearFailsTheClaimAtOnce(t *testing.T) {
 	t.Parallel()
@@ -181,8 +181,8 @@ func TestALateReportLandsInItsOwnPlaceInTheRun(t *testing.T) {
 
 // The reports alone fail nothing either: a run of refused reports past the launch failure limit
 // is recorded and persisted, counted up to that limit, and leaves the claim where it was, with
-// its process and its session. These are reports of turns the daemon's prompts ran, which those
-// prompts' results judge, so the reports decide neither (turnOutcome).
+// its process and its session. These are reports their producer did not mark unprompted, which
+// turnOutcome records and does not judge.
 func TestARunOfRefusedReportsPastTheLimitLeavesTheClaimWhereItWas(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -256,7 +256,7 @@ func TestTheRefusedRunCarriesAcrossAGenerationThatResumesTheSameSession(t *testi
 // 429 refuses every session of the team alike — and no sign that its session is bad. Two runs here
 // are of twenty refused turns, each a plugin turn's report, one with a 429 and one with no status;
 // neither fails the claim, so it fails the way such a claim does, its process dying until its
-// launch budget runs out. A claim a prompt result's 400 failed resumes too, and so do claims that
+// launch budget runs out. A claim a refused turn's 400 failed resumes too, and so do claims that
 // failed on deaths, retried by the workflow or by an operator. Only the retry that asks for a new
 // session (`--fresh-session`, the controller's fresh_session) leaves the recorded session behind,
 // whatever failed the claim. Each row states which it wants. With freshSession as at 9e30e970,
@@ -321,7 +321,7 @@ func TestARetryResumesTheRecordedSessionUnlessItAsksForANewOne(t *testing.T) {
 	}{
 		{"a run of 20 refused turns that ends in a 429 resumes its session", refusedRun(429), byWorkflow(false), false},
 		{"a run of 20 refused turns that ends in a report with no status resumes its session", refusedRun(0), byWorkflow(false), false},
-		{"a claim a prompt result's 400 failed resumes its session", failedByA400, byWorkflow(false), false},
+		{"a claim a refused turn's 400 failed resumes its session", failedByA400, byWorkflow(false), false},
 		{"a claim that died out, retried by the workflow, resumes its session", diedOut(queuedClaim()), byWorkflow(false), false},
 		{"a claim that died out, retried by an operator, resumes its session", diedOut(rootClaim()), byOperator(false), false},
 		{"a run of 20 refused turns that ends in a 429, retried with --fresh-session, starts a new session", refusedRun(429), byWorkflow(true), true},

@@ -31,7 +31,7 @@ var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 // The fault it catches: a release whose send changes a working copy for each step, or whose later
 // roles each get a copy of their own, so the tester or the reviewer works somewhere the
 // implementer's work is not. It fails on the release before this one, which adopted the working
-// copy ahead of each phase task's prompt, a call to the runtime that the rig's startChange and this
+// copy ahead of each phase task's send, a call to the runtime that the rig's startChange and this
 // test's last check each fail on, and whose tasks offered no `legion working-copy`, so the rig's
 // roles make no copy and the implementer of b is told a directory nobody made.
 func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
@@ -107,8 +107,5 @@ func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 	}
 	if head := r.inPod(dir, "rev-parse", "HEAD"); head != r.lasts["b"] {
 		t.Fatalf("the copy %s stands at %s once b's reviewer has its task, want the commit its implementer pushed, %s", dir, head, r.lasts["b"])
-	}
-	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
-		t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v), want no send to change any copy", len(adopted), adopted)
 	}
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -51,7 +50,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 
 	composed := r.composedTask(claim.RoleReviewer, 3)
 	want := r.issuesCopy()
-	if told, ok := taskStepOf(shimwire.Prompt{Message: composed}); !ok || told.copy() != want {
+	if told, ok := taskStepOf(rigTask{Message: composed}); !ok || told.copy() != want {
 		t.Fatalf("the task this release composed for the reviewer of %s names the working copy %s in %s, want the issue's own, %s in %s. Its task: %q",
 			r.key, told.branch, told.dir, want.branch, want.dir, composed)
 	}

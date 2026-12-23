@@ -70,7 +70,7 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 			}
 			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
 			if prompt != want {
-				t.Fatalf("the reviewer's agent is sent %q, want %q: its last sentence is the daemon's", prompt, want)
+				t.Fatalf("the reviewer's agent is published %q, want %q: its last sentence is the daemon's", prompt, want)
 			}
 			if stored.Task != tc.task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",
@@ -91,9 +91,10 @@ func jsonString(t *testing.T, s string) string {
 }
 
 // sentToTheReviewer queues payload, a supervise start of LEGION-208's reviewer in reviewing, as
-// one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers the one
-// prompt the agent is sent and the delivery the reviewer's claim holds. The claim store's own
-// round trip of the delivery is the store's test (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
+// one outbox row, runs the outbox's start, brings the reviewer's agent up, and answers the text of
+// the one task published to the reviewer's claim and the delivery the claim holds. The claim
+// store's own round trip of the delivery is the store's test
+// (TestADeliveryCarriesTheFactThatItNamesItsReviewRound).
 func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -113,8 +114,7 @@ func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery
 	if err != nil {
 		t.Fatalf("reviewer claim token: %v", err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
 	runner := &outbox{
@@ -144,14 +144,14 @@ func sentToTheReviewer(t *testing.T, payload string) (string, supervise.Delivery
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	testwait.Eventually(t, "the reviewer's task to be sent", func() bool { return len(conn.Prompts()) > 0 })
-	prompts := conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the reviewer's agent was sent %d prompts, want the one task", len(prompts))
+	testwait.Eventually(t, "the reviewer's task to be published", func() bool { return len(tasksOf(sup).to(token)) > 0 })
+	sent := tasksOf(sup).to(token)
+	if len(sent) != 1 {
+		t.Fatalf("the reviewer's claim was published %d tasks, want the one task", len(sent))
 	}
 	pending := machine.Claim().Pending
 	if pending == nil {
 		t.Fatalf("the reviewer's claim holds no delivery once its task was sent")
 	}
-	return prompts[0].Message, *pending
+	return sent[0].Message, *pending
 }

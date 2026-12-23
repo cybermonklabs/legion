@@ -26,6 +26,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -452,6 +453,7 @@ func (r *owedWriteRig) boot() {
 	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: switcher, Specs: outboxSpecs{},
+		Tasks: supervisorTasks(sup),
 		Clock: stillClock{}, Log: slog.New(slog.NewJSONHandler(logs, nil)),
 		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
@@ -508,12 +510,15 @@ func (r *owedWriteRig) turnStart(role claim.Role) supervise.Event {
 	return supervise.StreamTurnStart{Claim: r.token(role)}
 }
 
-// nudge is an event that drives a decision and writes nothing of its own: a prompt result naming
-// a delivery the claim does not hold, which the fence drops before the table. The repair at the
-// head of Handle still runs, so what a test measures around it is the owed write alone.
+// nudge is an event that drives a decision and writes nothing of its own: a model's answer of a
+// launch no claim reaches, which the fence drops before the table (supervise.StreamAnswered is held
+// to the claim's launches). It reads nothing of the machine, which a test may post it to while a
+// decision holds it. The repair at the head of Handle still runs, so what a test measures around it
+// is the owed write alone.
 func (r *owedWriteRig) nudge(role claim.Role) supervise.Event {
 	r.t.Helper()
-	return supervise.StreamPromptResult{Claim: r.token(role), DeliveryID: "no delivery of this claim", AgentInvoked: true}
+	return supervise.StreamAnswered{Claim: r.token(role), Model: workedProvider + "/" + workedModel, StopReason: "stop",
+		Generation: math.MaxUint64}
 }
 
 // held is the claim as its machine holds it.

@@ -3334,7 +3334,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// The claimant's registration is the record this listener's cache holds (Get), in any
 		// state, until the bucket's maximum age would drop it: a claimant whose last registration
 		// is past the gone horizon is granted as one that registered a moment ago, since a Legion
-		// pane's claim boot stops its pane on a 404 here (claimRoleAtFirstTurn,
+		// pane's claim boot stops its pane on a 404 here (claimReadyRole,
 		// packages/pi-shared/src/legion-claim-core.ts). On a cache miss the record is read from
 		// the session bucket stream's leader (RefreshFromLeader) within roleHolderReadTimeout,
 		// timed on the route's clock (clock.WithShownTimeout), so one another listener wrote a

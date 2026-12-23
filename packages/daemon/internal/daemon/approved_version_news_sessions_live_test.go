@@ -34,8 +34,10 @@
 // repositories as the package's repositoriesGitHub answers them and the pull request of each member
 // a reviewer is launched from, and no session has a GitHub credential. The two Apps' tokens are
 // workflowTokenRecorder's placeholders. The daemon's own notices go to the package's
-// noticeListener, so a session hears what the daemon sends only as a task on its worker stream,
-// and what it hears over Envoy is another session's message. The runtime launches only the claims
+// noticeListener, and its tasks to the listener the panes register with, through a front of the
+// driver's own (paneEnvoyOn, live_agent_proof_test.go): so what a session hears of the daemon is
+// the tasks published to its role, each an Envoy card, and every other Envoy message it reads is
+// another session's. The runtime launches only the claims
 // a run seeds: a phase the daemon starts beyond them (the implementer a stale reviewer's move back
 // starts) is refused, so no session runs that the step did not ask for.
 //
@@ -159,7 +161,6 @@ import (
 	"flag"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -535,9 +536,8 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	notices := newNoticeListener()
-	envoy := httptest.NewServer(notices)
-	t.Cleanup(envoy.Close)
-	cfg.EnvoyURL = envoy.URL
+	envoy := paneEnvoyOn(t, s.listener, s.natsURL, notices)
+	cfg.EnvoyURL = envoy.url
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -553,7 +553,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	r := &sessionsRun{
 		liveAgentProof: liveAgentProof{
 			liveProof: liveProof{t: t, cfg: cfg, notices: notices, st: st, records: record.NewStore(), project: project},
-			legion:    s.legion, omp: s.omp,
+			legion:    s.legion, omp: s.omp, envoy: envoy,
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 	}
@@ -783,7 +783,8 @@ func (r *sessionsRun) launchedPrompt(token claim.Token) string {
 }
 
 // deliver gives role on member task through the operator's route, as `legion claims deliver`
-// does: the task reaches the session once it is between turns.
+// does: the daemon publishes it to the role at once, and the session reads its card at its next
+// step, or starts a turn for it when it is idle.
 func (r *sessionsRun) deliver(member *sessionsMember, role claim.Role, task string) {
 	r.t.Helper()
 	token := r.token(member, role)

@@ -18,7 +18,8 @@ import (
 
 // deliveryShimRecordVersion is 20261215202014_delivery_shim_record.up.sql, which tests outside its
 // own file name: a test that stops at an earlier version and then reads or writes a claim through
-// this release's code applies it first, since that code names pending_task_deliveries.shim_record.
+// this release's code applies it first, since deliveryEnvoyEventVersion, which that code needs,
+// drops the column it adds.
 const deliveryShimRecordVersion = 20261215202014
 
 // databaseState is what a round trip of a migration must give back: the schema as schemaShape

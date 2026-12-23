@@ -110,9 +110,7 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 				Phase: phase.Testing, Generation: 1, Entry: 4, Role: claim.RoleTester, PlanTask: "a"})
 			machine := keyed.worksTask(t, supervise.RequestDeliver{ID: "outbox:reviewer-entry-2", Task: "Review task b.",
 				Phase: phase.Reviewing, Generation: 1, Entry: 2, Role: claim.RoleReviewer, PlanTask: "b"})
-			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: keyed.token}); err != nil {
-				t.Fatalf("retire the reviewer's entry 2: %v", err)
-			}
+			finishesTurn(t, machine, keyed.token)
 			if c := machine.Claim(); c.Pending != nil || c.ServingEntry(claim.RoleTester) != 4 || c.ServingEntry(claim.RoleReviewer) != 2 {
 				t.Fatalf("the retired claim = %+v, want no pending task, tester entry 4 and reviewer entry 2", c)
 			}

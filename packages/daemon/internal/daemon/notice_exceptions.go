@@ -558,7 +558,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 		}
 		stopped := stoppedWithTree(lingers, held)
 		if lingers && !stopped && held.ProjectReleased() {
-			_, starts, err := r.bootStartComing(ctx, held)
+			starts, err := r.bootStartComing(ctx, held)
 			if err != nil {
 				return err
 			}

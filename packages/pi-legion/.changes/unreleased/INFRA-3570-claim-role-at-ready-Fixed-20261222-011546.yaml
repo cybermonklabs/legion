@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A Legion pane starts claiming its Envoy role as soon as the daemon answers `claims/ready`.
+  Its first task can reach the role without a turn already running. Role claims refused with
+  HTTP 503 still retry.
+time: 2026-12-22T01:15:46.661575166Z
+custom:
+    Issue: INFRA-3570

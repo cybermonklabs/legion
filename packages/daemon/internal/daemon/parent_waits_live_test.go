@@ -27,7 +27,9 @@
 // ENVOY_NOTIFICATIONS stream for the child's moves, and GitHub's pull-request envelopes on the
 // same stream for the opening and the merge of the child's pull request; the daemon's own HTTP
 // routes for each role's registration, readiness, grants, the architect's release_children and the
-// implementer's completion; and the daemon's worker stream for the implementer's turns.
+// implementer's completion; each task the daemon publishes to the implementer's Envoy topic, which
+// the listener stand-in hands its session; and the daemon's worker stream for the implementer's
+// turns and its take of each task (the task's card).
 // The second run also applies controller observations through the supervising hook, with the
 // daemon's own mirror, workflow and admission handlers.
 // Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
@@ -226,7 +228,7 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 	r.arch.ready()
 	r.note("the architect is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
-	r.imp.startTurn("")
+	r.imp.startTurn()
 	r.note("the implementer is registered and ready on the launch this boot made, and began a turn of its own on its implementing phase")
 	state := r.waitForState(r.key+" implementing in its slot with its implementer registered", func(state api.State) bool {
 		root := state.Issues[r.key]
@@ -358,9 +360,9 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 // Step 4. The child's pull request opens and merges, as GitHub's events say, and a person then
 // closes the child, as Dispatch's event says. The admission pass of that event finds no open
 // child under the root, which goes back to the start it held, implementing, takes a slot and is
-// out of admission.blocked; its implementer, idle on its own connection, is started with the task
-// it held, which now names the child that merged during the wait with its pull request, and which
-// asks for no merge of the default branch (dispatch://INFRA-3320 R12).
+// out of admission.blocked; its implementer, idle, is started with the task it held, which now
+// names the child that merged during the wait with its pull request, and which asks for no merge
+// of the default branch.
 func (r *parentWaitsLive) rootComesBack() {
 	t := r.t
 	childPullRequest := func(want record.PullRequestState) func(api.State) bool {
@@ -387,13 +389,13 @@ func (r *parentWaitsLive) rootComesBack() {
 	r.note("read back: %s done; %s in %s holding slot %s, out of admission.blocked, its implementer given entry %d",
 		r.child, r.key, root.Phase, slotOf(root), root.GivenEntry)
 	merged := fmt.Sprintf("These Dispatch children of %s merged during the wait: %s (pull request %s#%d).", r.key, r.child, liveRepo, r.childPR)
-	prompt := r.imp.takeTask(merged)
+	task := r.imp.takeTask(merged)
 	for _, unsaid := range []string{"merge the default branch", "full test round"} {
-		if strings.Contains(prompt.Message, unsaid) {
-			t.Fatalf("the implementer was prompted %q, want no %q in it: the return asks for no forward merge", prompt.Message, unsaid)
+		if strings.Contains(task.Message, unsaid) {
+			t.Fatalf("the implementer was sent the task %q, want no %q in it: the return asks for no forward merge", task.Message, unsaid)
 		}
 	}
-	r.note("read back: the implementer's connection was sent its start, which it took — %s", prompt.Message)
+	r.note("read back: the implementer was sent its start over Envoy, which it took — %s", task.Message)
 }
 
 // publishChildPullRequest publishes GitHub's event of action on the child's pull request, from its

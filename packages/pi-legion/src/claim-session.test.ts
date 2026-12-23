@@ -21,7 +21,7 @@ mock.module("@oh-my-pi/pi-coding-agent", () => ({
 
 const { attributionInputs, createClaimSession } = await import("./claim-session");
 
-restoreEnvironment(["LEGION_BOOT_TOKEN", "LEGION_STATE_DIR", "LEGION_CLAIM_FIRST_TURN_BOUND_MS"]);
+restoreEnvironment(["LEGION_BOOT_TOKEN", "LEGION_STATE_DIR"]);
 afterEach(() => resetEnvoyPluginInterfaceForTests());
 
 const ROOT_TRANSCRIPT =
@@ -123,23 +123,22 @@ function settled(): Promise<void> {
 }
 
 /** The pane's claim, booted against a daemon that registers it and answers its ready with
- * `options.ready` (a 204 by default), with a first-turn bound of 0. Envoy's one bound instance
- * refuses each claim with `options.claimError`, by default naming the session's stop
+ * `options.ready` (a 204 by default). Envoy's one bound instance can refuse each claim with
+ * `options.claimError`, by default naming the session's stop
  * (`RoleClaimStoppingError`), as pi-envoy's instance does once its stop began; `reached` settles
  * once a claim reached it. The host's stop is `options.hostStop`; by default none has begun.
  * Every exit the claim makes is recorded, in `exits` and as `exit <code>` on `options.steps`, and
  * `exited` settles at the first. */
 function pane(
   options: {
-    readonly ready?: () => Response;
+    readonly ready?: () => Response | Promise<Response>;
     readonly hostStop?: () => Promise<void> | undefined;
     readonly steps?: string[];
-    readonly claimError?: (role: string) => Error;
+    readonly claimError?: (role: string) => Error | undefined;
   } = {}
 ) {
   process.env.LEGION_BOOT_TOKEN = fixtureSecret("boot");
   process.env.LEGION_STATE_DIR = STATE_DIR;
-  process.env.LEGION_CLAIM_FIRST_TURN_BOUND_MS = "0";
   const registered = readFileSync(
     path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
     "utf8"
@@ -161,7 +160,11 @@ function pane(
     claim: async (_sessionID, role) => {
       claims.push(role);
       reached.resolve();
-      throw options.claimError?.(role) ?? new RoleClaimStoppingError(role);
+      const refusal =
+        options.claimError === undefined
+          ? new RoleClaimStoppingError(role)
+          : options.claimError(role);
+      if (refusal !== undefined) throw refusal;
     },
     subscribe: async () => undefined,
     sessionID: () => PANE_SESSION,
@@ -185,36 +188,55 @@ function pane(
   return { claim, context, claims, exits, exited: exited.promise, reached: reached.promise };
 }
 
-// The pane's stop has begun when its first-turn bound comes (R24 of dispatch://INFRA-3589): the
-// claim it would make exits nothing and writes nothing, so the stop's role release and DELETE
-// run to their end. Either the session's `session_shutdown` told the claim session so, or, in
-// RPC mode where a SIGTERM emits none, Envoy refused the claim naming the stop. The control is
-// the row after these.
+it("starts claiming the Envoy role during pane boot, with no agent turn", async () => {
+  const steps: string[] = [];
+  const { claim, context, claims } = pane({
+    ready: () => {
+      steps.push("ready answered");
+      return new Response(null, { status: 204 });
+    },
+    claimError: (role) => {
+      steps.push(`claimed ${role}`);
+      return undefined;
+    },
+  });
+
+  await claim.bootstrap(context);
+
+  expect(claims).toEqual(["legion-legion-legion-208-architect"]);
+  expect(steps).toEqual(["ready answered", "claimed legion-legion-legion-208-architect"]);
+});
+
+// A run overtaken by shutdown must not claim a role or exit on its own. In RPC mode SIGTERM
+// can stop Envoy without calling `session_shutdown`, so its claim refusal must also be quiet.
 describe("a claim whose session's stop has begun", () => {
   it("is not made once the session's shutdown stopped the claim session, and exits nothing", async () => {
-    const { claim, context, claims, exits } = pane();
+    const readyPosted = Promise.withResolvers<void>();
+    const readyAnswer = Promise.withResolvers<Response>();
+    const { claim, context, claims, exits } = pane({
+      ready: () => {
+        readyPosted.resolve();
+        return readyAnswer.promise;
+      },
+    });
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
-    // On Bun's fake clock the bound runs only once the row moves the clock past it.
-    jest.useFakeTimers();
     try {
-      await claim.bootstrap(context);
-      // The bound is armed and has not run: the stop begins first.
+      const boot = claim.bootstrap(context);
+      await readyPosted.promise;
       claim.stop();
-      // The clock moves past the bound's 0 ms: had the stop left the bound armed, its claim would
-      // have started by then.
-      jest.advanceTimersByTime(1);
-      await settled();
+      readyAnswer.resolve(new Response(null, { status: 204 }));
+      await boot;
 
       expect(claims).toEqual([]);
       expect(exits).toEqual([]);
       expect(lines).not.toHaveBeenCalled();
     } finally {
-      jest.useRealTimers();
+      readyAnswer.resolve(new Response(null, { status: 204 }));
       lines.mockRestore();
     }
   });
 
-  it("that Envoy refuses naming the stop, at the bound, says nothing and exits nothing", async () => {
+  it("that Envoy refuses naming the stop says nothing and exits nothing", async () => {
     const { claim, context, claims, exits, reached } = pane();
     const lines = spyOn(console, "error").mockImplementation(() => undefined);
     try {
@@ -231,10 +253,9 @@ describe("a claim whose session's stop has begun", () => {
   });
 });
 
-// The control of the rows above: the same claim, made at the bound with no stop begun, which
-// Envoy refuses for another reason. The pane says why on its log line and exits 1.
+// Without a shutdown, a refusal logs the reason and exits 1.
 describe("a claim with no stop begun", () => {
-  it("control: that Envoy refuses for another reason at the bound says why and exits 1", async () => {
+  it("control: that Envoy refuses for another reason says why and exits 1", async () => {
     const { claim, context, claims, exits, exited } = pane({
       claimError: (role) => new Error(`Envoy role ${role} is held by live session ses_other`),
     });

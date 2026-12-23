@@ -406,15 +406,6 @@
 #                                 which `rig.sh plans-capture` writes (required)
 #   SKILL_SCENARIOS_GUIDANCE_MODELS  forms A, C and D: "<claude model> <gpt model>", the ids the
 #                                 guidance names (owner-walk.ts world), the ids the gateway lists
-#   SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS
-#                                 `batch-scored`: a whole number from 0 to 999999999, the owner's
-#                                 LEGION_CLAIM_FIRST_TURN_BOUND_MS (owner_launch), how long its
-#                                 claim boot waits for the session's first turn before it claims
-#                                 the role and the listener hands over what it kept for it; unset,
-#                                 the pane names none and the plugin waits its default, 30 s
-#                                 (packages/pi-shared/src/claim-first-turn-bound.ts). Production
-#                                 never sets this; owner-cases.sh writes it into each owner-cases
-#                                 owner's pane too (owner_cases_launch)
 #   SKILL_SCENARIOS_TURN_TIMEOUT  `batch-scored`: seconds each turn of an owner's run may take, a
 #                                 whole number from 1 to 999999999, in place of
 #                                 SKILL_SCENARIOS_TIMEOUT (launch_rpc's BOUND, scored_session); the
@@ -3387,17 +3378,13 @@ launch_env() {
 # unless they are given) and adds its pane variables to $R/pane.env. The request, answer and pane
 # can name the batch's NATS URL, including a credential, so each is owner-only: the request through
 # owner_only; the answer under umask 077, because the label removes and recreates it; the pane
-# through base_env, whose appends keep its mode. The pane names LEGION_CLAIM_FIRST_TURN_BOUND_MS
-# only when SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS is set (the header); otherwise the plugin uses
-# its default. The pane's Dispatch is its caller's to add: the run's own proxy (scored_session) or
-# a case's replay (owner_cases_session).
+# through base_env, whose appends keep its mode. The pane's Dispatch is its caller's to add:
+# the run's own proxy (scored_session) or a case's replay (owner_cases_session).
 owner_launch() {
   launch_request "${3:-$R/texts/world-request.json}" "${4:-$R/texts/world-answer.json}" "$1" "${2:-}" "${@:5}" |
     owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
   launch_env "$R/texts/launch-answer.json" >>"$R/pane.env"
-  [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
-    echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS" >>"$R/pane.env"
 }
 
 # owner_daemon PROJECT SUBJECT ROLE REPOSITORY BRANCH [PHASE] ARG... makes the run's boot secret,
@@ -3949,10 +3936,8 @@ forward_current() {
 # its issue's close once that retro reports, so a pane that completed its phase and then exited
 # has ended its run. A live pane's run ends after its first model turn when its turn is idle and
 # the newest claims/activity reports no background work and no reminder, in a status written after
-# the transcript last changed. A pane idle before its first turn is running: an architect at a
-# notice takes its Envoy role, and with it the daemon's notices, only at that turn or at its claim
-# bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so until then it is idle with no work and has done
-# nothing. It reads one copy of the file (`cp -p` keeps its time), so the words and
+# the transcript last changed. A pane idle before its first turn is still running: it has done no
+# work yet. It reads one copy of the file (`cp -p` keeps its time), so the words and
 # the time it judges are of one status, never an older status's words and a newer one's time.
 forward_status() {
   [ -s "$R/status.json" ] || { echo none && return 0; }
@@ -5334,12 +5319,7 @@ cmd_batch_scored() {
       [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
       fail "smoke requires one held case, the plain stand-in and one claude slot of a forward scenario"
   fi
-  # The plugin reads a value that is no whole number as its 30 s default, with a warning in the
-  # session's log alone, so a misspelt bound would wait the clock it was set to cut.
-  [[ ${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
-    fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
-  # A turn's bound goes into launch_rpc's $((SECONDS + bound)), so it is held to the same range as
-  # the cap above, for the same reason.
+  # A turn's bound goes into launch_rpc's $((SECONDS + bound)), so cap it at nine digits.
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
   # pi-envoy reads a cap that is no whole number from 1 to its 30 s default as that default, with

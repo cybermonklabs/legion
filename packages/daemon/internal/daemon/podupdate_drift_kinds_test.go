@@ -175,15 +175,15 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 		task := "work the phase, " + string(role)
 		rig.handle(role, supervise.RequestDeliver{Claim: rig.tokens[role], Task: task, ID: "outbox:held-" + string(role)})
 		rig.settle(role)
-		if prompts := rig.workers[role].Prompts(); len(prompts) > 0 {
-			t.Fatalf("the %s was prompted %+v while its round was open, want its task held", role, prompts)
+		if sent := rig.published(role); len(sent) > 0 {
+			t.Fatalf("the %s was published %+v while its round was open, want its task held", role, sent)
 		}
 		return task
 	}
 	wantTaskSent := func(t *testing.T, rig *podUpdateRig, role claim.Role, task string) {
 		t.Helper()
 		rig.awaitClaim(role, "the round to end with its held task sent", func(c supervise.Claim) bool {
-			return c.UpdateRound == "" && slices.ContainsFunc(rig.workers[role].Prompts(), func(p fake.Prompt) bool { return p.Message == task })
+			return c.UpdateRound == "" && slices.ContainsFunc(rig.published(role), func(sent rigTask) bool { return sent.Message == task })
 		})
 	}
 

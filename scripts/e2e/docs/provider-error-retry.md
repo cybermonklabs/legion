@@ -1,65 +1,69 @@
 # provider-error-retry.sh
 
-- `provider-error-retry.sh`
+The proof shows that the daemon retries tasks after transient provider errors and that an operator can retry a worker after a terminal provider error without an issue hold.
 
-  a turn that ends in a provider error keeps its task, and the operator restarts the claims such turns leave (dispatch://INFRA-956 R2 and R3), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with three real `omp --mode rpc` panes under the real `legion worker-shim`, each carrying this checkout's two plugins and answered by a model stand-in of the driver's own:
-  a 529 keeps the task on the claim and the daemon sends it to the same session again after 30 s, 60 s and 120 s;
-  the sixth such turn in a row tells the project's controller once and holds nothing (the daemon tells the issue's architect too, and this script reads the controller's copy alone);
-  an OpenAI `finish_reason: content_filter` with no fallback model left carries no HTTP status at all, so the task goes again after 30 s, holding the issue for nobody;
-  an HTTP 400 fails the tester's claim without holding the issue, and the architect is told when automatic restarts stop.
-  The built `legion claims stop`, `legion claims retry --fresh-session` and `legion claims list` drive and read the planner's and tester's claims against the same daemon.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git` and `jj` 0.38 or later; no cluster and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it
+## Run the proof
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
-  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/provider-error-retry.sh     # → "provider error retry e2e: PASS in <n>s", exit 0
+  LEGION_TEST_PG_DSN='postgres://test@127.0.0.1:5432/legion_test?sslmode=disable' \
+  bash scripts/e2e/provider-error-retry.sh
 ```
 
-dispatch://INFRA-956's live proof that a turn ending in a provider error keeps the worker's task (its R2) and that the operator restarts the claims such turns leave (its R3), with real agents rather than a fake runtime.
-It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no kube context and no tmux, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run it.
-`LEGION_OMP_PATH` is required and names the Oh My Pi every pane runs, an absolute executable:
-the proof launches real agents and guesses no build, and in a Legion worker pod that binary is the fleet's build rather than the branch's fetch, which the driver prints.
-`LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
-the script starts none, so CI's service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback address.
-The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
-The broker is the run's own, as for [`conflict-no-takeover.sh`](./conflict-no-takeover.md#conflict-no-takeoversh).
-The first three ladder gaps use wall clock between the daemon's sends: 30 s, 60 s and 120 s.
-The daemon's `ladderClock` shortens only the fourth and fifth gaps, since waiting them out would add twelve minutes and measure the same doubling.
-The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s, the run `conflict-no-takeover.sh` and `child-adoption.sh` make too.
+Run from a Linux checkout with `bash`, `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, libpq and `bun`.
+Run `bun install` at the checkout root before running the proof.
+`LEGION_OMP_PATH` names the absolute path to the executable Oh My Pi binary, and the driver prints its version.
+`LEGION_TEST_PG_DSN` names the caller's PostgreSQL server, which the daemon migrates and uses.
+Set `LEGION_E2E_NATS_BIN` to use an existing `nats-server` executable instead of building the pinned one.
+The run needs no Docker, Kubernetes context or tmux.
+
+[`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) runs four checks.
 
 | check | what it holds |
 | :--- | :--- |
-| `prerequisites` | `LEGION_TEST_PG_DSN` is set (the DSN itself is not printed), `go`, `awk` and `python3` are on PATH, the DSN names a loopback host ([`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_dsn` reads it, and a host that is not `127.0.0.1`, `localhost` or `::1` ends the run with exit 2 before the driver is built), and a `nats-server` is named or built; the script itself refuses a missing or non-executable `LEGION_OMP_PATH` before this |
-| `broker` | that `nats-server`, with JetStream, listening on a loopback address of the run's own and ready |
-| `driver` | a test binary of `TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive` (`internal/daemon/provider_error_retry_live_test.go`, `-tags e2e`) |
-| `proof` | the five steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
+| `prerequisites` | `LEGION_TEST_PG_DSN` is set but not printed and names `127.0.0.1`, `localhost` or `::1`; `go`, `awk` and `python3` are on `PATH`; a `nats-server` is named or built; an unset or non-loopback database input is refused with exit 2 before building the driver or starting the broker; a missing or non-executable `LEGION_OMP_PATH` is refused with exit 1 before these checks |
+| `broker` | The proof starts its own loopback `nats-server` with JetStream. |
+| `driver` | The runner builds the daemon test binary with `-tags e2e` for `TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive` in `packages/daemon/internal/daemon/provider_error_retry_live_test.go`. |
+| `proof` | The runner runs that exact test and requires its `--- PASS` line; a skip or an unmatched test is not a pass. |
 
-The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and broker, and seeds three independent root issues: one in planning, one in implementation and one in testing.
-Each of those workers is seeded mid-launch with the task its phase's start left pending on its claim, because admission starts the phase of a slotted worker that holds no task (`internal/admit/admit.go`'s `resumeSlottedWorkers`), which would otherwise hand the claim its phase's resume task before the driver gave it anything and have every deliver refused `a delivery is already pending`.
-The planner's is the task step 1 measures, and the ladder keeps it unconfirmed, which is what keeps the repair off that claim while step 5 leaves it stopped; the other two are warm-up tasks their stand-ins answer before the step that drives them arms them for refusals.
-The testing task starts at step 3 with entry 1 recorded and given to the tester, so the workflow counts the tester's failure against that entry and can send its stored task again.
-The proof sets `launch_failure_limit` to `1` so one loss at that entry stops the automatic restart and leaves the claim failed for the operator.
-Each worker is a real `omp --mode rpc` under the real `legion worker-shim`, started by the package's own local runtime (`internal/daemon/localruntime_live_test.go`), which makes a pane a child process group rather than a tmux window, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own.
-The agents register, report ready, take their tasks and report each turn's result over the daemon's own HTTP routes and worker stream, as they do in production.
-What stands in is the model endpoint and nothing else: three HTTP stand-ins of the driver's own, one per pane.
-`overloaded` answers every request 529 with `retry-after: 3600`, which is over Oh My Pi's own cap for a retry delay, so one send is one request and the host's retries hide none of the ladder's gaps;
-`filtered` streams text and then ends an OpenAI chat completion `finish_reason: content_filter`, which Oh My Pi reports with no HTTP status at all, and that role's chain names one model, so no fallback is left;
-`malformed` answers 400 with an `invalid_request_error` body while armed, which Oh My Pi reports as a non-retryable HTTP 400.
-Those two answer a turn that ends until the step that drives them arms them, which is how their claims answer the warm-up task the seed left pending; `overloaded` is armed from the start, because the task its claim holds at boot is the ladder step 1 measures.
-Each pane's Oh My Pi overlay sets `retry.enabled: false`, so the host walks no chain of its own and every failed turn reaches the daemon.
+On success the script exits 0 and prints `provider error retry e2e: PASS in <n>s (evidence: <dir>)`.
+
+## What the proof checks
+
+The driver boots the whole daemon through `run`, the function `legion start` calls, and seeds three independent root issues in planning, implementing and testing.
+Each claim starts mid-launch with a pending task so admission does not insert a different task before the proof starts.
+The planner's pending task is the one the retry ladder measures.
+The implementer and tester complete their pending tasks before the driver arms their providers.
+The tester's fixture records a run of the `default` task at testing place 3, entry 1, and gives that entry to its claim.
+The proof sets `launch_failure_limit` to `1` so one loss at that entry stops automatic restarts.
+
+Each worker runs `omp --mode rpc` under `legion worker-shim` with this checkout's two plugins.
+The daemon publishes tasks to the workers' roles through a real Envoy listener on a separate local `natsd`.
+Oh My Pi writes the card's `message_end` on the worker stream, and the proof matches the daemon's take record to the event ID the listener returned.
+
+The `overloaded` model endpoint returns HTTP 529 with `retry-after: 3600` so Oh My Pi surfaces the refusal without its own retries.
+The `filtered` endpoint ends an OpenAI completion with `finish_reason: content_filter`, which Oh My Pi reports without an HTTP status.
+The `malformed` endpoint returns HTTP 400 with an `invalid_request_error` body while armed and completes a turn successfully when disarmed.
+Each worker has one model and its Oh My Pi overlay sets `retry.enabled: false`.
+The ladder uses wall clock for the first three waits, 30 s, 60 s and 120 s.
+`ladderClock` drives the 4-minute and 8-minute timers after 2 s each, and the driver still checks the original armed durations.
+
+After a content filter, the pinned Oh My Pi [cools the filtered model for five minutes](https://github.com/cybermonklabs/oh-my-pi/blob/v18.18.6-sami.20261221-233719/packages/coding-agent/src/session/model-router.ts#L236-L245) and [waits for that route](https://github.com/cybermonklabs/oh-my-pi/blob/v18.18.6-sami.20261221-233719/packages/coding-agent/src/session/agent-session.ts#L5612-L5614) before it reads the retry card.
+The proof checks the daemon's 30-second publication separately, then checks the worker's matching card take and the next model request after the cooldown.
+
+The driver prints `== <name>` and `ok <name>` around each step.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder` | nothing: the task the planner's claim has held since the daemon booted, whose stand-in answers 529 | the daemon's own first send of it, read off the delivery's read mark, then its five re-sends of that same task to that same session, each at its own armed wait (30 s, 60 s and 120 s of wall clock, then the two driven ones), the claim neither failed nor empty-handed, the issue not held, and the stand-in asked once per send for a request carrying the task itself |
-| `step2-the-sixth-turn-in-a-row-tells-the-controller` | nothing: the sixth turn of that run | exactly one `provider-errors` notice on the project's controller's role topic (`notifications.role.legion-<project>-controller`), naming the run of six turns, with the issue still in its phase — the notice ends no run, and no attempt limit holds the issue |
-| `step3-a-content-filter-carries-no-status-and-the-task-goes-again` | one task delivered to the implementer once it has answered the warm-up task its seed left pending, with its stand-in then armed to end every turn with a content filter | the turn reported with no HTTP status at all, the task sent again after 30 s, the claim still holding it, the issue still `implementing` and its architect told nothing |
-| `step4-a-400-fails-the-claim-without-holding-the-issue` | an operator delivery to the warmed-up tester, with its provider armed to return 400 | the daemon records a non-retryable HTTP 400 and a failed claim that kept the same delivery; the issue remains in testing and its task stays at step 3, entry 1, with no hold or new launch; its architect gets one `worker-died` with the provider failure and one `worker-restarts-stopped` naming the exact tester claim, step, entry and limit |
-| `step5-the-operator-stops-retries-and-reads-the-claims` | the built `legion claims stop` and `legion claims retry --fresh-session` on the planner, `legion claims list`, and the same fresh retry on the tester after its provider accepts requests again | the planner retires, then receives its kept ladder task in a new session; the failed tester starts a new session without resuming the old one and sends a model request with the stored testing task, with the issue still in testing on the same task and entry |
+| `step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder` | The planner's seeded task first meets HTTP 529 and is retried five times. | The first send comes from the stored delivery; each subsequent send follows the ladder's recorded wait; the same delivery reaches the same session under distinct publish keys and the worker takes all six matching cards; the provider receives the task, the claim keeps it without failing, and the issue is not held |
+| `step2-the-sixth-turn-in-a-row-tells-the-controller` | The planner's sixth provider error. | Exactly one `provider-errors` notice on the project's controller role names six consecutive turns; the issue is not held. |
+| `step3-a-content-filter-carries-no-status-and-the-task-goes-again` | An operator delivery to the warmed-up implementer whose provider now ends each turn with a content filter. | The first turn takes the task and reports no HTTP status; after 30 s the daemon republishes the same delivery to the same session under a new key; after the model cooldown the worker takes the new card and the provider receives the task again; the claim keeps the task, the issue stays `implementing`, and the architect gets no `held` notice |
+| `step4-a-400-fails-the-claim-without-holding-the-issue` | An operator delivery to the warmed-up tester whose provider now returns HTTP 400. | The tester takes the published card and fails with cause `provider_error`, keeping that delivery; the issue stays in testing at generation 1, with its `default` task running at place 3, entry 1; there is no automatic launch or issue hold; the architect gets one `worker-died` naming the provider failure and one `worker-restarts-stopped` naming the claim, place, entry and limit, but no `held` notice |
+| `step5-the-operator-stops-retries-and-reads-the-claims` | `legion claims stop` on the planner, `legion claims retry --fresh-session` on both workers, and `legion claims list` against the same daemon. | The planner retires, then takes its owed ladder task in a new session; after its provider is disarmed, the tester's workflow retry republishes the stored testing task to a new session; the tester takes the exact card, sends a model request carrying that task and settles the delivery; neither retry resumes the old session file and the tester's issue stays in testing at the same entry |
 
-What the proof stands in for lies outside the rule:
-the broker is a native `nats-server`, GitHub is the REST stand-in the whole-daemon drivers share, Dispatch is their board (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), Envoy's listener is the package's `noticeListener`, the two Apps' tokens are placeholders, and each pane's provider is a stand-in.
-The issues, their claims, their slots and the task each worker's start left pending are seeded through the store, as every daemon test seeds its fixture.
-The configuration, the store and its migrations, the HTTP API, the claim supervision with its worker stream and its timers, `openWorkflow`, the JetStream consumers and the outbox lanes are the real ones, and so are the agents.
-`PROVIDER_ERROR_RETRY_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own and the driver's output;
-the run's work directory, the driver binary among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
+The proof uses the real daemon, PostgreSQL, JetStream, Envoy task listener, worker stream and agents.
+GitHub, Dispatch, model responses and notice delivery use stand-ins; the driver reads the notices the daemon publishes to the notice stand-in.
+Set `PROVIDER_ERROR_RETRY_EVIDENCE_DIR` to keep the logs in a directory of your choice.
+By default the script prints and keeps a fresh evidence directory under `TMPDIR` or `/tmp`.
+It contains `transcript.log`, `proof.log`, the daemon and broker logs, the listener and `natsd` logs, and each pane's output.
+The runner also uses `TMPDIR` for its separate temporary work directory.

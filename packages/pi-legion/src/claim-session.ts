@@ -1,5 +1,4 @@
 import { daemonContract } from "@legion/contracts/daemon-contract";
-import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound";
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import {
   exportJjSessionAttribution,
@@ -7,7 +6,7 @@ import {
   paneAttributionOptions,
   sessionIdFromTranscript,
 } from "@legion/pi-shared/jj-attribution";
-import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
+import { bootLegionClaim } from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -31,18 +30,10 @@ export interface ClaimSession {
   /** The claim `sessionID` registered, or undefined: before its registration, and for any other
    * session. */
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
-  /** A turn of this pane's session has started, whatever started it: the daemon's task, an Envoy
-   * card, the phase reminder (`legion.ts` calls it from `agent_start`, never for a `task`
-   * subagent's event). It is the boot's first-turn signal: the deferred role claim runs now
-   * instead of waiting out its bound. Calling it costs nothing once the name is taken, before the
-   * boot has registered its claim step (the start is remembered and the step runs the moment it
-   * registers), or in a session that boots no claim of its own, such as the controller's, which
-   * claims its role for itself (`src/controller-session.ts`). */
-  readonly firstTurnStarted: () => void;
-  /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`), R24 of
-   * dispatch://INFRA-3589: the boot's signal aborts, so its deferred role claim is not made, a
-   * failed `claims/ready` is neither said nor sent again, and a claim that fails from then on
-   * says nothing and exits nothing. A claim Envoy refuses because the session's stop has begun
+  /** The session's stop has begun (`session_shutdown`): the boot's signal aborts, so no more
+   * role claim is made or retried, a failed `claims/ready` is neither said nor sent again, and
+   * a claim that fails after the stop is not logged and does not exit the pane. A claim Envoy
+   * refuses because the session's stop has begun
    * (`claimRefusedForStop`) is that same stop: in RPC mode a SIGTERM stops Envoy's session with
    * no `session_shutdown`. */
   readonly stop: () => void;
@@ -77,17 +68,6 @@ export function attributionInputs(
  * when it does. The ready carries no capability report: the session's capability rows are
  * measured later, on its own interval.
  *
- * The Envoy name is taken last, after `claims/ready` has answered and at the session's first
- * turn (INFRA-1573): the listener keeps a message published to a role no session holds and hands
- * the whole kept lane over the moment the role is claimed, so a name taken before the daemon's
- * task lets that lane take the session's first turn while the task waits for it to end, and a
- * name taken as a turn starts puts the lane inside a turn that is already running. The signal is
- * {@link ClaimSession.firstTurnStarted}, which `legion.ts` calls from `agent_start`, and the
- * bound the boot falls back to is this session's own `claimFirstTurnBoundMs`, so a role brought
- * back with no task of its own still takes its name and still hears what waited for it. Only the
- * claim is deferred: the boot itself is still awaited inside `session_start`, where no turn of
- * this session can begin.
- *
  * The transcript is recorded as the bootstrapped session before the registration; the jj
  * attribution (`exportJjSessionAttribution`) runs once it answered, before the capability is set.
  * A 4xx registration refusal, and any failure after a registration, exit the process, except
@@ -108,14 +88,6 @@ export function createClaimSession(
 ): ClaimSession {
   let capability: ClaimCapability | undefined;
   let booting: Promise<void> | undefined;
-  // The boot's first-turn signal, held from the moment the boot registers it, and whether a turn
-  // of this session has started. Calling it reports a turn and claims nothing: the claim step the
-  // boot runs after `claims/ready` is what takes the name. The two arrive in either order and both
-  // orders take the name exactly once: a turn that starts before the boot registers the signal is
-  // remembered here and reported the moment it registers, and a second turn reports a turn already
-  // reported, which does nothing (`listenForFirstTurn`, `@legion/pi-shared/legion-claim-core`).
-  let reportFirstTurn: (() => void) | undefined;
-  let turnStarted = false;
   // Aborts as the session's stop begins: the boot's signal (`LegionClaimHost.signal`).
   const stopped = new AbortController();
 
@@ -152,26 +124,13 @@ export function createClaimSession(
         try {
           await claimEnvoyRole(sessionID, role, context, replaces, retryState);
         } catch (error) {
-          // Envoy refused the claim because the session's stop has begun: the stop is this
-          // boot's too, so the failure ends the claim step quietly (`claimRoleAtFirstTurn`).
+          // A role claim refused during shutdown must not start another shutdown.
           if (claimRefusedForStop(error)) stopped.abort();
           throw error;
         }
       },
-      onFirstTurn: (started) => {
-        reportFirstTurn = started;
-        if (turnStarted) started();
-      },
-      // The pane's own bound, read from its environment as both watches of this entry read
-      // theirs (`stallLimits` in `extensions/legion.ts`).
-      firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
-      // The first wait before a role claim the listener answered 503 is made again, read from the
-      // pane's environment as the bound is: 1 s, the wait every deployment runs on, unless a test
-      // sets a shorter one.
+      // Tests can shorten the first wait without changing the retry schedule in deployments.
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
-      // The tests' record of when the bound was armed and which path took the name, written only
-      // where LEGION_CLAIM_RECORD_FILE names a file.
-      recordClaimStep: claimStepRecord(process.env),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
@@ -203,10 +162,6 @@ export function createClaimSession(
   return {
     bootstrap,
     capability: (sessionID) => (capability?.sessionID === sessionID ? capability : undefined),
-    firstTurnStarted: () => {
-      turnStarted = true;
-      reportFirstTurn?.();
-    },
     stop: () => stopped.abort(),
   };
 }

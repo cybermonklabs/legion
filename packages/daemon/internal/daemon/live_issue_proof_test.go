@@ -9,10 +9,11 @@
 // embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed,
 // alone (seedImplementing) or as a root whose children run (seedGatedRoot), and the daemon's boot
 // over the fake runtime; the reads of a claim's token, its launch and the issue's state; each
-// role's agent, as the registered session it is over HTTP (liveSession) and as the turns a step
-// plays on the shim (liveClaimant); GitHub's REST API for the pull request at the head the driver
+// role's agent, as the registered session it is over HTTP and the holder of its role on Envoy
+// (liveSession), and as the turns a step plays on the shim, taking each task from its card
+// (liveClaimant); GitHub's REST API for the pull request at the head the driver
 // last pushed, and the create of a branch (liveGitHub); and a push to the issue's branch with
-// GitHub's synchronize, and a push onto the base. firstLine, the cut of a prompt a note prints, is
+// GitHub's synchronize, and a push onto the base. firstLine, the cut of a task a note prints, is
 // here too, for these drivers and the other e2e ones. What one proof alone drives stays in its
 // driver.
 package daemon
@@ -298,9 +299,10 @@ func (p *liveIssueProof) publishBasePush() {
 }
 
 // liveSession is one role's claim as its agent reaches the daemon's HTTP routes: the shim that
-// dialled the worker stream with the boot token of the launch the fake runtime recorded, and the
-// registration that exchanged that token for the session's capability secret. How the agent reads
-// that connection is liveClaimant's, or a driver's own; what it does over HTTP is here.
+// dialled the worker stream with the boot token of the launch the fake runtime recorded, the
+// registration that exchanged that token for the session's capability secret, and the queue of
+// the tasks Envoy hands the session as the holder of its role. How the agent reads that connection
+// and that queue is liveClaimant's, or a driver's own; what it does over HTTP is here.
 type liveSession struct {
 	p       *liveIssueProof
 	token   claim.Token
@@ -308,16 +310,20 @@ type liveSession struct {
 	session string
 	secret  string
 	sh      *shim
+	// tasks is every task the daemon publishes to the claim's role while this session holds it,
+	// in order (noticeListener.takeTasks).
+	tasks <-chan rigTask
 	// generation is the launch's, which the readiness names.
 	generation uint64
 }
 
 // register brings the launched claim of role to a registered session, as its pane's shim and its
 // agent do: it waits for the launch, makes the session the holder of its role on the proof's Envoy
-// stand-in (noticeListener's holds), as the session's own claim of its role at its start makes it
-// the holder the real listener names, dials the worker stream with the launch's boot token and
-// registers the session. The holder is marked before the registration, so no publish the
-// registration lets through finds the role unheld. ready then reports it ready.
+// stand-in, for notices (noticeListener's holds) and for tasks (takeTasks), as the session's own
+// claim of its role at its start makes it the holder the real listener names, dials the worker
+// stream with the launch's boot token and registers the session. The holder is marked before the
+// registration, so no publish the registration lets through finds the role unheld, which the
+// daemon would publish again only at a later trigger. ready then reports it ready.
 func (p *liveIssueProof) register(role claim.Role, session string) *liveSession {
 	t := p.t
 	t.Helper()
@@ -327,6 +333,7 @@ func (p *liveIssueProof) register(role claim.Role, session string) *liveSession 
 	address := p.built.address
 	p.built.mu.Unlock()
 	p.notices.holds(string(token), session)
+	tasks := p.notices.takeTasks(token, session)
 	sh := dialShim(t, address, launch.BootToken)
 	status, body := p.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
@@ -340,7 +347,7 @@ func (p *liveIssueProof) register(role claim.Role, session string) *liveSession 
 		t.Fatalf("decode the registration of %s: %v", token, err)
 	}
 	return &liveSession{p: p, token: token, role: role, session: session, secret: registered.Secret, sh: sh,
-		generation: launch.Generation}
+		tasks: tasks, generation: launch.Generation}
 }
 
 // ready reports the registered session ready on the launch it registered from.
@@ -405,13 +412,11 @@ func (c *liveSession) completeWith(req api.HandoffCompleteRequest) (int, api.Fai
 	return status, failure
 }
 
-// liveClaimant is a role's registered session and the prompt whose turn it is working. The test
+// liveClaimant is a role's registered session as the turns a step plays on its shim: the test
 // goroutine reads the worker stream, answers state questions while taking a task, and posts an
 // activity report before ending each turn.
 type liveClaimant struct {
 	*liveSession
-	// turn is the id of the prompt the running turn answers, "" for a turn of the agent's own.
-	turn string
 }
 
 // claimant brings the launched claim of role to ready, as its pane's shim and its agent do: it
@@ -424,48 +429,43 @@ func (p *liveIssueProof) claimant(role claim.Role, session string) *liveClaimant
 	return c
 }
 
-// takeTask answers negotiations and state questions while reading the next task's prompt. It
-// acknowledges the prompt as Oh My Pi does, starts the turn, and waits for the daemon to record
-// the claim working on that delivery.
-func (c *liveClaimant) takeTask(want string) shimwire.Prompt {
+// takeTask answers negotiations and state questions while it waits for the next task Envoy hands
+// the session, which must say want. It takes the task as Oh My Pi does, writing the task's card
+// and the start of the run that reads it, and the model's answer to it, so the turn's end retires
+// the task as worked (workedAnswer). It returns once the daemon holds the claim working on that
+// delivery, confirmed.
+func (c *liveClaimant) takeTask(want string) rigTask {
 	t := c.p.t
 	t.Helper()
-	for {
-		switch frame := c.sh.next().(type) {
-		case shimwire.NegotiateProtocol:
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
-		case shimwire.GetState:
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeGetState, Success: true,
-				Data: json.RawMessage(`{"isStreaming":false}`)})
-		case shimwire.Prompt:
-			if !strings.Contains(frame.Message, want) {
-				t.Fatalf("the %s was prompted %q, want a task saying %q", c.role, frame.Message, want)
-			}
-			c.sh.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
-			c.startTurn(frame.ID)
-			return frame
-		default:
-			t.Fatalf("the daemon sent %#v while the %s was idle, want a prompt", frame, c.role)
-		}
+	task := c.sh.task(c.tasks)
+	if !strings.Contains(task.Message, want) {
+		t.Fatalf("the %s was sent the task %q, want a task saying %q", c.role, task.Message, want)
 	}
+	c.sh.send(envoyCard(task.EventID))
+	c.sh.send(shimwire.AgentStart{})
+	c.sh.send(workedAnswer())
+	testwait.Eventually(t, fmt.Sprintf("the %s's turn running on its take of delivery %s", c.role, task.DeliveryID), func() bool {
+		held := c.p.d.claim(c.token)
+		return held.State == string(supervise.StateWorking) && held.Pending != nil && held.Pending.ID == task.DeliveryID &&
+			held.Pending.ConfirmedAt != nil
+	})
+	return task
 }
 
-// startTurn is the agent beginning a turn, on the prompt id when the daemon sent one and on
-// nothing when the turn is its own. It returns once the daemon has recorded the claim working.
-func (c *liveClaimant) startTurn(prompt string) {
+// startTurn is the agent beginning a turn of its own, which takes no task. It returns once the
+// daemon has recorded the claim working.
+func (c *liveClaimant) startTurn() {
 	t := c.p.t
 	t.Helper()
 	c.sh.send(shimwire.AgentStart{})
-	c.turn = prompt
 	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
 		return c.p.d.claim(c.token).State == string(supervise.StateWorking)
 	})
 }
 
-// endTurn reports that no work is running in the background, then sends agent_end. A turn that
-// answers a prompt also sends its result (shimwire.PromptResult) to retire the task. It waits
-// for the daemon to record the claim idle. It logs a refused report and continues because the
-// plugin reports activity on a best-effort basis.
+// endTurn reports that no work is running in the background, then sends agent_end, which settles
+// a task the turn took. It waits for the daemon to record the claim idle. It logs a refused
+// report and continues because the plugin reports activity on a best-effort basis.
 func (c *liveClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
@@ -473,10 +473,6 @@ func (c *liveClaimant) endTurn() {
 		t.Logf("the %s's turn-end report was not sent: %v", c.role, err)
 	}
 	c.sh.send(shimwire.AgentEnd{})
-	if c.turn != "" {
-		c.sh.send(shimwire.PromptResult{ID: c.turn, AgentInvoked: true})
-	}
-	c.turn = ""
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
 		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
 	})
@@ -655,7 +651,7 @@ func (g *liveGitHub) write(w http.ResponseWriter, value any) {
 	}
 }
 
-// firstLine is the first line of a task, for a note that should not carry a whole prompt.
+// firstLine is the first line of a task, for a note that should not carry a whole task.
 func firstLine(task string) string {
 	line, _, _ := strings.Cut(task, "\n")
 	if len(line) > 120 {

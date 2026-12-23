@@ -178,8 +178,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
+	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
@@ -195,8 +194,14 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		}
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
-		t.Fatalf("start the planning turn: %v", err)
+	for _, ev := range []supervise.Event{
+		supervise.StreamCardTaken{Claim: planner, EventID: tasksOf(sup).eventOf(machine.Claim().Pending.ID)},
+		supervise.StreamTurnStart{Claim: planner},
+		workedAnswered(planner, generation),
+	} {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("take the planning task and start its turn: handle %T: %v", ev, err)
+		}
 	}
 	// The linger outlasts the test's clock, so the close's suspends are all the close does here.
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
@@ -289,16 +294,19 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	endTurn(ctx, t, machine, planner)
 	const question = "Why does the plan keep the old API?"
-	prompted := len(conn.Prompts())
+	published := len(tasksOf(sup).to(planner))
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: planner, Task: question}); err != nil {
 		t.Fatalf("deliver the architect's question: %v", err)
 	}
-	testwait.Eventually(t, "the architect's question to reach the planner", func() bool { return len(conn.Prompts()) > prompted })
-	if sent := conn.Prompts()[prompted]; sent.Message != question {
+	testwait.Eventually(t, "the architect's question to reach the planner", func() bool { return len(tasksOf(sup).to(planner)) > published })
+	sent := tasksOf(sup).to(planner)[published]
+	if sent.Message != question {
 		t.Fatalf("the planner was sent %q, want the architect's question", sent.Message)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("answer the architect's question: %v", err)
+	for _, ev := range tookAndWorked(planner, machine.Claim().Generation, sent.EventID)[:3] {
+		if err := machine.Handle(ctx, ev); err != nil {
+			t.Fatalf("answer the architect's question: handle %T: %v", ev, err)
+		}
 	}
 	endTurn(ctx, t, machine, planner)
 	// Answering, it completes again, and the completion changes nothing.
@@ -440,7 +448,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	boot := func(role claim.Role, task string, p phase.Phase) (*supervise.Machine, *fake.Conn) {
+	boot := func(role claim.Role, task string, p phase.Phase) (*supervise.Machine, claim.Token) {
 		t.Helper()
 		token, err := claim.NewToken("legion", issue.Key, role)
 		if err != nil {
@@ -450,8 +458,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn := fake.NewConn()
-		sup.deps.Conns.(*fake.Conns).Register(token, conn)
+		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 			t.Fatalf("spawn the %s: %v", role, err)
 		}
@@ -470,14 +477,20 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 				t.Fatalf("deliver the %s's task: %v", role, err)
 			}
 			testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-				t.Fatalf("start the %s's turn: %v", role, err)
+			for _, ev := range []supervise.Event{
+				supervise.StreamCardTaken{Claim: token, EventID: tasksOf(sup).eventOf(machine.Claim().Pending.ID)},
+				supervise.StreamTurnStart{Claim: token},
+				workedAnswered(token, generation),
+			} {
+				if err := machine.Handle(ctx, ev); err != nil {
+					t.Fatalf("take the %s's task and start its turn: handle %T: %v", role, ev, err)
+				}
 			}
 		}
-		return machine, conn
+		return machine, token
 	}
 	// The implementer finished implementing and is idle; the tester is in its testing turn.
-	implementer, implementerConn := boot(claim.RoleImplementer, "", "")
+	implementer, implementerToken := boot(claim.RoleImplementer, "", "")
 	tester, _ := boot(claim.RoleTester, "Continue Workflow. Issue: LEGION-208. Phase: testing.", phase.Testing)
 	before := tester.Claim()
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
@@ -501,8 +514,8 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 	moveBackTasks := func() int {
 		t.Helper()
 		count := 0
-		for _, prompt := range implementerConn.Prompts() {
-			if strings.Contains(prompt.Message, "Phase: implementing.") && strings.Contains(prompt.Message, reason) {
+		for _, task := range tasksOf(sup).to(implementerToken) {
+			if strings.Contains(task.Message, "Phase: implementing.") && strings.Contains(task.Message, reason) {
 				count++
 			}
 		}
@@ -569,8 +582,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
+	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
@@ -604,8 +616,8 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	boot()
 	relaunched := machine.Claim()
-	if relaunched.State != supervise.StateReady || relaunched.Session != "ses-plan" || relaunched.Generation == launched.Generation || relaunched.Pending != nil || len(conn.Prompts()) != 0 {
-		t.Fatalf("the relaunched planner is %+v with %d prompts, want ready on its session in a new launch, handed nothing", relaunched, len(conn.Prompts()))
+	if relaunched.State != supervise.StateReady || relaunched.Session != "ses-plan" || relaunched.Generation == launched.Generation || relaunched.Pending != nil || len(tasksOf(sup).to(planner)) != 0 {
+		t.Fatalf("the relaunched planner is %+v with %d tasks published, want ready on its session in a new launch, handed nothing", relaunched, len(tasksOf(sup).to(planner)))
 	}
 
 	// It dies again, and every relaunch is refused: the claim fails.
@@ -864,16 +876,18 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	// takeTask is the agent starting a turn on a task it was sent and has not yet taken.
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+	// takeTask is the agent taking a task it was published and has not yet taken, starting its turn
+	// on it, and the model answering in that turn.
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
 		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 			if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-					t.Fatalf("start the turn: %v", err)
+				for _, ev := range tookAndWorked(token, machine.Claim().Generation, tasksOf(sup).eventOf(p.ID))[:3] {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("take the task and start its turn: handle %T: %v", ev, err)
+					}
 				}
 				return
 			}
@@ -918,11 +932,13 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run the outbox: %v", err)
 		}
-		takeTask()
 	}
 	run()
 	endTurn(ctx, t, machine, token)
 	run()
+	// Let the retro's turn end without taking the implementing card, so the new start's own turn
+	// still runs when the old stop retries.
+	takeTask()
 
 	// The runtime recovers, and every row runs to its end.
 	rt.FailSuspend(nil)
@@ -975,8 +991,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	now := time.Now().UTC()
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 
@@ -1020,8 +1035,9 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if pending := machine.Claim().Pending; pending.Generation != 2 {
 		t.Fatalf("the task being served names generation %d, want the new run's 2", pending.Generation)
 	}
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: machine.Claim().Pending.ID}); err != nil {
-		t.Fatalf("start the new task's turn: %v", err)
+	machine.Wait()
+	if err := machine.Handle(ctx, supervise.StreamCardTaken{Claim: token, EventID: tasksOf(sup).eventOf(machine.Claim().Pending.ID)}); err != nil {
+		t.Fatalf("take the new task: %v", err)
 	}
 	if pending := machine.Claim().Pending; pending == nil || pending.ConfirmedAt.IsZero() || pending.Generation != 2 {
 		t.Fatalf("the confirmed delivery is %+v, want the new run's task: a completion now is generation 2's", pending)
@@ -1125,7 +1141,7 @@ func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 // A claim held after its agent kept dying in a turn of its task keeps that task, and the retry's
 // relaunch sends it, behind the sentence saying its turn was interrupted. The architect's retry
 // writes a start of its own for the same phase and run: its task would come behind the kept one as
-// a second prompt for work already under way, so the row relaunches the claim and delivers nothing.
+// a second task for work already under way, so the row relaunches the claim and delivers nothing.
 func TestARetryOfAClaimThatKeptItsPhasesTaskDeliversNothingMore(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1207,7 +1223,7 @@ func TestARetryOfAClaimThatKeptOtherWorkStillDeliversItsTask(t *testing.T) {
 // phase and run the start of the replacing plan task names: an owner stopped t-pr-b while its
 // worker held t-pr-b's resume task, which carries no entry, and a later version gave t-mechanism
 // in t-pr-b's place. The start of t-mechanism's step, at a higher entry of that run, is no second
-// prompt for the kept work, so the retry relaunches the claim and delivers the start's own task,
+// task for the kept work, so the retry relaunches the claim and delivers the start's own task,
 // which takes the kept task's place (supervise.Delivery.SupersededByPlanTask). The claim holds
 // t-mechanism's start, and nothing of t-pr-b's.
 //
@@ -1247,10 +1263,9 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
-			conn := fake.NewConn()
 			ready := func() {
 				t.Helper()
-				sup.deps.Conns.(*fake.Conns).Register(token, conn)
+				sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 				generation := machine.Claim().Generation
 				for _, event := range []supervise.Event{
 					supervise.StreamHello{Claim: token, Generation: generation},
@@ -1263,10 +1278,10 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 					}
 					testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 				}
-				prompts := conn.Prompts()
-				if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:93" ||
-					!strings.HasSuffix(prompts[0].Message, replacing.Task) || strings.Contains(prompts[0].Message, "Task: t-pr-b.") {
-					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, prompts)
+				tasks := tasksOf(sup).to(token)
+				if len(tasks) != 1 || tasks[0].DeliveryID != "outbox:93" ||
+					!strings.HasSuffix(tasks[0].Message, replacing.Task) || strings.Contains(tasks[0].Message, "Task: t-pr-b.") {
+					t.Fatalf("the %s claim was sent %+v, want only t-mechanism's start outbox:93 and nothing of t-pr-b's", state, tasks)
 				}
 				stored, found, err := sup.deps.Store.ReadClaim(ctx, token)
 				if err != nil || !found || stored.Pending == nil || stored.Pending.ID != "outbox:93" ||
@@ -1322,8 +1337,8 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			if !tc.readyBeforeTask {
 				ready()
 			}
-			if prompts := conn.Prompts(); len(prompts) != 1 {
-				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
+			if tasks := tasksOf(sup).to(token); len(tasks) != 1 {
+				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, tasks)
 			}
 		})
 	}

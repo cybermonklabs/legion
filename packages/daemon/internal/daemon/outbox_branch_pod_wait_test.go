@@ -81,10 +81,10 @@ func TestAStepOfATaskOnItsOwnBranchStartsInAPodOfAnEarlierImage(t *testing.T) {
 		supervise.RequestRegister{Claim: token, Generation: launch, Session: "ses-implementer",
 			SessionFile: "/sessions/implementer.jsonl", PluginContract: sup.deps.PluginContract},
 		supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-implementer"})
-	testwait.Eventually(t, "the task sent to the agent", func() bool {
-		return len(conn.Prompts()) != 0
+	testwait.Eventually(t, "the task published to the agent", func() bool {
+		return len(tasksOf(sup).to(token)) != 0
 	})
-	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != delivery {
-		t.Fatalf("the agent was sent %+v, want the one task %s on %s", prompts, delivery, branch)
+	if sent := tasksOf(sup).to(token); len(sent) != 1 || sent[0].DeliveryID != delivery {
+		t.Fatalf("the agent was sent %+v, want the one task %s on %s", sent, delivery, branch)
 	}
 }

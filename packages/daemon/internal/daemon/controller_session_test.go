@@ -464,8 +464,7 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	// ready, and the keeper hands it the start message.
 	m, _ := sup.Machine(claim.ControllerToken("legion"))
 	token := m.Claim().Token
-	conn := fake.NewConn()
-	sup.deps.Conns.(*fake.Conns).Register(token, conn)
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	fresh := sessionAged(now, 0)
 	generation := m.Claim().Generation
 	handleAll(t, m,
@@ -479,18 +478,18 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	}
 	k.ready(m.Claim())
 	testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
-	prompts := conn.Prompts()
+	prompts := tasksOf(sup).to(token)
 	if len(prompts) != 1 {
-		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))
+		t.Fatalf("the fresh controller was published %d tasks, want the start message once", len(prompts))
 	}
 	first := prompts[0].Message
 	for _, want := range []string{strconv.Quote(old), "was replaced", "older than controller_session_max_age_hours", "Envoy messages sent to that session may be lost"} {
 		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
+			t.Errorf("the fresh session's first task does not say %q:\n%s", want, first)
 		}
 	}
 	if !strings.HasSuffix(first, "\n\n"+ControllerStartMessage) {
-		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
+		t.Errorf("the fresh session's first task is %q, want the replacement told before the start message", first)
 	}
 }
 

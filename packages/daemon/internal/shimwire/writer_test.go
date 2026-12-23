@@ -151,12 +151,12 @@ func TestAFrameOverThePlainFrameLimitIsRefusedRatherThanSent(t *testing.T) {
 func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 	var sink bytes.Buffer
 	writer := NewWriter(&sink)
-	for _, frame := range []Frame{Shutdown{}, AgentStart{DeliveryID: "d1"}, AgentEnd{}} {
+	for _, frame := range []Frame{Shutdown{}, AgentStart{}, AgentEnd{}} {
 		if err := writer.WriteFrame(frame); err != nil {
 			t.Fatalf("WriteFrame(%#v): %v", frame, err)
 		}
 	}
-	want := "{\"type\":\"shutdown\"}\n{\"type\":\"agent_start\",\"deliveryId\":\"d1\"}\n{\"type\":\"agent_end\"}\n"
+	want := "{\"type\":\"shutdown\"}\n{\"type\":\"agent_start\"}\n{\"type\":\"agent_end\"}\n"
 	if sink.String() != want {
 		t.Fatalf("wrote %q, want %q", sink.String(), want)
 	}
@@ -168,7 +168,7 @@ func TestEachFrameIsOneNewlineTerminatedLine(t *testing.T) {
 func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	dst := &heldWriter{entered: make(chan struct{}), release: make(chan struct{})}
 	writer := NewWriter(dst)
-	first := returnOf(func() error { return writer.WriteFrame(AgentStart{DeliveryID: "d1"}) })
+	first := returnOf(func() error { return writer.WriteFrame(AgentStart{}) })
 	select {
 	case <-dst.entered:
 	case <-time.After(5 * time.Second):
@@ -201,7 +201,7 @@ func TestAFrameWaitingForTheWriterEndsWithItsContext(t *testing.T) {
 	if err := writer.WriteFrame(Shutdown{}); err != nil {
 		t.Fatalf("WriteFrame after the ended wait: %v", err)
 	}
-	want := []string{"{\"type\":\"agent_start\",\"deliveryId\":\"d1\"}\n", "{\"type\":\"shutdown\"}\n"}
+	want := []string{"{\"type\":\"agent_start\"}\n", "{\"type\":\"shutdown\"}\n"}
 	if got := dst.lines(); !slices.Equal(got, want) {
 		t.Fatalf("the destination saw %q, want %q", got, want)
 	}

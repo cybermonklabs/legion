@@ -37,11 +37,6 @@ func (b *bridge) releaseStartup() {
 	if b.claudeExited {
 		return
 	}
-	held := b.held
-	b.held = nil
-	for _, line := range held {
-		b.fromDaemon(line)
-	}
 	if b.turn == "" && len(b.queue) > 0 {
 		b.sendQueued()
 	}

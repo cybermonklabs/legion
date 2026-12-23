@@ -1,25 +1,25 @@
 //go:build e2e
 
-// The live proof of what a provider error does to a worker's task (dispatch://INFRA-956 R2) and
-// of the operator's hand on the claims it leaves (R3), driven against real Oh My Pi panes under
-// the real daemon. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
+// This live proof follows what provider errors do to worker tasks and how the operator retries
+// the affected claims. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e`,
+// starts nats-server and accepts a loopback PostgreSQL from the caller.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go),
 // so the proof exercises the real configuration, the real store and its migrations, the real HTTP
 // API, the real claim supervision and its worker stream, and the real workflow. Each worker is a
-// real `omp --mode rpc` under the real `legion worker-shim`, started by localruntime_live_test.go
-// — a pod on a worker image from before dispatch://INFRA-3257 carries no tmux, so the pane is a
-// child process group instead of a window — with this checkout's `@sjawhar/pi-envoy` and
-// `@sjawhar/pi-legion` installed into an Oh My Pi profile of the run's own. The agents register,
-// report ready and take their tasks over the daemon's own routes and stream, as they do in
-// production.
+// real `omp --mode rpc` under the real `legion worker-shim`, started as a child process group by
+// localruntime_live_test.go, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`
+// installed into an Oh My Pi profile of the run's own. The agents register
+// and report ready over the daemon's own routes, as they do in production, and take each task the
+// daemon publishes to their role as an Envoy card from the real listener every pane registers with
+// (paneEnvoy, live_agent_proof_test.go), whose take Oh My Pi writes on the worker stream.
 //
-// What stands in is the model endpoint and nothing else. Three HTTP stand-ins of the test's own
-// answer the panes' provider requests, over the live-proof base this proof shares with the
-// compaction proof — the stand-in, the answers it writes, the overlay writers, liveAgentProof's
-// own reads and the recording log (live_agent_proof_test.go):
+// What stands in is the model endpoint, and, as for every whole-daemon driver, the listener the
+// daemon's own notices go to (noticeListener). Three HTTP stand-ins of the test's own answer the
+// panes' provider requests, over the live-proof base this proof shares with the compaction proof —
+// the stand-in, the answers it writes, the overlay writers, liveAgentProof's own reads and the
+// recording log (live_agent_proof_test.go):
 //
 //   - overloaded: every request 529, with `retry-after: 3600`. The header is over the Oh My Pi
 //     client's `maxRetryDelayMs` cap (60 s), which declines the retry and surfaces the original
@@ -30,7 +30,7 @@
 //   - filtered: an OpenAI chat completion that streams text and then ends `finish_reason:
 //     content_filter`, which Oh My Pi reports as the turn error `Provider finish_reason:
 //     content_filter` with no HTTP status at all. The role's chain names one model, so no
-//     fallback is left, and an error that carries no status is one the daemon sends the task
+//     fallback is left, and an error that carries no status is one the daemon publishes the task
 //     again for.
 //   - malformed: once armed, requests return 400 with an `invalid_request_error` body. The
 //     tester's claim fails without holding the issue. The proof sets launch_failure_limit to 1,
@@ -43,9 +43,7 @@
 // How long it takes. The ladder's first ladderWaitedOut rungs are waited out where they are real:
 // 30 s, 60 s and 120 s of wall clock, measured between the daemon's sends. Every rung above them
 // is driven on the daemon's own clock (ladderDriven, ladderClock), because waiting the fourth and
-// fifth out would add twelve minutes and measure the same ladder twice. With the pod's Oh My Pi
-// the whole driver runs in about eight minutes, inside the twenty-minute bound
-// scripts/e2e/lib/live-daemon-proof.sh gives it.
+// fifth out would add twelve minutes and measure the same ladder twice.
 //
 // What the daemon already holds when it boots. Each issue is seeded holding its tree's admission
 // slot, in a worker phase, with that worker's claim mid-launch and the task that phase's start
@@ -62,9 +60,9 @@
 // first send of it rather than making one. That also keeps the repair off the planner for the
 // whole run: a provider error takes the task back unconfirmed (supervise's takeBackPending), so
 // it is still worked at every rung and while step 5 leaves the claim stopped. The other two
-// claims are seeded with a warm-up task their stand-in answers (providerStandin.arm), so each is
-// idle and live — a state the repair passes over too — by the time its own step delivers the
-// task that step drives, exactly as those steps always have.
+// claims are seeded with a warm-up task their stand-in answers, so each is idle and live before
+// the proof delivers the task that will fail. For the tester, the seed also records the step's
+// entry so the workflow can count its loss and send that entry's stored task on retry.
 package daemon
 
 import (
@@ -112,6 +110,8 @@ const (
 	providerRestartLimit = 1
 )
 
+const taskCardTakenMessage = "supervise: the agent took the task from its Envoy card"
+
 // ladderSends is how many times the daemon sends the ladder's task: the first send and five
 // re-sends, so the sixth turn's error is the one that reaches providerErrorRunTold and tells the
 // issue's architect and the project's controller.
@@ -140,6 +140,9 @@ func ladderDriven(wait time.Duration) (time.Duration, bool) {
 // ladderTolerance is how much longer than its armed wait a send-to-send gap may be: the turn whose
 // error armed the wait runs inside the gap, and so does the agent's own start of the next one.
 const ladderTolerance = 45 * time.Second
+
+const filterRouteCooldown = 5 * time.Minute
+const cardTakeBound = time.Minute
 
 // providerErrorLive is one run of the proof: the booted daemon, the local runtime that started
 // each pane, the daemon's own log as this driver reads it back, and the three issues it drives.
@@ -226,7 +229,8 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	overlays := r.writeOverlays(work)
 
 	r.rt = newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, home, profile)
-	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(t), r.cfg.NatsURLs
+	r.rt.daemonURL = r.cfg.DaemonURL
+	r.usePaneEnvoy()
 	r.rt.overlays = func(token claim.Token) []string { return overlays[token] }
 
 	r.seed()
@@ -390,18 +394,24 @@ func (r *providerErrorLive) token(key string, role claim.Role) claim.Token {
 
 // ---- the steps ---------------------------------------------------------------------------------
 
-// ladderWalks drives the first half of R2: the task a 529 takes back stays on the claim, goes to
-// the same session again after 30 s, 60 s and 120 s, and the claim neither fails nor loses it.
+// ladderWalks shows that after an HTTP 529 the planner keeps its task and the daemon republishes
+// it to the same session after 30 s, 60 s and 120 s without failing the claim.
 //
 // The task is the one the planner's claim has held pending since the daemon booted, which is
 // what its phase's start left there (seed), so the first send is the daemon's own and this step
 // waits for it rather than delivering a task of its own. It is read off the delivery's read
-// mark, the instant the shim acknowledged that first prompt, which a provider error keeps
-// (supervise's takeBackPending) — so every gap below is measured from the send that began the
-// ladder and not from a later rung. Each later send is the instant the daemon wrote its record
-// that the wait is over, never the instant this step's poll read that record: the poll reads each
-// record up to its interval late, so the difference of two reads can fall under the wait the
-// daemon kept, or hide a send that came early.
+// mark, the instant the listener stored the first publish of it for the planner's session
+// (supervise's taskPublished), which a provider error keeps (supervise's takeBackPending) — so
+// every gap below is measured from the send that began the ladder and not from a later rung. Each
+// later send is the instant the daemon wrote its record that the wait is over, never the instant
+// this step's poll read that record: the poll reads each record up to its interval late, so the
+// difference of two reads can fall under the wait the daemon kept, or hide a send that came early.
+//
+// Each turn's 529 is read twice: the worker stream's answer stopped on the provider's error in the
+// turn that took the task, which keeps the task (providerErroredMessage), and the plugin's report
+// of the turn names the status (providerErrorReportMessage). Each send of the ladder is a publish
+// the listener stored new for the planner's session (publishedUnderNewKeys): the turn before it
+// took the card of the one before, so the task goes under a key of its own each time.
 func (r *providerErrorLive) ladderWalks() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
@@ -446,15 +456,19 @@ func (r *providerErrorLive) ladderWalks() {
 			attempt+1, gap.Round(time.Second), attempt, delay, armed.Attrs["cause"])
 	}
 
-	errors := r.logs(func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
+	reports := r.logs(func(record loggedRecord) bool {
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token) &&
 			record.Attrs["httpStatus"] == float64(529)
 	})
-	if len(errors) < ladderSends-1 {
-		t.Fatalf("the daemon read %d turns ending in a 529, want at least %d", len(errors), ladderSends-1)
+	kept := r.logs(func(record loggedRecord) bool {
+		return record.Message == providerErroredMessage && record.Attrs["claim"] == string(token)
+	})
+	if len(reports) < ladderSends-1 || len(kept) < ladderSends-1 {
+		t.Fatalf("the daemon read %d turn reports ending in a 529 and kept the task after %d turns that took it, want at least %d of each",
+			len(reports), len(kept), ladderSends-1)
 	}
-	r.note("every turn ended in a 529 the pane reported retryable=%v on model %v",
-		errors[0].Attrs["retryable"], errors[0].Attrs["model"])
+	r.note("the pane reported each turn ending in a 529 (%d reports), and the daemon kept the task after each turn whose answer the worker stream showed stopped on the error (%d)",
+		len(reports), len(kept))
 
 	held := r.claim(token)
 	if held.Pending == nil || held.Pending.Task != task {
@@ -468,6 +482,9 @@ func (r *providerErrorLive) ladderWalks() {
 	}
 	r.note("%s is %s, still holding its task (%d re-sends counted on the delivery), and %s is %s",
 		token, held.State, ladderSends-1, r.ladder, r.issue(r.ladder).Phase)
+	for _, card := range r.publishedUnderNewKeys(token, held, ladderSends) {
+		r.awaitCardTake(card, cardTakeBound)
+	}
 	// The send's record precedes the HTTP request: wait for the stand-in itself, not for
 	// the poll of that record to happen late enough for the request to arrive.
 	r.await("the overloaded stand-in to receive every send carrying the task", paneReady, func() bool {
@@ -512,9 +529,8 @@ func (r *providerErrorLive) controllerIsTold() {
 		r.ladder, r.issue(r.ladder).Phase)
 }
 
-// refusalGoesAgain drives the second half of R2: a turn a content filter ended carries no HTTP
-// status, so the task goes to the same session again after 30 s and nobody is told to hold the
-// issue.
+// refusalGoesAgain shows that a turn ended by a content filter carries no HTTP status, so the
+// daemon republishes the task to the same session after 30 s under a new key without an issue hold.
 //
 // The claim answers the warm-up task its seed left pending first, so it is idle and holds
 // nothing when this step gives it the task whose turns the filter refuses, and the stand-in is
@@ -536,19 +552,25 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	if status != http.StatusOK {
 		t.Fatalf("deliver the refused task = %d %s, want 200", status, body)
 	}
-	errored := r.awaitLogFrom("the turn a content filter ended", from, 4*time.Minute, func(record loggedRecord) bool {
+	errored := r.awaitLogFrom("the turn a content filter ended, which took the task", from, 4*time.Minute, func(record loggedRecord) bool {
 		return record.Message == providerErroredMessage &&
 			record.Attrs["claim"] == string(token)
 	})
+	delivery, _ := errored.Attrs["delivery"].(string)
+	if delivery == "" {
+		t.Fatal("the content filter's error log did not name the delivery it kept")
+	}
 	// A refusal carries no HTTP status at all, and an error with no status is one the daemon
-	// sends the task again for.
-	if errored.Attrs["retryable"] != false || errored.Attrs["httpStatus"] != float64(0) {
-		t.Fatalf("the refused turn was reported retryable=%v httpStatus=%v, want a plain refusal",
-			errored.Attrs["retryable"], errored.Attrs["httpStatus"])
+	// publishes the task again for. The status is the turn report's.
+	reported := r.awaitLogFrom("the content filter's turn report", from, time.Minute, func(record loggedRecord) bool {
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
+	})
+	if reported.Attrs["httpStatus"] != float64(0) {
+		t.Fatalf("the refused turn was reported with httpStatus %v, want none", reported.Attrs["httpStatus"])
 	}
 	armed := r.awaitLogFrom("the refusal's wait", from, time.Minute, func(record loggedRecord) bool {
 		return record.Message == "supervise: this provider error can clear; the task goes to the same session again after a wait" &&
-			record.Attrs["claim"] == string(token)
+			record.Attrs["claim"] == string(token) && record.Attrs["delivery"] == delivery
 	})
 	if armed.Attrs["wait"] != ladderDelays[0].String() {
 		t.Fatalf("the refusal armed %v, want %s", armed.Attrs["wait"], ladderDelays[0])
@@ -561,32 +583,25 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	}
 	r.note("the content filter ended the turn with no HTTP status and the daemon armed %v: %q",
 		armed.Attrs["wait"], cause)
-	// The first send is the start of the turn the content filter ended: the daemon's own record of
-	// it, which names the delivery the error names too. It is a record the daemon wrote once, so no
-	// later send can stand in for it, and it is no moment this step read: both ends of the gap are
-	// the daemon's own instants, as in ladderWalks. The turn starts after its prompt went out, so
-	// the gap it gives is no longer than the one from the send itself.
-	started := r.daemon.firstAfter(from, func(record loggedRecord) bool {
-		return record.Message == "supervise: a turn started" && record.Attrs["claim"] == string(token) &&
-			record.Attrs["delivery"] == errored.Attrs["delivery"]
-	})
-	if started == nil {
-		t.Fatalf("the daemon recorded no start of the turn of delivery %v that the content filter ended",
-			errored.Attrs["delivery"])
+	filtered := r.stands[filteredProvider]
+	firstRequests := filtered.requestsHolding(marker)
+	if firstRequests == 0 {
+		t.Fatalf("the filter saw no request carrying delivery %s", delivery)
 	}
-	sent := started.at
-
+	// The error log names the taken delivery before its retry timer is armed. A turn can start
+	// before the pane writes the Envoy card, so the start log need not name the delivery.
 	again := r.awaitLogFrom("the refused task sent again", from, ladderDelays[0]+ladderTolerance+time.Minute, func(record loggedRecord) bool {
 		return record.Message == "supervise: the wait after a provider error is over; the task goes again" &&
-			record.Attrs["claim"] == string(token)
+			record.Attrs["claim"] == string(token) && record.Attrs["delivery"] == delivery
 	})
-	gap := again.at.Sub(sent)
-	if gap < ladderDelays[0] {
-		t.Fatalf("the refused task went again %s after it was first sent, want at least %s", gap.Round(time.Millisecond), ladderDelays[0])
+	gap := again.at.Sub(errored.at)
+	if gap < ladderDelays[0] || gap > ladderDelays[0]+ladderTolerance {
+		t.Fatalf("delivery %s went again %s after its provider error, want between %s and %s",
+			delivery, gap.Round(time.Millisecond), ladderDelays[0], ladderDelays[0]+ladderTolerance)
 	}
 	held := r.claim(token)
-	if held.Pending == nil || held.Pending.Task != task {
-		t.Fatalf("%s holds pending %+v, want the task it was given", token, held.Pending)
+	if held.Pending == nil || held.Pending.ID != delivery || held.Pending.Task != task {
+		t.Fatalf("%s holds pending %+v, want delivery %s with the task it was given", token, held.Pending, delivery)
 	}
 	issue := r.issue(r.refused)
 	if issue.Phase != phase.Implementing {
@@ -595,8 +610,20 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	if notices := r.architectNotices(r.refused, "held"); len(notices) != 0 {
 		t.Fatalf("%s's architect was told %d held notices, want none", r.refused, len(notices))
 	}
-	r.note("the task went again %s after the first send, %s still holds it, %s is %s and its architect was told nothing",
+	r.note("the task went again %s after its provider error, %s still holds it, %s is %s and its architect got no held notice",
 		gap.Round(time.Second), token, r.refused, issue.Phase)
+	cards := r.publishedUnderNewKeys(token, held, 2)
+	retry := cards[1]
+	if gap := retry.At.Sub(errored.at); gap < ladderDelays[0] || gap > ladderDelays[0]+ladderTolerance {
+		t.Fatalf("delivery %s was published again %s after its provider error, want between %s and %s",
+			delivery, gap.Round(time.Millisecond), ladderDelays[0], ladderDelays[0]+ladderTolerance)
+	}
+	r.awaitCardTake(cards[0], cardTakeBound)
+	r.awaitCardTake(retry, filterRouteCooldown+cardTakeBound)
+	r.await("the filtered model to receive the retried task", cardTakeBound, func() bool {
+		return filtered.requestsHolding(marker) > firstRequests
+	})
+	r.note("%s took retry card %s in session %s, and the filtered model received the task again", token, retry.EventID, retry.Holder)
 }
 
 // cannotClearFails drives an HTTP 400 on the entered testing step. The claim fails without a
@@ -608,6 +635,7 @@ func (r *providerErrorLive) cannotClearFails() {
 	r.awaitReady(token)
 	r.awaitWarmedUp(r.failing)
 	r.requireTesterEntry(token)
+	session := r.claim(token).Session
 	launches := len(r.rt.LaunchesOf(token))
 	r.stands[malformedProvider].arm()
 	marker := "MALFORMED-" + randomSuffix(t)
@@ -618,23 +646,25 @@ func (r *providerErrorLive) cannotClearFails() {
 	if status != http.StatusOK {
 		t.Fatalf("deliver the malformed task = %d %s, want 200", status, body)
 	}
-	errored := r.awaitLogFrom("the turn a malformed request ended", from, 4*time.Minute, func(record loggedRecord) bool {
-		return record.Message == providerErroredMessage &&
-			record.Attrs["claim"] == string(token)
+	taken, _ := r.awaitTaskTaken(token, session, task)
+	reported := r.awaitLogFrom("the malformed turn's report", from, 4*time.Minute, func(record loggedRecord) bool {
+		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
 	})
-	if errored.Attrs["retryable"] != false || errored.Attrs["httpStatus"] != float64(400) {
-		t.Fatalf("the malformed turn was reported retryable=%v httpStatus=%v, want retryable=false and 400",
-			errored.Attrs["retryable"], errored.Attrs["httpStatus"])
+	if reported.Attrs["httpStatus"] != float64(400) {
+		t.Fatalf("the malformed turn was reported with httpStatus %v, want 400", reported.Attrs["httpStatus"])
+	}
+	if r.stands[malformedProvider].requestsHolding(marker) == 0 {
+		t.Fatalf("the malformed provider saw no model request carrying delivery %s", taken.DeliveryID)
 	}
 	var failed api.OperatorClaim
 	r.await("the claim to fail", 4*time.Minute, func() bool {
 		failed = r.claim(token)
 		return failed.State == string(supervise.StateFailed)
 	})
-	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError ||
-		failed.Pending == nil || failed.Pending.ID != errored.Attrs["delivery"] || failed.Pending.Task != task {
-		t.Fatalf("%s failed with %+v and pending %+v, want the provider failure and its same delivery %v", token,
-			failed.Failure, failed.Pending, errored.Attrs["delivery"])
+	if failed.Failure == nil || failed.Failure.Cause != supervise.CauseProviderError || failed.Session != session ||
+		failed.Pending == nil || failed.Pending.ID != taken.DeliveryID || failed.Pending.Task != task {
+		t.Fatalf("%s in session %q failed with %+v and pending %+v, want the provider failure in %s keeping delivery %s", token,
+			failed.Session, failed.Failure, failed.Pending, session, taken.DeliveryID)
 	}
 	r.note("the turn ended in HTTP 400 and %s is %s, keeping delivery %s", token, failed.State, failed.Pending.ID)
 
@@ -695,9 +725,9 @@ func (r *providerErrorLive) requireTesterEntry(token claim.Token) {
 	}
 }
 
-// operatorDrivesTheClaims drives R3 with the `legion` binary this checkout built: the stop of a
-// phase worker that is still working, its retry in a fresh session, and the same retry of the
-// claim the malformed provider failed.
+// operatorDrivesTheClaims stops the planner and retries both phase workers through the built
+// `legion` binary. The planner takes its owed task; the tester takes the task stored at its
+// testing entry, not the operator's errand that failed its previous session.
 func (r *providerErrorLive) operatorDrivesTheClaims() {
 	t := r.t
 	planner := r.token(r.ladder, claim.RolePlanner)
@@ -710,22 +740,13 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	r.note("`legion claims list` now reads:\n%s", indentOutput(r.legionClaims("list")))
 
 	r.note("%s", r.legionClaims("retry", "--claim", string(planner), "--fresh-session"))
-	// The stopped planner still holds the task its ladder kept, so the fresh session is sent that
-	// task, and the restart's own phase task waits in the outbox behind it ("a delivery is already
-	// pending") until the kept one is retired. That is R2 and R3 together: a provider error takes
-	// the task away from nobody, and neither does a stop and a retry.
-	r.awaitFreshSession(planner, before.Session)
-	var sent string
-	r.await("the task "+string(planner)+"'s new session was sent", 2*time.Minute, func() bool {
-		if pending := r.claim(planner).Pending; pending != nil {
-			sent = pending.Task
-		}
-		return sent != ""
-	})
-	if sent != r.ladderTask {
-		t.Fatalf("the planner's fresh session was sent %q, want the task its ladder kept, %q", sent, r.ladderTask)
+	plannerSession := r.awaitFreshSession(planner, before.Session)
+	kept, _ := r.awaitTaskTaken(planner, plannerSession, r.ladderTask)
+	held := r.claim(planner)
+	if held.Pending == nil || held.Pending.ID != kept.DeliveryID || held.Pending.Task != r.ladderTask {
+		t.Fatalf("the planner holds %+v after taking delivery %s, want its kept ladder task %q",
+			held.Pending, kept.DeliveryID, r.ladderTask)
 	}
-	r.note("the planner's fresh session was sent the task its ladder kept: %q", sent)
 
 	failing := r.token(r.failing, claim.RoleTester)
 	stale := r.claim(failing)
@@ -737,20 +758,37 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	sends := stand.requestsHolding(entryTask)
 	stand.disarm()
 	r.note("`legion claims retry --fresh-session` on %s, which is %s in session %s", failing, stale.State, stale.Session)
+	from := r.daemon.count()
 	r.note("%s", r.legionClaims("retry", "--claim", string(failing), "--fresh-session"))
-	r.awaitFreshSession(failing, stale.Session)
-	r.await("the tester's new session to take the stored testing task", 2*time.Minute, func() bool {
+	testerSession := r.awaitFreshSession(failing, stale.Session)
+	r.awaitLogFrom("the operator's retry to restart the tester's workflow phase", from, time.Minute, func(line loggedRecord) bool {
+		return line.Message == "api: a retry restarted a phase" && line.Attrs["claim"] == string(failing) &&
+			line.Attrs["phase"] == string(phase.Testing)
+	})
+	reissued, tookAt := r.awaitTaskTaken(failing, testerSession, entryTask)
+	r.await("the tester's model to receive the stored testing task", 2*time.Minute, func() bool {
 		return stand.requestsHolding(entryTask) > sends
 	})
+	end := streamTurnEnded(failing)
+	// A run the turn continues into need not repeat the delivery ID from its first run.
+	r.awaitLogFrom("the worker stream to end the stored testing task's turn", from, time.Minute, func(line loggedRecord) bool {
+		delivery := line.Attrs["delivery"]
+		return end(line) && line.at.After(tookAt) && line.Attrs["generation"] == float64(reissued.Generation) &&
+			line.Attrs["endRead"] != false && line.Attrs["turnContinues"] != true &&
+			(delivery == nil || delivery == reissued.DeliveryID)
+	})
+	r.await("the tester's fresh session to settle the stored testing delivery", 2*time.Minute, func() bool {
+		held := r.claim(failing)
+		return held.Session == testerSession && held.State == string(supervise.StateIdle) && held.Pending == nil
+	})
 	r.requireTesterEntry(failing)
-	r.note("%s stayed in testing and the tester's fresh session received entry %d's stored task: %q",
-		r.failing, testerEntry, entryTask)
+	r.note("%s stayed in testing and the tester's fresh session settled entry %d's stored task as delivery %s",
+		r.failing, testerEntry, reissued.DeliveryID)
 	r.note("`legion claims list` at the end reads:\n%s", indentOutput(r.legionClaims("list")))
 }
 
-// awaitFreshSession waits until token runs in a session other than old, having been relaunched
-// with no recorded session to resume.
-func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
+// awaitFreshSession waits until token runs in a new session without resuming the old session file.
+func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) string {
 	t := r.t
 	t.Helper()
 	var now api.OperatorClaim
@@ -766,45 +804,7 @@ func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) {
 		t.Fatalf("the retry of %s resumed %s, and --fresh-session asked for a new session", token, last.ResumeSessionFile)
 	}
 	r.note("%s was relaunched with no session to resume and registered %s (was %s)", token, now.Session, old)
-}
-
-// awaitFirstSend waits until the claim's pending task is task and the daemon has put it in front
-// of its agent, and answers the instant it did: the delivery's read mark, which the shim's
-// acknowledgement of that first prompt set. A provider error keeps the mark while it takes the
-// task back (supervise's takeBackPending), so the instant answered here stays the first send's
-// however far the ladder climbs afterwards.
-func (r *providerErrorLive) awaitFirstSend(token claim.Token, task string) time.Time {
-	r.t.Helper()
-	var at time.Time
-	r.await(string(token)+" to be sent the task its start left pending", paneReady, func() bool {
-		held := r.claim(token)
-		if held.Pending == nil || held.Pending.Task != task || held.Pending.DeliveredAt == nil {
-			return false
-		}
-		at = *held.Pending.DeliveredAt
-		return true
-	})
-	return at
-}
-
-// awaitWarmedUp waits until the claim has answered the warm-up task its seed left pending and
-// holds nothing (seed). Only then is the claim's next task this step's own, and only then is a
-// deliver of it taken: the daemon refuses a second task while one is pending. A claim idle with
-// no task is also one admission's repair of a slotted worker passes over, since the repair
-// starts no phase whose claim is in a live state (workflow.StartFor).
-func (r *providerErrorLive) awaitWarmedUp(issue string) {
-	r.t.Helper()
-	seeded := r.seededFor(issue)
-	token := r.token(seeded.key, seeded.role)
-	r.await(string(token)+" to answer the warm-up task its start left pending", paneReady, func() bool {
-		held := r.claim(token)
-		return held.Pending == nil && held.State != string(supervise.StateWorking)
-	})
-	if got := r.stands[seeded.provider].requestsHolding(seeded.marker); got == 0 {
-		r.t.Fatalf("the %s stand-in answered no request carrying %s's warm-up task", seeded.provider, token)
-	}
-	r.note("%s answered the warm-up task its start left pending (%q) and holds nothing, so what it is given next is this step's",
-		token, seeded.task)
+	return now.Session
 }
 
 // ---- the Oh My Pi profile and the overlays -----------------------------------------------------------

@@ -1075,11 +1075,15 @@ type harness struct {
 	logs    *logBuffer
 	records *logRecords
 	deps    Deps
+	tasks   *taskPublisher
 	m       *Machine
 	// pace is the wake pacing the harness's machines are built with (pacedHarness), which a
 	// restart builds afresh, as a restarted daemon builds its pacer anew (restart); nil for a
 	// harness that set none, or set its own.
 	pace func(*Deps)
+	// cardSinceAnswer is whether a card was posted since the last answer, and silentTurns whether
+	// handle posts no answer before the end of a turn that took one (handle).
+	cardSinceAnswer, silentTurns bool
 }
 
 func testLimits() Limits { return Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2} }
@@ -1174,6 +1178,7 @@ func newBareHarness(t *testing.T) *harness {
 		specs:   &testSpecs{},
 		logs:    &logBuffer{},
 		records: &logRecords{},
+		tasks:   &taskPublisher{},
 	}
 	h.rt.Now = h.clock.Now
 	h.deps = Deps{
@@ -1201,6 +1206,11 @@ func newBareHarness(t *testing.T) *harness {
 		// one and none is nil, and a test that wants the lane bounded builds its own
 		// (NewRefreshGate, gatedHarness).
 		RefreshGate: NewRefreshGate(0),
+		// Every task goes to the claim's role through the harness's stand-in for the Envoy
+		// listener (taskPublisher). The registered plugins pass the Envoy task contract: a test of
+		// a plugin below it (Deps.EnvoyTaskContract) sets its own.
+		Tasks:             h.tasks,
+		EnvoyTaskContract: 1,
 	}
 	return h
 }
@@ -1264,31 +1274,33 @@ func (h *harness) restart() {
 	h.start(h.store.load(h.token))
 }
 
-// handle posts one event and waits for the decision it starts, with the agent answering a turn's
-// end as Oh My Pi does: the prompt_result of the prompt whose turn it was, written right behind
-// that agent_end (resultAfterTurn).
+// handle posts one event and waits for the decision it starts.
+//
+// A turn the agent ends after it took a task had a model answer the task in it: Oh My Pi writes
+// an assistant message for every request it makes, and a turn that took a task and wrote none
+// left it unworked (classifyTaskTurnEnd). Most cases here are about other rules and post no
+// answer, so the last run's end of a turn that took a card, with no answer posted since the card,
+// is preceded here by an answer that names no model and stopped clean, as Oh My Pi's assistant
+// message of that turn would be. A case about a turn with no answer sets silentTurns.
 func (h *harness) handle(ev Event) error {
-	return h.post(ev, true)
-}
-
-// handleQuiet is handle for a turn that was not the pending prompt's — a role's own background
-// result waking a settled session — whose end no prompt_result follows.
-func (h *harness) handleQuiet(ev Event) error {
-	return h.post(ev, false)
-}
-
-func (h *harness) post(ev Event, result bool) error {
-	ran := ""
-	if _, ending := ev.(StreamTurnEnd); ending && result {
-		ran = h.promptInTurn()
+	switch ev := ev.(type) {
+	case StreamCardTaken:
+		h.cardSinceAnswer = true
+	case StreamAnswered:
+		h.cardSinceAnswer = false
+	case StreamTurnEnd:
+		if h.cardSinceAnswer && !ev.Continues && !h.silentTurns {
+			if err := h.m.Handle(h.ctx, StreamAnswered{Claim: ev.Claim, StopReason: "stop", Generation: h.generation()}); err != nil {
+				return err
+			}
+			h.settle(h.m)
+		}
+		if !ev.Continues {
+			h.cardSinceAnswer = false
+		}
 	}
 	err := h.m.Handle(h.ctx, ev)
 	h.settle(h.m)
-	if ran != "" {
-		// Oh My Pi writes the prompt's result right behind the agent_end of the turn that ran it.
-		err = errors.Join(err, h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true}))
-		h.settle(h.m)
-	}
 	return err
 }
 
@@ -1328,58 +1340,9 @@ func (h *harness) claimOf(m *Machine) Claim {
 		"a decision of the machine has not ended", read)
 }
 
-// promptInTurn is the delivery of the prompt the agent took and has not reported the end of: the
-// one whose work the turn now ending did. It is read before the end reaches the machine, so a
-// task that end re-sends is the next turn's prompt rather than this one's. A prompt the
-// connection refused reports nothing, and neither does one the agent has already answered with
-// no turn, a busy answer or a late refusal: Oh My Pi answers a prompt once, a failure or a result,
-// and the machine stops waiting for that prompt's result at exactly the moment it takes that
-// answer (Machine.outstanding). A prompt whose wait for its turn ran out is still outstanding, and
-// its turn, starting late, reports it only while it is the last prompt the connection accepted:
-// the fake connection keeps that one alone (fake.Conn's TakePromptResult), so a test whose task
-// was sent again since posts the first prompt's result itself.
-func (h *harness) promptInTurn() string {
-	conn, ok := h.conns.Conn(h.token)
-	if !ok {
-		return ""
-	}
-	reporter, ok := conn.(interface{ TakePromptResult() (string, bool) })
-	if !ok {
-		return ""
-	}
-	delivery, _ := reporter.TakePromptResult()
-	h.m.mu.Lock()
-	held := h.m.outstandingPrompt(delivery)
-	h.m.mu.Unlock()
-	if !held {
-		return ""
-	}
-	return delivery
-}
-
-// outstanding is the prompt of the pending task the machine waits on a result for
-// (Machine.outstanding), as its one id or none, read under the machine's lock, since a send's
-// goroutine may be handling its acknowledgement.
-func (h *harness) outstanding() []string {
-	h.m.mu.Lock()
-	defer h.m.mu.Unlock()
-	if o := h.m.outstanding; o != nil {
-		return []string{o.id}
-	}
-	return nil
-}
-
 func (h *harness) must(ev Event) {
 	h.t.Helper()
 	if err := h.handle(ev); err != nil {
-		h.t.Fatalf("handle %T: %v", ev, err)
-	}
-}
-
-// mustQuiet is must for a turn whose end no prompt_result follows (handleQuiet).
-func (h *harness) mustQuiet(ev Event) {
-	h.t.Helper()
-	if err := h.handleQuiet(ev); err != nil {
 		h.t.Fatalf("handle %T: %v", ev, err)
 	}
 }
@@ -1435,15 +1398,28 @@ func (h *harness) observe(kind runtime.ObservationKind) {
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: kind, At: h.clock.Now()}})
 }
 
-func (h *harness) prompts() []fake.Prompt { return h.conn.Prompts() }
+// prompts is every publish of a task to the claim's role, whatever the listener answered.
+func (h *harness) prompts() []handedTask { return h.tasksSent() }
 
-func (h *harness) wantPrompts(n int) []fake.Prompt {
+func (h *harness) wantPrompts(n int) []handedTask {
 	h.t.Helper()
 	prompts := h.prompts()
 	if len(prompts) != n {
-		h.t.Fatalf("prompts sent = %d (%+v), want %d", len(prompts), prompts, n)
+		h.t.Fatalf("tasks published = %d (%+v), want %d", len(prompts), prompts, n)
 	}
 	return prompts
+}
+
+// take is the agent's take of the pending task: the card of the message its newest publication
+// stored (StreamCardTaken).
+func (h *harness) take() {
+	h.t.Helper()
+	p := h.pending()
+	event := h.tasks.eventOf(p.ID)
+	if event == "" {
+		h.t.Fatalf("take: no publication of %s stored a message (%+v)", p.ID, h.tasks.all())
+	}
+	h.must(StreamCardTaken{Claim: h.token, EventID: event})
 }
 
 func (h *harness) pending() Delivery {
@@ -1546,8 +1522,8 @@ func (h *harness) relaunched() {
 }
 
 // reach walks the claim from where it is to state through the events that lead there. Working
-// and idle are reached through a delivered task, so they carry one: working holds it confirmed,
-// idle has retired it.
+// and idle are reached through a delivered task, so they carry one: working holds it taken
+// (confirmed), idle has retired it.
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
@@ -1574,45 +1550,12 @@ func (h *harness) reach(state ClaimState) {
 		case StateWorking:
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			h.must(StreamTurnStart{Claim: h.token})
+			h.take()
 		case StateIdle:
 			h.must(StreamTurnEnd{Claim: h.token})
 		}
 		h.wantState(step)
 	}
-}
-
-// gatedConn holds every prompt at the door until the test lets it through, so a test can land a
-// stream event while a send is still in flight.
-type gatedConn struct {
-	*fake.Conn
-	entered chan string
-	release chan struct{}
-	mu      sync.Mutex
-	sends   []runtime.Send
-}
-
-func newGatedConn() *gatedConn {
-	return &gatedConn{Conn: fake.NewConn(), entered: make(chan string, 8), release: make(chan struct{}, 8)}
-}
-
-func (g *gatedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	g.mu.Lock()
-	g.sends = append(g.sends, send)
-	g.mu.Unlock()
-	g.entered <- send.Delivery
-	select {
-	case <-g.release:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return g.Conn.Prompt(ctx, send, message)
-}
-
-// lastSend is the send that entered the gate last.
-func (g *gatedConn) lastSend() runtime.Send {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.sends[len(g.sends)-1]
 }
 
 // gatedRuntime holds Suspend until the test lets it through.
@@ -1673,15 +1616,6 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 }
 
 var errBoom = errors.New("boom")
-
-// promptRefusal is the agent answering a prompt `success: false`, as that answer reaches the
-// machine from the stream: an error that is runtime.ErrPromptRefused (stream.RefusedError.Is) and
-// carries the agent's own words, which the refusal's log line names. The sentinel is passed in
-// from here rather than scripted on the connection double, so what a test drives is the error the
-// connection really returns.
-func promptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
-}
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,
 // mints ids, and fails what the test told it to. It verifies the pod token's expiry against now

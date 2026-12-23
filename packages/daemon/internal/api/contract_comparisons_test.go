@@ -219,6 +219,9 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A plan role's registration", compares: []comparisonSite{
 		comparedIn("internal/api/claims.go", "server.refusedPlanRole", "pluginContract >= first"),
 	}},
+	{row: "A plugin can take tasks from Envoy cards", compares: []comparisonSite{
+		comparedIn("internal/supervise/delivery.go", "Machine.sendPending", "m.claim.PluginContract < m.deps.EnvoyTaskContract"),
+	}},
 }
 
 // Every comparison of a contract number in the daemon's code has a row of the table
@@ -478,6 +481,9 @@ func contractName(name string) bool {
 	switch name {
 	case "DaemonAPIVersion", "ServingFloor", "restore", "strip":
 		return true
+	case "belowEnvoyContract":
+		// This holds a delivery id, not a contract number.
+		return false
 	}
 	return strings.HasSuffix(name, "Contract") || strings.HasSuffix(name, "contract")
 }

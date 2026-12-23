@@ -4,19 +4,16 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // Event is one agent fact the stream observed. The set is sealed: a connection arriving
-// (Hello), OMP starting and ending a turn (TurnStart, TurnEnd), one tool call of a turn
-// starting or ending (ToolStep), OMP saying how one prompt's work ended (PromptResult), OMP
-// taking back the prompt it last acknowledged or refusing one whose wait ran out or that an
-// earlier connection sent (LateRefusal), the model that answered (Answered), a launch's last
-// model totals (FinalTotals), and the connection going away (Closed); and two marks that are no
-// agent fact, the place in the queue a consumer asked for (Drained, Passed). The acknowledgement
-// of a prompt is not one of them — it is Conn.Prompt's return, so the one goroutine that sent the
-// prompt is the one that learns it was taken (B4).
+// (Hello), OMP starting and ending a run (TurnStart, TurnEnd), the agent writing an Envoy card it
+// took (CardTaken), one tool call of a turn starting or ending (ToolStep), the model that answered
+// (Answered), a launch's last model totals (FinalTotals), and the connection going away (Closed);
+// and two marks that are no agent fact, the place in the queue a consumer asked for (Drained,
+// Passed). A task reaches the agent over Envoy, not over this stream, so the agent's take of one
+// is the card it writes (CardTaken).
 type Event interface{ isEvent() }
 
 // AgentSecretsIdentity is the pod's session identity a hello2 carried (shimwire.AgentSecretsHello):
@@ -36,17 +33,31 @@ type Hello struct {
 	AgentSecrets *AgentSecretsIdentity
 }
 
-// TurnStart is OMP's agent_start. DeliveryID is set only when the frame carried one — the shim's
-// replay of a start it already observed for that delivery (worker-shim.ts:365); OMP's own start
-// never names the prompt that caused it, and matching it to one is the supervisor's rule.
+// TurnStart is OMP's agent_start. It names no task: which task a turn reads is the card the agent
+// writes in it (CardTaken), and placing the two is the supervisor's rule.
 type TurnStart struct {
-	Claim      claim.Token
-	DeliveryID string
+	Claim claim.Token
 }
 
-// TurnEnd is OMP's agent_end: the turn is over.
+// TurnEnd is OMP's agent_end: a run of the agent is over. Terminal is whether it is the last run
+// of its turn (shimwire.AgentEnd.Terminal): a run that is not is followed at once by the next
+// run, which reads a message or an Envoy card the ended run took too late to read itself.
 type TurnEnd struct {
-	Claim claim.Token
+	Claim    claim.Token
+	Terminal bool
+}
+
+// CardTaken is the agent writing an Envoy card into its session: the message_end of a custom
+// message of pi-envoy's (customType envoy-message), or the one the Claude Code bridge writes in
+// its place when Claude Code takes the card. EventID is the event id of the Envoy message the
+// card shows (message.details.event_id), which the daemon's publish of a task was answered with,
+// so it names the task the agent took. A card is written in the place the agent reads it: inside
+// the run that reads it, or folded in between runs ahead of the run that reads it. It is the
+// moment pi-envoy answers the card done, so a card the shim's backlog held while no daemon was
+// connected reaches the next connection in the same order.
+type CardTaken struct {
+	Claim   claim.Token
+	EventID string
 }
 
 // ToolStep is one tool call of the agent's turn beginning or ending
@@ -71,91 +82,9 @@ type ToolStep struct {
 	ArgsHash  string
 	End       bool
 	// ConnSequence is the registration sequence of the connection the frame arrived on
-	// (Conn.Sequence), as LateRefusal carries it: the supervisor compares it with the claim's
-	// live connection, and a frame of a connection that has since been replaced says what the
-	// agent was doing, not what it is doing now.
-	ConnSequence uint64
-}
-
-// PromptResult is OMP's prompt_result: the work of one prompt is over. It is the only frame that
-// names the prompt a turn belonged to, since agent_end carries no prompt identity
-// (omp://rpc.md), and it arrives right after the agent_end of the turn the prompt ran. A turn
-// another wake started — a background job's result, with background work on for every role — ends
-// with no prompt_result behind it, which is how the supervisor tells that turn from the delivery's
-// own.
-//
-// DeliveryID is the delivery the prompt's request id names (runtime.SendDelivery), so a result read on
-// a connection that did not send the prompt still names its delivery, and SendID is that request id
-// itself (runtime.Send): the send whose frame the agent ran, or a later send of the same delivery
-// that the shim answered from its record of that turn, under whose id it replays the turn's result
-// (shimwire.Dedupe). The shim forwards only the first send of the delivery it carries and holds or
-// answers each later one itself, so the delivery, not the send, says a prompt of the task ran.
-// AgentInvoked is false for a prompt that ran no turn at all. Error
-// is OMP's reason when the work ended in one: the message of the frame's error object
-// (shimwire.PromptError), which is what the daemon's own log records.
-//
-// The other members of that error object come with it. Retryable is Oh My Pi's own word for a
-// failure that may succeed on a later try, HTTPStatus the status of the provider request that
-// failed (zero when the failure had none, as a content-filter refusal does), Provider and Model
-// the provider and the model that request went to, and Code Oh My Pi's class of the failure
-// (shimwire.PromptError.Code; empty when it gives none). Whether such a failure can clear is read
-// from HTTPStatus and Code (supervise's providerErrored); the message is never parsed, since it is
-// a provider's own prose and changes without notice.
-//
-// Outcome is minted here for a prompt that ran no turn, from the result's machine-readable code
-// (PromptRefusalOutcome), never its words: runtime.OutcomeAgentBusy where the code says the agent
-// was busy, else runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none.
-//
-// TurnSequence is the frame's (shimwire.PromptResult.TurnSequence): the sequence of the turn
-// report that names the prompt's turn, 0 where none does.
-//
-// Generation is the launch the connection that read the result was registered for, as its Hello
-// names it, as Answered's is: a task keeps its delivery id across a death of its process, so the
-// supervisor drops a result of an earlier launch that waited in the queues behind the relaunch.
-type PromptResult struct {
-	Claim        claim.Token
-	DeliveryID   string
-	SendID       string
-	AgentInvoked bool
-	Status       string
-	Error        string
-	Retryable    bool
-	HTTPStatus   int
-	Provider     string
-	Model        string
-	Code         string
-	Outcome      runtime.Outcome
-	TurnSequence uint64
-	Generation   uint64
-}
-
-// LateRefusal is OMP answering `{success:false}` for a prompt no request still waits on
-// (Conn.answer). For its last acknowledged prompt, the refusal takes the acknowledgement back:
-// OMP found a turn it did not start, or the prompt failed before its turn began
-// (worker-rpc.ts:359-368). A refusal can also answer a prompt whose wait ran out (Unanswered)
-// or one an earlier connection sent (Replayed). Other refusals that no request waits on are
-// logged without an event. DeliveryID is the delivery the prompt carried. Error is OMP's
-// reason for the log; Outcome is what the supervisor decides on, minted here from the code
-// beside that reason (PromptRefusalOutcome).
-type LateRefusal struct {
-	Claim      claim.Token
-	DeliveryID string
-	// SendID is the request id of the send the refusal names (runtime.Send). Every prompt for a
-	// task carries its one delivery id, so only SendID tells which send was refused. A refusal
-	// the shim fans out to a later send of the same delivery names that later send (shimwire.Dedupe).
-	SendID  string
-	Error   string
-	Outcome runtime.Outcome
-	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
-	// backlog: it answers a prompt an earlier connection sent.
-	Replayed bool
-	// Unanswered is a refusal for a prompt this connection sent and stopped waiting on: its wait
-	// ran out before any answer came (runtime.ErrPromptUnanswered), and this is that answer, late.
-	// It says the prompt ran no turn.
-	Unanswered bool
-	// ConnSequence is the registration sequence of the connection the refusal arrived on
-	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery
-	// through.
+	// (Conn.Sequence): the supervisor compares it with the claim's live connection, and a frame of
+	// a connection that has since been replaced says what the agent was doing, not what it is
+	// doing now.
 	ConnSequence uint64
 }
 
@@ -166,6 +95,10 @@ type LateRefusal struct {
 // whose provider or model holds U+0000 did answer, and is an Answered that names neither (Conn's
 // answeredBy). It carries nothing of the message's text.
 //
+// StopReason is the message's own (message.stopReason): why the model stopped, "error" where the
+// provider's request failed. A run whose last answer is an error ended on the provider's failure,
+// so the task it read is not done.
+//
 // Generation is the launch the connection that read the frame was registered for, as its Hello
 // names it. A spawn starts a session and a resume continues it, so the machine takes an answer of
 // any launch from the one that spawned the claim's session (supervise's Machine.sessionFrom), and
@@ -174,6 +107,7 @@ type LateRefusal struct {
 type Answered struct {
 	Claim           claim.Token
 	Provider, Model string
+	StopReason      string
 	Generation      uint64
 }
 
@@ -208,17 +142,16 @@ type Passed struct {
 	Done chan<- struct{}
 }
 
-func (Hello) isEvent()        {}
-func (TurnStart) isEvent()    {}
-func (TurnEnd) isEvent()      {}
-func (ToolStep) isEvent()     {}
-func (PromptResult) isEvent() {}
-func (LateRefusal) isEvent()  {}
-func (Answered) isEvent()     {}
-func (FinalTotals) isEvent()  {}
-func (Closed) isEvent()       {}
-func (Drained) isEvent()      {}
-func (Passed) isEvent()       {}
+func (Hello) isEvent()       {}
+func (TurnStart) isEvent()   {}
+func (TurnEnd) isEvent()     {}
+func (CardTaken) isEvent()   {}
+func (ToolStep) isEvent()    {}
+func (Answered) isEvent()    {}
+func (FinalTotals) isEvent() {}
+func (Closed) isEvent()      {}
+func (Drained) isEvent()     {}
+func (Passed) isEvent()      {}
 
 // eventQueue is the ordered, unbounded hand-off between every connection's reader and the one
 // channel Events() returns.

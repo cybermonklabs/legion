@@ -250,8 +250,7 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 // nobody asked its roles to push, so the work on its disk is not given up. So is a pod
 // whose ask was written only at or after the bound, since its roles then had no time to push, and
 // one whose ask reached no session of any of its roles by the bound (wait), since no session was
-// asked to push: a role that said ready holds its Envoy topic only from its session's first turn
-// or the first-turn bound. A pod whose every role stopped running after a try of its ask failed
+// asked to push. A pod whose every role stopped running after a try of its ask failed
 // and before the next try is not left: a pod with no running role is asked by no one (ask), so it
 // goes on to its stop and its delete unasked.
 func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {

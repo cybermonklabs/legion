@@ -16,14 +16,15 @@ import (
 // default, dispatch://INFRA-2045 R2).
 const turnBound = 90 * time.Minute
 
-// inATurn is the controller handed its start message and in the turn that message began, a second
-// after the harness clock's moment, so its start is after the last turn's end (Claim.OpenTurn
-// reads a start and an end at one moment as closed): the turn whose start a TurnPastBound names.
+// inATurn is the controller handed its start message and in the turn that took it, a second after
+// the harness clock's moment, so its start is after the last turn's end (Claim.OpenTurn reads a
+// start and an end at one moment as closed): the turn whose start a TurnPastBound names.
 func (h *harness) inATurn() time.Time {
 	h.t.Helper()
 	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
 	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: h.token})
+	h.take()
 	h.wantState(StateWorking)
 	return h.claim().LastTurnStart
 }
@@ -96,6 +97,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.relaunched()
 		h.advance(time.Second)
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		start = h.claim().LastTurnStart
 		h.advance(turnBound + time.Minute)
 		resumes, spawns := h.startsSoFar()
@@ -132,6 +134,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.must(RequestDeliver{Claim: h.token, Task: "the next wake"})
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		h.advance(turnBound + time.Minute)
 		h.must(TurnPastBound{Claim: h.token, Bound: turnBound, TurnStart: start})
 
@@ -163,16 +166,17 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 	t.Run("a launch the lifecycle refused after the take-back wrote the claim is taken back in the store too", func(t *testing.T) {
 		h := controllerUp(t)
 		h.inATurn()
-		// A displacement cuts the turn off, and the relaunched agent's prompt of the task tells it
-		// what became of that turn: the confirmation of that prompt carries the telling, so the
-		// take-back of the task writes the claim with its delivery (interrupted, untellInFlight).
+		// A displacement cuts the turn off, and the relaunched agent's take of the task tells it
+		// what became of that turn: the confirmation of that take carries the telling, so the
+		// take-back of the task writes the claim with its delivery (interrupted).
 		h.advance(time.Minute)
 		h.observeDisplaced(runtime.Gone)
 		h.relaunched()
 		h.must(StreamTurnStart{Claim: h.token})
+		h.take()
 		c := h.claim()
 		if c.Pending == nil || !c.EndedWork.Told || c.EndedWork.ToldBy != c.Pending.ID {
-			t.Fatalf("the relaunched controller holds %+v and the record %+v, want the task's confirmed prompt the one that told the record", c.Pending, c.EndedWork)
+			t.Fatalf("the relaunched controller holds %+v and the record %+v, want the task's take the one that told the record", c.Pending, c.EndedWork)
 		}
 		start, ended := c.LastTurnStart, c.LastTurnEnd
 		h.advance(turnBound + time.Minute)

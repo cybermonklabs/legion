@@ -49,7 +49,7 @@ What the proof stands in for lies outside the branch's path and the completion's
 the broker is a native `nats-server`;
 GitHub's REST API is the daemon's stand-in (`stepRecordsGitHub`), which answers each route `acme/widgets`'s bare repository serves through that repository's own handler (its read, a branch's ref read and create, a merge and a compare) and serves each of the three pull requests merged at its real head and merge commit;
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
-and no agent runs: each claim is launched by the package's fake runtime and played by the driver over the worker stream.
+and no agent runs: each claim is launched by the package's fake runtime and played by the driver, which takes each task `noticeListener` hands the claim's session with the card it writes on the worker stream.
 Each merge, the deletion of a merged branch and the records the daemon keeps of them are made before the boot, origin's with git and the record's through the store, as every daemon test seeds its fixture.
 `ISSUE_BRANCH_AFTER_MERGE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
 
