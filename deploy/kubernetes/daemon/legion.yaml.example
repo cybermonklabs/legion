@@ -222,10 +222,12 @@ projects:
 #   repository: example-org/deployment # the daemon reads at the worker image's pin
 #   manifest_sha256: <64 hex digits>   # (LEGION_LEAK_CHECK_TAG) and pushes to every pod: the
 #                                      # repository it is published from, and the check's
-#                                      # manifest digest at that tag, which
+#                                      # manifest digest of the tag's home files in
+#                                      # shared/leakcheck/install-files.txt order:
 #                                      # `(cd leak-check && sha256sum public-leak-check.sh
-#                                      # public_leak_check.py README.md must-pass-lines.txt) |
-#                                      # sha256sum` prints. Set both or neither;
+#                                      # public_leak_check.py README.md must-pass-lines.txt
+#                                      # gitleaks.toml) | sha256sum`. Omit gitleaks.toml
+#                                      # for tags before leak-check-v69. Set both or neither;
 #                                      # LEGION_LEAK_CHECK_REPOSITORY and
 #                                      # LEGION_LEAK_CHECK_MANIFEST_SHA256 in the daemon's
 #                                      # environment are the same two values, which these
