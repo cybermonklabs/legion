@@ -20,6 +20,43 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
+func init() {
+	entries := func() []record.FlowEntry {
+		at := time.Date(2026, 12, 23, 18, 42, 24, 0, time.UTC)
+		return []record.FlowEntry{
+			{ID: 1, At: at, Kind: "start", Issue: "LEGION-207", RunID: new(int64(1)), Repo: "acme/widgets", Reasons: []string{}, Known: true},
+			{ID: 2, At: at, Kind: "hold", Issue: "LEGION-208", Repo: "acme/widgets", Reasons: []string{}, Known: true},
+		}
+	}
+	carry := func(state State) State {
+		flow := FlowAdmission{Holds: true}
+		if state.Admission.Flow != nil {
+			flow = *state.Admission.Flow
+		}
+		flow.Entries = entries()
+		state.Admission.Flow = &flow
+		state.Issues = maps.Clone(state.Issues)
+		if state.Issues == nil {
+			state.Issues = make(map[string]Issue, 1)
+		}
+		issue := Issue{Key: "LEGION-998", Tree: "LEGION-998", Generation: 1,
+			Repo: "acme/widgets", DefaultBranch: "main",
+			WaitingLine: &WaitingLineView{Place: 1, Length: 1, Kind: "member_restart"}}
+		state.Issues[issue.Key] = issue
+		return state
+	}
+	registerEntryTestRows(entryTestRows{
+		entry:  flowLimitContract,
+		states: func(*testing.T) []State { return []State{carry(State{})} },
+		carry:  carry,
+		answers: func(*testing.T) map[AnswerID]answerFixture {
+			return map[AnswerID]answerFixture{AnswerState: {bodies: []any{
+				map[string]any{"admission": record.AdmissionBlock{FlowEntries: entries()}},
+			}}}
+		},
+	})
+}
+
 func TestFlowFieldsAreServedToEachContract(t *testing.T) {
 	t.Parallel()
 	var state State
