@@ -34,13 +34,13 @@ private theorem unchangedWorkCannotCapture (f : TimedFleet.State) (id issue : Na
     cases row : (NativeDrain.world f).dispatch.recordedReports key <;>
       simp [NativeDrain.captureCommit, worldFrame, row]
   case workDecision =>
-    cases sent : f.fleet.workRequests id <;> try simp [NativeDrain.captureCommit, sent]
+    simp only [NativeDrain.captureCommit, worldFrame]
+    cases sent : f.fleet.workRequests id <;> try rfl
     case some duty =>
-      cases duty <;> try simp [NativeDrain.captureCommit, sent]
+      cases duty <;> try rfl
       case commit =>
-        cases authored : (NativeDrain.world f).agents.decisions key <;> try simp [NativeDrain.captureCommit, sent, authored]
-        cases result : (NativeDrain.world f).dispatch.decided key <;>
-          simp [NativeDrain.captureCommit, worldFrame, sent, authored, result]
+        cases authored : (NativeDrain.world f).agents.decisions key <;> try rfl
+        cases result : (NativeDrain.world f).dispatch.decided key <;> simp_all
 
 /-- A native consumer receipt is indexed by the authored report or work
 obligation, not by the transport request id. A replay and refusal do not
@@ -65,7 +65,8 @@ theorem workCaptureHasAuthor {f : TimedFleet.State} {id issue : Nat} {addr : Nat
       cases kind <;> try (solve | simp [NativeDrain.captureCommit, sent] at observed)
       case reportAcceptance =>
         have exactId : addressId = reportId := by
-          by_contra different
+          apply Classical.byContradiction
+          intro different
           have reversed : reportId ≠ addressId := Ne.symm different
           simp [NativeDrain.captureCommit, sent, reversed] at observed
         subst addressId
@@ -80,7 +81,8 @@ theorem workCaptureHasAuthor {f : TimedFleet.State} {id issue : Nat} {addr : Nat
       cases kind <;> try (solve | simp [NativeDrain.captureCommit, sent] at observed)
       case workDecision =>
         have exactId : addressId = id_1 := by
-          by_contra different
+          apply Classical.byContradiction
+          intro different
           cases prior : (NativeDrain.world f).agents.decisions addressId <;>
             simp [NativeDrain.captureCommit, sent, prior, NativeDrain.world,
               TimedFleet.afterBaseFleet, Fleet.State.applyWork, put, different] at observed

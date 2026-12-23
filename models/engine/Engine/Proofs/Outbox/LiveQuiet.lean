@@ -27,7 +27,8 @@ theorem quietLiveIssueRecurs (r : Runner Original) (boot : Boots r) (service : D
   intro absent
   have crashed (n : Nat) (later : k ≤ n) (quiet : (r.state n).native.pendingInput = none) :
       ((r.state n).native.drain.ledger (timed (r.state n)) issue).process = .crashed := by
-    by_contra live
+    apply Classical.byContradiction
+    intro live
     exact absent ⟨n, later, quiet, live⟩
   have offered (h : Nat) (past : k ≤ h) :
       ∃ m ≥ h, ((r.state m).native.drain.ledger (timed (r.state m)) issue).process = .crashed ∧

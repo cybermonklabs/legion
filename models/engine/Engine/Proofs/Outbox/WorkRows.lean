@@ -140,6 +140,7 @@ theorem authoredReportPersists (r : Runner Original) (n id : Nat) (report : Auth
     ∀ m ≥ n, (world (r.state m)).agents.reports id = some report := by
   intro m later
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction k with
   | zero => exact stored
   | succ k ih => exact (keepWorkRowsAt r (n+k)).authors id report ih
