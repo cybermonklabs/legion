@@ -66,6 +66,13 @@ func TestNoDeadline(t *testing.T) {
 	}
 }
 
+func TestToolWithoutDeadline(t *testing.T) {
+	TestTools(t)
+	if got := os.Getenv("LEGION_DEADLINE_END"); got != "" {
+		t.Errorf("the tool wrapper without a deadline received %q", got)
+	}
+}
+
 func TestNoServices(t *testing.T) {
 	TestNoTools(t)
 	for _, key := range []string{"LEGION_TEST_PG_DSN", "DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_NATS_URL", "LEGION_TEST_NATS_MONITOR_URL"} {

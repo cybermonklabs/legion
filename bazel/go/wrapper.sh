@@ -49,13 +49,13 @@ if [ -n "$shards" ]; then
   mkdir -p "$lists"
   export TEST_SHARD_STATUS_FILE=${TEST_TMPDIR:-$lists}/wrapper-shard-status
   export GO_TEST_SHARD_TESTS=$lists/shard-tests.txt GO_TEST_DECLARED_TESTS=$lists/declared-tests.txt
-  gorace="${GORACE:+$GORACE }atexit_sleep_ms=0"
-  if ! GORACE=$gorace GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
+  list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
     exit 1
   fi
   export TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$shard
-  if ! GORACE=$gorace GO_TEST_WRAP=0 "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_SHARD_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed as shard $shard of $shards, so its tests could not be named and none ran" >&2
     exit 1
   fi

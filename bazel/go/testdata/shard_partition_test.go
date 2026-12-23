@@ -17,6 +17,18 @@ func TestWrapperShard(t *testing.T) {
 	t.Setenv("TEST_UNDECLARED_OUTPUTS_DIR", outputs)
 	t.Setenv("TEST_TMPDIR", outputs)
 	t.Setenv("SHARD_EXECUTED", filepath.Join(outputs, "ran"))
+	const raceOptions = "halt_on_error=1 atexit_sleep_ms=40"
+	t.Setenv("GORACE", raceOptions)
+	t.Setenv("SHARD_BINARY", binary)
+	t.Setenv("SHARD_RACE_LOG", filepath.Join(outputs, "race"))
+	traced := filepath.Join(outputs, "traced")
+	if err := os.WriteFile(traced, []byte(`#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$GORACE" >> "$SHARD_RACE_LOG"
+exec "$SHARD_BINARY" "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
 	check := filepath.Join(outputs, "check")
 	if err := os.WriteFile(check, []byte(`#!/usr/bin/env bash
 set -eu
@@ -26,9 +38,12 @@ cmp "$GO_TEST_DECLARED_TESTS" "$TEST_TMPDIR/declared-tests.txt"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("./wrapper.sh", "--shard", "1", "3", "--check", check, binary, "-test.v")
+	cmd := exec.Command("./wrapper.sh", "--shard", "1", "3", "--check", check, traced, "-test.v")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("run shard: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(outputs, "wrapper-shard-status")); err != nil {
+		t.Fatalf("the real Go binary did not write its shard status: %v", err)
 	}
 	for name, want := range map[string][]string{
 		"declared-tests.txt": {"TestA", "TestB", "TestC", "TestD", "TestE", "TestF", "TestG"},
@@ -42,6 +57,14 @@ cmp "$GO_TEST_DECLARED_TESTS" "$TEST_TMPDIR/declared-tests.txt"
 		if got := strings.Fields(string(data)); !slices.Equal(got, want) {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
+	}
+	options, err := os.ReadFile(filepath.Join(outputs, "race"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantList := raceOptions + " atexit_sleep_ms=0\n"
+	if want := wantList + wantList + raceOptions + "\n"; string(options) != want {
+		t.Errorf("race options by invocation = %q, want %q", options, want)
 	}
 
 	nonlister := filepath.Join(outputs, "no-list")

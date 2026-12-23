@@ -211,7 +211,9 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		t.Parallel()
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
 		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Implementing)
+		// The root's pull request is written after the deploy: today's store writes columns of
+		// pull_requests that the release before lacks.
+		root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
 		seedKeyed(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
@@ -227,6 +229,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		if _, err := st.Migrate(t.Context()); err != nil {
 			t.Fatalf("deploy: %v", err)
 		}
+		seedStepRootPullRequest(t, pool, root)
 		s := committedCoreState(t, pool, engine, root.Key)
 		if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {
 			t.Fatalf("the loaded state's tasks that wait for their agent are %v, want y: the case is not reached", waiting)
