@@ -35,8 +35,6 @@ func main() {
 	os.Exit(status)
 }
 
-// usageError is a command line the program cannot run: a command, argument or flag it does not
-// have, a flag it needs and was not given, or a flag's value it cannot take; it exits 2.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
@@ -63,7 +61,6 @@ func commandStatus(err error, stderr io.Writer) int {
 	return 1
 }
 
-// usageArgs makes an argument validator's refusal a usage error.
 func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := check(cmd, args); err != nil {

@@ -35,7 +35,6 @@ func TestEmptyToolsDirUsesDefault(t *testing.T) {
 }
 
 func TestToolsDirWithTrailingSeparatorsCreatesPrivateLeaf(t *testing.T) {
-	// Umask is process-wide; this test must not run in parallel.
 	for _, suffix := range []string{"//", "/.", "/./"} {
 		t.Run(suffix, func(t *testing.T) {
 			root := t.TempDir()
