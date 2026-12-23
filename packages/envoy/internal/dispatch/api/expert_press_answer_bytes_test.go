@@ -196,8 +196,6 @@ func expertPressCommentFields(t *testing.T, database *store.Store, issueKey, bod
 	}
 }
 
-// expertPressSpecID is the seeded issue's spec, the document each read names as its ask's or
-// comment's question_document.
 func expertPressSpecID(t *testing.T, database *store.Store, issueKey string) string {
 	t.Helper()
 	var id string

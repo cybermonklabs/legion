@@ -75,8 +75,6 @@ const myRepliesDismissedCut = `
 		order by u.dismissed_at desc, u.thread_id desc
 		limit $5`
 
-// Each page statement binds the reader's credential last, after its cursor where it has one, for
-// the scopes inboxsql.MyRepliesPageRestFor reads (readMyReplies).
 var (
 	myRepliesPageQuery          = myRepliesPage + inboxsql.MyRepliesUnread + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
 	myRepliesInboxPageQuery     = myRepliesPage + inboxsql.MyRepliesInbox + myRepliesVisible + myRepliesPageCut + myRepliesPageRows + inboxsql.MyRepliesPageRestFor("$6")
@@ -108,15 +106,11 @@ func myRepliesDismissedForwardQuery(before *myRepliesCursor) string {
 	return myRepliesDismissedForwardFrom
 }
 
-// myRepliesDismissedForwardFrom and myRepliesDismissedForwardBelow are
-// myRepliesDismissedForwardQuery's statements without and with a before.
 var (
 	myRepliesDismissedForwardFrom  = myRepliesDismissedForward(false)
 	myRepliesDismissedForwardBelow = myRepliesDismissedForward(true)
 )
 
-// myRepliesDismissedForward builds myRepliesDismissedForwardQuery's statement, below a before
-// where below is true.
 func myRepliesDismissedForward(below bool) string {
 	query, next := myRepliesPage+inboxsql.MyRepliesDismissed+myRepliesVisible, 6
 	if below {
@@ -429,7 +423,6 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			}
 			response.Total += total
 		}
-		// The reader's credential binds last, for each row's scopes (inboxsql.MyRepliesPageRestFor).
 		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
 		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
 		if err != nil {

@@ -208,10 +208,6 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if page != nil {
 		paging = ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
 	}
-	// Every part the statement varies by is rendered above the call that sends it: each appends
-	// its argument to read.arguments, and Go does not order the read of them among the arguments
-	// of one call against a call inside another of them. The statement is written at the call, so
-	// the static guards read it there.
 	rows, err := q.Query(ctx, `select `+inboxsql.AskReadColumns+askV2Columns+`, `+snooze+scope+`
 		`+inboxsql.AskReadFrom+askScopeJoin+snoozeJoin+`
 		where `+conditions+`
@@ -225,8 +221,6 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
-	// Every target is set at each scan, a pointer to nil for a null, so one list serves every
-	// row; the row itself starts from zero, since a field below is set only where it applies.
 	var row askV2
 	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
 	var snoozedUntil *time.Time

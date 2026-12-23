@@ -7,13 +7,10 @@ import { pageQuietText, surfaceBg } from "../../theme/shell-classes";
 import { useTooltips } from "../tooltips";
 import { askUrgency, URGENCY_BADGES, URGENCY_LABELS } from "./urgency-words";
 
-/** The notch inside `NoTooltips` stands on the page's paper, separate from `main`'s ground so
- *  the page colour-pair test reads each branch against its own background. */
 const ON_PAGE = {
   notch: pagePaperBg,
 } as const;
 
-/** The urgency notch's words inside `NoTooltips`, matching `PAGE_URGENCY_ACCENT` on the paper. */
 const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
   blocking: pageFailedText,
   high: pageStateText.waiting,
@@ -21,7 +18,6 @@ const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
   med: "text-page-question",
 };
 
-/** The ask's urgency, in its own colour and word; a thread has none and draws nothing. */
 export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): ReactNode {
   if (urgency === null) return null;
   const tone = URGENCY_BADGES[urgency];
@@ -37,12 +33,9 @@ export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): React
   );
 }
 
-/** A decision block's header pill before its colours: the urgency pill's, and the Malformed
- *  pill's that `AskHeader` draws in its place. */
 export const BLOCK_PILL_CLASS =
   "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
 
-/** A decision block's urgency pill, on that block's tint. */
 export function UrgencyBlockPill({ urgency }: { urgency: AskUrgency }): ReactNode {
   return (
     <span
@@ -56,16 +49,10 @@ export function UrgencyBlockPill({ urgency }: { urgency: AskUrgency }): ReactNod
   );
 }
 
-/** Whether a standalone record draws its urgency notch. Its positioned frame leaves room above
- *  it for the notch; decision-block records draw their block pill instead. Open cards draw no
- *  notch. */
 export function hasUrgencyNotch(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   return !inBlock && (ask.urgency === "blocking" || ask.urgency === "high");
 }
 
-/** The urgency mark rendered by the record's header (`AskCompletionCard`), hanging over its
- *  positioned frame. In a phone's reading view `StripMark` portals it into the strip beside the
- *  title, so the question starts under the strip whatever the urgency. */
 export function UrgencyNotch({
   ask,
   inBlock,
@@ -92,7 +79,6 @@ export function UrgencyNotch({
   return dense ? <StripMark>{notch}</StripMark> : notch;
 }
 
-/** The inline urgency word beside an ask's kind, with the host's text marks. */
 export function UrgencyWord({
   urgency,
   ...attributes

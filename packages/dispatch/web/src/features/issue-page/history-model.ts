@@ -43,8 +43,6 @@ export interface HistoryTurn {
   readonly editedAt: string | null;
   readonly id: string;
   readonly kind: "comment" | "message";
-  /** The document a `#id` in the body resolves against for this reader, as the read named it
-   *  (`question_document`, `TextSource.document`). */
   readonly questionDocument: string | null | undefined;
 }
 

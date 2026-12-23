@@ -187,12 +187,6 @@ var registrySQL struct {
 	storedRewrites string
 }
 
-// The block schema's own nodes, which a type is (migration 20261109051232). Nothing
-// writes one outside a migration, every one of them is project-visible and no read of
-// the graph resolves one, so neither has a loader; but they are nodes of the store like
-// any other, so the registry answers for them rather than leaving the one read that lists
-// them (pmdoc/schemanodes, through graphstore.NodesOfKind) with no predicate to bind the
-// day a type is reserved for whoever drafted it.
 var _ = declareNodeKind("supertag", unresolvedKind())
 var _ = declareNodeKind("attribute", unresolvedKind())
 
@@ -546,14 +540,6 @@ func (k NodeKinds) mayBeStanding() bool {
 	return k.any || slices.ContainsFunc(k.kinds, func(kind string) bool { return slices.Contains(standingKinds, kind) })
 }
 
-// registered is the registry's entry of kind and whether it holds one, the test VisibleKind and
-// VisibleKindRow make before they render. It panics while the registry is still empty, before
-// init has filled it (nodeRegistry): every kind would answer false then, and a statement a
-// variable of the package renders as it is initialized would keep those predicates for the life
-// of the process and answer a reader nothing, or null for every text's document. A statement that
-// binds a predicate is rendered at its first use instead (linksOutQuery), and a variable that
-// renders one at initialization fails every program and test that imports this package, at its
-// start.
 func registered(kind string) (nodeKind, bool) {
 	if nodeRegistry == nil {
 		panic("refs: a visibility predicate of " + kind + " was rendered before init filled nodeRegistry; " +
@@ -729,26 +715,6 @@ func visibleWhere(kindExpr, address, authorIs string) string {
 		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
 }
 
-// visibilityEvidence is what the store holds that VisibleKind(kind, address, param) reads, for
-// every reader at once, as text: the row of `graph_nodes` that predicate reads, under the kind the
-// store keys kind by (StoredKindOf) - its visibility and its writer - with the newest seq of the
-// node's `visibility` tuple, null where the store holds no row, which the predicate reads as
-// visible. A read that keys a cached answer by it is told when any reader's answer to that
-// predicate may have moved, whoever the reader is. kind is an ask, an artifact, a comment or a
-// message (scope_evidence.go), none of them a standing kind, whose predicate also reads whether
-// its node is stale (notStaleOfLiteralKind), which this does not.
-//
-// The seq is what makes it durable. The writer is the row's first write's and never moves
-// (graphstore.Node: a later write moves every column but MadeAt and MadeBy), and every write that
-// moves a node's visibility appends a `visibility` tuple, under its event or under none
-// (graphstore.NoEvent, whose tuples no repeat key drops), so a node reserved and then given back
-// to its project holds the visibility it held before under a newer seq. The seq is read through
-// graph_tuples_values (store/migrations/20261109013400_graph_store.up.sql), one probe of the
-// node's own key, as graphstore.CurrentValue reads an attribute; nothing here reads the whole log.
-//
-// It opens with VisibilityMarker and reads the row's visibility once, as each predicate the
-// registry renders does, so a statement that carries it reads the store's tables only through
-// what this file rendered (TestNoReadAnswersANodeTheActingPersonMayNotSee).
 func visibilityEvidence(kind, address string) string {
 	return VisibilityMarker + kind + ` */(select row(visible_node.visibility, visible_node.made_by, (
 			select visible_tuple.seq from graph_tuples visible_tuple
@@ -759,22 +725,11 @@ func visibilityEvidence(kind, address string) string {
 		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + address + `)`
 }
 
-// reservedNode is an SQL expression of type boolean: whether the store holds the node of kind at
-// address reserved for its author, the one state of a node in which VisibleKind(kind, address,
-// param) answers one reader otherwise than another (visibleWhere), read for every reader at once.
-// kind is an ask, an artifact, a comment or a message (scope_evidence.go). Like visibilityEvidence
-// it opens with VisibilityMarker and reads the row's visibility once; it reads graph_nodes_hidden,
-// the store's index of the rows that are not project.
 func reservedNode(kind, address string) string {
 	return VisibilityMarker + kind + ` */exists(select 1 from graph_nodes visible_node where visible_node.kind = '` +
 		StoredKindOf(kind) + `' and visible_node.id = ` + address + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
 }
 
-// anyScopeNodeReserved is an SQL expression of type boolean that a statement evaluates once, as a
-// subquery that reads nothing of the row it is read beside: whether the store holds any node of a
-// kind a scope reads (scopedKinds) that is not project, a read of graph_nodes_hidden's first column
-// alone. The store takes no node of these kinds reserved for its author from any writer
-// (nodeKind.authorOnly), so it is false wherever the store's writers alone wrote it.
 func anyScopeNodeReserved() string {
 	kinds := make([]string, len(scopedKinds))
 	for index, kind := range scopedKinds {

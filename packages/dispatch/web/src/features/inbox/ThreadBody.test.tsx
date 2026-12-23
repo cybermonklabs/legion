@@ -725,7 +725,6 @@ for (const paused of [false, true]) {
     spy("getIssue", { closed_at: null });
     const data = cachedThread("comment-1", "Earlier says #rollout.");
     const document = "00000000-0000-4000-8000-000000000001";
-    // The thread's scoped reply already names the document whose map it reads.
     serveCommentThread([
       data.comment,
       ...data.replies.map((reply) => ({ ...reply, question_document: document })),

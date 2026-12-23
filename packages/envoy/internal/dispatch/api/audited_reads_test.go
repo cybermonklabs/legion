@@ -22,8 +22,6 @@ type auditedRead struct {
 
 var auditedReads = []auditedRead{
 	{
-		// The list the route runs, which names each ask's scope for the reader bound at $2: a
-		// reader who proves no author, as a null credential.
 		name:       "an issue's asks, every state",
 		query:      readerIssueAsksQueryAll,
 		relation:   "asks",
@@ -40,8 +38,6 @@ var auditedReads = []auditedRead{
 		literals:   []string{"'TEST-1'"},
 	},
 	{
-		// The list the route runs, which names each ask's scope for the reader bound at $2: a
-		// reader who proves no author, as a null credential.
 		name:       "a document's open asks",
 		query:      readerArtifactAsksQueryOpen,
 		relation:   "asks",

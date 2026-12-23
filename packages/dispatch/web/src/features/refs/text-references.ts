@@ -64,8 +64,6 @@ export function textSourceOf(
     : { document, id, issue: issue ?? undefined, kind };
 }
 
-/** The source of a document's own text: the document `id`, on `issue`, which names itself as the
- *  document a `#id` in it resolves against (`TextSource.document`). */
 export function documentSourceOf(
   id: string | null | undefined,
   issue: string | null | undefined
@@ -73,12 +71,6 @@ export function documentSourceOf(
   return textSourceOf("artifact", id, issue, id);
 }
 
-/** The record a graph node's excerpt is the head of, where the node is one a `TextSource` names:
- *  an ask, a comment or a message, or a document. A block is a block of its holder - a comment,
- *  an ask, a message or a document - which the node carries as its `parent` (`refs/graph.go`), so
- *  its excerpt is the holder's text and a `#id` in it names a question of the holder's document.
- *  A comment, ask or message names its document for this reader (`question_document`), and so
- *  does the holder of a block of one, on the `parent` that names it; a document is its own. */
 export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
   const holder = node.kind === "block" ? node.parent : node;
   if (holder === null) return undefined;

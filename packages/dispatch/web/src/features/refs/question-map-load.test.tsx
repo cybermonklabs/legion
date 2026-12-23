@@ -213,8 +213,6 @@ async function openPage({ named = true }: { named?: boolean } = {}): Promise<Pag
         ])
       )
     );
-    // Texts whose reads named their documents read each document's map once and no source's
-    // binding; texts no read named read each source's binding, then each document's map once.
     expectCalls(
       { getReferenceQuestions },
       named
@@ -365,10 +363,6 @@ for (const row of [
     ],
     title: "an ask event that names no block and no document reads the maps that hold the ask",
   },
-  // A change of who may see a project can change every map the reader holds and which document
-  // each text belongs to: it reads every question-map read the page holds again. A page whose
-  // reads named each text's document holds no source's binding, so that is each document's map;
-  // a page an older Dispatch answered holds each source's binding too, which the change reaches.
   {
     event: eventOf(
       "project.access_changed",

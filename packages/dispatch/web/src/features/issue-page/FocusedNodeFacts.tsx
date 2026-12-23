@@ -76,8 +76,6 @@ export function FocusedNodeFacts({
   issueTitle: string;
   node: FocusedNode;
   state: UserState | undefined;
-  /** The issue's own status mark, drawn as the Status fact in place of `node.state` while the
-   *  facts are the issue's own. */
   status?: ReactNode;
 }): ReactNode {
   const agentText = useAgentText(node.author);

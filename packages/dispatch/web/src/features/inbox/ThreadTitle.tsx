@@ -12,8 +12,6 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
 
-/** The record a thread's subject is the text of: the thread's root, of the kind the row names,
- *  against the document the row's read named for this reader (`question_document`). */
 export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined {
   return textSourceOf(
     textSourceKind(thread.kind),

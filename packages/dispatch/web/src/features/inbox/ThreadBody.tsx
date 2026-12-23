@@ -436,9 +436,6 @@ function CommentThreadBody({
   );
 }
 
-/** What the thread of an issue comment and of an issue message both hand `QuotableReplyThread`
- *  beside the composer: the thread, its root turn and its replies, the read mark's watch, where
- *  the thread opens and whether a reply to it is out. */
 function issueThreadTurns(
   thread: MyReplyThreadRow,
   rootTurn: ThreadTurn | undefined,

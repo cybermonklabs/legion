@@ -715,8 +715,6 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 		node.Text != "Beta." || node.Document != "" || node.ChangedVersion != 1 {
 		t.Fatalf("?to= block b2 reads the node %#v", node)
 	}
-	// X is a root comment of the issue that names no document of its own, so its text resolves
-	// against the issue's spec, which the parent names for the reader.
 	if node.Parent == nil || *node.Parent != (model.NodeParent{Kind: "comment", ID: x.ID, Ref: xRef,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) ||
 		node.ParentVersion == nil || *node.ParentVersion != 1 {
@@ -770,8 +768,6 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	if len(replies) != 1 || replies[0].Node.ID != reply || replies[0].Block == nil || replies[0].Block.BlockID != "b2" {
 		t.Fatalf("?to= comment X lists the replies %#v, want the reply once, under block b2", replies)
 	}
-	// A block's text is its holder's, so a block parent names the document its holder's text
-	// resolves against: X's, the issue's spec.
 	if parent := replies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "comment/" + x.ID + "#b2", Ref: xRef + "#b-b2",
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {
 		t.Fatalf("the reply's parent = %#v, want block b2 of comment %s", parent, x.ID)
@@ -793,7 +789,6 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	if len(messageReplies) != 1 || messageReplies[0].Node.ID != messageReply || messageReplies[0].Block == nil || messageReplies[0].Block.BlockID != "b2" {
 		t.Fatalf("?to= the message lists the replies %#v, want the reply once, under block b2", messageReplies)
 	}
-	// The message's text, and so its block's, resolves against the issue's spec.
 	if parent := messageReplies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "message/" + message.ID + "#b2", Ref: mRef + "#b-b2",
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {
 		t.Fatalf("the message reply's parent = %#v, want block b2 of message %s", parent, message.ID)

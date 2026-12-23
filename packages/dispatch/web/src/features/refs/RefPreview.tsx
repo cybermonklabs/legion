@@ -454,8 +454,6 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     return <Heading>{shortForm(route)}</Heading>;
   }
   const { node } = block;
-  // The block's text is its holder's: its document's own, or its item's, whose document the
-  // node's parent names for this reader (`question_document`).
   const source =
     item === undefined
       ? documentSourceOf(artifact?.id, issue)

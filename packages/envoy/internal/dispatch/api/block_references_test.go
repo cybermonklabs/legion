@@ -438,7 +438,6 @@ func TestReferencesToABlockListOnlyLinksNamingIt(t *testing.T) {
 	issueKey := issue.Key
 	changedAt := latestVersion(t, database, issue.PrimaryArtifactID).CreatedAt
 	alice := []model.Actor{{Kind: "user", ID: "alice", Proven: true}}
-	// The holder names the spec; the block node itself leaves question_document absent.
 	wantNode := model.GraphNode{
 		Kind: "block", ID: nodeID, BlockID: "ship_it", IssueKey: &issueKey, Project: "CORE", Ref: blockRef,
 		Document: specRef, ChangedVersion: 1, Text: shipIt("Ship it."),

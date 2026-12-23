@@ -260,20 +260,12 @@ func ownerEventsPage(owner owner, read ownerEventsRead) (page, where string, pag
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	// The where's arguments are a prefix of the page's: the page appends its own after them, which
-	// leaves the prefix as it is, and the capacity cut keeps an append to the where's from writing
-	// over the page's.
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
 		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
 	return page, where, arguments, whereArguments, nil
 }
 
-// readOwnerEventsV2 reads one page of owner's event log, an issue's or a document's, as read names
-// it and who may see it, and the count of every event its filters keep, the page's total. Each
-// event of a comment, an ask or a message names the document that post's text resolves against
-// for who (model.Event.Scope), and a comment's event quoting its ask's question that ask's
-// (model.Event.QuotedAskScope), read by the page's own statement (eventScopeColumns).
 func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
 	selection, where, arguments, counted, err := ownerEventsPage(owner, read)
 	if err != nil {

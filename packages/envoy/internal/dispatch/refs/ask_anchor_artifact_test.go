@@ -46,7 +46,6 @@ func TestAskNodeAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read the canonically anchored ask node: found=%t err=%v", found, err)
 	}
-	// A document as a parent names itself as the document its own text resolves against.
 	wantParent := model.NodeParent{Kind: "artifact", ID: specID, Ref: "dispatch://" + specRefKey,
 		NamedDocument: model.NamedDocument{QuestionDocument: model.TextScope{Named: true, Document: specID}}}
 	if node.Parent == nil || *node.Parent != wantParent {

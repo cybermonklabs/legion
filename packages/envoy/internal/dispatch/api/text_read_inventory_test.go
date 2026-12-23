@@ -1,48 +1,5 @@
 package api
 
-// This file holds the one inventory of the reads that give a page a comment, an ask or a message
-// text, the seed both of its tests read, and the coverage step both run first:
-// TestEachTextReadNamesItsDocument (text_read_documents_test.go) and
-// TestEachTextReadKeepsItsStatementsAndRoundTrips (text_read_costs_test.go). The first also runs
-// the coverage step over the committed OpenAPI documents (requireScopedTreeCoverage), which holds
-// every display tree of each answer schema an inventory read declares, the 409 ID_AMBIGUOUS's
-// among them, to a case, a holder or a reason.
-//
-// The field placement contract the two tests hold the server to:
-//
-//   - Every comment, ask and message object a read of the inventory answers carries
-//     `question_document`: the id of the document the text's `#id`s resolve against for the
-//     request's reader, exactly what refs.ScopeOf answers that reader, or JSON null where
-//     ScopeOf answers none. The member is present either way: an object without it is a text no
-//     read named, which only an older server's answer or the shared live feed may give a page.
-//   - Nested objects carry it too, each for its own text: a comment thread's replies, an ask
-//     thread's replies, a message thread's replies, a broadcast recipient's message and replies,
-//     the newest reply of a row of GET /me/replies (`reply`, displaymodel.MyReplyReply) and the reply of
-//     a row of GET /me/answers (`reply`, displaymodel.MyAnswerReply).
-//   - A row that stands for a text without being its object carries it on the row, for the text
-//     the row names: a /me/replies row for its thread's root (`kind`, `thread_id`; `agent` rows
-//     are message threads), a /me/answers row for its ask (`ask_id`), a search hit, a person-page
-//     row and an ambiguous id's candidate for their `kind` and `id` (a document's candidate, of a
-//     document id written short, for the document itself), a graph node (the references read's
-//     `node` and each edge's `node`, an issue reference's `node`) for its own `kind` and `id`, an
-//     entry of the Decisions read for the ask its `node` names (decisionEntry), and a row of that
-//     read's `decisions` and of its /api/v2 page's `items` for the answered ask its `ref` names
-//     (compatDecision); a decision's entry and its row, a block of the document it stands in,
-//     carry none, as each reading under the entry does not.
-//   - An event of the events routes carries it at the event object's top level, beside `trees`,
-//     never inside `payload`: the payload is the bytes stored and sent on the bus, which stay as
-//     they are. It names the document of the text the event is about, payload.id read as a
-//     comment for comment.* and suggestion.* events, as a message for message.* events and as an
-//     ask for ask.* events: the source EventBody, SentenceParts and activity-model build each
-//     event's TextSource from (textSourceOf(kind, event.payload.id, event.issue_key,
-//     event.question_document)). Every event carries it, one an older server appended among
-//     them, since it is read for the reader at read time.
-//   - model.AskLastReply (a row's last_reply) holds an author and a time and no text, and a
-//     document's own block asks (model.TextAsk) are drawn inside the document the page already
-//     holds, so neither carries it.
-//   - The live feed's frames name no document: one frame goes to every subscriber, and a document
-//     one of them may not see must not appear in it.
-
 import (
 	"cmp"
 	"context"
@@ -72,23 +29,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// scopedReadField is the member every text object of the inventory's reads carries.
 const scopedReadField = answertreetest.QuestionDocument
 
 const (
-	// scopedReadProject is the project every seeded issue and document belongs to.
-	scopedReadProject = "QDOC"
-	// scopedReadTerm is the word the searched texts carry, and no other text of the seed.
-	scopedReadTerm = "quillwort"
-	// scopedReadSession is the agent session the seed's targeted messages and broadcast reach,
-	// scopedReadPeer the session that writes to it, and scopedReadSecond the broadcast's other
-	// recipient.
-	scopedReadSession = "s-text-reads"
-	scopedReadPeer    = "s-text-peer"
-	scopedReadSecond  = "s-text-second"
-	// The eight characters two seeded items of each kind share, so an id written that short
-	// names both (chosenID), and the prefix of the comment whose event the seed appends as an
-	// older server wrote it (seedScopedOldEvent).
+	scopedReadProject        = "QDOC"
+	scopedReadTerm           = "quillwort"
+	scopedReadSession        = "s-text-reads"
+	scopedReadPeer           = "s-text-peer"
+	scopedReadSecond         = "s-text-second"
 	scopedReadCommentPrefix  = "c7e1d0c1"
 	scopedReadAskPrefix      = "a7e1d0c1"
 	scopedReadMessagePrefix  = "d7e1d0c1"
@@ -96,53 +44,22 @@ const (
 	scopedReadOldPrefix      = "c01dc01d"
 )
 
-// scopedReadEvent is the kind of a scopedTextAt whose objects are events: each is the text its
-// type and payload.id name (scopedEventText).
 const scopedReadEvent = "event"
 
-// scopedReadDocument is the kind of a document, which a read of the inventory holds only as a
-// candidate of a document id written short (scopedDocumentCandidates): a candidate names its
-// document for its reader as refs.ScopeOf answers it, and a document's is the document itself.
 const scopedReadDocument = "artifact"
 
-// scopedReadEventAsk is the kind of a scopedTextAt whose objects are comment.created events that
-// quote the ask a reply answers (payload.ask_id): each is that ask, judged by
-// scopedReadAskField, beside the event's own question_document for the comment.
 const scopedReadEventAsk = "event ask"
 
-// scopedReadAskField is the member a reader-specific event carries, beside question_document, for
-// the ask its comment.created payload quotes (ask_question, ask_id): the ask's document for the
-// reader, which can differ from the reply's own.
 const scopedReadAskField = answertreetest.AskQuestionDocument
 
-// scopedReadHolder is the id field of a scopedTextAt whose objects name the text that holds them
-// by a dispatch:// reference, `ref` (or `node`), as kind and id: a reply's reply_block by its
-// block's, the text whose block the reply answers, and a decision in displaymodel.Decision's shape
-// (the Decisions read's `decisions`, its /api/v2 page's `items`) by its node's: an answered ask's
-// row is that ask, and a `decision` block's, whose reference names a document, is none.
 const scopedReadHolder = "holder"
 
-// scopedReadNode is the id field of a scopedTextAt whose objects name the node that holds them as
-// `node` {kind, id}, as an entry of the Decisions read does (decisionEntry): an object whose node
-// is a comment, an ask or a message is that text, and one whose node is of any other kind, a
-// decision's block, is none.
 const scopedReadNode = "node"
 
-// scopedReadThreadReply is the kind of a scopedTextAt whose objects are /me/replies rows: each is
-// the newest reply the row carries (`reply`), whose own kind is `reply` or `answer` and so names
-// no text kind (scopedThreadReply).
 const scopedReadThreadReply = "thread reply"
 
-// scopedTextKinds are the kinds of text the field contract covers.
 var scopedTextKinds = []string{"comment", "ask", "message"}
 
-// scopedTextAt is where one read's answer holds texts. path walks from the answer's root, one
-// step per dot: a step names an object's member, and a step ending in "[]" walks every element of
-// the array it names ("[]" alone walks the array it stands on); the empty path is the root
-// itself. kind is the kind of every object found there, empty where each object's own `kind`
-// names it, scopedReadEvent, scopedReadEventAsk or scopedReadDocument. id is the member holding
-// the text's id, "id" where empty, or scopedReadHolder or scopedReadNode. field is
-// the member the object names the text's document in, scopedReadField where empty.
 type scopedTextAt struct {
 	path  string
 	kind  string
@@ -150,8 +67,6 @@ type scopedTextAt struct {
 	field string
 }
 
-// place is the path of the object a scopedTextAt judges: a /me/replies row's newest reply
-// (`reply`) for scopedReadThreadReply, and the object at path for every other kind.
 func (at scopedTextAt) place() string {
 	if at.kind == scopedReadThreadReply {
 		return at.path + ".reply"
@@ -159,49 +74,25 @@ func (at scopedTextAt) place() string {
 	return at.path
 }
 
-// member is the member the object a scopedTextAt judges names the text's document in: field, or
-// scopedReadField where empty.
 func (at scopedTextAt) member() string { return cmp.Or(at.field, scopedReadField) }
 
-// scopedRead is one member of the inventory: one mounted route and one form of its request.
 type scopedRead struct {
-	// route is the mounted pattern, as the route table holds it; every read is a GET.
-	route string
-	// form names the request's form among the route's reads ("" for the plain one); the pair is
-	// the inventory's key (scopedReadForms).
-	form string
-	// kinds are the kinds of text the read returns, each one subtest of the document test.
-	kinds []string
-	// target is the request's path and query.
-	target func(f *scopedReadFixture) string
-	// status is the answer the read gives: 0 for 200, 409 for a short id two items carry, and for
-	// a refusal the status it refuses at.
-	status int
-	// refusal marks a read the route refuses with an answer that holds no stored text, an error's
-	// body: it is read for its status and its statements and round trips alone, and names no kind,
-	// no place of its texts and no text it must hold, since its answer holds none.
-	refusal bool
-	// countsOnly marks the successful Inbox report that returns counts and no text entries.
+	route      string
+	form       string
+	kinds      []string
+	target     func(f *scopedReadFixture) string
+	status     int
+	refusal    bool
 	countsOnly bool
-	// texts are where the answer holds texts.
-	texts []scopedTextAt
-	// expect names the texts the answer must hold: the proof that the read reached the object
-	// it is read for, before any of its fields is judged.
-	expect []string
-	// authorOnly marks a read of the reader's own rows: the other reader's answer holds what is
-	// theirs, which expect does not name, and each text it holds is still judged.
+	texts      []scopedTextAt
+	expect     []string
 	authorOnly bool
-	// kept marks a read whose answer the server keeps (listAnswers) under an ETag that
-	// If-None-Match answers 304; etag marks one with the ETag and 304 alone.
 	kept, etag bool
-	// asOf marks a read at the seed's cut, whose texts are judged against refs.ScopeOf at that cut.
-	asOf bool
+	asOf       bool
 }
 
-// key is the route as the route table and the inventory name it.
 func (read scopedRead) key() string { return http.MethodGet + " " + read.route }
 
-// name is the read's subtest and budget name.
 func (read scopedRead) name() string {
 	if read.form == "" {
 		return read.key()
@@ -209,13 +100,10 @@ func (read scopedRead) name() string {
 	return read.key() + " [" + read.form + "]"
 }
 
-// wantStatus is the status of the read's answer.
 func (read scopedRead) wantStatus() int { return cmp.Or(read.status, http.StatusOK) }
 
-// conditional reports whether the read answers If-None-Match with 304.
 func (read scopedRead) conditional() bool { return (read.kept || read.etag) && !read.asOf }
 
-// Where the reads hold their texts.
 var (
 	scopedArrayOfComments = []scopedTextAt{{path: "[]", kind: "comment"}, {path: "[].reply_block", id: scopedReadHolder}}
 	scopedArrayOfAsks     = []scopedTextAt{{path: "[]", kind: "ask"}}
@@ -257,40 +145,23 @@ var (
 		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedRecipients = []scopedTextAt{{path: "recipients[].message", kind: "message"}, {path: "recipients[].replies[]", kind: "message"},
 		{path: "recipients[].message.reply_block", id: scopedReadHolder}, {path: "recipients[].replies[].reply_block", id: scopedReadHolder}}
-	// The holder of a reply's block, and the ask a comment.created event quotes, alone: a read
-	// whose expected texts sit only there proves the answer carries them there.
-	scopedReplyBlocks   = []scopedTextAt{{path: "comment.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
-	scopedMessageBlocks = []scopedTextAt{{path: "replies[].reply_block", id: scopedReadHolder}}
-	scopedQuotedAsks    = []scopedTextAt{{path: "[]", kind: scopedReadEventAsk, field: scopedReadAskField}}
-	scopedQuotedAsksV2  = []scopedTextAt{{path: "items[]", kind: scopedReadEventAsk, field: scopedReadAskField}}
-	scopedReplyRows     = []scopedTextAt{{path: "rows[]", id: "thread_id"}, {path: "rows[]", kind: scopedReadThreadReply}}
-	scopedReplyItems    = []scopedTextAt{{path: "items[]", id: "thread_id"}, {path: "items[]", kind: scopedReadThreadReply}}
-	scopedAnswerRows    = []scopedTextAt{{path: "rows[]", kind: "ask", id: "ask_id"}, {path: "rows[].reply", kind: "comment"}}
-	scopedAnswerItems   = []scopedTextAt{{path: "items[]", kind: "ask", id: "ask_id"}, {path: "items[].reply", kind: "comment"}}
-	// A graph node that is a block of a comment, an ask or a message names that text as its parent,
-	// and the page draws the edge's excerpt with the parent as its source: the parent carries the
-	// text's question_document, and the block's own node keeps its own kind's meaning.
-	// An edge's node is the citing text itself, or a block of it whose parent names the text: the
-	// layout is the index's, so a read is judged at whichever of the two holds the text. The read
-	// node's parent is the holder of its pin where the node is a block (scopedTextParts).
-	scopedGraphNodes   = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "edges[].node"}, {path: "edges[].node.parent"}}
-	scopedGraphNodesV2 = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "items[].node"}, {path: "items[].node.parent"}}
-	// The candidates of a document id written short, each a document (scopedReadDocument).
+	scopedReplyBlocks        = []scopedTextAt{{path: "comment.reply_block", id: scopedReadHolder}, {path: "replies[].reply_block", id: scopedReadHolder}}
+	scopedMessageBlocks      = []scopedTextAt{{path: "replies[].reply_block", id: scopedReadHolder}}
+	scopedQuotedAsks         = []scopedTextAt{{path: "[]", kind: scopedReadEventAsk, field: scopedReadAskField}}
+	scopedQuotedAsksV2       = []scopedTextAt{{path: "items[]", kind: scopedReadEventAsk, field: scopedReadAskField}}
+	scopedReplyRows          = []scopedTextAt{{path: "rows[]", id: "thread_id"}, {path: "rows[]", kind: scopedReadThreadReply}}
+	scopedReplyItems         = []scopedTextAt{{path: "items[]", id: "thread_id"}, {path: "items[]", kind: scopedReadThreadReply}}
+	scopedAnswerRows         = []scopedTextAt{{path: "rows[]", kind: "ask", id: "ask_id"}, {path: "rows[].reply", kind: "comment"}}
+	scopedAnswerItems        = []scopedTextAt{{path: "items[]", kind: "ask", id: "ask_id"}, {path: "items[].reply", kind: "comment"}}
+	scopedGraphNodes         = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "edges[].node"}, {path: "edges[].node.parent"}}
+	scopedGraphNodesV2       = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "items[].node"}, {path: "items[].node.parent"}}
 	scopedDocumentCandidates = []scopedTextAt{{path: "candidates[]", kind: scopedReadDocument}}
 )
 
-// scopedEveryKind is the comment, ask and message kinds, for a read whose rows name their own kind.
 func scopedEveryKind() []string { return slices.Clone(scopedTextKinds) }
 
 func scopedNames(names ...string) []string { return names }
 
-// scopedReadInventory is the inventory: every read that gives a page a comment's, an ask's or a
-// message's text, each form of it that selects its texts in a way of its own (a filter, a thread
-// page, a single record of each shape, a cut, a short id), and the /api/v2 sibling of each,
-// expanded into mounted routes. Each is read with and without `Dispatch-Trees: 1`. A refusal whose
-// answer holds no text is a form too where the budget holds what it costs (scopedRead.refusal).
-// scopedReadForms lists the same pairs on its own, so a read left out of this table fails the
-// coverage step rather than shortening it.
 func scopedReadInventory() []scopedRead {
 	issue := func(suffix string) func(f *scopedReadFixture) string {
 		return func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.issue + suffix }
@@ -357,24 +228,16 @@ func scopedReadInventory() []scopedRead {
 	searched := scopedNames("cS", "cD2", "cD3", "aS", "aD2", "aD3", "mS", "cP")
 	searchedComments := scopedNames("cS", "cD2", "cD3", "cP")
 	issueEvents := scopedNames("cS", "cSr", "cD2", "cD3", "cOld", "aS", "aD2", "aD3", "mS")
-	// A row's reply is its thread's newest write by someone else: cD3b and mSb follow cD3r and mSr,
-	// and aHr follows alice's hand-on of aH to bob, the one ask thread of hers that waits on no one
-	// but bob and so is a row of hers (myRepliesOwner).
 	myThreads := scopedNames("cS", "cD2", "cD3", "mS", "aH", "cSr", "cD3b", "mSb", "aHr")
 	myAnswers := scopedNames("bq2", "bn1", "bn1a")
 	agentConversations := scopedNames("mA", "mAr", "mX", "mXr", "mRa", "mRar")
 	broadcastCopies := scopedNames("mB1", "mB2", "mB1r")
-	// Use distinct ask and thread texts to prove the two halves both answered: aS waits on alice
-	// and is not one of her thread rows, and the comment and message roots are not ask entries.
 	meInboxTexts := scopedNames("aS", "aSr", "aD2", "aD2r", "cS", "cSr", "mS", "mSb")
 	comment, ask, message := []string{"comment"}, []string{"ask"}, []string{"message"}
 	askAndComment := []string{"ask", "comment"}
-	// The two documents that share a short id, each a candidate of every read that takes it.
 	document, sharedDocuments := []string{scopedReadDocument}, scopedNames("pd1", "pd2")
 	every := scopedEveryKind
 	return []scopedRead{
-		// The issue's comments: the list, one document's, the activity pages (every thread, the
-		// people's, one document's) and the list at a cut.
 		{route: "/api/v1/issues/{key}/comments", kinds: comment, target: issue("/comments"),
 			texts: scopedArrayOfComments, expect: commentsOnTheIssue, kept: true},
 		{route: "/api/v1/issues/{key}/comments", form: "one document",
@@ -429,8 +292,6 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/comments/{id}", form: "a short id", kinds: comment, status: http.StatusConflict,
 			target: fixed("/api/v2/comments/" + scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 
-		// A project document's comments, asks and events, and the candidates of a document id
-		// written short that each refuses.
 		{route: "/api/v1/artifacts/{id}/comments", kinds: comment, target: project("/comments"),
 			texts: scopedArrayOfComments, expect: scopedNames("cP", "cPr", "aPr"), kept: true},
 		{route: "/api/v1/artifacts/{id}/comments", form: "at a cut", kinds: comment,
@@ -470,8 +331,6 @@ func scopedReadInventory() []scopedRead {
 			target: fixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/events"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 
-		// The issue's asks: the list, every state, with threads, the thread page and the list at a
-		// cut; one ask of each shape.
 		{route: "/api/v1/issues/{key}/asks", kinds: ask, target: issue("/asks"),
 			texts: scopedAskRows, expect: openAsks},
 		{route: "/api/v1/issues/{key}/asks", form: "every state", kinds: ask, target: issue("/asks?state=all"),
@@ -511,9 +370,6 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/asks/{id}", form: "a short id", kinds: ask, status: http.StatusConflict,
 			target: fixed("/api/v2/asks/" + scopedReadAskPrefix), texts: scopedCandidates, expect: scopedNames("pa1", "pa2")},
 
-		// The issue's messages: the list, the activity pages (every thread, the people's, the
-		// agents'), the list of an issue whose spec is reserved and the list at a cut; one thread of
-		// each shape.
 		{route: "/api/v1/issues/{key}/messages", kinds: message, target: issue("/messages"),
 			texts: scopedMessageRows, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v1/issues/{key}/messages", form: "activity page", kinds: message,
@@ -566,11 +422,6 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/messages/{id}", form: "a short id", kinds: message, status: http.StatusConflict,
 			target: fixed("/api/v2/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
 
-		// The Inbox: every open ask, the reader's own, one project's and the Inbox at a cut; its
-		// /api/v2 sibling lists the open asks with their threads, refuses a source written as a
-		// short id two comments carry with their candidates, and refuses a waiting_on naming a
-		// login nobody has signed in as (allowedLogin, 400 ASSIGNEE_NOT_ALLOWED) with an error's
-		// body, which holds no text.
 		{route: "/api/v1/inbox", kinds: askAndComment, target: fixed("/api/v1/inbox"), texts: scopedAskRows,
 			expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3", "bq1", "bn1", "bn1a", "aP", "aPr", "bp1")},
 		{route: "/api/v1/inbox", form: "assigned to me", kinds: askAndComment, target: fixed("/api/v1/inbox?assignee=me"),
@@ -594,9 +445,6 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/asks", form: "waiting on a login nobody signed in as", status: http.StatusBadRequest, refusal: true,
 			target: fixed("/api/v2/asks?waiting_on=mallory")},
 
-		// The person's Inbox report is v2 only. Its list folds the ask cards and the reader's
-		// thread rows together; its counts build neither. At a cut only the ask entries remain,
-		// with their own replies, not the separate thread rows or the current totals.
 		{route: "/api/v2/me/inbox", kinds: every(), target: meInbox(""),
 			texts: scopedMeInboxItems, expect: meInboxTexts, authorOnly: true, etag: true},
 		{route: "/api/v2/me/inbox", form: "unread threads", kinds: every(), target: meInbox("?state=unread"),
@@ -623,7 +471,6 @@ func scopedReadInventory() []scopedRead {
 			return "/api/v2/me/inbox?issue=" + f.issue + "&artifact=" + f.project
 		}, status: http.StatusBadRequest, refusal: true},
 
-		// The reader's own threads and answers.
 		{route: "/api/v1/me/replies", kinds: every(), target: fixed("/api/v1/me/replies"),
 			texts: scopedReplyRows, expect: myThreads, authorOnly: true},
 		{route: "/api/v1/me/replies", form: "replies and agents", kinds: every(),
@@ -639,18 +486,6 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/me/answers", kinds: askAndComment, target: fixed("/api/v2/me/answers?limit=200"),
 			texts: scopedAnswerItems, expect: myAnswers, authorOnly: true},
 
-		// The issue's decisions: the open questions of its spec, its entries and its decisions. An
-		// open question is an ask with no thread: the v1 read's rows carry none (specOpenQuestions
-		// sets no issueAskRow.Thread) and the v2 read completes its rows without one
-		// (openIssueAsksV2), so the read holds no reply; the rows' shapes still declare a thread
-		// (IssueAskRow, AskV2), so the cases of its replies stand where the answer's schema holds
-		// them (requireScopedTreeCoverage) and find none. An entry stands for the node that holds it
-		// (scopedReadNode): an ask's entry, open, answered or declined, holds the ask's texts and
-		// names their document, and a decision's entry is a block of the document it stands in
-		// (decisionEntry), no text of this inventory's. A row of the v1 read's `decisions` and of the
-		// v2 read's `items` is a decision node's or an answered ask's (compatDecision), named by its
-		// `ref` (scopedReadHolder): the row of bq2, the answered ask, holds bq2's question. The v2
-		// read holds bq2 in its items alone; the v1 read's decisions are the same rows.
 		{route: "/api/v1/issues/{key}/decisions", kinds: ask, target: issue("/decisions"),
 			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
 				{path: "decisions[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
@@ -663,7 +498,6 @@ func scopedReadInventory() []scopedRead {
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2")},
 
-		// An agent session's conversations and a broadcast.
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},
 		{route: "/api/v2/agents/{session_id}/messages", kinds: message,
@@ -673,8 +507,6 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/broadcasts/{id}", kinds: message,
 			target: func(f *scopedReadFixture) string { return "/api/v2/broadcasts/" + f.broadcast }, texts: scopedRecipients, expect: broadcastCopies},
 
-		// The references read: the texts that link to an issue, and the text a reference names (a
-		// referenced text's card and title).
 		{route: "/api/v1/references", form: "the texts linking to an issue", kinds: every(),
 			target: target("/api/v1/references", ""), texts: scopedGraphNodes, expect: mentioning},
 		{route: "/api/v1/references", form: "the blocks of texts linking to an issue",
@@ -714,7 +546,6 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v2/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 
-		// Search hits.
 		{route: "/api/v1/search", kinds: every(), target: fixed("/api/v1/search?q=" + scopedReadTerm + "&limit=50"),
 			texts: []scopedTextAt{{path: "results[]"}}, expect: searched},
 		{route: "/api/v1/search", form: "at a cut", kinds: every(),
@@ -734,7 +565,6 @@ func scopedReadInventory() []scopedRead {
 			target: fixed("/api/v2/search-results?q=" + scopedReadTerm + "&limit=50&kind=comment"), texts: []scopedTextAt{{path: "items[]"}},
 			expect: searchedComments},
 
-		// An issue's references: the texts that link to it.
 		{route: "/api/v1/issues/{key}/references", kinds: every(),
 			target: func(f *scopedReadFixture) string { return "/api/v1/issues/" + f.target + "/references" },
 			texts:  []scopedTextAt{{path: "links[].node"}, {path: "linked_from[].node"}}, expect: mentioning, etag: true},
@@ -744,14 +574,11 @@ func scopedReadInventory() []scopedRead {
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
 
-		// A person's nodes: the store ties a person to comments alone (personNodesQuery).
 		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
 			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
 		{route: "/api/v2/nodes", form: "a person", kinds: comment, target: fixed("/api/v2/nodes?person=alice&limit=200"),
 			texts: []scopedTextAt{{path: "items[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
 
-		// The issue's events: oldest first, newest first, by id, leaving types out, of an issue
-		// whose spec is reserved, and at a cut.
 		{route: "/api/v1/issues/{key}/events", kinds: every(), target: issue("/events"),
 			texts: scopedArrayOfEvents, expect: issueEvents, kept: true},
 		{route: "/api/v1/issues/{key}/events", form: "newest first", kinds: every(), target: issue("/events?order=desc"),
@@ -776,9 +603,6 @@ func scopedReadInventory() []scopedRead {
 			},
 			texts: scopedQuotedAsksV2, expect: scopedNames("aRv", "aPub", "aS"), kept: true},
 
-		// The issue read's open asks. The /api/v2 read's asks (AskV2) declare a thread, which
-		// openIssueAsksV2 leaves out, so the cases of its replies stand where the answer's schema
-		// holds them (requireScopedTreeCoverage) and find none.
 		{route: "/api/v1/issues/{key}", kinds: ask, target: issue(""),
 			texts: []scopedTextAt{{path: "open_asks[]", kind: "ask"}}, expect: openAsks},
 		{route: "/api/v1/issues/{key}", form: "at a cut", kinds: ask, target: atCut(issue("")),
@@ -790,11 +614,6 @@ func scopedReadInventory() []scopedRead {
 	}
 }
 
-// scopedReadForms is the inventory's key on its own: each mounted route of the reads and the forms
-// of its request (scopedRead.form, "" for the plain one) that select texts in a way of their own,
-// or that the route refuses (scopedRead.refusal).
-// The coverage step fails on a pair here that no read of scopedReadInventory measures, and on a
-// read there that names a pair not here, so neither list can drop a read alone.
 var scopedReadForms = map[string][]string{
 	"GET /api/v1/issues/{key}/comments": {"", "one document", "activity page", "activity page of people",
 		"activity page of one document", "at a cut"},
@@ -855,10 +674,6 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v2/issues/{key}":        {"open asks"},
 }
 
-// scopedReadExclusions are the mounted reads that carry a comment's, an ask's or a message's words
-// and are no member of the inventory, each with the reason from the source. The coverage step
-// fails on a mounted GET route whose answer can hold a model.Comment, a model.Ask or a
-// model.Message and that neither list names.
 var scopedReadExclusions = map[string]string{
 	"GET /api/v1/events/log": "no page reads it: packages/dispatch/web/src holds no read of /api/v1/events/log, and a page's " +
 		"feed of every event is the shared live socket (GET /ws/live), whose frames name no document",
@@ -880,14 +695,10 @@ var scopedReadExclusions = map[string]string{
 	"GET /api/v2/agents/{session_id}/answers": "the /api/v2 sibling of GET /api/v1/agents/{session_id}/answers, which no page reads",
 }
 
-// scopedReadTextTypes are the shapes of a comment's, an ask's and a message's own object: a
-// mounted read whose answer reaches one of them is a read of such a text.
 var scopedReadTextTypes = []reflect.Type{
 	reflect.TypeFor[model.Comment](), reflect.TypeFor[model.Ask](), reflect.TypeFor[model.Message](),
 }
 
-// reachesScopedText reports whether a value of typ can hold one of scopedReadTextTypes, through
-// its fields, embedded or not, its pointers, slices, arrays and map values.
 func reachesScopedText(typ reflect.Type, seen map[reflect.Type]bool) bool {
 	for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array || typ.Kind() == reflect.Map {
 		typ = typ.Elem()
@@ -907,10 +718,6 @@ func reachesScopedText(typ reflect.Type, seen map[reflect.Type]bool) bool {
 	return false
 }
 
-// requireScopedReadCoverage is the coverage step both tests run before they read: each read of the
-// inventory is a mounted GET route and a pair of scopedReadForms, each pair of scopedReadForms has a
-// read, each exclusion is a mounted GET route the inventory does not hold, and each mounted GET
-// route whose declared answer can hold a comment, an ask or a message object is in one of the two.
 func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	mounted := map[string]apiRoute{}
@@ -992,14 +799,7 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	}
 }
 
-// scopedTextParts are the objects of the second class of requireScopedTreeCoverage: each is a part
-// of a text that names no document of its own, since the page reads it against the document its
-// holder in the same answer names. The holder need not hold the part: GET /api/v1/asks/{id} holds
-// an ask's answers and earlier questions beside the ask.
 var scopedTextParts = slices.Concat(
-	// An ask's answer, options and resolution, and the answers and earlier questions (with their
-	// options) of its thread, held by the ask: the page draws each with the ask's source, which
-	// names the ask's question_document (AskCompletionCard.tsx, AnswersPage.tsx).
 	scopedAskParts("[]", true),
 	scopedAskParts("threads[]", true),
 	scopedAskParts("", true),
@@ -1012,39 +812,23 @@ var scopedTextParts = slices.Concat(
 		{Schema: "AskAnswerWithTrees", Path: "answers[]", Holders: []string{"ask"}},
 		{Schema: "AskEditPreviousWithTrees", Path: "edits[].previous", Holders: []string{"ask"}},
 		{Schema: "AskOptionWithTrees", Path: "edits[].previous.options[]", Holders: []string{"ask"}},
-		// Decisions' entries and v2 comment/message blocks use the source of their record.
 		{Schema: "AskOptionWithTrees", Path: "entries[].options[]", Holders: []string{"entries[]"}},
 		{Schema: "AskResolutionWithTrees", Path: "entries[].resolution", Holders: []string{"entries[]"}},
 		{Schema: "ItemBlock", Path: "blocks.blocks[]", Holders: []string{""}},
-		// A /me/answers row stands for its ask (ask_id) and holds the ask's answer; a search hit
-		// stands for its text and, for an ask, holds the ask's answer.
 		{Schema: "AskAnswerWithTrees", Path: "rows[].answer", Holders: []string{"rows[]"}},
 		{Schema: "AskAnswerWithTrees", Path: "results[].ask.answer", Holders: []string{"results[]"}},
 		{Schema: "AskResolutionWithTrees", Path: "results[].ask.resolution", Holders: []string{"results[]"}},
 		{Answer: "GET /api/v2/search-results 200", Schema: "AskAnswerWithTrees", Path: "items[].ask.answer", Holders: []string{"items[]"}},
 		{Answer: "GET /api/v2/search-results 200", Schema: "AskResolutionWithTrees", Path: "items[].ask.resolution", Holders: []string{"items[]"}},
-		// An edge's excerpt and the read node's pin take their holder as excerptSource
-		// (packages/dispatch/web/src/features/refs/text-references.ts) and BlockPreview
-		// (packages/dispatch/web/src/features/refs/RefPreview.tsx) read it: the node's parent where
-		// the node is a block, and the node itself otherwise. Where that holder is a comment, an ask
-		// or a message, the page reads its question_document, so the node and its parent are both held
-		// to the first class; where it is a document, the part is that document's own text, which
-		// names itself (excerptSource's holder.id, BlockPreview's documentSourceOf), the third class's
-		// reason.
 		{Schema: "GraphExcerptWithTrees", Path: "edges[].excerpt", Holders: []string{"edges[].node", "edges[].node.parent"}},
 		{Schema: "GraphExcerptWithTrees", Path: "items[].excerpt", Holders: []string{"items[].node", "items[].node.parent"}},
 		{Schema: "BlockPinRead", Path: "node.pin", Holders: []string{"node", "node.parent"}},
-		// A references row's name, where its node is a comment, an ask or a message, is the head of
-		// that text, read against the node's question_document (nameSource in
-		// packages/dispatch/web/src/features/artifacts/ArtifactsTab.tsx); any other node's name is a
-		// document's name, an issue's title or a component's, drawn with no text source.
 		{Schema: "ReferenceLink", Path: "links[]", Holders: []string{"links[].node"}},
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
 		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
 	},
 )
 
-// The Inbox holds the scope inside its Ask; Search uses the scope on the surrounding hit.
 func scopedInboxAskParts() []answertreetest.Part {
 	const holder = "items[].ask"
 	parts := scopedAskParts(holder, true)
@@ -1054,12 +838,9 @@ func scopedInboxAskParts() []answertreetest.Part {
 	return parts
 }
 
-// scopedAskParts are the parts of the ask at path, held by it: its answer, options and resolution,
-// and where thread, the answers and earlier questions of its thread.
 func scopedAskParts(path string, thread bool) []answertreetest.Part {
 	parts := []answertreetest.Part{
 		{Schema: "AskAnswerWithTrees", Path: "answer"}, {Schema: "AskOptionWithTrees", Path: "options[]"},
-		// AskBody renders the original wording and options with the displayed Ask's source.
 		{Schema: "TextWordingWithTrees", Path: "rewrite.original"},
 		{Schema: "AskOptionWithTrees", Path: "rewrite.original.options[]"},
 		{Schema: "AskResolutionWithTrees", Path: "resolution"},
@@ -1076,9 +857,6 @@ func scopedAskParts(path string, thread bool) []answertreetest.Part {
 	return parts
 }
 
-// scopedOwnTexts are the texts of the third class of requireScopedTreeCoverage, by schema and tree
-// member: each is the text of no comment, ask or message, or one the page draws with no text
-// source, so that it reads no question map; each with its reason.
 var scopedOwnTexts = map[string]string{
 	"ArtifactV2.markdown_tree": "a document's own text, which names itself as its document (documentSourceOf)",
 	"ArtifactApprovalWithTrees.reason_tree": "a reviewer's reason on a document's approval, which the page reads " +
@@ -1094,23 +872,6 @@ var scopedOwnTexts = map[string]string{
 		"the web app reads the plain selected labels, not these trees",
 }
 
-// requireScopedTreeCoverage is the coverage step over the generated contracts, the committed
-// OpenAPI documents. For each route of the inventory it walks the schema of every answer the route
-// declares with a body, each status apart (answertreetest.Document.Answers): the 200, and the
-// 409 ID_AMBIGUOUS whose candidates[] name their documents, among others. In each it finds every
-// object that holds a stored text with a display tree: a member whose name ends in `_tree` or
-// `_trees`, or an event's `trees`. Each such object is in exactly one of three classes. (1) It
-// carries question_document, or ask_question_document for the ask a reply's event quotes, and a
-// read of the route whose form answers at that status (scopedRead.wantStatus) has a case
-// (scopedTextAt) at its path for each of the two it carries; the reads of a route that answer at
-// one status share its schema, and each form's cases name the places it selects, so their cases
-// together cover it. (2) It is a part of a text whose holder in the same answer names the document
-// (scopedTextParts), and each holder carries question_document and is in the first class. (3) It is
-// the text of no comment, ask or message, or one the page draws with no text source
-// (scopedOwnTexts). An object in no class or in two, a part whose holder fails, an entry of either
-// list that matches no object, and a case that names no object of its route's answer at its form's
-// status that has its member fail the step, so a merge of main that adds such a text to an answer
-// of a read of the inventory fails it, and so does a case the step does not walk.
 func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	documents := map[apiVersion]*answertreetest.Document{}
@@ -1151,41 +912,21 @@ func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	}
 }
 
-// scopedReadFixture is the seed both tests read: an issue whose spec holds the question blocks q1
-// and q2, a second document of it with its own block n1, a third document of it reserved for its
-// author, a project document with its block p1, an issue the texts link to, and an issue whose spec
-// is reserved for its author. On each document it holds a comment, a reply to it, an ask (and the
-// block asks settlement indexed) and a reply to the ask; on the issue a message and a reply, and an
-// ask of alice's handed on to bob with his reply; an agent session's conversations and a
-// broadcast; two items of each kind that share a short id; and a comment whose comment.created
-// event the seed appends as an older server wrote it. Texts are named (cS, cD2r, ...) as
-// scopedReadInventory names them.
 type scopedReadFixture struct {
-	// issue is the issue of the texts; target the issue they link to; reservedIssue the issue
-	// whose spec is reserved for its author.
-	// blockTarget is the issue only the second paragraphs of cB2, cB3 and mB cite, so the edges of
-	// the references read to it are from those texts' blocks.
-	issue, target, blockTarget, reservedIssue string
-	// The documents: the spec, the second document, the document reserved for its author, the
-	// reserved issue's spec and the project document, with the slugs and reference keys the
-	// seed writes by.
+	issue, target, blockTarget, reservedIssue   string
 	spec, notes, private, reservedSpec, project string
 	notesSlug, privateSlug, privateKey          string
 	reservedSpecKey, projectSlug                string
 	broadcast                                   string
-	// cut is the moment between the seed's writes and the reservations of the two documents.
-	cut asof.Cut
-	// ids and kinds are each named text's id and kind; owners the dispatch:// owner of a text
-	// that is not the issue's own; events the id of the event that created a named text.
-	ids    map[string]string
-	kinds  map[string]string
-	owners map[string]string
-	events map[string]int64
+	cut                                         asof.Cut
+	ids                                         map[string]string
+	kinds                                       map[string]string
+	owners                                      map[string]string
+	events                                      map[string]int64
 }
 
 func (f *scopedReadFixture) id(name string) string { return f.ids[name] }
 
-// ref is the dispatch:// reference of a named text.
 func (f *scopedReadFixture) ref(name string) string {
 	return cmp.Or(f.owners[name], "dispatch://"+f.issue) + "/" + f.kinds[name] + "/" + f.ids[name]
 }
@@ -1195,20 +936,12 @@ func (f *scopedReadFixture) add(name, kind, id string) {
 	f.kinds[name] = kind
 }
 
-// scopedReadReserved are the texts whose document is reserved for their author: the author's
-// answer names it, and every other reader's names none.
 var scopedReadReserved = []string{"cD3", "cD3r", "cD3b", "aD3", "cB3", "aRv", "aPubr", "mR", "mRr", "mRa", "mRar"}
 
-// seedScopedReads writes the seed through handler, as alice and bob, onto database, the database
-// handler's server runs on, and answers it once every document has settled, the cut is taken and
-// the two documents are reserved.
 func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) *scopedReadFixture {
 	t.Helper()
 	ctx := context.Background()
 	f := &scopedReadFixture{ids: map[string]string{}, kinds: map[string]string{}, owners: map[string]string{}, events: map[string]int64{}}
-	// Each text carries a mark of this seed's own, so no other test of the process has held the
-	// display tree of the same words: a tree the process holds is read from no table, which
-	// would move the cost of a read with the tests that ran beside it.
 	mark := scopedReadMark(t, database)
 	say := func(words string) string { return words + " (" + mark + ")" }
 	mention := " See dispatch://"
@@ -1285,26 +1018,16 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 	comment("cB2", "alice", map[string]any{"body": say("A first paragraph on #n1.") + cites, "anchor": onNotes})
 	comment("cB3", "alice", map[string]any{"body": say("A first paragraph on the private passage.") + cites, "anchor": onPrivate})
 	message("mB", f.issue, "alice", map[string]any{"body": say("A first paragraph on #q1.") + cites})
-	// Replies to a block: of the comment on the second document, of the comment on the reserved
-	// document and of the message on the spec. Each reply's reply_block names its holder, whose
-	// document it carries for the reader beside the reply's own.
 	comment("cBr", "bob", map[string]any{"body": say("On that block."), "reply_to": f.id("cD2"),
 		"reply_to_block": scopedItemBlock(t, handler, "comments", f.id("cD2"), "in the notes")})
 	comment("cD3b", "bob", map[string]any{"body": say("On that private block."), "reply_to": f.id("cD3"),
 		"reply_to_block": scopedItemBlock(t, handler, "comments", f.id("cD3"), "private passage")})
-	// A message names the block it answers in in_reply_to_block (createMessageInput).
 	message("mSb", f.issue, "bob", map[string]any{"body": say("On that block of the message."), "in_reply_to": f.id("mS"),
 		"in_reply_to_block": scopedItemBlock(t, handler, "messages", f.id("mS"), "Ship")})
-	// An ask reserved for alice (once the cut is taken) with a reply bob may see, and an ask bob may
-	// see with a reply reserved for alice: the reply's own document and the quoted ask's differ.
 	ask("aRv", map[string]any{"question": say("Is this kept to its author?")})
 	comment("aRvr", "bob", map[string]any{"ask_id": f.id("aRv"), "body": say("Answered all the same.")})
 	ask("aPub", map[string]any{"question": say("Is this open to all?")})
 	comment("aPubr", "alice", map[string]any{"ask_id": f.id("aPub"), "body": say("Answered and kept.")})
-	// An ask of alice's handed on to bob, so that it waits on him and not on her, with bob's reply
-	// after the hand-on: her /me/replies rows leave out an open ask that waits on her
-	// (myRepliesOwner), so this is the ask thread they hold, and its reply the row's newest write
-	// by someone else.
 	ask("aH", map[string]any{"question": say("Does #q1 hold for you?")})
 	handAskOn(t, handler, f.id("aH"), "bob", "alice")
 	comment("aHr", "bob", map[string]any{"ask_id": f.id("aH"), "body": say("It holds for me, per #q1.")})
@@ -1343,22 +1066,16 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 
 	awaitSettled(t, database, f.spec, f.notes, f.private, f.project, f.reservedSpec)
 	f.cut = databaseCut(t, database)
-	// A search at the cut reads the keyword table, which answers only once its fill reaches the cut.
 	awaitTextVersionsPast(t, database, f.cut)
 	author, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(privateNodeAuthor()))
 	if err != nil {
 		t.Fatalf("the visibility of a document reserved for alice: %v", err)
 	}
-	// The two documents, and a reply bob may see to an ask reserved for alice and a reply reserved
-	// for alice to an ask bob may see: bob's event of each names one of the two documents and not
-	// the other.
 	setScopedReservedNodes(t, database, f, author)
 	requireScopedSeedDecides(t, database, f)
 	return f
 }
 
-// scopedReadMark is eight letters drawn for one seed, none of them a hex digit, so no text it
-// marks reads as an id written short.
 func scopedReadMark(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var drawn string
@@ -1372,9 +1089,6 @@ func scopedReadMark(t *testing.T, database *store.Store) string {
 	return "run " + string(mark)
 }
 
-// scopedBlockAsk is the id of the ask settlement indexed from blockID on artifactID, waiting for the
-// index under the test binary's deadline alone (testwait.UntilPolling); the Inbox lists every open
-// ask of an issue's and of a project document's.
 func scopedBlockAsk(t *testing.T, handler http.Handler, artifactID, blockID string) string {
 	t.Helper()
 	return testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the ask of block %q on %s to be indexed (the Inbox's block asks)", blockID, artifactID),
@@ -1392,11 +1106,6 @@ func scopedBlockAsk(t *testing.T, handler http.Handler, artifactID, blockID stri
 		})
 }
 
-// seedScopedConversations writes the agent session's conversations and a broadcast as the session
-// tests write them (seedAnsweredConversations, TestBroadcastReadsLegacyUnpositionedRecipientsByCreatedAtAndID):
-// rows of their own, since a send to a session asks a listener this server has none of. One
-// conversation is on the issue, one on the reserved issue, one direct, and one between two agents
-// on the issue; the broadcast reaches two sessions and holds one reply.
 func seedScopedConversations(t *testing.T, database *store.Store, f *scopedReadFixture, say func(string) string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1439,12 +1148,6 @@ func seedScopedConversations(t *testing.T, database *store.Store, f *scopedReadF
 	insert("mB1r", nil, session(scopedReadSession), say("Looked at the plan."), target, idOf("mB1"), nil, nil)
 }
 
-// seedScopedShortIDs writes two comments, two asks and two messages of the issue, and two documents
-// of the project, whose ids share their first eight characters (chosenID), as id_prefix_test.go
-// writes them: no caller may choose an id. The second comment replies to the comment on the second
-// document. Each ask's opened event is a copy of a real one, so every read of the issue's events
-// reads a payload a server wrote. A document's candidate is read from its row alone (refs'
-// artifactPrefixCandidates), so the two documents have no version.
 func seedScopedShortIDs(t *testing.T, database *store.Store, f *scopedReadFixture, say func(string) string) {
 	t.Helper()
 	for nth, replyTo := range []*string{nil, new(f.id("cD2"))} {
@@ -1479,9 +1182,6 @@ func seedScopedShortIDs(t *testing.T, database *store.Store, f *scopedReadFixtur
 	}
 }
 
-// seedScopedOldEvent writes cOld, a reply to the comment on the second document, and its
-// comment.created event as an older server stored it: a copy of cD2r's stored event with its id
-// and body replaced and no document named in it, appended with no read of the API's.
 func seedScopedOldEvent(t *testing.T, database *store.Store, f *scopedReadFixture, say func(string) string) {
 	t.Helper()
 	id := chosenID(scopedReadOldPrefix, 1)
@@ -1494,9 +1194,6 @@ func seedScopedOldEvent(t *testing.T, database *store.Store, f *scopedReadFixtur
 	f.add("cOld", "comment", id)
 }
 
-// seedScopedEventCopy appends to issueKey's log a copy of the eventType event whose payload names
-// source, with id and the member field replaced and any question_document taken out, at the next
-// sequence of the issue's (seedAskOpenedEvent), and fails unless the copy is stored.
 func seedScopedEventCopy(t *testing.T, database *store.Store, issueKey, eventType, source, id, field, value string) {
 	t.Helper()
 	var stored int64
@@ -1517,9 +1214,6 @@ func seedScopedEventCopy(t *testing.T, database *store.Store, issueKey, eventTyp
 	}
 }
 
-// setScopedReservedNodes writes visibility on every node the seed reserves for alice, the nodes
-// each text of scopedReadReserved is reserved through: the document reserved for its author, the
-// spec of the reserved issue, the ask aRv and the reply aPubr.
 func setScopedReservedNodes(t *testing.T, database *store.Store, f *scopedReadFixture, visibility string) {
 	t.Helper()
 	setScopedDocumentVisibility(t, database, f.privateKey, visibility)
@@ -1528,28 +1222,11 @@ func setScopedReservedNodes(t *testing.T, database *store.Store, f *scopedReadFi
 	setScopedNodeVisibility(t, database, graphstore.KindComment, f.id("aPubr"), privateNodeAuthor(), visibility)
 }
 
-// setScopedDocumentVisibility writes the store's node of the document refKey names again with
-// visibility (setScopedNodeVisibility).
 func setScopedDocumentVisibility(t *testing.T, database *store.Store, refKey, visibility string) {
 	t.Helper()
 	setScopedNodeVisibility(t, database, graphstore.KindArtifact, refKey, privateNodeAuthor(), visibility)
 }
 
-// setScopedNodeVisibility writes the store's node of kind and id again with visibility: no route
-// reserves a node of these kinds. A move to its author is seeded straight into the store as such a
-// write would store it (graphseedtest.SeedAuthorOnly), since the store's writers take no node
-// reserved for its author of these kinds (graphstore.ErrVisibilityNotAdmitted); a move back to its
-// project goes through the store's own writer. It writes no event and no row of the node's own.
-// The node must be author's, or no reader would see it once it is reserved and the author's read
-// would prove nothing.
-//
-// The move is stated under no event (graphstore.NoEvent), as a write that appends no event states
-// it, so the store appends its visibility tuple every time. The node read back carries the event
-// that made it, and a visibility restated under that event which the event already stated - the
-// visibility the node was made with, or one an earlier move under it wrote - is a fact the store's
-// repeat key drops (graph_tuples_value_once): the row would move and the log would not, and the
-// newest visibility seq a validator reads (refs.ScopeEvidence) would come back, with the
-// visibility, to what it was before the first move, which no real write does.
 func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id string, author model.Actor, visibility string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1575,10 +1252,6 @@ func setScopedNodeVisibility(t *testing.T, database *store.Store, kind, id strin
 	}
 }
 
-// requireScopedSeedDecides fails the seed unless refs.ScopeOf tells its documents apart as the
-// tests need: a text on the second document resolves there, a text on a reserved document resolves
-// there for its author and nowhere for another reader, and a direct message nowhere. A seed that
-// fails it would let a read that names the spec for every text pass.
 func requireScopedSeedDecides(t *testing.T, database *store.Store, f *scopedReadFixture) {
 	t.Helper()
 	author, reader := privateNodeAuthor(), privateNodeReader()
@@ -1608,7 +1281,6 @@ func requireScopedSeedDecides(t *testing.T, database *store.Store, f *scopedRead
 	}
 }
 
-// scopedText is one text object a read's answer holds: its kind and id, the object, and where.
 type scopedText struct {
 	kind, id string
 	object   map[string]any
@@ -1616,8 +1288,6 @@ type scopedText struct {
 	field    string
 }
 
-// scopedTextsOf is every comment, ask and message object answer holds where read says it holds them,
-// and every document candidate where it says it holds those (scopedReadDocument).
 func scopedTextsOf(answer any, read scopedRead) []scopedText {
 	var found []scopedText
 	for _, at := range read.texts {
@@ -1647,10 +1317,6 @@ func scopedTextsOf(answer any, read scopedRead) []scopedText {
 	return found
 }
 
-// scopedThreadReply is the text of the newest reply a /me/replies row carries (replies.go): a
-// `reply` is a comment in an ask's or a comment's thread and a message in a message's or an agent
-// conversation's, and an `answer` is its ask's own text, the row's thread. It answers two empty
-// strings for a row with no reply.
 func scopedThreadReply(row map[string]any) (kind, id string, reply map[string]any) {
 	reply, _ = row["reply"].(map[string]any)
 	if reply == nil {
@@ -1672,7 +1338,6 @@ func scopedThreadReply(row map[string]any) (kind, id string, reply map[string]an
 	return kind, id, reply
 }
 
-// scopedStep walks one step of a scopedTextAt path from each of nodes.
 func scopedStep(nodes []any, step string) []any {
 	field, each := strings.CutSuffix(step, "[]")
 	var next []any
@@ -1698,9 +1363,6 @@ func scopedStep(nodes []any, step string) []any {
 	return next
 }
 
-// identify is the kind and id of the text object stands for: a comment, an ask or a message, or a
-// document where at's kind is scopedReadDocument. It answers two empty strings for an object that
-// stands for none of them.
 func (at scopedTextAt) identify(object map[string]any) (string, string) {
 	switch at.kind {
 	case scopedReadEvent:
@@ -1745,7 +1407,6 @@ func (at scopedTextAt) identify(object map[string]any) (string, string) {
 	if kind == "" {
 		kind, _ = object["kind"].(string)
 		if kind == "agent" {
-			// A /me/replies row of an agent conversation is a message thread's.
 			kind = "message"
 		}
 	}
@@ -1756,9 +1417,6 @@ func (at scopedTextAt) identify(object map[string]any) (string, string) {
 	return kind, id
 }
 
-// scopedEventText is the text an event object is about: a comment's or a message's event whose
-// payload carries the post's own text (refs.EventPostKinds), or an ask.* event whose payload
-// carries the ask's question, by payload.id.
 func scopedEventText(event map[string]any) (string, string) {
 	eventType, _ := event["type"].(string)
 	payload, _ := event["payload"].(map[string]any)
@@ -1772,7 +1430,6 @@ func scopedEventText(event map[string]any) (string, string) {
 	return "", ""
 }
 
-// decodeScopedAnswer is the JSON answer body as generic values, failing t for a body that is none.
 func decodeScopedAnswer(t *testing.T, what string, body []byte) any {
 	t.Helper()
 	var answer any
@@ -1782,9 +1439,6 @@ func decodeScopedAnswer(t *testing.T, what string, body []byte) any {
 	return answer
 }
 
-// scopedItemBlock is the id of the block of the comment or message (collection "comments" or
-// "messages") id whose text holds phrase, as GET /api/v1/{collection}/{id}/blocks answers it once
-// the item's blocks are indexed: the id a reply to that block names.
 func scopedItemBlock(t *testing.T, handler http.Handler, collection, id, phrase string) string {
 	t.Helper()
 	return testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the block of %s %s holding %q to be indexed", collection, id, phrase),

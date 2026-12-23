@@ -75,14 +75,9 @@ export function IssuePropertiesRow({
     >
       {}
       <WaitingPressHold />
-      {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour. The
-          rule is drawn inside the pill's box, so the select can fill that box: 24 px tall at
-          every width, the least a target may be (WCAG 2.5.8). The shape is an svg and not text,
-          since the page's typeface lacks ◐; it hides itself from assistive technology and holds
-          no words, so its span only centres it on the pill while the select stretches. */}
+      {}
       <StatusOutline status={status}>
-        {/* Sized to the status it shows, as the prototype's pill is; a browser with no
-            `field-sizing` draws the select at its longest option, which is its own width. */}
+        {}
         <select
           aria-label={PROPERTY_LABELS.status}
           className={`min-w-0 cursor-pointer appearance-none font-inherit outline-none [field-sizing:content] disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${focusVisibleRing}`}
@@ -97,9 +92,7 @@ export function IssuePropertiesRow({
           ))}
         </select>
       </StatusOutline>
-      {/* The priority and the assignee stay enabled while another write is in flight and queue a
-          pick behind it, as the status does and as their own controls say: a press straight out
-          of the title's editor lands on them. */}
+      {}
       <PriorityEditor
         disabled={isClosed}
         issueKey={issue.key}

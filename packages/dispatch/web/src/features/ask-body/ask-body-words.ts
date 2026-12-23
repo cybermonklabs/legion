@@ -1,22 +1,3 @@
-/**
- * The ask body's words (dispatch://INFRA-5702/spec#b-r-two-lists): every word the ask body draws,
- * and the card around it (`inbox/AskCard.tsx`), the same on every surface. Each part reads its
- * words from here, so a test, a browser spec and a part read one list, and the issue page's list
- * can take this one in.
- *
- * Each table is frozen, and so is each pair in it. A pair is the words on either side of a value
- * the part draws between them (`before`, `after`). A part adds the spaces and the marks between
- * its words and its values (` · `, `.`) where it draws them.
- *
- * Two tables are other files', and this list reads them where they are (`ASK_SHARED_WORDS`): how
- * a closed question was closed, `refs/actor.ts`'s `ASK_RESOLUTION_WORDS`, which the issue page's
- * list reads too, and each urgency's word, `components/list/urgency-words.ts`'s `URGENCY_LABELS`. So does one
- * word: an empty box's refusal, which every box that sends a draft shares
- * (`inbox/draft-store.ts`).
- *
- * This file, as every file under `features/ask-body/`, imports no file under
- * `features/issue-page/` (R22).
- */
 import { URGENCY_LABELS } from "../../components/list/urgency-words";
 import { EMPTY_DRAFT_REFUSAL } from "../inbox/draft-store";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";

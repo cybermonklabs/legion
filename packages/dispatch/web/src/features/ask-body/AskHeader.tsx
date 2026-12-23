@@ -59,17 +59,6 @@ export interface AskHeaderProps {
   trailing?: ReactNode;
 }
 
-/**
- * Each colour the header draws inside `NoTooltips` (`components/tooltips.tsx`), the new issue
- * page's, by the role `main`'s colour has, as the ask body's own elements draw theirs: the first
- * line is the quiet words that qualify the question and the state label the page's label chip.
- * The urgency notch's page colours live with `UrgencyNotch` in `components/list/urgency.tsx`.
- *
- * They stand in this table, not beside `main`'s classes, because `theme/text-on-background.test.ts`
- * pairs each text class with the nearest enclosing ground of the same file across both branches
- * of a ternary: a page colour written beside `main`'s would pair `main`'s words with the page's
- * paper and the page's words with `main`'s card.
- */
 const ON_PAGE = {
   quiet: pageQuietText,
   state: pageLabelChip,

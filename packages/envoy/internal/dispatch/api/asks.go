@@ -38,9 +38,6 @@ const (
 	askQuestionHintLimit = 120
 )
 
-// askIDInputForOwner is the refusal of a reply's ask id that is no uuid: it lists the id and the
-// question of each of owner's open asks, oldest first, as owner's open list reads them for who
-// (readOwnerAsks). The document each ask names for who (model.Ask.Scope) is no part of the hint.
 func (s *server) askIDInputForOwner(ctx context.Context, q queryer, who model.Actor, owner owner) error {
 	asks, _, err := s.readOwnerAsks(ctx, q, who, owner, "open")
 	if err != nil {
@@ -1193,12 +1190,6 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 	return s.loadAskFor(ctx, q, nil, id)
 }
 
-// loadAskFor is loadAsk for the read of one ask that answers scopeFor: the ask $1 names as every
-// ask read reads it, with the id of the event that opened it at the cut ctx carries, or at the
-// present, as its next column (events.AskOpenedEventIDSQL), and the ask's scope for that reader
-// bound at $2 as its last column (askReaderScopeColumn), set as the ask's Scope. A nil scopeFor
-// reads no scope, as a write's read does. An ask no event opened is refused
-// (missingAskOpenedEvent).
 func (s *server) loadAskFor(ctx context.Context, q queryer, scopeFor *model.Actor, id string) (model.Ask, error) {
 	if hidesID(ctx, id) {
 		return model.Ask{}, pgx.ErrNoRows
@@ -1292,7 +1283,6 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 func scanAskReads(rows pgx.Rows) ([]model.Ask, map[string]model.AskLastReply, error) {
 	asks := []model.Ask{}
 	replies := map[string]model.AskLastReply{}
-	// A scan into scope sets it to nil for a null, so one target serves every row.
 	var scope *string
 	for rows.Next() {
 		ask, reply, err := scanAskRead(rows, &scope)

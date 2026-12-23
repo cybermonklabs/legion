@@ -38,7 +38,6 @@ function AskEventBody({
   event: AskEvent;
   onRendered?: () => void;
 }): ReactNode {
-  // The events read names the ask's document for its reader; a live frame leaves it unnamed.
   const source = textSourceOf("ask", event.payload.id, event.issue_key, event.question_document);
   const { answer, question, options, resolution, created_at } = event.payload;
   const resolutionReason = resolution === undefined ? undefined : askResolutionReason(resolution);

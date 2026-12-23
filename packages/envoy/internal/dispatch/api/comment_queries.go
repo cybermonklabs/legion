@@ -142,15 +142,6 @@ var (
 		`
 )
 
-// readCommentListBasis reads, in one statement, the basis of a list that answers every comment of
-// its owner. Each counter reads 0, the stamp no transaction and created_at the zero time where no
-// row answers - an owner nothing has written carries no counter, a document has no created_at,
-// and a key no issue holds answers the empty list rather than a refusal, as this route has always
-// done - so a list never written and one whose owner does not exist are one case in the answer.
-// They are two for the server's own keeping: the empty list of an owner no row holds is kept under
-// no key, since that key is the path the caller spelled (writeKeptListAnswer). The issue's row and
-// the watermark's are each read once, joined to a one-row table so that a key no row holds still
-// answers a row.
 func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
 	var query, value string
 	switch {
@@ -452,9 +443,6 @@ func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor,
 	return s.readReplyChainFor(ctx, q, who, nil, fmt.Sprintf(replyChainQuery, seedColumn), seedValue)
 }
 
-// readReplyChainFor returns every comment query answers for seedValue, in its order, each reply's
-// block read for who, naming for scopeFor the document each reply's body resolves against
-// (hydrateCommentReads); nil names none, as a write's answer does.
 func (s *server) readReplyChainFor(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, query, seedValue string) ([]model.Comment, error) {
 	rows, err := q.Query(ctx, query, seedValue)
 	if err != nil {
@@ -558,23 +546,11 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	return comments, err
 }
 
-// hydrateCommentReads is hydrateCommentSideTables for a read that answers scopeFor: each comment
-// also names the document its body's `#id`s resolve against for that reader (model.TextScope,
-// refs.CommentScopes, read for all the comments at once from the rows in hand), which the
-// statement that reads the comments' mentions and delivery attempts reads beside them
-// (scopedCommentSideTablesQuery), so the read costs no statement and no round trip more. who is
-// the reader of each reply's block, which a kept list reads as everyReader while it names the
-// documents for its own reader.
 func (s *server) hydrateCommentReads(ctx context.Context, q queryer, who, scopeFor model.Actor, comments []model.Comment) ([]model.Comment, error) {
 	comments, _, err := s.hydrateComments(ctx, q, who, &scopeFor, comments)
 	return comments, err
 }
 
-// hydrateComments is the hydration both of those make: hydrateCommentReplyBlocks loads the block
-// each reply answers for who, then hydrateCommentSides reads the comments' mentions and delivery
-// attempts, and where scopeFor is not nil each comment's documents for that reader beside them,
-// which it also answers by comment. A comment with no mention or attempt answers empty lists, and
-// its Scope and its block's are set only where scopeFor is not nil.
 func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, comments []model.Comment) ([]model.Comment, map[string]commentScopes, error) {
 	if len(comments) == 0 {
 		return comments, nil, nil
@@ -749,28 +725,13 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
-// commentScopes are the documents a read names for one comment for its reader (model.TextScope):
-// its body's, and the excerpt's of the block it answers, which is the scope of the item holding
-// that block; and readerBound, whether another reader may read either otherwise
-// (refs.CommentScopesReaderBound).
 type commentScopes struct {
 	body, block model.TextScope
 	readerBound bool
 }
 
-// commentScopeRowColumns fills the inboxsql.CommentDeliveryColumns positions in the scope arm:
-// the listed comment's ID and typed nulls for the other columns. Keep the order and types aligned.
 const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
-// scopedCommentSideTablesQuery adds scopes to inboxsql.CommentSideTablesAtCut for a read that names
-// each comment's documents for the reader bound at $3. Its first two arms have null body_scope,
-// block_scope and reader_bound after the kind. The mention arm excludes mentions added after
-// the cut at $2. The last arm has a row per distinct comment: its ID (commentScopeRowColumns),
-// a null kind, the scope of its body and of the block it answers (refs.CommentScopes, bound
-// from $4 by refs.CommentScopeArgs), and whether another reader may read either otherwise
-// (refs.CommentScopesReaderBound), which walks nothing where the store reserves no node a scope
-// reads. A comment two Inbox threads hold is listed twice in the input, and refs.CommentScopes
-// answers it once.
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
 	from comment_deliveries

@@ -35,15 +35,6 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 	})
 }
 
-// answersAmbiguousID reports whether the route can answer 409 ID_AMBIGUOUS (writeAmbiguousID),
-// which is whether it resolves an id written short: one in its path, which the prefix layer
-// resolves where the route's IDs name a kind or a block (resolveIDPrefixes), or one its query
-// carries, which its handler resolves and refuses through writeIDPrefixError - the reference of
-// a references read (wholeReference) and the source of a question map (readQuestionMapWithTag).
-// A route of the second kind declares the code among its Refusals (refPrefixAmbiguousRefusal),
-// which a /api/v1 route file states as routeDecl.ResolvesQueryIDPrefix and v1Route copies there.
-// The OpenAPI emitter reads this for the code an operation lists (openAPIOperationCodes) and for
-// the body its 409 declares (responses), so the two cannot disagree.
 func (route apiRoute) answersAmbiguousID() bool {
 	if route.IDs != nil && route.IDs.resolves() {
 		return true

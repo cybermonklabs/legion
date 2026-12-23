@@ -68,8 +68,6 @@ function spyQuestions(questions: ReferenceQuestions): Mock<typeof api.getReferen
   return getReferenceQuestions;
 }
 
-/** The spec of CORE-1 and a second document of it, each declaring its own `q2`, and the source
- *  the server binds to the second: a read of the wrong document's map draws the spec's ask. */
 const SPEC_MAP: ReferenceQuestions = {
   document: "spec-1",
   questions: [{ ask: "ask-spec", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-spec" }],
@@ -79,8 +77,6 @@ const DESIGN_MAP: ReferenceQuestions = {
   questions: [{ ask: "ask-design", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-design" }],
 };
 
-/** The spied route answering each document's own map, and for a source the map of the document
- *  `bound` says its text belongs to, as the server answers both. */
 function spyDocuments(bound: Readonly<Record<string, string>>) {
   const maps: Record<string, ReferenceQuestions> = { "design-1": DESIGN_MAP, "spec-1": SPEC_MAP };
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
@@ -165,8 +161,6 @@ test("a comment's `#id` resolves against the document its read names, not its is
   }
 });
 
-// Texts of different records the reads bind to one document - a comment and an issue message
-// on the spec - draw their `#id`s from that document's one read.
 test("two texts whose reads name one document read its map once", async () => {
   const getReferenceQuestions = spyDocuments({});
   const comment: TextSource = {
@@ -207,9 +201,6 @@ test("two texts whose reads name one document read its map once", async () => {
   }
 });
 
-// The read answered that the text belongs to no document for this reader - a document reserved
-// to its author, read by another reader, or a direct message - so nothing is read for it and
-// its `#id` stays the words written, as the stored record's graph holds no edge for it.
 test("a text whose read names no document reads no question map and links no `#id`", async () => {
   const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
   const source: TextSource = { document: null, id: "comment-1", issue: "CORE-1", kind: "comment" };
@@ -228,10 +219,6 @@ test("a text whose read names no document reads no question map and links no `#i
   }
 });
 
-// A text whose document no read named - held only from a live frame, which leaves it out, or
-// answered by a Dispatch older than the field - reads its source's binding, which names its
-// document, and then that document's map, which every text bound to it draws from. The link is
-// the one a named read draws.
 test("a text no read named reads its source's binding, then the document it names", async () => {
   const getReferenceQuestions = spyDocuments({ "comment-1": "design-1" });
   const source: TextSource = {
@@ -259,9 +246,6 @@ test("a text no read named reads its source's binding, then the document it name
   }
 });
 
-// A text held only from a live frame is drawn wherever the page shows it - twice here - and
-// drawn again as the page renders: its source's binding is keyed by the source, so it is read
-// once however often the text is drawn, and so is the document's map.
 test("a live-only text drawn twice and drawn again reads its source's binding once", async () => {
   const getReferenceQuestions = spyDocuments({ "message-1": "spec-1" });
   const source: TextSource = {
@@ -360,9 +344,6 @@ test("a body that writes no `#id` reads no question map", async () => {
   }
 });
 
-// An older answer leaves the document unnamed, and the source's binding then answers that the
-// text belongs to no document: its `#id` stays plain text, the read is not retried, and no
-// document's map is read for it.
 test("a source whose text belongs to no document leaves its `#id` as plain text", async () => {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "the text of message m belongs to no document" })

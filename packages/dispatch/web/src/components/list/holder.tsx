@@ -227,7 +227,6 @@ function ChipGroup({ box, children }: { box: string | undefined; children: React
   return box === undefined ? children : <span className={box}>{children}</span>;
 }
 
-/** The child's holder line, after its status and blockers, with the page's author marks. */
 export function HolderLine({
   claim,
   words,
@@ -246,8 +245,6 @@ export function HolderLine({
   );
 }
 
-/** The holder's name alone, one fact among others in a row of facts (the issue map's card):
- *  `className` sizes it inside that row. */
 export function HolderName({
   claim,
   className,

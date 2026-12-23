@@ -1109,8 +1109,6 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 
 	incoming := graphEdges(t, handler, url.Values{"to": {askRef}})
 	legionKey := legion.Key
-	// The ask, opened on the issue with no anchor, resolves against the issue's spec; its issue
-	// parent names no document.
 	if want := (model.GraphNode{
 		Kind: "ask", ID: ask.ID, IssueKey: &legionKey, Project: "LEGION", Ref: askRef,
 		MadeBy: []model.Actor{ask.Author}, MadeAt: &ask.CreatedAt, ChangedBy: []model.Actor{ask.Author}, ChangedAt: &ask.CreatedAt,

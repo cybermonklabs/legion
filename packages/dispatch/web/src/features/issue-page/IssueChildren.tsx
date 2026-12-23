@@ -65,9 +65,7 @@ export function ChildIssueFacts({
           ))}
         </span>
       )}
-      {/* `== null`: a Dispatch older than this contract answers a child nobody holds with
-          `claim: null`, and during a rollout two builds answer one load balancer
-          (`e2e/two-builds.multiprocess.e2e.ts`). */}
+      {}
       {child.claim == null ? null : <HolderLine claim={child.claim} words={PAGE_WORDS} />}
     </span>
   );

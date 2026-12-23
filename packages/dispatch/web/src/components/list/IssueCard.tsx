@@ -16,30 +16,11 @@ import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
 
-/**
- * The whole card is the drag activator: press and move 8 px (mouse) or hold 150 ms (touch)
- * anywhere on it to lift it, so a plain click on the title still follows the link and a
- * vertical swipe still scrolls. Mouse and touch are separate sensors on purpose: a pointer
- * sensor would also see a finger's first pointermove and lift the card for an instant before
- * the browser's pan cancels it. The keyboard never lifts a card: the board's registry rows
- * (`j`/`k`/`h`/`l` rove focus, `Shift+J/K/H/L` move through `moveCard`) are the accessible path,
- * so the card is `tabIndex={-1}` - reached by those keys, not by Tab - and `data-board-card`
- * names it for them. dnd-kit's default drag attributes would make the card a `button`; it stays
- * an `article` so nothing interactive is nested in a control.
- *
- * Under its key and title, the card's row has these groups, in this order: Unread (the dot),
- * Priority, Claim, Progress (its task and child counts, together), Route (the mark of a route
- * nobody holds), Labels (the first ten, then "+N" for the rest, wrapping inside their own box)
- * and Asks (the open-asks count). Each is one flex item, so a card too narrow for them moves the
- * last group that does not fit to the next line whole. Which cards' labels the reader opened is
- * the board's (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.
- */
 export function IssueCard({
   firstScreen,
   issue,
   unread,
 }: {
-  /** The first card in its column marks the Board's first screen. */
   firstScreen: boolean;
   issue: IssueSummary;
   unread: boolean;
@@ -69,10 +50,6 @@ export function IssueCard({
     transition,
   };
 
-  // `relative` is load-bearing: a marker's `sr-only` words (`UnreachableRouteMarker`) are
-  // absolutely positioned, and without a positioned ancestor inside the lane's scroll box their
-  // containing block is the page, so a card far along the lanes widened the page past the
-  // viewport instead of being clipped by its lane.
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
@@ -86,10 +63,7 @@ export function IssueCard({
       {...attributes}
       {...listeners}
     >
-      {/* Below 1280 px, where a pointer of the device is coarse, the 44 px touch rule in
-          `styles.css` makes the link `inline-flex` with centred items. The key and title are
-          stacked and start-aligned explicitly and bounded to the card, so even an unbroken
-          title wraps inside the card rather than past it. */}
+      {}
       <Link
         className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
         data-issue-link

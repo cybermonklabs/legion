@@ -230,8 +230,6 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	parentIssue := createSpecIssue(t, handler, "CORE", "Parent spec.\n")
 	child := createChildIssue(t, handler, "CORE", parentIssue.Key, "Child spec paragraph.\n\nSecond paragraph.\n")
 	parentRef, childRef, specRef := "dispatch://"+parentIssue.Key, "dispatch://"+child.Key, "dispatch://"+child.Key+"/spec"
-	// An issue's text belongs to no document, so an issue parent names none; a document parent
-	// names itself; an item parent names the document its own text resolves against for alice.
 	namesNone := model.NamedDocumentOf(model.TextScope{Named: true})
 	namesSpec := model.NamedDocumentOf(model.TextScope{Named: true, Document: child.PrimaryArtifactID})
 	ofChild := &model.NodeParent{Kind: "issue", ID: child.Key, Ref: childRef, NamedDocument: namesNone}
@@ -321,7 +319,6 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	specMadeAt := artifactCreatedAt(t, database, child.PrimaryArtifactID)
 	specChangedAt := versionOf(t, database, child.PrimaryArtifactID, specV2.Number).CreatedAt
 	designChangedAt := versionOf(t, database, design.ID, 2).CreatedAt
-	// The head comment is anchored on the spec, so the spec is its document.
 	ofHead := &model.NodeParent{Kind: "comment", ID: anchored.ID, Ref: childRef + "/comment/" + anchored.ID, NamedDocument: namesSpec}
 	ofDesign := &model.NodeParent{Kind: "artifact", ID: design.ID, Ref: designRef,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: design.ID})}
@@ -344,7 +341,6 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 		{"the reply", itemRef("comment", reply.ID), unchanged(alice, reply.CreatedAt, ofHead, nil)},
 		{"the reply to the reply", itemRef("comment", replyToReply.ID), unchanged(alice, replyToReply.CreatedAt, ofHead, nil)},
 		{"the ask on C", itemRef("ask", ask.ID), unchanged(session, ask.CreatedAt, ofChild, nil)},
-		// An ask on the issue with no anchor, and a message of the issue, resolve against its spec.
 		{"the comment in the ask's thread", itemRef("comment", inThread.ID), unchanged(alice, inThread.CreatedAt, &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: itemRef("ask", ask.ID), NamedDocument: namesSpec}, nil)},
 		{"the anchored ask", itemRef("ask", anchoredAsk.ID), unchanged(alice, anchoredAsk.CreatedAt, ofSpec, new(1))},
 		{"the message", itemRef("message", message.ID), unchanged(alice, message.CreatedAt, ofChild, nil)},
@@ -464,7 +460,6 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
 	issueRef, specRef := "dispatch://"+issue.Key, "dispatch://"+issue.Key+"/spec"
 	otherRef := specRef + "#b-" + blockIDsByText(t, handler, issue.PrimaryArtifactID)["Other paragraph."]
-	// An issue parent names no document; the spec names itself.
 	ofIssue := &model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})}
 	ofSpec := &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
@@ -521,7 +516,6 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message.\n\nIts second paragraph."}, "alice")
 	messageRef := issueRef + "/message/" + message.ID
-	// A message of the issue resolves against the issue's spec, so its blocks' parent names it.
 	ofMessage := &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
 	requireMessageFacts(t, "the message as sent", readNode(t, handler, messageRef),

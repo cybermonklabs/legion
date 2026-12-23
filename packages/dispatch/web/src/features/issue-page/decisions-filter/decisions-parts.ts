@@ -168,7 +168,6 @@ export function decisionsParts({
         node.state === "declined" && closing !== undefined
           ? {
               by: closing.actor,
-              // The ask's node names the document its read named for the ask's texts.
               source: { document: node.source?.document, id: askId, issue: issueKey, kind: "ask" },
               ...(note === "" ? {} : { note }),
               ...(note === "" || closing.reason_tree === undefined

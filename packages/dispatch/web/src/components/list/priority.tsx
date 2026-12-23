@@ -172,19 +172,10 @@ function PriorityBars({ priority }: { priority: IssuePriority | null }): ReactNo
   );
 }
 
-/**
- * Where an inherited priority comes from, drawn after the level: " · from ACME-1", the key a link
- * to that issue with the preview every reference shows, so "P0 · from ACME-1" reads whole. It
- * draws nothing where the priority is the issue's own or there is none (`PriorityView.from`).
- * Inside `NoTooltips` the words are the page's (`CONTROL_LABELS.priority_from`) in its quiet
- * grey, and the key is the author's text in the page's ink, as the components line draws the
- * issue its set is inherited from.
- */
 function PrioritySource({
   className = "",
   from,
 }: {
-  /** Classes of the line beside the level, for a host that lays it out. */
   className?: string;
   from: string | null;
 }): ReactNode {
@@ -212,7 +203,6 @@ function PrioritySource({
   );
 }
 
-/** The owning issue's priority, with inherited provenance in its name and tooltip. */
 export function PriorityTag({
   priority,
   tooltip = false,
@@ -241,7 +231,6 @@ export function PriorityTag({
   return opensTooltip ? <Tooltip label={words}>{tag}</Tooltip> : tag;
 }
 
-/** A read-only priority badge. A host that is not itself a link can link to the source issue. */
 export function PriorityBadge({
   linkedSource = false,
   priority,
@@ -279,7 +268,6 @@ export function PriorityBadge({
   );
 }
 
-/** The Details row's plain priority level and its linked provenance. */
 export function PriorityDetails({
   priority,
   words,
@@ -303,7 +291,6 @@ export function PriorityDetails({
   );
 }
 
-/** One priority level as plain words, keeping the host's attributes. */
 export function PriorityWord({
   level,
   ...attributes

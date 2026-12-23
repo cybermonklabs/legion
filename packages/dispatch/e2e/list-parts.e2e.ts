@@ -35,45 +35,19 @@ import { sessionIds } from "./session-ids";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * Each mark a view draws is found by the markers of its list part (`data-list-part`,
- * `data-list-form`) inside its scope, so a row reads the shared part and no look-alike of the
- * view's own. Every expected value comes from this file's seed, never from the page: a value read
- * off the page agrees with whatever the page draws. A named form is checked by its role, name and
- * description, a text-only form by its scoped `ariaSnapshot()`, a decorative form by its
- * exclusion from assistive technology, and an age as a native `<time>` with its `dateTime`.
- *
- * Every row runs at both widths (`@phone`): in `chromium` at 1440 px, and in `iphone` at its
- * phone. Where the two widths draw a form differently, the row says so beside the assertion and
- * names the source of that width's policy.
- *
- * Everything here is made up: this repository is public, so nothing names a real person, host or
- * project.
- */
-
-/** The width `chromium` reads the desktop forms at, past its own 1280 px default. */
 const DESKTOP = { height: 900, width: 1440 } as const;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** How far past the newest seeded instant a row's page clock is installed: three days and an
- *  hour, so every seeded instant is in the days unit of each age form, which neither a few
- *  seconds between the seeds nor the row's own pace can move. */
 const CLOCK_SPAN_MS = 3 * DAY_MS + 60 * 60 * 1000;
-/** The long and short relative words (`@legion/contracts/elapsed-text`'s `long` and `narrow`
- *  styles) in the page's locale, en-US. */
 const LONG_AGE = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
 const SHORT_AGE = new Intl.RelativeTimeFormat("en-US", { numeric: "always", style: "narrow" });
 
-/** The words an age of `at` reads at the page clock `clock`: the relative forms round to whole
- *  days, and the compact one counts the whole days elapsed. */
 function expectedAgeWords(at: string, clock: number, form: "compact" | "long" | "short"): string {
   const days = (clock - Date.parse(at)) / DAY_MS;
   if (form === "compact") return `${Math.floor(days)}d`;
   return (form === "long" ? LONG_AGE : SHORT_AGE).format(-Math.round(days), "day");
 }
 
-/** The two claim holders, each an agent session acting for alice: the holder's name a list draws
- *  is the session's title. */
 const HOLDERS = {
   inherits: {
     capabilities: ["aside", "btw", "steer"],
@@ -89,23 +63,18 @@ const HOLDERS = {
   },
 } as const satisfies Record<string, FakeSession>;
 
-/** The login every seeded agent token acts for, and the Inbox the rows read. */
 const READER = "alice";
 
 type Side = keyof typeof HOLDERS;
 const SIDES: readonly Side[] = ["own", "inherits"];
 
-/** The status each side's issue is seeded at, with the words a list draws for it. */
 const STATUS = {
   inherits: { status: "todo", words: "Todo" },
   own: { status: "in_progress", words: "In progress" },
 } as const satisfies Record<Side, { status: string; words: string }>;
 
-/** Each side's labels, in the order the issue holds them. */
 const LABELS = { inherits: ["gamma"], own: ["alpha", "beta"] } as const;
 
-/** The board's full columns while its edges are hidden, in lifecycle order, with each status's
- *  words; Icebox and Done are rails then (`IssueBoard.tsx`'s `isCollapsed`). */
 const FULL_COLUMNS = [
   ["triage", "Triage"],
   ["backlog", "Backlog"],
@@ -130,7 +99,6 @@ interface Seeded {
   readonly issues: Readonly<Record<Side, Issue>>;
   readonly asks: Readonly<Record<Side, Ask>>;
   readonly threads: Readonly<Record<Side, SeededThread>>;
-  /** The page clock every age is read at. */
   readonly clock: number;
 }
 
@@ -140,8 +108,6 @@ interface SeededRecord {
   readonly urgency: "high" | "blocking";
 }
 
-/** One side's issue at its status, claimed by its holder session, with an open ask of urgency
- *  high that the holder asked and a thread the reader started that the reply session answered. */
 async function seedSide(
   side: Side,
   key: string,
@@ -172,13 +138,6 @@ async function seedSide(
   return { ask, thread: { reply, root } };
 }
 
-/**
- * The matrix's seed, through the server's routes: PARENT at its own P0; OWN in progress at its
- * own P1 with labels alpha and beta; INHERITS, PARENT's child, at no priority of its own (so P0
- * from PARENT), to do, with label gamma; and each of OWN and INHERITS as `seedSide` leaves it.
- * The asks wait on the reader, whose token the holders act through. The issues are read back
- * once every write has landed, since each write moves `updated_at`.
- */
 async function seedMatrix(): Promise<Seeded> {
   await setLiveSessions([HOLDERS.own, HOLDERS.inherits, THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -216,9 +175,6 @@ async function seedMatrix(): Promise<Seeded> {
   };
 }
 
-/** Like `seedAskThread`, but with explicit urgency. Answering joins the reader to an answered
- *  ask's thread; a reader comment does so for a resolved one (`user_threads_comment`). The last
- *  session reply restores each completed ask's Reply row after the reader's own write. */
 async function seedRecords(): Promise<{
   readonly clock: number;
   readonly records: readonly SeededRecord[];
@@ -265,8 +221,6 @@ async function seedRecords(): Promise<{
   };
 }
 
-/** A page of the reader's at its project's width - 1440 px in `chromium`, the `iphone` project's
- *  phone as it is - with its clock installed at `clock` where a row reads ages. */
 async function readerPage(context: BrowserContext, clock?: number): Promise<Page> {
   const page = await context.newPage();
   if (clock !== undefined) await page.clock.install({ time: new Date(clock) });
@@ -274,32 +228,24 @@ async function readerPage(context: BrowserContext, clock?: number): Promise<Page
   return page;
 }
 
-/** The instant `at` as the page's locale writes it: the `title` a timestamp carries, which is its
- *  accessible description. */
 function localeTime(page: Page, at: string): Promise<string> {
   return page.evaluate((instant) => new Date(instant).toLocaleString(), at);
 }
 
-/** The form `form` of the list part `part` inside `scope`, by the markers the part draws. */
 function listForm(scope: Locator | Page, part: string, form: string): Locator {
   return scope.locator(`[data-list-part="${part}"][data-list-form="${form}"]`);
 }
 
-/** That `locator` exposes exactly `lines` to assistive technology: its scoped aria snapshot,
- *  read until it says that, which is also the one element the locator names. */
 async function expectExposed(locator: Locator, lines: readonly string[]): Promise<void> {
   await expect.poll(() => locator.ariaSnapshot()).toBe(lines.join("\n"));
 }
 
-/** That `locator` is drawn and hidden from assistive technology, as a decorative form was. */
 async function expectDecorative(locator: Locator): Promise<void> {
   await expect(locator).toBeVisible();
   await expect(locator).toHaveAttribute("aria-hidden", "true");
   await expectExposed(locator, [""]);
 }
 
-/** That `time` is a native `<time>` at `at`, exposing `words`, and described by its title, the
- *  instant in the page's locale, where `described`. */
 async function expectAge(
   time: Locator,
   at: string,
@@ -314,14 +260,10 @@ async function expectAge(
   );
 }
 
-/** The words an inherited priority is described by. */
 function inheritedWords(seeded: Seeded): string {
   return `P0, from ${seeded.parent.key}`;
 }
 
-/** The priority control of `side`'s issue inside `scope`: its trigger a button named the issue
- *  and its level, described by where an inherited level comes from, and the source drawn beside
- *  it, a link to the issue it comes from, with the description's words exposed as text. */
 async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
   const key = seeded.issues[side].key;
   const control = listForm(scope, "priority", "control");
@@ -344,8 +286,6 @@ async function expectPriorityControl(scope: Locator, seeded: Seeded, side: Side)
   ]);
 }
 
-/** The Inbox's priority tag of `side`'s issue inside `scope`: own, text alone; inherited, an
- *  image named and described by where its level comes from. */
 async function expectPriorityTag(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
   const tag = listForm(scope, "priority", "tag");
   if (side === "own") {
@@ -359,11 +299,6 @@ async function expectPriorityTag(scope: Locator, seeded: Seeded, side: Side): Pr
   await expectExposed(tag, [`- img "${inheritedWords(seeded)}": P0`]);
 }
 
-/** The claim chip of `side`'s issue inside `scope`, with the claim's age inside it: exposing the
- *  holder session by its title, live, acting for the reader, and the claim's age. Its `title`,
- *  which Chromium's tree gives the chip as its description and no name, says who holds it since
- *  when; Playwright's own name computation reads a `title` as a name, so the title is read as
- *  the attribute it is. */
 async function expectHolderChip(scope: Locator, seeded: Seeded, side: Side): Promise<void> {
   const holder = HOLDERS[side];
   const claim = seeded.issues[side].claim;
@@ -385,8 +320,6 @@ async function expectHolderChip(scope: Locator, seeded: Seeded, side: Side): Pro
   await expectAge(listForm(chip, "age", "relative"), claim.at, words, true);
 }
 
-/** The labels group of `side`'s issue inside `scope`: an unnamed `<div>` with no list role,
- *  exposing each label as text. */
 async function expectLabelsGroup(scope: Locator, side: Side): Promise<void> {
   const group = listForm(scope, "labels", "group");
   await expect(group).toHaveJSProperty("tagName", "DIV");
@@ -394,16 +327,12 @@ async function expectLabelsGroup(scope: Locator, side: Side): Promise<void> {
   await expectExposed(group, [`- text: ${LABELS[side].join(" ")}`]);
 }
 
-/** The status pill inside `scope`: its words exposed as text, its dot hidden. */
 async function expectStatusPill(scope: Locator, words: string): Promise<void> {
   const pill = listForm(scope, "status", "pill");
   await expectExposed(pill, [`- text: ${words}`]);
   await expectDecorative(pill.locator("> span").first());
 }
 
-/** The ask card of `side` inside `scope`: the urgency accent on the card's own article, named by
- *  its urgency and drawn in high's accent. An open card draws no notch: its coloured edge and its
- *  name are its whole urgency mark (`AskCard`); only a record draws the notch. */
 async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promise<Locator> {
   const card = listForm(scope, "urgency", "accent").and(
     scope.locator(`[data-ask-card="${seeded.asks[side].id}"]`)
@@ -415,9 +344,6 @@ async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promis
   return card;
 }
 
-/** `AskThreadBody` mounts `AskCard`; its completed branch draws `AskBody` -> `AskCompletionCard`
- *  -> `RecordAskHeader`. The header draws `UrgencyNotch` above the frame, or through `StripMark`
- *  into the phone reading strip. Expected values come from the seed, not the rendered header. */
 async function expectRecordNotch(
   record: Locator,
   seeded: SeededRecord,
@@ -431,7 +357,6 @@ async function expectRecordNotch(
   const header = record.locator("[data-ask-header]");
   await expect(header).toHaveAttribute("data-ask-state", seeded.state);
   await expect(header).toHaveAttribute("data-ask-urgency", seeded.urgency);
-  // RecordAskHeader puts Asked before the answer's trailing time, without shortUnder.
   await expectAge(
     listForm(record.locator("[data-ask-record-row]"), "age", "relative").first(),
     seeded.ask.created_at,
@@ -458,8 +383,6 @@ async function expectRecordNotch(
   }
 }
 
-/** The ask header's age inside `card`: the long or the short relative form, as the card's width
- *  draws it, of the time the ask was asked. */
 async function expectAskHeaderAge(
   card: Locator,
   seeded: Seeded,
@@ -475,8 +398,6 @@ async function expectAskHeaderAge(
   );
 }
 
-/** The project's Issues tab, with the Updated column shown through the columns menu beside
- *  Created, which is shown already. */
 async function openIssuesTab(page: Page): Promise<void> {
   await page.goto("/projects/CORE/issues");
   await page.getByRole("button", { exact: true, name: "Columns" }).click();
@@ -489,7 +410,6 @@ async function openIssuesTab(page: Page): Promise<void> {
   await expect(page.getByRole("columnheader", { name: /^Created(?! by)/ })).toBeVisible();
 }
 
-/** The project's board, from its own page's view switch. */
 async function openBoard(page: Page): Promise<Locator> {
   await page.goto("/projects/CORE");
   await page.getByRole("button", { exact: true, name: "Board" }).click();
@@ -498,12 +418,10 @@ async function openBoard(page: Page): Promise<Locator> {
   return board;
 }
 
-/** The Inbox's list inside `scope`, the page or the drawer: the list frame. */
 function inboxListFrame(scope: Locator | Page): Locator {
   return inboxList(scope).and(scope.locator('[data-list-part="list-frame"]'));
 }
 
-/** The Inbox drawer, opened over the Agents page as a reader opens it (`openInboxDrawer`). */
 async function openDrawer(page: Page): Promise<Locator> {
   await page.goto("/agents");
   await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
@@ -511,7 +429,6 @@ async function openDrawer(page: Page): Promise<Locator> {
   return drawer(page);
 }
 
-/** The Inbox row frame of the row `id` inside `scope`. */
 function rowFrame(scope: Locator, id: string): Locator {
   return scope.locator(`[data-list-part="inbox-row-frame"][data-inbox-row="${id}"]`);
 }
@@ -532,8 +449,6 @@ test("Issues tab draws the status, priority, holder, labels and both ages of an 
       await expectPriorityControl(row, seeded, side);
       await expectHolderChip(row, seeded, side);
       await expectLabelsGroup(row, side);
-      // The row's ages in its columns' order: the claim's inside Claimed by, then Created and
-      // Updated, which stand after it at both widths.
       const ages = listForm(row, "age", "relative");
       await expect(ages).toHaveCount(3);
       for (const [index, at] of [issue.created_at, issue.updated_at].entries()) {
@@ -589,7 +504,6 @@ test("Board cards draw own and inherited priority, the holder and the labels fro
       await expectPriorityControl(card, seeded, side);
       await expectHolderChip(card, seeded, side);
       await expectLabelsGroup(card, side);
-      // The card's one age is the claim's, inside the chip: the board draws no other.
       await expect(listForm(card, "age", "relative")).toHaveCount(1);
     }
   } finally {
@@ -640,7 +554,6 @@ test("Inbox short thread rows draw the priority tag and one relative native time
       const row = rowFrame(list, replyRowId(root.id));
       await expectPriorityTag(row, seeded, side);
       await expect(listForm(row, "urgency", "badge")).toHaveCount(0);
-      // The row holds one `<time>`, the age form's, at the reply's instant.
       await expect(row.locator("time")).toHaveCount(1);
       await expectAge(
         listForm(row, "age", "relative"),
@@ -668,7 +581,6 @@ test("Inbox drawer ask cards draw the priority control, the urgency badge and ac
       await expectExposed(listForm(row, "urgency", "badge"), ["- text: High"]);
       await expectPriorityControl(row, seeded, side);
       const card = await expectAskCard(row, seeded, side);
-      // The drawer's ask body is under 32rem at both widths, so its header says the short form.
       await expectAskHeaderAge(card, seeded, side, "short");
       await expect(row.locator("time")).toHaveCount(1);
     }
@@ -692,7 +604,6 @@ test("Inbox drawer thread cards draw the priority tag and the relative ages @pho
         "[data-inbox-thread-card]"
       );
       await expectPriorityTag(card, seeded, side);
-      // The card's head says when the reply came, and the thread under it dates each turn.
       const ages = listForm(card, "age", "relative");
       await expect(ages).toHaveCount(3);
       for (const [index, at] of [reply.created_at, root.created_at, reply.created_at].entries()) {
@@ -716,17 +627,12 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
     for (const side of SIDES) {
       const id = seeded.asks[side].id;
       await selectRow(page, id);
-      // Beside the list from 1280 px the header says the long form; below it the reading view's
-      // body under 32rem says the short form (`components/list/age.tsx`'s `SHORT_FORM_UNDER`).
-      // The reading view's strip holds no urgency notch for an open card.
       const wide = hasReadingPane(page);
       const card = await expectAskCard(inboxPane(page), seeded, side);
       await expectAskHeaderAge(card, seeded, side, wide ? "long" : "short");
       if (!wide) {
         await expect(listForm(readingView(page), "urgency", "notch")).toHaveCount(0);
       }
-      // The head holds the priority control: the pane's own header, or on a phone the reading
-      // view's More panel.
       await expectPriorityControl(await headControls(page), seeded, side);
       await expect(listForm(inboxPane(page), "urgency", "badge")).toHaveCount(0);
       if (isPhone(page)) {
@@ -780,7 +686,6 @@ test("Inbox reading pane and phone strip draw decorative urgency notches for com
       const frame = inboxPane(page).locator(
         `[data-inbox-thread="${record.ask.id}"] [data-ask-record="${record.ask.id}"]`
       );
-      // The portal belongs to this selected Reply row, not to another ask's card.
       const strip = isPhone(page)
         ? readingViewOf(page, id).locator("[data-inbox-reading-bar]")
         : undefined;
@@ -842,16 +747,6 @@ test("Every view marks its control row and its rows with their list parts @phone
   }
 });
 
-/**
- * The drawer's hold and release: the drawer bands by priority and draws each ask as its card in
- * the row (`InboxDrawer`, `pane={false}`), all under one keyed list. A reader picks Ship in OWN's
- * card and types an answer, and while the answer box has the focus another person moves OWN to
- * P0. The row stays in P1 under the reader's hand, with its draft, its pick and the focus. Once
- * the pointer and the focus have both left it, it joins P0 and keeps the original answer field,
- * the draft and the pick. Draft text and option picks survive remounts through the shared answer
- * store, so this row also checks the original field's continued connection. No scroll position
- * is promised after release.
- */
 // SLOW(>=2s): seeds two claimed issues with asks and threads, then waits on a live priority change.
 test("Inbox drawer holds an editing card and keeps its answer field mounted after release @phone", async ({
   browser,
@@ -862,7 +757,6 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     const page = await readerPage(alice);
     const inbox = await openDrawer(page);
     const row = rowFrame(inboxListFrame(inbox), seeded.asks.own.id);
-    // Both bands are drawn before the reader starts: P0 holds INHERITS' ask and thread, P1 OWN's.
     await expect(inbox.locator('[data-inbox-row][data-inbox-group="P0"]')).toHaveCount(2);
     await expect(inbox.locator('[data-inbox-row][data-inbox-group="P1"]')).toHaveCount(2);
     await expect(row).toHaveAttribute("data-inbox-group", "P1");
@@ -874,14 +768,12 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     await answer.click();
     await answer.fill("Ship after the audit");
     await expect(answer).toBeFocused();
-    // Retain the settled field's original node to detect a remounted card.
     const originalAnswer = await answer.elementHandle();
     if (originalAnswer === null) {
       throw new Error("the editing card has no answer field");
     }
 
     await patchIssue(seeded.issues.own.key, { priority: 0 }, { login: "bob" });
-    // The live update has reached the card: its priority control says P0.
     await expect(
       listForm(row, "priority", "control").locator("[data-issue-priority]")
     ).toHaveAccessibleName(`Priority of ${seeded.issues.own.key} P0`);
@@ -891,7 +783,6 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
     await expect(answer).toBeFocused();
     expect(await originalAnswer.evaluate((node) => node.isConnected)).toBe(true);
 
-    // The pointer leaves the row, then the focus does, onto the drawer's own Close.
     await page.mouse.move(0, 0);
     await inbox.getByRole("button", { exact: true, name: "Close" }).focus();
     await expect(row).toHaveAttribute("data-inbox-group", "P0");

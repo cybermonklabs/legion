@@ -28,7 +28,6 @@ func commentOwnScopeOf(askDocument string) string {
 
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
-// commentSpecJoin is the spec of the issue of a comment (aliased c), joined as cs (issueSpecJoin).
 var commentSpecJoin = issueSpecJoin("left join", "cs", "c")
 
 var messageScopeJoin = issueSpecJoin("join", "s", "m")

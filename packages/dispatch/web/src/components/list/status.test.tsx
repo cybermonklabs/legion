@@ -36,7 +36,6 @@ test("each status draws its group's mark, named by its words, in React and in th
       );
       expect(built.namespaceURI).toBe("http://www.w3.org/2000/svg");
       expect({ status, ...markOf(built) }).toEqual({ status, ...expected });
-      // One markup for both, apart from the form naming the DOM builder rather than React.
       expect(built.outerHTML).toBe(
         view.container.innerHTML.replace('data-list-form="glyph"', 'data-list-form="dom-glyph"')
       );
@@ -46,7 +45,6 @@ test("each status draws its group's mark, named by its words, in React and in th
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a status Dispatch does not know draws the empty ring, named by the status as written", () => {
   const view = render(<StatusGlyph status="blocked" />);
   try {
@@ -57,7 +55,6 @@ test("a status Dispatch does not know draws the empty ring, named by the status 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("a shape drawn by its glyph alone is hidden and names nothing", () => {
   const view = render(<StatusGlyph glyph="◐" />);
   try {

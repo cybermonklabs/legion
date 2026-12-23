@@ -44,7 +44,7 @@ type RoundTrip struct {
 	ApplicationName string
 	Statements      []SentStatement
 	Prepared        []string
-	Closes          int // Number of CloseComplete answers.
+	Closes          int
 	Refused         []RefusedStatement
 }
 
@@ -66,8 +66,8 @@ type SentStatement struct {
 	SQL            string
 	Failed         bool
 	Code           string
-	Rows           int // Number of DataRow answers, even for a statement that later fails.
-	MaxColumnBytes int // Largest non-null column value in any of those rows, in wire bytes.
+	Rows           int
+	MaxColumnBytes int
 	ResultBytes    int
 	oids           []uint32
 	formats        []int16
@@ -263,25 +263,16 @@ const (
 const copyEnd byte = 'c'
 
 type sent struct {
-	kind byte
-	// name is a Parse's statement, a Bind's or an Execute's portal, a Close's or a Describe's
-	// object.
-	name string
-	// statement is a Bind's prepared statement.
+	kind      byte
+	name      string
 	statement string
-	// query is a Parse's SQL or a simple query's text.
-	query string
-	oids  []uint32
-	// object is a Close's or a Describe's object type: 'S' a statement, 'P' a portal.
-	object  byte
-	formats []int16
-	values  [][]byte
-	// function is a function call's object id.
-	function uint32
-	// refused is whether the server refused a simple query or a function call, which then waits
-	// for its ReadyForQuery: an error after it, such as the FATAL that ends the connection, records
-	// it no second time.
-	refused bool
+	query     string
+	oids      []uint32
+	object    byte
+	formats   []int16
+	values    [][]byte
+	function  uint32
+	refused   bool
 }
 
 type sentPrepared struct {
@@ -310,9 +301,9 @@ type sendingConn struct {
 	prepared       map[string]sentPrepared
 	portals        map[string]sentPortal
 	trip           RoundTrip
-	rows           int // DataRow answers to the statement at the head of waiting.
+	rows           int
 	maxColumn      int
-	resultBytes    int // Those answers' bytes on the wire; record starts each statement from none.
+	resultBytes    int
 	nextPreparedID uint64
 	listedPrepared []uint64
 }

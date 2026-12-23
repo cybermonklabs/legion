@@ -94,7 +94,6 @@ function line(event: DispatchEvent) {
   );
 }
 
-/** Waits until the quoted question names the ask its `#q2` declares, as a link reading as it. */
 async function expectNamed(container: HTMLElement, sentence: string): Promise<void> {
   await waitFor(() => {
     const link = container.querySelector<HTMLAnchorElement>(`a[data-dispatch-ref="${NAMED_ASK}"]`);
@@ -104,11 +103,6 @@ async function expectNamed(container: HTMLElement, sentence: string): Promise<vo
   expect(container.textContent).toBe(sentence);
 }
 
-// An event's line is in no link or button, so the question it quotes is drawn by the renderer
-// as the ask's own record: a `#id` in it names the question of the ask's document and is a link
-// reading as that question, as it is on the ask's card. Drawn as the projection with no record,
-// the line would keep `#q2` as plain words. An event held from a live frame, which names no
-// document, reads the ask's own binding first.
 test("a #id in the question an event's line quotes is a link reading as the question it names", async () => {
   const answers = answerQuestionOf("ask", ASK_ID);
   const view = line(opened("Decide #q2 now."));
@@ -124,8 +118,6 @@ test("a #id in the question an event's line quotes is a link reading as the ques
   }
 });
 
-// The events read names the ask's document for its reader, so the line reads that document's
-// map alone and never the ask's binding.
 test("an event the events read named draws its #id from the named document's map alone", async () => {
   const answers = answerQuestionOf("ask", ASK_ID);
   const view = line({ ...opened("Decide #q2 now."), question_document: NAMED_DOCUMENT });
@@ -138,11 +130,6 @@ test("an event the events read named draws its #id from the named document's map
   }
 });
 
-// A reply's line quotes the question of the ask it answers, whose document is the ask's for the
-// reader and not the reply's: one of the two can be reserved to its author. An ask the reader
-// may not see the document of names none, though the reply names one, so its `#q2` stays the
-// words written and no map is read; a reply reserved away from the reader names none, though
-// the ask it quotes names its document, whose `#q2` links.
 test("a reply's quoted ask whose document the reader may not see keeps its #id as written", async () => {
   const answers = answerQuestionOf("ask", ASK_ID);
   const view = line(replied("Decide #q2 now.", { ask: null, reply: NAMED_DOCUMENT }));

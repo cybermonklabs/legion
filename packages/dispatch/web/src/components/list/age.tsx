@@ -140,7 +140,6 @@ export function Timestamp({
   );
 }
 
-/** The ask row's compact age: one native time, with the host's classes and no tick or title. */
 export function CompactAge({
   at,
   className,
@@ -149,9 +148,7 @@ export function CompactAge({
 }: {
   at: string;
   className?: string;
-  /** The Element Timing name of the `<time>` (`TimestampProps`'s `elementTiming`). */
   elementTiming?: string;
-  /** The compact words already calculated by a host that shares one clock reading across rows. */
   words?: string;
 }): ReactNode {
   return (
@@ -167,7 +164,6 @@ export function CompactAge({
   );
 }
 
-/** A time with supplied text, such as an absolute date or the words an agent wrote. */
 export function FixedTimestamp({
   at,
   children,

@@ -127,7 +127,6 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	var args queryArgs
 	documents := ""
 	if viewer.Documents {
-		// The reader is the statement's first argument, so the column is the one built for $1.
 		args.reader(who)
 		documents = `, ` + candidateScopeColumns()[kind]
 	}
@@ -185,8 +184,6 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	var args queryArgs
 	documents := ""
 	if viewer.Documents {
-		// The reader is the statement's first argument, which the predicate below binds too, so
-		// the column is the one built for $1.
 		args.reader(who)
 		documents = `, ` + candidateScopeColumns()["message"]
 	}
@@ -387,7 +384,6 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		}
 		candidate := blockCandidate(blockID, body, document, viewer.Origins)
 		if viewer.Documents {
-			// A block's text is its document's, so its first line resolves against that document.
 			candidate.NamedDocument = documentParentNamed(*document.id)
 		}
 		found = append(found, candidate)
@@ -426,9 +422,6 @@ func (a *queryArgs) visible(who *model.Actor, kind, address string) string {
 	return VisibleKind(kind, address, a.reader(who))
 }
 
-// reader is the placeholder the acting credential of who is bound at, appended once among the
-// query's arguments (VisibilityArg) the first time a predicate or a scope column (ScopeColumn)
-// reads it, so both read the one value. who is not nil.
 func (a *queryArgs) reader(who *model.Actor) string {
 	if a.seen == "" {
 		a.seen = a.param(VisibilityArg(*who))

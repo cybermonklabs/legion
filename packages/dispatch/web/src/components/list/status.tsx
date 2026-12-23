@@ -22,7 +22,6 @@ import {
   statusTone,
 } from "./status-glyph";
 
-/** A shape's attributes by the names React takes them by: `stroke-width` as `strokeWidth`. */
 function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
   return shapes.map(({ attributes, tag }) => ({
     attributes: Object.fromEntries(
@@ -35,15 +34,8 @@ function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
   }));
 }
 
-/** Each mark's shapes as React draws them, read once. */
 const REACT_SHAPES = eachMark(reactShapes);
 
-/** A status's shape (`status-glyph.ts`), one em square. Given a `status`, the mark a reference to
- *  an issue draws: its group's shape in its group's colour, an image named by the status's words,
- *  the same markup as `statusGlyphElement` builds, apart from its `data-list-form`. Given a `glyph`
- *  alone, the shape it names in its slot's colour, hidden from assistive technology, for a place
- *  whose words beside it say the status already: the issue page's status pill, and the icon of
- *  its Status row. */
 export function StatusGlyph(
   props: { readonly status: string } | { readonly glyph: StatusGlyphText }
 ): ReactNode {
@@ -87,8 +79,7 @@ export function StatusPill({ children }: { children: ReactNode }): ReactNode {
       data-list-form="pill"
       tone="status"
     >
-      {/* Inside `NoTooltips` the dot is the page's quiet grey, as neutral there as `main`'s
-          slate is here: it names no state, the word beside it does. */}
+      {}
       <span
         aria-hidden="true"
         className={`size-1.5 rounded-full ${page === null ? statusPillDot : "bg-page-quiet"}`}
@@ -98,7 +89,6 @@ export function StatusPill({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** The page's outlined status pill, with its status select filling the box beside the shape. */
 export function StatusOutline({
   children,
   status,
@@ -121,7 +111,6 @@ export function StatusOutline({
   );
 }
 
-/** The status select's pill and trigger words; the caller keeps its picker and writes. */
 export function StatusSelectPill({
   children,
   status,
@@ -148,7 +137,6 @@ export function StatusSelectPill({
   );
 }
 
-/** The Details row's read-only status, in the page's words. */
 export function StatusDetails({
   status,
   words,
@@ -169,7 +157,6 @@ export function StatusDetails({
   );
 }
 
-/** One status as words, keeping the host's attributes and its page or plain vocabulary. */
 export function StatusWord({
   status,
   wording,
@@ -186,7 +173,6 @@ export function StatusWord({
   );
 }
 
-/** A collapsed board column's vertical status words. */
 export function StatusRail({
   elementTiming,
   status,
@@ -207,7 +193,6 @@ export function StatusRail({
   );
 }
 
-/** A search hit's owner status badge. */
 export function StatusBadge({ status }: { status: string }): ReactNode {
   return (
     <span
@@ -220,7 +205,6 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
   );
 }
 
-/** A compact status mark beside an issue key and title. */
 export function StatusDot({ status, testId }: { status: string; testId?: string }): ReactNode {
   const words = statusText(status);
   return (

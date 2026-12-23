@@ -13,8 +13,6 @@ type MyAnswerReply struct {
 	EditedAt  *time.Time   `json:"edited_at,omitempty"`
 	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
-	// NamedDocument names, for the reader, the document a `#id` in the reply's body resolves
-	// against: the reply's own scope, which may differ from its ask's.
 	model.NamedDocument
 }
 
@@ -32,8 +30,6 @@ type MyAnswerItem struct {
 	Answer       *AskAnswerWithTree `json:"answer,omitempty"`
 	Current      bool               `json:"current"`
 	Reply        *MyAnswerReply     `json:"reply,omitempty"`
-	// NamedDocument names, for the reader, the document a `#id` in the ask's question, its
-	// chosen labels and the answer's text resolves against: the ask's scope.
 	model.NamedDocument
 }
 

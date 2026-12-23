@@ -96,8 +96,6 @@ function matchedWords(hit: SearchResult): Pick<RefPickerRow, "label" | "prose"> 
     !body ? markdown : tree === undefined ? withoutComments(markdown) : bodyWordsOf(tree)
   );
   const issue = hit.owner.kind === "issue" ? hit.owner.key : undefined;
-  // Every hit names its text's document for this reader (`question_document`); a block's hit is
-  // of a kind that names no reference source (`textSourceKind`), so it answers none.
   const source = textSourceOf(textSourceKind(hit.kind), hit.id, issue, hit.question_document);
   if (tree === undefined) return { label };
   const taskComments = cutScope(hit.snippet_tree_task_comments ?? []);

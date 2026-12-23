@@ -168,8 +168,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	requireReplyBlock(t, "the root's comment.created payload", rootCreated, nil)
 
 	replyRef := "dispatch://" + issue.Key + "/comment/" + reply.ID
-	// A block's text is its holder's, so the parent names the document X's text resolves
-	// against: the issue's spec, as X is a root comment that names no document of its own.
 	if node := readGraph(t, handler, url.Values{"from": {replyRef}}).Node; node.Parent == nil ||
 		*node.Parent != (model.NodeParent{Kind: "block", ID: beta.Node, Ref: beta.Ref,
 			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {

@@ -203,7 +203,6 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 	issueRef := "dispatch://" + issue.Key
 	emptyRef := issueRef + "/artifact/" + empty.Artifact.Slug
 	node := readNode(t, handler, emptyRef)
-	// An issue's text belongs to no document, so the parent names none for its reader.
 	if node.Kind != "artifact" || node.ID != empty.Artifact.ID ||
 		node.Parent == nil || *node.Parent != (model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true})}) {

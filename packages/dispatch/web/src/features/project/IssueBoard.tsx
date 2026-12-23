@@ -98,12 +98,6 @@ function columnAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, COLUMN_SELECTOR);
 }
 
-/**
- * One lifecycle column: the `status:<s>` droppable (`lane:<l>|status:<s>` inside a swimlane).
- * Every column stretches to the board's height, so a card can be dropped anywhere in a column's
- * body - below its last card, or into an empty column whose header has scrolled out of view on
- * a phone - not only on the header.
- */
 const BoardColumnView = memo(function BoardColumnView({
   column,
   lane,

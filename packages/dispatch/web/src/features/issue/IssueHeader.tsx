@@ -590,13 +590,7 @@ export function IssueHeader({
           data-testid="issue-state-actions"
         >
           <div className={headerGroup} data-testid="issue-state">
-            {/* The Status is the shared list's single pick, whose text box narrows the statuses
-                as the reader types. Its trigger fills the pill, which draws the keyboard focus
-                ring round it as `badge-select.ts`'s wrappers do. A pick goes through the rule's
-                question (`requestStatus`) and then writes through `updateIssueGuard`
-                (`requestStatusSubmit`), and a pick of the status it shows writes nothing, as a
-                select set to the value it holds fires nothing. A list that stood open as the hold
-                began picks nothing. */}
+            {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (
                 <MultiSelect

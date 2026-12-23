@@ -61,7 +61,6 @@ const AGES = [
   { ago: 40 * DAY, unit: "month", value: -1 },
 ] as const;
 
-// If this test fails because it is brittle, delete it.
 test("relativeTimeLabel's short form is the locale's narrow words with a number for every unit, and its long form is unchanged", () => {
   const narrow = new Intl.RelativeTimeFormat(undefined, { numeric: "always", style: "narrow" });
   const long = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });

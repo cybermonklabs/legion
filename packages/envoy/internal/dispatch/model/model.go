@@ -4017,10 +4017,7 @@ type CommentDeliveryEventPayload struct {
 // (IsZero, read by `omitzero`), JSON null where the read named none, and the document's id as a
 // string otherwise. It is a comparable value, so a read shape that embeds it compares as it did.
 type TextScope struct {
-	// Named says a read named the text's document, or named none: false on a text no read named
-	// one for, such as the answer of a write or an event payload as it is stored.
-	Named bool
-	// Document is the id of the document, "" where the read named none for its reader.
+	Named    bool
 	Document string
 }
 
@@ -4163,10 +4160,7 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
-	// Scope is the document a reader-specific read named for Text: the scope of the item that
-	// holds the block (TextScope), set on those reads alone and never written to JSON, so no
-	// event payload that carries the block names it.
-	Scope TextScope `json:"-"`
+	Scope      TextScope  `json:"-"`
 }
 
 // Where meaning search stands on one block (displaymodel.ItemBlock.Embedding,
@@ -5134,11 +5128,6 @@ type GraphNode struct {
 	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
 	Text           string      `json:"text,omitempty"`
 	Pin            *BlockPin   `json:"pin,omitempty"`
-	// NamedDocument names, on a node of a comment, an ask or a message a read of the graph
-	// resolved for its reader, the document a `#id` in that item's text resolves against for that
-	// reader (refs' node loaders read it beside the node), null where it resolves against none;
-	// on a document's node, the document itself (refs.ScopeOf of a document). A node of any other
-	// kind is no reference source and leaves it out.
 	NamedDocument
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run

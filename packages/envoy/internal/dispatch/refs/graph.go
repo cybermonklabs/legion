@@ -1129,23 +1129,13 @@ func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKe
 	return resolveNodesWith(ctx, q, who, byRefKey, scopes, rows, nodeRegistry)
 }
 
-// nodeScopes says whether a read names the documents of its nodes' and their parents' texts
-// (model.NamedDocument). A loader selects each scope inside its existing statement (ScopeColumn).
-// Reads that return no document bindings select null::text instead, preserving the scan layout
-// without doing the scope walk, and leave question_document absent (nodeScopes.named).
 type nodeScopes int
 
 const (
-	// noScopes names none, for a read that answers no text's document: TargetNodes, Nodes,
-	// ExcerptedNodes, TargetNames, and the marks of a deleted post deletedPostBlocks reads.
 	noScopes nodeScopes = iota
-	// allScopes names the document of each node's own text and the one its parent names, for a
-	// read of the graph, which answers both: Edges, Node, Closure, BlockLinks and
-	// RemovedItemBlockNode.
 	allScopes
 )
 
-// column selects the scope expression only for a read that returns document bindings.
 func (scopes nodeScopes) column(column func() string) string {
 	if scopes == noScopes {
 		return `null::text`
@@ -1153,8 +1143,6 @@ func (scopes nodeScopes) column(column func() string) string {
 	return column()
 }
 
-// named leaves question_document absent for noScopes; otherwise it names the document the
-// selected scope column returned, or explicit null for none.
 func (scopes nodeScopes) named(scope *string) model.NamedDocument {
 	if scopes == noScopes {
 		return model.NamedDocument{}
@@ -1192,8 +1180,6 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 	return nodes, nil
 }
 
-// The kinds the node and tuple store holds itself. None carries a `dispatch://` address, so the
-// artifact's address rewrite does not reach them.
 var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes))
 var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes))
 var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes))
@@ -1861,8 +1847,6 @@ func componentRef(project, id string) string {
 	return "dispatch://" + project + "/component/" + id
 }
 
-// issueParent is issue key as a node's parent, or nil for no issue. An issue's text belongs to no
-// document, so the parent names none (model.NodeParent.NamedDocument).
 func issueParent(key *string) *model.NodeParent {
 	if key == nil {
 		return nil
@@ -1870,23 +1854,10 @@ func issueParent(key *string) *model.NodeParent {
 	return &model.NodeParent{Kind: "issue", ID: *key, Ref: "dispatch://" + *key, NamedDocument: noParentDocument()}
 }
 
-// itemParentNamed is the ask, comment, or message id, addressed as itemRef addresses it, as a
-// node's parent, naming named: the document the parent's text resolves against for the read's
-// reader, which the loader read beside the node (nodeScopes.named).
 func itemParentNamed(kind string, issueKey *string, project, slug, id string, named model.NamedDocument) *model.NodeParent {
 	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id), NamedDocument: named}
 }
 
-// askNodeScope, commentNodeScope and messageNodeScope are the scope columns of the item's own
-// text the ask, comment and message node loaders select, and commentParentScope and
-// messageParentScope those of the text a comment's or a message's parent holds, each for the
-// reader bound at $2 and built once (ScopeColumn); a read that names none of them selects
-// null::text in its place (nodeScopes.column). A parent's is the scope of the item the comment
-// or message replies to, or, for a reply that names a block, the scope of the item that holds
-// the block (ReplyBlockScopeColumn), whose text the block's is: for a message that item is the
-// message it replies to. It is null for no reply. Each is rendered at its first use, as
-// linksOutQuery is: the predicates a scope column binds read the registry, which init fills after
-// every variable of the package (nodeRegistry).
 var (
 	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
 	commentNodeScope   = sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") })
@@ -1903,14 +1874,10 @@ var (
 	})
 )
 
-// noParentDocument is the question_document of a parent whose text belongs to no document for
-// any reader (ScopeOf): an issue, a session, a component.
 func noParentDocument() model.NamedDocument {
 	return model.NamedDocumentOf(model.TextScope{Named: true})
 }
 
-// documentParentNamed is the question_document of a document as a node's parent: the document
-// itself, which is what its own text resolves against (ScopeOf of a document version).
 func documentParentNamed(id string) model.NamedDocument {
 	return model.NamedDocumentOf(model.TextScope{Named: true, Document: id})
 }

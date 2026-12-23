@@ -1,11 +1,3 @@
-/**
- * What a card of the issue map says about its links, in words. The map draws
- * arrows only from `lg` up, and an arrow is a shape no screen reader reads, so every wait and
- * every unblock is also a line of text on the card itself, at each width.
- *
- * Pure: it takes the answer the map read and gives the words each card draws, with the cards its
- * own arrows join, which is what pointing at it marks. It reads and draws nothing.
- */
 import type {
   IssueMapCard,
   IssueMapHead,
@@ -17,8 +9,6 @@ import type {
 export interface CardWords {
   readonly joins: ReadonlySet<string>;
   readonly lines: readonly string[];
-  /** Each issue outside the tree the card waits on, which it names after its lines
-   *  (`waitsOnLead`, then the issue's status through the status mark). */
   readonly outside: readonly IssueMapOutside[];
 }
 

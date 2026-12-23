@@ -187,7 +187,6 @@ function resizeWindow(width: number): () => void {
   return () => act(() => happyDOM.setViewport({ width: was }));
 }
 
-// If this test fails because it is brittle, delete it.
 test("it draws More only while it holds an action", () => {
   const view = render(<Bar actions={[]} />);
   try {
@@ -250,7 +249,6 @@ test("below 640 px of the bar's width every action is an item of More", async ()
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("with the narrow display rule, the display menu is an item of More at 639 px and in its own slot at 640 px", async () => {
   const user = userEvent.setup();
   const sizes = installResizeObserver();
@@ -491,7 +489,6 @@ test("an action given a refusal is drawn refused with its refusal shown, and a p
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test('an action given a panel opens that panel, with data-control="view-panel"', async () => {
   const user = userEvent.setup();
   for (const width of [1280, 390]) {
@@ -546,7 +543,6 @@ test("a chip given a link draws the link beside the chip's remove control and ou
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("the hint slot draws its trigger inside the bar, as a view-panel trigger", async () => {
   const user = userEvent.setup();
   const view = render(<Bar />);
@@ -606,7 +602,6 @@ test("an item of More given a checked state is a check item (menuitemcheckbox) t
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("with narrowings that differ, the trigger's count is their number and Clear filters calls the page's handler", async () => {
   const user = userEvent.setup();
   const clear = mock(() => {});
@@ -908,7 +903,6 @@ function MarkAllBar({ main }: { main: boolean }): ReactNode {
   );
 }
 
-// If this test fails because it is brittle, delete it.
 test("More that goes hands the focus to the main action, else the control before it", async () => {
   const user = userEvent.setup();
   const landed: Record<string, string | null> = {};
@@ -1033,7 +1027,6 @@ test("a chip is drawn in the bar's line only while one is on, and a bar with non
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("with no chip on, a Clear filters given still stands right after the trigger, and the bar keeps its one line", () => {
   const removeCss = withCss(HEIGHT_RULE_CSS);
   const view = render(<Bar clear={() => undefined} narrowings={[]} />);
@@ -1323,7 +1316,6 @@ test("a press outside the chip's box ends its delayed hand-off even when the foc
 
 const FOUR = { Alpha: 100, Beta: 100, Delta: 100, Gamma: 100 };
 
-// If this test fails because it is brittle, delete it.
 test("chips past the line's room are drawn behind one +N more, named for what it opens", () => {
   const restore = layOutLine({ width: 300 }, FOUR);
   const view = render(<ChipsBar names={["Alpha", "Beta", "Gamma", "Delta"]} />);
@@ -1752,7 +1744,6 @@ test("Inbox options names its panel in aria-controls only while the panel is dra
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone the row draws the page's bar in its first line's place, and its first line in a panel the bar's control opens over the page", async () => {
   const user = userEvent.setup();
   const restoreLayout = layOutBar({ width: 390 });
@@ -1851,7 +1842,6 @@ test("on a phone a page's own control in the panel that takes itself away hands 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone the main action follows Options in the bar, filled and drawn as its icon", async () => {
   const user = userEvent.setup();
   const onPress = mock(() => undefined);

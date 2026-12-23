@@ -18,13 +18,9 @@ import (
 //  3. It is a text of no comment, ask or message, or one the page draws with no text source, so
 //     that it reads no question map (Own).
 type Classes struct {
-	// Cases is the set of places the inventory's cases judge the document a text names.
 	Cases map[Case]bool
-	// Parts are the objects of class 2.
 	Parts []Part
-	// Own are the texts of class 3, each a display-tree member of one schema, written
-	// "<schema>.<member>", with its reason.
-	Own map[string]string
+	Own   map[string]string
 }
 
 // Case is one place a case of the inventory judges the document a text names: the answer of the
@@ -41,8 +37,6 @@ type Case struct {
 // the same answer the page can read its document from. A part whose holder depends on what the
 // answer holds (a graph node's own text, or its parent's where the node is a block) names each.
 type Part struct {
-	// Answer limits the match to one route and status when two answers reuse a part
-	// at the same path but supply its document from different holders.
 	Answer  string
 	Schema  string
 	Path    string
@@ -198,8 +192,6 @@ func (c Classes) Check(answers map[string][]Object) []Finding {
 	return findings
 }
 
-// checkHolders holds each holder of part, an object of answer, to class 1: the answer holds an
-// object at its path, each such object names its document, and a case judges it there (cased).
 func checkHolders(cased map[Case]bool, answer string, part Object, holders []string, objects []Object) []Finding {
 	var findings []Finding
 	for _, holder := range holders {
@@ -217,12 +209,10 @@ func checkHolders(cased map[Case]bool, answer string, part Object, holders []str
 	return findings
 }
 
-// pathName is a path as a failure names it: the empty path is the answer itself.
 func pathName(path string) string {
 	return cmp.Or(path, "the answer's root")
 }
 
-// schemaName is a schema as a failure names it.
 func schemaName(schema string) string {
 	return cmp.Or(schema, "a schema written in place")
 }

@@ -1358,8 +1358,6 @@ func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs 
 	return chains, scopes, nil
 }
 
-// messageReplyChainsRelation is the walk loadMessageReplyChains reads: every message transitively
-// replying to a seed of $1, with the seed it is under.
 const messageReplyChainsRelation = `
 		with recursive replies as (
 			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
@@ -1369,18 +1367,12 @@ const messageReplyChainsRelation = `
 			from messages m join replies r on m.in_reply_to = r.id
 		)`
 
-// messageReplyChainsQuery is the replies of the walk, oldest first.
 const messageReplyChainsQuery = messageReplyChainsRelation + `
 		select ` + messageColumns + `, seed_id::text
 		from replies
 		order by created_at, id
 	`
 
-// scopedMessageReplyChainsQuery is messageReplyChainsQuery for a read that names each message's
-// documents: each reply of the walk, and each seed's own row beside them, marked seed, each with
-// the scope of its body and of the block it answers for the reader bound at $2. A seed's row is
-// read for its scopes alone (loadMessageReplyChains), so it carries an empty body in place of its
-// own.
 var scopedMessageReplyChainsQuery = messageReplyChainsRelation + `,
 		listed as (
 			select replies.*, false as seed from replies

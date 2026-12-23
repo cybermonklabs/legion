@@ -484,8 +484,6 @@ func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 	citer := createThreadComment(t, handler, issue.Key, map[string]any{"body": "We take " + optionRef + "."}, "alice")
 
 	opened, answered := 1, 2
-	// A part's text is its ask's, and the ask, opened on the issue with no anchor, resolves against
-	// the issue's spec, so the ask parent names the spec.
 	ofAsk := &model.NodeParent{Kind: "ask", ID: ask.ID, Ref: askRef,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
 	asked := nodeFacts{

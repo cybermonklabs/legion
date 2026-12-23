@@ -46,8 +46,6 @@ type MyReplyReply struct {
 	CreatedAt     time.Time    `json:"created_at"`
 	DeletedAt     *time.Time   `json:"deleted_at,omitempty"`
 	DeletedBy     *model.Actor `json:"deleted_by,omitempty"`
-	// NamedDocument names, for the reader, the document a `#id` in FirstLine resolves against:
-	// the reply's own scope, or for an answer the ask's.
 	model.NamedDocument
 }
 

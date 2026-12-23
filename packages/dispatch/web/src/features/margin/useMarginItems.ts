@@ -116,8 +116,6 @@ export interface PinnedConversationCard {
   readonly kind: ConversationPinKind;
   readonly recordId: string;
   readonly issue: string | null;
-  /** The document a `#id` in `body` resolves against for this reader, as the record's read
-   *  named it (`question_document`, `TextSource.document`). */
   readonly questionDocument: string | null | undefined;
 }
 

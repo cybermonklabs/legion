@@ -66,28 +66,10 @@ const VIEW_ADDRESS = priorityTableGrammar(VIEW_PREFIX, PRIORITY_COLUMNS, PRIORIT
 const NONE_DRAWN: readonly string[] = [];
 const ROW_TEXTS: readonly EditedText[] = ["description"];
 
-/**
- * The priorities themselves: one row per priority in the one order, with the counts that say
- * what is happening under each. A reader who may write a priority adds one, writes its
- * description and drags its order here, and renames it on its own page, which its title links
- * to; every reader opens a row, which shows the whole of that priority's description. The work
- * advancing a priority is listed on that priority's own page, so this tab draws one table and
- * the keys that walk and open its rows (`j`, `k`, `o`, Enter) are this table's alone; it selects
- * no row, so `x` is none of its keys. The reader's own texts kept beside a priority's description
- * (`ChangedMeanwhile`) stand beside its row, or above the table while the view leaves the row
- * out.
- *
- * Its groups, in this order, each on a line of its own: Toolbar (search, filters, columns and New
- * priority), Kept texts (the reader's texts kept for rows the view leaves out,
- * `ChangedMeanwhile`) and Table (the rows, in their own box that scrolls sideways with its key
- * columns pinned at the left, the data-table exception of the Layout rule in `web/src/AGENTS.md`,
- * then the pager).
- */
 export function PrioritiesTable({
   onReady,
   rows,
 }: {
-  /** Called once the table and its New priority action are in the page. */
   onReady: (table: HTMLElement) => void;
   rows: readonly PriorityRow[];
 }): ReactNode {

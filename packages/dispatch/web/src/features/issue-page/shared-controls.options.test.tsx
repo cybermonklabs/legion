@@ -598,10 +598,8 @@ const DETAILS_CHIP =
   "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
 
 test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
-  // Today's chip wraps a long label inside its box (INFRA-5200), as the new page's does.
   const mainChip =
     "inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 bg-surface-muted-strong text-ink-secondary";
-  // The rail's line wraps on both pages (INFRA-5200): the new page draws it in its Details.
   const mainRail = "relative flex min-w-0 flex-wrap items-center gap-1";
   const labels = (chip: "details" | undefined) => (
     <IssueLabels

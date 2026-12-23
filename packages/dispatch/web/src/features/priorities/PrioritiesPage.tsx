@@ -135,8 +135,6 @@ export function PrioritiesPage(): ReactNode {
     pendingLanding.current = null;
   }, []);
   useLayoutEffect(() => {
-    // Only the read that replaces the empty state with the order table can hand on focus.
-    // A new focus or press while the table loads cancels it, even if focus later goes to body.
     if (tab !== "order" || !priorities.isSuccess || !hasPriorities || !canWrite) {
       cancelLanding();
       return;
@@ -155,7 +153,6 @@ export function PrioritiesPage(): ReactNode {
       cancelLanding();
       if (!focusLost()) return;
       const opener = newPriorityActionIn(table);
-      // When the bar folds, carry the focus from New priority to More.
       if (opener !== null && landWhole(opener)) armBarFor(opener);
     },
     [cancelLanding]

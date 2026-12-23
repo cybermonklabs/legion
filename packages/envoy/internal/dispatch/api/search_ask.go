@@ -122,12 +122,8 @@ func attachItemAuthors(ctx context.Context, q queryer, who model.Actor, results 
 	return nil
 }
 
-// searchAskStatesQuery is attachAskStates' statement: the asks $1 names, each with its node's
-// answer and its scope for the reader bound at $2 (askReaderScopeColumn).
 var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + asks.NodeAnswerColumn("a") + `, ` + askReaderScopeColumn(2) + ` from asks a where a.id = any($1::uuid[])`
 
-// searchHitAuthorsQuery is attachItemAuthors' statement: the author of each comment $1 names and
-// each message $2 names, each with its scope for the reader bound at $3 (refs.ScopeColumn).
 var searchHitAuthorsQuery = `
 		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c where c.id = any($1::uuid[])
 		union all

@@ -12,11 +12,8 @@ export function relativeTimeLabel(
   return ageText(now - atMs, form === "short" ? "narrow" : "long");
 }
 
-/** The shared elapsed-age words, including the delivery page's seconds style. */
 export const ageWords = ageText;
 
-/** An instant's age in compact words ("35m", "1h", "2d"), at `now`. Text that is no readable
- *  instant is returned as it is. */
 export function compactAgeWords(at: string, now = Date.now()): string {
   const atMs = Date.parse(at);
   if (Number.isNaN(atMs)) return at;

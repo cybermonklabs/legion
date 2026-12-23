@@ -45,7 +45,6 @@ func TestALaterVersionMovesNoUnanchoredItemsVersion(t *testing.T) {
 		t.Fatalf("the approval request names version %d after the spec's version %d, want both 2", followed, later.Number)
 	}
 
-	// A document parent names itself as the document its text resolves against.
 	ofSpec := &model.NodeParent{Kind: "artifact", ID: issue.PrimaryArtifactID, Ref: specRef,
 		NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}
 	ofDesign := &model.NodeParent{Kind: "artifact", ID: design.ID, Ref: designRef,

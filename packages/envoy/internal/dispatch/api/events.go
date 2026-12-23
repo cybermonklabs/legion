@@ -30,11 +30,6 @@ const (
 	maxEventReplay = 1000
 )
 
-// eventColumns and eventFrom are eventSelect's select list and its from. An HTTP read of an
-// owner's event log (readEvents, readOwnerEventsV2) reads its reader's scope columns between them
-// (eventScopeColumns), while eventSelect, which the live feed's relay and replay read too
-// (readEventsAfterID, readEventsAfterIDOnLog), stays exactly the statement it was: no frame the
-// live feed shares between its subscribers names a document one of them may not see.
 const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
 
 const eventFrom = `
@@ -119,10 +114,10 @@ func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options ev
 }
 
 type eventFeedBasis struct {
-	lastSeq   int       // the issue's newest event sequence
-	createdAt time.Time // the issue's, which tells it from every other issue to hold its key
-	scopes string
-	held   bool
+	lastSeq   int
+	createdAt time.Time
+	scopes    string
+	held      bool
 }
 
 func (s *server) issueEventBasis(ctx context.Context, page string, arguments []any) (eventFeedBasis, error) {
@@ -255,10 +250,6 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-// eventPage is the where, the order and the limit that choose one page of owner's event log as
-// options name it, over events aliased e, with their arguments: the owner first, as $1, then the
-// page's own. readEvents reads the page by it, and an issue feed's validator reads the scopes of
-// the same page by it (issueEventBasis), so the two cannot choose different events.
 func eventPage(owner owner, options eventListOptions) (string, []any, error) {
 	var predicate, ownerValue string
 	switch {
@@ -297,11 +288,6 @@ func eventPage(owner owner, options eventListOptions) (string, []any, error) {
 	`, arguments, nil
 }
 
-// readEvents reads one page of owner's event log as options name it (eventPage), each event of a
-// comment, an ask or a message naming the document that post's text resolves against for who
-// (model.Event.Scope), and a comment's event that quotes the question of the ask it replies to
-// that ask's document (model.Event.QuotedAskScope), each read by the page's own statement
-// (eventScopeColumns).
 func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, options eventListOptions) ([]model.Event, error) {
 	page, arguments, err := eventPage(owner, options)
 	if err != nil {
@@ -370,11 +356,6 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	return s.readEventPage(ctx, who, false, query, arguments...)
 }
 
-// readEventPage is readEventRows over query, whose select list is eventSelect's, and where scoped
-// is true eventScopeColumns after it: each event whose payload is of a post (eventSourceKinds) then
-// carries the document those columns name for who as its Scope, and a comment's event that quotes
-// its ask's question that ask's as its QuotedAskScope; every other event carries neither. Only an
-// HTTP read of an owner's log reads scoped; the live feed's reads never do.
 func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
@@ -403,7 +384,6 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
 	}
 	for rows.Next() {
-		// Scope and QuotedAskScope are set on some rows alone, so each row starts from a zero event.
 		event = model.Event{}
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, err

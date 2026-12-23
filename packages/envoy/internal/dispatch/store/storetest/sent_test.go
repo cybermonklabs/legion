@@ -443,10 +443,6 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 		{name: "warm batch", want: []wantTrip{warmBatch},
 			setup: send(batchSQL, "a", ""), run: send(batchSQL, "a", "")},
 		{name: "new connection", want: []wantTrip{prepareBatch, warmBatch}, run: send(batchSQL, "a", "")},
-		// The messages of an unnamed pipeline sent in one write (testdata/wire/one-trip-unnamed.jsonl),
-		// sent here on the pgconn: for each statement an unnamed Parse with no parameter types, a Bind
-		// of its text value, a Describe of the unnamed portal and an Execute, then one Sync, all in
-		// one write.
 		{name: "three unnamed statements sent in one write are one exchange of three",
 			want: []wantTrip{{kind: RoundTripSync, prepared: batchSQL, executed: batchSQL}},
 			run: func(t *testing.T, conn *pgxpool.Conn, _ *store.Pool, _ *SentStatements) {
@@ -633,8 +629,6 @@ func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testin
 	sent := &SentStatements{}
 	recorded := SentStore(t, Open(t), sent)
 	const query = "select repeat('s', n), case when n = 2 then repeat('é', 632) || 'x' end from generate_series(1, $1::int) n"
-	// The result has a NULL and the longest value in the second column, and that value has
-	// 633 characters but 1,265 bytes.
 	conn, err := recorded.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -30,21 +30,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// updateTextReadCosts writes the budget the cost test compares against. It is a flag of its own,
-// not the package's -update (updateFixtures), so a run of -update to refresh the other fixtures
-// never moves a count. The budget holds the count of each read: a change that intends to move a
-// count writes the budget again with -update-text-read-costs and gives the reason in its pull
-// request, and every other change must match the budget.
 var updateTextReadCosts = flag.Bool("update-text-read-costs", false,
 	"write "+scopedReadCostsGolden+", the statements and round trips each text read sends: only for a change that "+
 		"intends to move a count, whose pull request gives the reason; every other change must match it")
 
-// scopedReadCostsGolden is the budget: for each read of the inventory and of scopedCostOnlyReads,
-// with and without the trees header, and each pass (scopedCostRig.measureRead), the statements the
-// server ran and the exchanges on the wire it waited for.
 const scopedReadCostsGolden = "testdata/text-read-costs.json"
 
-// scopedReadCount is what one pass of one read cost.
 type scopedReadCount struct {
 	Statements int `json:"statements"`
 	RoundTrips int `json:"round_trips"`
@@ -109,11 +100,6 @@ func TestEachTextReadKeepsItsStatementsAndRoundTrips(t *testing.T) {
 	compareScopedReadCosts(t, reads, costs)
 }
 
-// scopedCostOnlyReads are the reads the budget holds beside the inventory's: the batched read of
-// the names of many references, GET /api/v1/reference-targets and its /api/v2 sibling. Their
-// members name each text by its reference and a page draws those names with no text source, so
-// they carry no question_document and the document test has no case of them. Each reads one batch
-// of a comment, an ask and a message of the seed, a comment on a project document among them.
 func scopedCostOnlyReads() []scopedRead {
 	reads := make([]scopedRead, len(referenceTargetsRoutes))
 	for index, route := range referenceTargetsRoutes {
@@ -127,14 +113,8 @@ func scopedCostOnlyReads() []scopedRead {
 	return reads
 }
 
-// scopedCostPasses are the passes of a read, in the order they run.
 var scopedCostPasses = []string{"cold", "warm", "kept", "not modified"}
 
-// scopedCostRig is the counted server: its store's every connection records what it sends
-// (sent), its shared pool holds one connection so a warm pass reads on the connection the cold
-// pass dialled, its pools never ping a connection before they hand it out, its document service
-// runs no compaction queue, and guard refuses any statement of another caller while a read is
-// counted.
 type scopedCostRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -176,10 +156,6 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 	return &scopedCostRig{handler: handler, database: database, served: served, pool: recorded.Pool, sent: sent, guard: guard, cookie: cookie}
 }
 
-// measureRead counts one read: once to warm what the process keeps beside its connections (its
-// display trees and documents) and is no part of the count; then on a cold connection, on the same
-// connection warm, each with nothing kept; then from the kept answer, and as the 304 of the warm
-// answer's validator, where the read has them.
 func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read scopedRead, trees bool) map[string]scopedReadCount {
 	t.Helper()
 	target := read.target(f)
@@ -208,8 +184,6 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 	return counts
 }
 
-// measure counts one read of target: the statements the server ran and the exchanges it waited
-// for between the quiet before the read and the quiet once the work the read started has ended.
 func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag string, status int, pass string) (*httptest.ResponseRecorder, scopedReadCount) {
 	t.Helper()
 	awaitQuietDatabase(t, r.database, false)
@@ -232,8 +206,6 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 	return response, count
 }
 
-// serve sends one read of target as alice, with her session cookie, marked as the counted read's
-// (scopedCostRequest), and fails unless it answers status.
 func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag string, status int, pass string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), scopedCostRequest{}, true)
@@ -253,12 +225,6 @@ func (r *scopedCostRig) serve(t *testing.T, target string, trees bool, etag stri
 	return response
 }
 
-// coldConnections, once the database is quiet, closes the idle connections of the counted store's
-// shared pool and of its separate pools that are store pools (TextTrees, Outbox), and resets its
-// other separate pools (Rooms, RoomAppends, Compaction, Horizon), whose Reset closes every
-// connection, a busy one once it is released; a separate pool not opened yet is opened to be
-// closed. It then dials the shared pool's one connection again, so the next read runs on a
-// physical connection that has prepared nothing, and its startup is no part of the read's count.
 func (r *scopedCostRig) coldConnections(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
@@ -291,14 +257,8 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 	conn.Release()
 }
 
-// scopedCostRequest marks the context of a counted read: every statement sent on a context
-// derived from it is the read's, its detached work's included (detachedFrom keeps the values).
 type scopedCostRequest struct{}
 
-// scopedCostGuard notes, while a read is counted, each statement sent on the counted store's
-// connections on a context that is not the read's: a background worker's, which would land in the
-// read's count. The overwrite of a released connection's large arguments runs on a context of its
-// own (store's argumentReleaser) and is the releasing read's.
 type scopedCostGuard struct {
 	mu        sync.Mutex
 	measuring bool
@@ -364,16 +324,6 @@ func (g *scopedCostGuard) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, d
 
 func (*scopedCostGuard) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
-// compareScopedReadCosts writes the budget under -update-text-read-costs, and otherwise holds
-// every count of every read this run measured to it exactly, failing on a pass either side lacks.
-//
-// Both judge what is missing against the inventory, reads (each with and without the trees
-// header, scopedReadVariant), never against what this run measured: a run that -run narrowed to
-// some reads measures only those. The budget is written only when every read of the inventory was
-// measured, cold and warm, so a narrowed run never writes a budget that holds its reads alone; and
-// a read the budget holds that is no read of the inventory fails, while a read of the inventory
-// this run did not select is not judged (a selected read that failed before its count was taken
-// has failed already).
 func compareScopedReadCosts(t *testing.T, reads []scopedRead, costs map[string]map[string]scopedReadCount) {
 	t.Helper()
 	inventory := make(map[string]bool, 2*len(reads))

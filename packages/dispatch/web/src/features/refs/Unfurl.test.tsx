@@ -609,8 +609,6 @@ test("Unfurl cards a dashboard address of this dashboard", async () => {
   }
 });
 
-// The body's record names the document its text belongs to, as the read that answered it did
-// (`question_document`), so the card reads that document's map and no read of the message's own.
 test("Unfurl cards a #id against the document the body's text belongs to", async () => {
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     specQuestions

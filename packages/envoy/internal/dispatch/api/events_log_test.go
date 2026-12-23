@@ -97,8 +97,6 @@ func TestEventLogPagesEveryEventAcrossOwnersInIDOrder(t *testing.T) {
 		}
 	}
 
-	// The ask is on the issue with no anchor, so its question resolves against the issue's spec
-	// for alice; no other event of either owner is of a post's text.
 	askDocument, err := json.Marshal(issue.PrimaryArtifactID)
 	if err != nil {
 		t.Fatalf("encode the spec's id: %v", err)

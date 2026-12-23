@@ -59,8 +59,6 @@ export function ReplyQuote({
   const passage = block !== undefined && block !== null;
   const quotedText = passage ? block.text : excerpt;
   const quotedTree = passage ? block.text_tree : excerptTree;
-  // The record stays the parent's; only which document its passage is read against is the
-  // reply's read's, where that read named one or none.
   const quotedSource =
     source === undefined || !passage || block.question_document === undefined
       ? source

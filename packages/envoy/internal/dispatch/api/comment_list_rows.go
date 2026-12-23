@@ -281,8 +281,6 @@ func (s *server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		ids[index] = uuid.UUID(mark.comment).String()
 		changed[ids[index]] = true
 	}
-	// A kept row another reader's build made, whose documents another reader may read otherwise,
-	// is read again as a marked row is.
 	for _, row := range kept.rows {
 		if !changed[row.id] && row.readerBound != nil && *row.readerBound != credential {
 			ids = append(ids, row.id)

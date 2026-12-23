@@ -193,8 +193,6 @@ var commentThreadsWith = `
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 
-// commentThreadPageQuery selects a page of root IDs of commentThreadsWith for
-// readCommentThreadPage, bound by threadPage.commentArgs.
 var commentThreadPageQuery = commentThreadsWith + selectThreadPage
 
 func (s *server) readCommentThreadPage(ctx context.Context, who model.Actor, key, artifact string, page threadPage, trees bool) (commentThreadPage, error) {

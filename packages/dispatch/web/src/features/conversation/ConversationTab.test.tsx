@@ -3581,7 +3581,6 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     route_status: null,
     route_status_reason: null,
   });
-  // The messages read names the message's document for this reader.
   const root = {
     ...message("message-1", { body: "See #q2 for the rollout." }),
     question_document: "spec-1",

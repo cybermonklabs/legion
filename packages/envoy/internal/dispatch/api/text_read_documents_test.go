@@ -23,8 +23,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// scopedReader is one reader of the document test: the login a request names and the actor
-// refs.ScopeOf answers for. alice wrote the texts and keeps the reserved documents; bob reads them.
 type scopedReader struct {
 	login string
 	actor model.Actor
@@ -121,10 +119,6 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 		}
 	})
 	t.Run("visibility that changes inside a kept read", func(t *testing.T) {
-		// A second server on the same database whose every statement passes the gate
-		// (scopedReadGateTracer): a read marked with a gate is held before its second statement,
-		// the first after its validator, until the test opens the gate. The caller's identity is
-		// resolved on the ungated pool, so the validator is the read's first statement.
 		gated, _, _, gatedServed := newRegisteredTestServer(t, testServerOptions{
 			store: rig.database, identity: headerIdentity(rig.database), tracer: scopedReadGateTracer{},
 		})
@@ -148,7 +142,6 @@ func TestEachTextReadNamesItsDocument(t *testing.T) {
 	})
 }
 
-// requireScopedInboxCounts holds the textless read to the counts report, not an empty list.
 func requireScopedInboxCounts(t *testing.T, reader scopedReader, answer any) {
 	t.Helper()
 	root, _ := answer.(map[string]any)
@@ -165,8 +158,6 @@ func requireScopedInboxCounts(t *testing.T, reader scopedReader, answer any) {
 	}
 }
 
-// requireScopedInboxAtCut keeps the cut's ask entries distinct from the current thread rows and
-// counts. The ask's own replies at items[].ask.thread.replies[] still have historical records.
 func requireScopedInboxAtCut(t *testing.T, reader scopedReader, answer any) {
 	t.Helper()
 	root, _ := answer.(map[string]any)
@@ -187,13 +178,6 @@ func requireScopedInboxAtCut(t *testing.T, reader scopedReader, answer any) {
 	}
 }
 
-// requireReservedSpecOpenQuestions: the v1 decisions read's open questions (specOpenQuestions)
-// name the document each question resolves against for the request's reader, as refs.ScopeOf
-// answers it. The inventory's issue keeps its spec open to every reader, so there the answer is
-// the same whichever reader the read binds; here the spec of a new issue is reserved for alice,
-// so her open question names the spec and bob's names null, with and without trees, and a read
-// that bound any reader but the caller would answer the two alike. The issue is written after
-// every other subtest has read, so no read of the inventory holds it.
 func requireReservedSpecOpenQuestions(t *testing.T, rig *liveSocketRig) {
 	t.Helper()
 	ctx := context.Background()
@@ -211,8 +195,6 @@ func requireReservedSpecOpenQuestions(t *testing.T, rig *liveSocketRig) {
 		t.Fatalf("the visibility of a document reserved for alice: %v", err)
 	}
 	setScopedDocumentVisibility(t, rig.database, specKey, author)
-	// The readers must resolve the question apart, or the reads below could not tell a read that
-	// binds the caller from one that binds anyone else.
 	want := map[string]string{scopedReaders[0].login: spec, scopedReaders[1].login: ""}
 	for _, reader := range scopedReaders {
 		scope, err := refs.ScopeOf(ctx, rig.database.Pool, reader.actor, graphstore.KindAsk, ask)
@@ -269,7 +251,6 @@ func requireReservedSpecOpenQuestions(t *testing.T, rig *liveSocketRig) {
 	}
 }
 
-// scopedReadVariant is the subtest name of a read with or without the trees header.
 func scopedReadVariant(read scopedRead, trees bool) string {
 	if trees {
 		return read.name() + " trees"
@@ -277,10 +258,6 @@ func scopedReadVariant(read scopedRead, trees bool) string {
 	return read.name()
 }
 
-// requireScopedReadKinds fails a read of the inventory that expects a text of a kind it does not
-// name, which would leave that text's subtest unrun, and a read that names a kind none of the texts
-// it expects is of, whose subtest would then pass on finding nothing: each kind subtest proves at
-// least one expected text present before it judges any.
 func requireScopedReadKinds(t *testing.T, f *scopedReadFixture, reads []scopedRead) {
 	t.Helper()
 	for _, read := range reads {
@@ -303,13 +280,10 @@ func requireScopedReadKinds(t *testing.T, f *scopedReadFixture, reads []scopedRe
 	}
 }
 
-// scopedReadHoldsReserved reports whether a read is for a text on a reserved document, so that its
-// readers' answers differ.
 func scopedReadHoldsReserved(read scopedRead) bool {
 	return slices.ContainsFunc(read.expect, func(name string) bool { return slices.Contains(scopedReadReserved, name) })
 }
 
-// scopedGet reads target as login, with `Dispatch-Trees: 1` where trees, and with header's values.
 func scopedGet(t *testing.T, handler http.Handler, target, login string, trees bool, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, login)
@@ -326,7 +300,6 @@ func scopedGet(t *testing.T, handler http.Handler, target, login string, trees b
 	return response
 }
 
-// scopedBody is the answer's body, decompressed where the server sent it gzipped.
 func scopedBody(t *testing.T, response *httptest.ResponseRecorder) []byte {
 	t.Helper()
 	if response.Header().Get("Content-Encoding") != "gzip" {
@@ -335,8 +308,6 @@ func scopedBody(t *testing.T, response *httptest.ResponseRecorder) []byte {
 	return gunzip(t, response.Body.Bytes())
 }
 
-// scopedExpectations answers what refs.ScopeOf answers each reader for each text, read once per
-// visibility state: generation moves with every change of a document's visibility.
 type scopedExpectations struct {
 	database   *store.Store
 	f          *scopedReadFixture
@@ -344,8 +315,6 @@ type scopedExpectations struct {
 	cache      map[string]string
 }
 
-// scope is refs.ScopeOf for who of the text kind and id names, now or at the seed's cut where
-// atCut.
 func (s *scopedExpectations) scope(t *testing.T, who model.Actor, kind, id string, atCut bool) string {
 	t.Helper()
 	key := fmt.Sprintf("%d %s %s %s %t", s.generation, who.ID, kind, id, atCut)
@@ -364,9 +333,6 @@ func (s *scopedExpectations) scope(t *testing.T, who model.Actor, kind, id strin
 	return scope.Document
 }
 
-// require proves reader's answer to read holds every text of kind read expects (but for another
-// reader's answer to a read of the author's own rows), and then that each text of kind it holds
-// names its document for reader.
 func (s *scopedExpectations) require(t *testing.T, read scopedRead, reader scopedReader, kind string, answer any) {
 	t.Helper()
 	found := scopedTextsOf(answer, read)
@@ -388,8 +354,6 @@ func (s *scopedExpectations) require(t *testing.T, read scopedRead, reader scope
 	}
 }
 
-// requireNamed fails unless text carries question_document as ScopeOf answers reader: the
-// document's id, or null where reader may see no document of it.
 func (s *scopedExpectations) requireNamed(t *testing.T, read scopedRead, reader scopedReader, text scopedText) {
 	t.Helper()
 	want := s.scope(t, reader.actor, text.kind, text.id, read.asOf)
@@ -406,8 +370,6 @@ func (s *scopedExpectations) requireNamed(t *testing.T, read scopedRead, reader 
 	}
 }
 
-// describeScopedTexts lists texts by kind, id and the seed's name for the text where the seed
-// wrote it, for a failure that names what an answer held.
 func describeScopedTexts(f *scopedReadFixture, texts []scopedText) string {
 	if len(texts) == 0 {
 		return "no comment, ask or message"
@@ -423,8 +385,6 @@ func describeScopedTexts(f *scopedReadFixture, texts []scopedText) string {
 	return strings.Join(described, ", ")
 }
 
-// requireAnswer reads read as reader with header and judges every text of the answer for reader,
-// failing unless the read answers 200; it answers the response.
 func (s *scopedExpectations) requireAnswer(t *testing.T, rig *liveSocketRig, read scopedRead, reader scopedReader, header http.Header) *httptest.ResponseRecorder {
 	t.Helper()
 	response := scopedGet(t, rig.handler, read.target(s.f), reader.login, false, header)
@@ -435,7 +395,6 @@ func (s *scopedExpectations) requireAnswer(t *testing.T, rig *liveSocketRig, rea
 	return response
 }
 
-// requireAll judges every text of body for reader, the expected ones proven present.
 func (s *scopedExpectations) requireAll(t *testing.T, read scopedRead, reader scopedReader, body []byte) {
 	t.Helper()
 	answer := decodeScopedAnswer(t, reader.login+" reads "+read.target(s.f), body)
@@ -444,9 +403,6 @@ func (s *scopedExpectations) requireAll(t *testing.T, read scopedRead, reader sc
 	}
 }
 
-// requireOwnAnswers: with nothing kept, first reads and reads again, then second reads, and
-// second reads with first's validator; each answer is its reader's own. A 304 to the borrowed
-// validator is a failure where the two readers' answers differ, since second would keep first's.
 func (s *scopedExpectations) requireOwnAnswers(t *testing.T, rig *liveSocketRig, read scopedRead, first, second scopedReader, gzipped bool) {
 	t.Helper()
 	header := http.Header{}
@@ -473,9 +429,6 @@ func (s *scopedExpectations) requireOwnAnswers(t *testing.T, rig *liveSocketRig,
 	}
 }
 
-// setScopedReserved writes the visibility of every node the seed reserves (setScopedReservedNodes):
-// reserved for alice, or visible to everyone who reads the project; every expectation is read
-// again after it.
 func (s *scopedExpectations) setScopedReserved(t *testing.T, reserved bool) {
 	t.Helper()
 	visibility := graphstore.VisibilityProject
@@ -489,11 +442,6 @@ func (s *scopedExpectations) setScopedReserved(t *testing.T, reserved bool) {
 	s.generation++
 }
 
-// requireTransitions: bob reads while the reserved nodes are reserved (A), then with that
-// validator once they are open (B), then with the validator of B once they are reserved again (A).
-// Each 200 names what bob may see in the state it is read in, and the last read may not be a 304:
-// B's answer names documents bob may no longer see. alice reads her own throughout. The nodes end
-// reserved, as the seed left them.
 func (s *scopedExpectations) requireTransitions(t *testing.T, rig *liveSocketRig, read scopedRead) {
 	t.Helper()
 	alice, bob := scopedReaders[0], scopedReaders[1]
@@ -526,13 +474,6 @@ func (s *scopedExpectations) requireTransitions(t *testing.T, rig *liveSocketRig
 	s.requireAnswer(t, rig, read, alice, nil)
 }
 
-// requireChangeInsideARead: with the documents reserved (A), bob reads once and keeps the answer's
-// validator; then a read of bob's runs its validator and is held before the next statement, its
-// rows (scopedReadGate); the documents open (B) while it is held; the gate opens and the read
-// answers. That answer must name an opened document, which proves its rows were read after the
-// change its validator was read before. Then the documents close again (A): no answer to bob,
-// read plain or from what the server kept, and no 304 to the held read's validator or to the first
-// read's, may name a document bob may no longer see.
 func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http.Handler, served *server, read scopedRead) {
 	t.Helper()
 	alice, bob := scopedReaders[0], scopedReaders[1]
@@ -631,13 +572,8 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 	s.requireAll(t, read, alice, scopedBody(t, author))
 }
 
-// scopedGatedRead marks a read's context with the gate it passes (scopedReadGate).
 type scopedGatedRead struct{}
 
-// scopedReadGate holds a marked read before its second statement - the first it sends once its
-// validator has answered, since each read the gated test makes reads its validator in one statement
-// first (readCommentListBasis, issueEventBasis) - until open. reached closes when the read
-// arrives at the gate.
 type scopedReadGate struct {
 	mu       sync.Mutex
 	sent     int
@@ -651,17 +587,14 @@ func newScopedReadGate() *scopedReadGate {
 	return &scopedReadGate{reached: make(chan struct{}), release: make(chan struct{})}
 }
 
-// open lets a held read on, and every later one; it may be called more than once.
 func (g *scopedReadGate) open() { g.released.Do(func() { close(g.release) }) }
 
-// validator is the statement the read sent first, for a failure that says what the gate saw.
 func (g *scopedReadGate) validator() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return strings.Join(strings.Fields(g.first), " ")
 }
 
-// pass counts one statement the read sends, and holds the second until the gate opens.
 func (g *scopedReadGate) pass(sql string) {
 	g.mu.Lock()
 	g.sent++
@@ -676,8 +609,6 @@ func (g *scopedReadGate) pass(sql string) {
 	}
 }
 
-// scopedReadGateTracer passes each statement a gated read sends, one sent alone or the first of a
-// batch, through that read's gate. Every other statement passes untouched.
 type scopedReadGateTracer struct{}
 
 func (scopedReadGateTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -700,7 +631,6 @@ func (scopedReadGateTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trac
 
 func (scopedReadGateTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// scopedNamedDocuments is every document a text of answer names.
 func scopedNamedDocuments(t *testing.T, read scopedRead, answer any) []string {
 	t.Helper()
 	var named []string
@@ -712,10 +642,6 @@ func scopedNamedDocuments(t *testing.T, read scopedRead, answer any) []string {
 	return named
 }
 
-// requireLiveFrameNamesNoDocument opens the live feed as alice, writes a comment on the second
-// document, and proves the frame the feed sends of it is that comment's comment.created event and
-// that no member anywhere in the frame is question_document or ask_question_document: one frame
-// goes to every subscriber.
 func requireLiveFrameNamesNoDocument(t *testing.T, rig *liveSocketRig, f *scopedReadFixture) {
 	t.Helper()
 	client := rig.dialBuild(t, "dev", asUser("alice"))
@@ -744,8 +670,6 @@ func requireLiveFrameNamesNoDocument(t *testing.T, rig *liveSocketRig, f *scoped
 	}
 }
 
-// scopedFieldPaths is every path in value at which a member is named question_document or
-// ask_question_document.
 func scopedFieldPaths(value any, path string) []string {
 	var found []string
 	switch typed := value.(type) {
