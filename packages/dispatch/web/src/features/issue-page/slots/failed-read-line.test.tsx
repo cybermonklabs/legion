@@ -380,13 +380,18 @@ test("a focus the view puts on a control in the render its failed read's line le
 
 const ISSUE = "CORE-1";
 
-function RefusedTreeView({ late }: { late: boolean }): ReactNode {
-  const [refused, setRefused] = useState(!late);
+function RefusedTreeView({ refusal }: { refusal?: Promise<void> | undefined }): ReactNode {
+  const [refused, setRefused] = useState(refusal === undefined);
   useEffect(() => {
-    if (!late) return;
-    const failed = window.setTimeout(() => setRefused(true), 40);
-    return () => window.clearTimeout(failed);
-  }, [late]);
+    if (refusal === undefined) return;
+    let mounted = true;
+    void refusal.then(() => {
+      if (mounted) setRefused(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [refusal]);
   return (
     <>
       {refused ? (
@@ -401,7 +406,13 @@ function RefusedTreeView({ late }: { late: boolean }): ReactNode {
   );
 }
 
-function ChordPage({ late, landing = false }: { late: boolean; landing?: boolean }): ReactNode {
+function ChordPage({
+  refusal,
+  landing = false,
+}: {
+  refusal?: Promise<void> | undefined;
+  landing?: boolean;
+}): ReactNode {
   useIssueKeymap(ISSUE);
   const { pathname } = useLocation();
   return (
@@ -416,7 +427,7 @@ function ChordPage({ late, landing = false }: { late: boolean; landing?: boolean
           </div>
         ) : (
           <ViewStage>
-            <RefusedTreeView late={late} />
+            <RefusedTreeView refusal={refusal} />
           </ViewStage>
         )
       ) : null}
@@ -424,14 +435,16 @@ function ChordPage({ late, landing = false }: { late: boolean; landing?: boolean
   );
 }
 
+// If this test fails because it is brittle, delete it.
 test("the chord that opens a view with no row reaches its failed read's Retry from anywhere on the page", async () => {
   const user = userEvent.setup();
   for (const from of ["a control elsewhere", "the page's body"] as const) {
     for (const late of [false, true]) {
+      const refusal = late ? Promise.withResolvers<void>() : undefined;
       const page = render(
         <MemoryRouter initialEntries={[presetPath(ISSUE, "conversation")]}>
           <KeymapProvider>
-            <ChordPage late={late} />
+            <ChordPage refusal={refusal?.promise} />
           </KeymapProvider>
         </MemoryRouter>
       );
@@ -439,6 +452,10 @@ test("the chord that opens a view with no row reaches its failed read's Retry fr
         if (from === "the page's body") (document.activeElement as HTMLElement | null)?.blur();
         else await act(async () => page.getByRole("button", { name: "Elsewhere" }).focus());
         await user.keyboard("tk");
+        if (refusal !== undefined) {
+          await page.findByRole("tree", { name: CONTROL_LABELS.tree });
+          await act(async () => refusal.resolve());
+        }
         const retry = await page.findByRole("button", { name: "Retry" });
         const said = `t k from ${from}, with the read refused ${late ? "after" : "before"} the chord reached the tree, left the focus elsewhere than the Retry`;
         await waitFor(() => expect(document.activeElement, said).toBe(retry));
@@ -462,7 +479,7 @@ test("the chord that opens a view with no row brings its failed read's Retry on 
   const page = render(
     <MemoryRouter initialEntries={[presetPath(ISSUE, "conversation")]}>
       <KeymapProvider>
-        <ChordPage late={false} />
+        <ChordPage />
       </KeymapProvider>
     </MemoryRouter>
   );
@@ -483,13 +500,19 @@ test("the chord that opens a view with no row brings its failed read's Retry on 
   }
 });
 
-function RefusedViewPage({ drawn, late }: { drawn: boolean; late: boolean }): ReactNode {
+function RefusedViewPage({
+  drawn,
+  refusal,
+}: {
+  drawn: boolean;
+  refusal?: Promise<void> | undefined;
+}): ReactNode {
   return (
     <>
       <button type="button">Elsewhere</button>
       {drawn ? (
         <ViewStage>
-          <RefusedTreeView late={late} />
+          <RefusedTreeView refusal={refusal} />
         </ViewStage>
       ) : null}
     </>
@@ -510,11 +533,11 @@ async function moveOnto(
 test("a focus the reader moves off a failed read's Retry onto the view's tree stays on the tree", async () => {
   const user = userEvent.setup();
   for (const move of MOVES) {
-    const page = render(<RefusedViewPage drawn={false} late={false} />);
+    const page = render(<RefusedViewPage drawn={false} />);
     try {
       const elsewhere = page.getByRole("button", { name: "Elsewhere" });
       await act(async () => elsewhere.focus());
-      page.rerender(<RefusedViewPage drawn late={false} />);
+      page.rerender(<RefusedViewPage drawn />);
       const retry = page.getByRole("button", { name: "Retry" });
       const tree = page.getByRole("tree", { name: CONTROL_LABELS.tree });
       await user.tab();
@@ -543,7 +566,7 @@ test("a focus the reader moves onto the view's tree, a frame after the stage gav
   const user = userEvent.setup();
   for (const move of MOVES) {
     (document.activeElement as HTMLElement | null)?.blur();
-    const page = render(<RefusedViewPage drawn late={false} />);
+    const page = render(<RefusedViewPage drawn />);
     try {
       const retry = page.getByRole("button", { name: "Retry" });
       await waitFor(() => expect(document.activeElement).toBe(retry));
@@ -563,12 +586,12 @@ test("a focus the reader moves onto the view's tree, a frame after the stage gav
 
 test("a view turned off before the frame after it placed the focus focuses nothing in that frame", async () => {
   (document.activeElement as HTMLElement | null)?.blur();
-  const page = render(<RefusedViewPage drawn late={false} />);
+  const page = render(<RefusedViewPage drawn />);
   const retry = page.getByRole("button", { name: "Retry" });
   const focused = spyOn(retry, "focus");
   try {
     expect(document.activeElement, "the view gave its Retry no focus").toBe(retry);
-    page.rerender(<RefusedViewPage drawn={false} late={false} />);
+    page.rerender(<RefusedViewPage drawn={false} />);
     await frames(1);
     expect(
       focused,
@@ -604,15 +627,18 @@ test("a focus on a view's tree that draws rows stays on the tree, from outside t
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a view opened from another page gives its failed read's Retry the focus the app put on what holds the view", async () => {
   for (const late of [false, true]) {
-    const page = render(<RefusedViewPage drawn={false} late={late} />);
+    const refusal = late ? Promise.withResolvers<void>() : undefined;
+    const page = render(<RefusedViewPage drawn={false} />);
     try {
       const { container } = page;
       container.tabIndex = -1;
       await act(async () => container.focus());
       expect(document.activeElement).toBe(container);
-      page.rerender(<RefusedViewPage drawn late={late} />);
+      page.rerender(<RefusedViewPage drawn refusal={refusal?.promise} />);
+      if (refusal !== undefined) await act(async () => refusal.resolve());
       const retry = await page.findByRole("button", { name: "Retry" });
       await waitFor(() =>
         expect(
@@ -643,7 +669,7 @@ test("a view that draws its failed read's Retry in the commit its page mounts in
   const page = render(
     <PageChangeMain>
       <ViewStage>
-        <RefusedTreeView late={false} />
+        <RefusedTreeView />
       </ViewStage>
     </PageChangeMain>
   );
@@ -693,7 +719,7 @@ test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
     const page = render(
       <MemoryRouter initialEntries={[presetPath(ISSUE, "conversation")]}>
         <KeymapProvider>
-          <ChordPage landing late={false} />
+          <ChordPage landing />
         </KeymapProvider>
       </MemoryRouter>
     );

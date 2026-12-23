@@ -31,7 +31,7 @@ import type { OutlineRequest } from "../IssueTree";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
-import { framesByHand, waitInAct } from "../outline-fixtures";
+import { framesByHand } from "../outline-fixtures";
 import { OutlineRequestProvider } from "../outline-request";
 import { KEY_REPORTS, PAGE_CHROME_ATTRIBUTE } from "../page-structure";
 import {
@@ -1559,7 +1559,7 @@ test("a reader who moves to another field before the address's reads answer keep
       asksOut.resolve([]);
       await view.client.getQueryCache().find({ queryKey: ["asks", KEY] })?.promise;
     });
-    await waitInAct(20);
+    await nextFrame();
     expect(view.client.getQueryData<readonly unknown[]>(["asks", KEY])).toEqual([]);
     expect(document.activeElement, "the address's row took the focus from the other field").toBe(
       elsewhere

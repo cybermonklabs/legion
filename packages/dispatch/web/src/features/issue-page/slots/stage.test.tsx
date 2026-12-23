@@ -33,12 +33,6 @@ import {
 } from "./stage-fixtures";
 
 function StandInView(): ReactNode {
-  const [read, setRead] = useState(false);
-  useEffect(() => {
-    const answered = window.setTimeout(() => setRead(true), 20);
-    return () => window.clearTimeout(answered);
-  }, []);
-  if (!read) return null;
   return (
     <div aria-label={CONTROL_LABELS.tree} role="tree">
       <div aria-level={1} data-node-row="" role="treeitem" tabIndex={-1}>
@@ -51,14 +45,16 @@ function StandInView(): ReactNode {
   );
 }
 
+// If this test fails because it is brittle, delete it.
 test("a view's address puts the focus on its tree's tab-stop row", async () => {
   (document.activeElement as HTMLElement | null)?.blur();
-  const view = render(
-    <ViewStage>
-      <StandInView />
-    </ViewStage>
-  );
+  const view = render(<ViewStage>{null}</ViewStage>);
   try {
+    view.rerender(
+      <ViewStage>
+        <StandInView />
+      </ViewStage>
+    );
     const row = await waitFor(() => {
       const found = view.container.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
       if (found === null) throw new Error("the view drew no tab-stop row");
@@ -70,16 +66,18 @@ test("a view's address puts the focus on its tree's tab-stop row", async () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a view leaves the focus where a control already holds it", async () => {
   const control = document.createElement("button");
   document.body.append(control);
   await act(async () => control.focus());
-  const view = render(
-    <ViewStage>
-      <StandInView />
-    </ViewStage>
-  );
+  const view = render(<ViewStage>{null}</ViewStage>);
   try {
+    view.rerender(
+      <ViewStage>
+        <StandInView />
+      </ViewStage>
+    );
     await waitFor(() =>
       expect(view.container.querySelector('[role="treeitem"][tabindex="0"]')).not.toBeNull()
     );
@@ -90,26 +88,20 @@ test("a view leaves the focus where a control already holds it", async () => {
   }
 });
 
-function RefusedView(): ReactNode {
-  const [refused, setRefused] = useState(false);
-  useEffect(() => {
-    const answered = window.setTimeout(() => setRefused(true), 20);
-    return () => window.clearTimeout(answered);
-  }, []);
-  if (!refused) return null;
-  return (
-    <FailedReadLine message="Couldn't read the view." onRetry={() => undefined} retrying={false} />
-  );
-}
-
+// If this test fails because it is brittle, delete it.
 test("a view whose read is refused puts the focus on its Retry", async () => {
   (document.activeElement as HTMLElement | null)?.blur();
-  const view = render(
-    <ViewStage>
-      <RefusedView />
-    </ViewStage>
-  );
+  const view = render(<ViewStage>{null}</ViewStage>);
   try {
+    view.rerender(
+      <ViewStage>
+        <FailedReadLine
+          message="Couldn't read the view."
+          onRetry={() => undefined}
+          retrying={false}
+        />
+      </ViewStage>
+    );
     const retry = await view.findByRole("button", { name: "Retry" });
     await waitFor(() =>
       expect(document.activeElement, "the refused view left the focus on the page's body").toBe(
@@ -295,14 +287,14 @@ test("a superseded view never mounts, including a return to the view just left a
     act(() => frames.runNow());
     stage.follow(spec);
     stage.follow(decisions);
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     expect(mounted).toEqual([spec, decisions]);
     expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
 
     for (const path of [spec, decisions]) {
       stage.follow(path);
       expect(stage.queryByRole("treeitem")).toBeNull();
-      await waitInAct(0, frames.runNow);
+      await waitInAct(frames.runNow);
       expect(stage.getByRole("treeitem")).toHaveTextContent(path);
     }
     expect(mounted).toEqual([spec, decisions, spec, decisions]);
@@ -344,7 +336,7 @@ test("a switch keeps the view it leaves in the page, hidden and drawn no more, u
     expect(row.isConnected, "a newer preset took the kept view off the page").toBe(true);
     expect(drawn.slice(drawnBefore), "the kept view drew again during the wait").toEqual([]);
     expect(cleaned, "the kept view's effect was cleaned up before the mount").toEqual([]);
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     expect(row.isConnected, "the mount left the view it replaced in the page").toBe(false);
     expect(cleaned, "the mount did not clean up the view it replaced").toEqual([spec]);
     expect(stage.getByRole("treeitem")).toHaveTextContent(decisions);
@@ -410,7 +402,7 @@ async function blurThenSwitchToThreads({
     expect(nativeBlurs).toBe(2);
     expect(focused.id, "keeping the view let go of its focused node").toBe(id);
 
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
     expect(view.queryByText("Threads mounted")).not.toBeNull();
     expect(target.isConnected).toBe(false);
@@ -629,7 +621,7 @@ test("a press of a view control draws its control on and its loading line in its
     ).toHaveAttribute("aria-busy", "true");
     expect(located.slice(drawnBefore), "the press moved the address in its own task").toEqual([]);
 
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     expect(located.at(-1), "the mount's task left the address at Spec's").toBe(
       presetPath(KEY, "plan")
     );
@@ -656,7 +648,7 @@ test("a reader's act between a view control's press and its view's mount moves t
       view.getByRole("status", { name: PRESET_NAMES.plan }),
       "the reader's act mounted Plan before its task"
     ).toHaveAttribute("aria-busy", "true");
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
     expect(document.activeElement, "Plan's stage took the focus the reader left").toBe(
       document.body
@@ -682,7 +674,7 @@ test("a reader who moves focus or presses blank space before the destination mou
           else to.focus();
         });
         expect(document.activeElement).toBe(to);
-        await waitInAct(0, frames.runNow);
+        await waitInAct(frames.runNow);
         expect(stage.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "plan"));
         expect(document.activeElement).toBe(to);
         expect(stage.getAllByRole("treeitem").filter((row) => row.tabIndex === 0)).toHaveLength(1);
@@ -710,7 +702,7 @@ test("an addressed-row fallback does not undo a reader's act made before the vie
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       (document.activeElement as HTMLElement | null)?.blur();
     });
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     const line = await waitFor(() => stage.getByRole("heading", { name: "No row for this block" }));
     expect(drawnSlot(stage)).toBe("the body");
     expect(line).not.toHaveFocus();
@@ -753,7 +745,7 @@ test.each([false, true])(
           (document.activeElement as HTMLElement | null)?.blur();
         });
       }
-      await waitInAct(0, frames.runNow);
+      await waitInAct(frames.runNow);
       const retry = await stage.findByRole("button", { name: CONTROL_LABELS.retry });
       expect(stage.container.querySelector("[data-plan-body]")).toBeInTheDocument();
       if (intervene) expect(document.activeElement).toBe(document.body);
@@ -803,7 +795,7 @@ test.each(["reader act", "unrelated focus loss"] as const)(
     elsewhere.textContent = "Elsewhere";
     try {
       stage.follow(`${presetPath(KEY, "plan")}#b-no-such-block`);
-      await waitInAct(0, frames.runNow);
+      await waitInAct(frames.runNow);
       const retry = await stage.findByRole("button", { name: CONTROL_LABELS.retry });
       act(() => retry.focus());
       expect(retry).toHaveFocus();

@@ -869,7 +869,7 @@ test("Back to a retried Plan fallback after pressing plain Spec focuses its head
       "aria-busy",
       "true"
     );
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     await rowTakesFocus(view, SPEC_STATEMENT_ROW, "plain Spec's real statement row");
     expect(location.pathname).toBe(presetPath(KEY, "spec"));
     expect(location.hash).toBe("");
@@ -883,7 +883,7 @@ test("Back to a retried Plan fallback after pressing plain Spec focuses its head
       "aria-busy",
       "true"
     );
-    await waitInAct(0, frames.runNow);
+    await waitInAct(frames.runNow);
     await waitFor(() =>
       expect(view.getByRole("heading", { name: "No row for this block" })).toHaveFocus()
     );

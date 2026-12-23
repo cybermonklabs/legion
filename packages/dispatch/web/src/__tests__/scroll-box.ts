@@ -1,5 +1,6 @@
 import { spyOn } from "bun:test";
 import { act } from "@testing-library/react";
+import { jump, onFakeClock } from "./fake-clock";
 
 export interface WatchedScroll {
   readonly element: Element | null;
@@ -75,11 +76,10 @@ export function layOutScrollBox(element: HTMLElement, box: ScrollBox): void {
 
 const WINDOW_SCROLL_END_MS = 150;
 
-export async function endWindowScroll(): Promise<void> {
-  await act(() => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, WINDOW_SCROLL_END_MS + 50);
-    return promise;
+export async function endWindowScroll(scroll: () => void): Promise<void> {
+  await onFakeClock(async () => {
+    act(scroll);
+    await jump(WINDOW_SCROLL_END_MS);
   });
 }
 

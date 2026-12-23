@@ -19,7 +19,6 @@ import {
 
 const { ENVOY_SESSION_STALL_CHILD } = process.env;
 
-const HEARTBEAT_MS = 2_000;
 const LIVE_WINDOW_MS = 10_000;
 const GONE_HORIZON_MS = 60_000;
 const REAP_INTERVAL_MS = 2_000;
@@ -74,7 +73,6 @@ const ChildConfigSchema = z.object({
   role: z.string(),
   directory: z.string(),
   title: z.string(),
-  heartbeatMs: z.number().int().positive(),
 });
 
 const ChildEventSchema = z.discriminatedUnion("event", [
@@ -155,16 +153,14 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
   await register();
   const claim = await client.setRole({ sessionID: config.sessionID, role: config.role });
   say({ event: "role", claimed: claim.claimed });
-  setInterval(() => {
-    void (async () => {
-      try {
-        await register();
-      } catch (error) {
-        say({ event: "failed", what: "a heartbeat pass", error: String(error) });
-      }
-    })();
-  }, config.heartbeatMs);
-  return new Promise<never>(() => undefined);
+  for await (const _ of Bun.stdin.stream()) {
+    try {
+      await register();
+    } catch (error) {
+      say({ event: "failed", what: "registration after thaw", error: String(error) });
+    }
+  }
+  throw new Error("the session fixture's registration command pipe closed");
 }
 
 if (ENVOY_SESSION_STALL_CHILD !== undefined) {
@@ -189,11 +185,14 @@ function startStalledSession(
 ): { readonly session: StalledSession; readonly started: Promise<void> } {
   const child = Bun.spawn(["bun", "run", import.meta.path], {
     env: { ...process.env, ENVOY_SESSION_STALL_CHILD: JSON.stringify(config) },
+    stdin: "pipe",
     stdout: "pipe",
     stderr: "pipe",
   });
+  const ready = Promise.withResolvers<void>();
   let registered = false;
-  let claimed: boolean | undefined;
+  let claimed = false;
+  let frozen = false;
   const messages: string[] = [];
   let errors = "";
   const read = async (
@@ -212,12 +211,21 @@ function startStalledSession(
     if (line.trim() === "") return;
     const event = ChildEventSchema.parse(JSON.parse(line));
     if (event.event === "registered") registered = true;
-    if (event.event === "role") claimed = event.claimed;
+    if (event.event === "role") {
+      if (!event.claimed) {
+        ready.reject(
+          new Error(`the listener refused the stalled session's claim of ${config.role}`)
+        );
+      }
+      claimed = event.claimed;
+    }
+    if (registered && claimed) ready.resolve();
     if (event.event === "message") messages.push(event.text);
     if (event.event === "gap") errors += `a gap notice: ${event.message}\n`;
     if (event.event === "failed") errors += `${event.what}: ${event.error}\n`;
   }).catch((error: unknown) => {
     errors += `reading the session's output: ${String(error)}\n`;
+    ready.reject(error);
   });
   void read(child.stderr, (line) => {
     errors += `${line}\n`;
@@ -226,9 +234,16 @@ function startStalledSession(
     sessionID: config.sessionID,
     role: config.role,
     messages: () => messages,
-    freeze: () => child.kill("SIGSTOP"),
+    freeze: () => {
+      child.kill("SIGSTOP");
+      frozen = true;
+    },
     thaw: () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGCONT");
+      if (!frozen || child.exitCode !== null || child.signalCode !== null) return;
+      frozen = false;
+      child.kill("SIGCONT");
+      child.stdin.write("register\n");
+      child.stdin.flush();
     },
     kill: async () => {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -236,31 +251,17 @@ function startStalledSession(
     },
     stderr: () => errors,
   };
-  const started = until(
+  const started = settled(
     `${config.sessionID}'s registration and its claim of ${config.role}`,
-    async () => {
-      if (registered && claimed === true) return true;
-      if (claimed === false) {
-        await session.kill();
+    Promise.race([
+      ready.promise,
+      child.exited.then((code) => {
         throw new Error(
-          `the listener refused the stalled session's claim of ${config.role}: ${errors}`
+          `the stalled session exited (${child.signalCode ?? code}) before it claimed ${config.role}: ${stack.exited() ?? errors}`
         );
-      }
-      const exited = stack.exited();
-      if (exited !== undefined) {
-        await session.kill();
-        throw new Error(`waiting for the stalled session's registration and claim: ${exited}`);
-      }
-      if (child.exitCode !== null || child.signalCode !== null) {
-        await session.kill();
-        const code = child.exitCode ?? child.signalCode;
-        throw new Error(
-          `the stalled session exited (${code}) before it claimed ${config.role}: ${errors}`
-        );
-      }
-      return false;
-    }
-  ).then(() => undefined);
+      }),
+    ])
+  );
   return { session, started };
 }
 
@@ -394,7 +395,6 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
         role: "session-stall-reviewer",
         directory: "/test/session-stall",
         title: "Stalled session",
-        heartbeatMs: HEARTBEAT_MS,
       },
       started
     );

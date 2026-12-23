@@ -5,11 +5,11 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 
-export function waitInAct(ms: number, first?: () => void): Promise<void> {
+export function waitInAct(first?: () => void): Promise<void> {
   return act(async () => {
     first?.();
     const waited = Promise.withResolvers<void>();
-    setTimeout(waited.resolve, ms);
+    setTimeout(waited.resolve, 0);
     await waited.promise;
   });
 }

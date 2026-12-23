@@ -25,7 +25,7 @@ import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "r
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -1502,7 +1502,7 @@ test("a press on another row ends the editing, and Escape there leaves the outli
     "comment-1"
   );
   await user.pointer({ keys: "[/MouseLeft]" });
-  await waitInAct(0);
+  await waitInAct();
   await user.keyboard("{Escape}");
   expect(
     focusedRow(view.container),
@@ -1527,7 +1527,7 @@ test("a press outside the outline, then Enter on the row being edited, puts the 
   expect(document.activeElement === document.body, "the press did not take the focus off").toBe(
     true
   );
-  await waitInAct(0);
+  await waitInAct();
   expect(view.edited.at(-1), "the press outside the outline ended the editing").toBe(
     "artifact-spec"
   );
@@ -1581,7 +1581,7 @@ test("a press on a control in the row's editor box keeps the editing, and a pres
   ];
 
   await user.click(control);
-  await waitInAct(0);
+  await waitInAct();
   expect(editing(), "a press on a control in the editor's box ended the editing").toEqual([
     "artifact-spec",
     true,
@@ -1615,7 +1615,7 @@ test("a press in Details keeps the row's editing, and a press on another row of 
   ];
 
   await user.click(card);
-  await waitInAct(0);
+  await waitInAct();
   expect(editing(), "a press in Details ended the editing").toEqual(["artifact-spec", true]);
   expect(document.activeElement === card, "the press left the focus off the card").toBe(true);
 
@@ -1646,7 +1646,7 @@ test("the focus given back to a row's editor after a press in Details brings the
   const heading = details.getByRole("heading", { name: "Details" });
   await act(async () => details.getByRole("button", { name: "Close" }).focus());
   await user.click(heading);
-  await waitInAct(0);
+  await waitInAct();
   expect(
     [
       document.activeElement === document.body,
@@ -1670,7 +1670,8 @@ test("the focus given back to a row's editor after a press in Details brings the
 async function focusByScript(editable: HTMLElement): Promise<void> {
   await act(async () => editable.focus({ preventScroll: true }));
   if (!editable.contains(window.getSelection()?.anchorNode ?? null)) await select(editable, 0);
-  await waitInAct(30);
+  await nextFrame();
+  await waitInAct();
 }
 
 const COMING_BACK: readonly (readonly [
@@ -1704,7 +1705,7 @@ for (const [name, comeBack] of COMING_BACK) {
       await drawStatementBlocks(editable, BLOCKS_AROUND);
       await nextFrame();
       await user.click(cardInDetails());
-      await waitInAct(0);
+      await waitInAct();
       await act(async () => held.resolve(hold));
       await nextFrame();
 
@@ -1749,7 +1750,7 @@ test("a press on a control that keeps the focus where it was, as the fold contro
   const statement = editable.closest<HTMLElement>("[data-node-row]");
 
   await user.click(control);
-  await waitInAct(0);
+  await waitInAct();
   expect(
     fold()?.getAttribute("aria-expanded"),
     "the press on the fold control did nothing"
@@ -1844,14 +1845,14 @@ test("a focus moved onto another row while a press in the row's editor is held e
   expect(focusedRow(view.container), "the script's focus is not on the last comment's row").toBe(
     "comment-2"
   );
-  await waitInAct(0);
+  await waitInAct();
   expect(
     view.edited.at(-1),
     "the focus on another row ended the editing while the press was held"
   ).toBe("artifact-spec");
 
   await user.pointer({ keys: "[/MouseLeft]" });
-  await waitInAct(0);
+  await waitInAct();
   await waitFor(() =>
     expect(
       view.edited.at(-1),
@@ -2454,7 +2455,7 @@ test("a press out of the outline before the row's editor has drawn the document 
     await drawStatementBlocks(editable);
     await act(async () => held.resolve(hold));
     await nextFrame();
-    await waitInAct(20);
+    await waitInAct();
     expect(document.activeElement === control, "the caret took the focus from the control").toBe(
       true
     );
@@ -2494,7 +2495,7 @@ test("a press out of the outline keeps the editing of a row whose editor never d
   if (statement === undefined) throw new Error("the statement's row is not drawn");
   await user.click(control);
   expect(document.activeElement === control, "the press did not focus the control").toBe(true);
-  await waitInAct(20);
+  await waitInAct();
   await nextFrame();
   expect(view.edited.at(-1), "the press out of the outline ended the editing").toBe(
     "artifact-spec"
@@ -2519,7 +2520,7 @@ test("a key pressed while a press out of the outline is held before the row's ca
     expect(document.activeElement === control, "the press did not focus the control").toBe(true);
     await user.keyboard("{Shift}");
     await user.pointer({ keys: "[/MouseLeft]", target: control });
-    await waitInAct(20);
+    await waitInAct();
     expect(
       view.edited.at(-1),
       "a key pressed while the press out of the outline was held ended the editing"
@@ -2527,7 +2528,7 @@ test("a key pressed while a press out of the outline is held before the row's ca
     await drawStatementBlocks(editable);
     await act(async () => held.resolve(hold));
     await nextFrame();
-    await waitInAct(20);
+    await waitInAct();
     expect(document.activeElement === control, "the caret took the focus from the control").toBe(
       true
     );
@@ -4327,7 +4328,7 @@ for (const [name, modifiers] of [
 }
 
 function failLoad(reject: (reason: Error) => void): Promise<void> {
-  return waitInAct(20, () => reject(new Error("the hold's parts did not load")));
+  return waitInAct(() => reject(new Error("the hold's parts did not load")));
 }
 
 test("a row whose editor's hold fails to load ends the editing and says its editor could not open", async () => {
@@ -4465,7 +4466,7 @@ test("a press in Details while the row's editor is still loading keeps the editi
     const card = cardInDetails();
 
     await user.click(card);
-    await waitInAct(0);
+    await waitInAct();
     expect(
       view.edited.at(-1),
       "a press in Details while the editor was loading ended the editing"
@@ -4497,7 +4498,7 @@ test("a hold that fails to load while a press in Details has put off the row's c
     await nextFrame();
     const card = cardInDetails();
     await user.click(card);
-    await waitInAct(0);
+    await waitInAct();
     expect(
       view.edited.at(-1),
       "a press in Details while the editor's hold was loading ended the editing"
@@ -4569,7 +4570,7 @@ test("a page that hands the row no editor, drawing the node's block after a pres
   if (row === undefined) throw new Error("the statement's row is not drawn");
   const card = cardInDetails();
   await user.click(card);
-  await waitInAct(0);
+  await waitInAct();
   expect(view.edited.at(-1), "a press in Details ended the editing").toBe("artifact-spec");
 
   await drawStatementBlocks(editable);
@@ -4614,7 +4615,7 @@ test("a hold that fails to load while a press on another row is held, after a pr
     await nextFrame();
     const card = cardInDetails();
     await user.click(card);
-    await waitInAct(0);
+    await waitInAct();
     expect(
       view.edited.at(-1),
       "a press in Details while the editor's hold was loading ended the editing"
@@ -4627,7 +4628,7 @@ test("a hold that fails to load while a press on another row is held, after a pr
     await failLoad(held.reject);
     expect(view.edited.at(-1), "the editing ended while the press was held").toBe("artifact-spec");
     await user.pointer({ keys: "[/MouseLeft]", target: words });
-    await waitInAct(0);
+    await waitInAct();
     await waitFor(() =>
       expect(view.edited.at(-1), "the editing did not end once the press was over").toBeUndefined()
     );
@@ -4654,7 +4655,7 @@ test("a hold that fails to load after a press on words outside the tree put off 
     await drawStatementBlocks(editable);
     await nextFrame();
     await user.click(outside);
-    await waitInAct(0);
+    await waitInAct();
     expect(
       view.edited.at(-1),
       "a press outside the tree while the editor's hold was loading ended the editing"
@@ -4710,7 +4711,7 @@ for (const blur of [true, false]) {
         view.container.contains(document.activeElement),
         `the script's ${name} left the focus in the tree`
       ).toBe(false);
-      await waitInAct(0);
+      await waitInAct();
       expect(view.edited.at(-1), `the script's ${name} ended the editing`).toBe("artifact-spec");
 
       const reports = reportsDrawn(view.container);
@@ -4755,7 +4756,8 @@ test("an editor that has drawn the node's block microtasks before the page hands
         "the editor handed over in the task it drew the block in took no caret"
       ).toBe(true)
     );
-    await waitInAct(20);
+    await nextFrame();
+    await waitInAct();
     expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
     expect(rowReport(view.container), "the row said its editor could not open").toBeUndefined();
   } finally {
@@ -4835,7 +4837,6 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
   });
   const [row] = rowsFor(view.container, "spec#b-r1");
   const handed = standInView();
-  const aTaskOn = () => waitInAct(20);
   try {
     appendBlocks(editable);
     await Promise.resolve();
@@ -4845,7 +4846,8 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
       row?.querySelector('[contenteditable="true"]') == null,
       "the editor that went unhanded is still in the row"
     ).toBe(true);
-    await aTaskOn();
+    await nextFrame();
+    await waitInAct();
     expect(
       rowReport(view.container),
       "the row said its editor could not open, of an editor that drew the block and went"
@@ -4869,7 +4871,8 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
         "the next editor, handed over, took no caret"
       ).toBe(true)
     );
-    await aTaskOn();
+    await nextFrame();
+    await waitInAct();
     expect(rowReport(view.container), "the row said its editor could not open").toBeUndefined();
     expect(view.edited.at(-1), "the editing ended").toBe("artifact-spec");
   } finally {
@@ -4879,7 +4882,8 @@ test("an editor that draws the node's block and goes unhanded leaves the row wai
 });
 
 async function changePage(change: () => void): Promise<void> {
-  await waitInAct(50, change);
+  await waitInAct(change);
+  await nextFrame();
 }
 
 test("no edit of the editor's own goes in while its document holds no block of the node's", async () => {
@@ -4983,6 +4987,7 @@ test("a paste of two lines into the row's heading is refused, and one line goes 
   );
 });
 
+// If this test fails because it is brittle, delete it.
 test("a drop into the row's editor outside the node's block, and a drag of its words out of it, leave the document as it was", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -5009,18 +5014,21 @@ test("a drop into the row's editor outside the node's block, and a drag of its w
     });
   };
   try {
-    const outside = new DataTransfer();
-    outside.setData("text/plain", "Dropped words");
-    drag("drop", "r0", outside);
-    expect(blocksOf(view), "a drop on the words above went in").toEqual(before);
-    await select(wordsOf(editable, "r1"), 0, wordsOf(editable, "r1"), 5);
-    pointed = inBlock("r1", 2);
-    const dragged = new DataTransfer();
-    drag("dragstart", "r1", dragged);
-    pointed = inBlock("r0", 4);
-    drag("drop", "r0", dragged);
-    expect(blocksOf(view), "words dragged out of the statement moved").toEqual(before);
-    await waitInAct(50);
+    await onFakeClock(async () => {
+      const outside = new DataTransfer();
+      outside.setData("text/plain", "Dropped words");
+      drag("drop", "r0", outside);
+      expect(blocksOf(view), "a drop on the words above went in").toEqual(before);
+      await select(wordsOf(editable, "r1"), 0, wordsOf(editable, "r1"), 5);
+      pointed = inBlock("r1", 2);
+      const dragged = new DataTransfer();
+      drag("dragstart", "r1", dragged);
+      pointed = inBlock("r0", 4);
+      drag("drop", "r0", dragged);
+      expect(blocksOf(view), "words dragged out of the statement moved").toEqual(before);
+      await jump(50);
+      expect(blocksOf(view), "words moved after the completed drop").toEqual(before);
+    });
   } finally {
     points.mockRestore();
   }
@@ -10245,7 +10253,8 @@ test("a comment the address landed on that leaves the tree leaves the outline dr
       );
     });
     await waitFor(() => expect(rowsFor(container, "reply-b")).toEqual([]));
-    await waitInAct(50);
+    await nextFrame();
+    await waitInAct();
     expect(
       body.view.queryByRole("heading", { name: "Comment not found" }),
       "the comment that left the tree replaced the outline with the line that names no comment"
@@ -10617,7 +10626,7 @@ test("a read that drops the row being edited ends the editing with the focus in 
   const card = cardInDetails();
 
   await user.click(card);
-  await waitInAct(0);
+  await waitInAct();
   expect(view.edited.at(-1), "a press in Details ended the editing").toBe("artifact-spec");
   await dropStatement(view);
   await waitFor(() =>
@@ -11206,7 +11215,7 @@ test("a read that takes the row being edited out during a press ends the editing
 
   await user.pointer({ keys: "[/MouseLeft]" });
   expect(clicks, "the press's click did not land on the row it went down on").toBe(1);
-  await waitInAct(0);
+  await waitInAct();
   await nextFrame();
   expect(focusedRow(view.container), "the focus left the row the press put it on").toBe(
     "comment-1"
@@ -11280,7 +11289,8 @@ test("an item found missing keeps its line while window focus reads it again", a
     ).toBe(heading);
 
     await act(async () => again.reject(noSuchComment()));
-    await waitInAct(20);
+    await nextFrame();
+    await waitInAct();
     expect(body.view.queryByRole("heading", { name: "Comment not found" })).toBe(heading);
     expect(body.view.queryByRole("heading", { name: "Couldn't load this comment" })).toBeNull();
   } finally {

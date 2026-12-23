@@ -297,33 +297,37 @@ export const viewOwnSendOrders = OWN_SEND_SIZES.flatMap((size) =>
 
 const MOTION_HOLD_SETTLE_MS = 400;
 
-async function travelOverList(): Promise<() => Promise<void>> {
+export async function travelOverList(move = travel) {
   const realTimeout = window.setTimeout.bind(window);
-  let held = 0;
+  const held: (() => void)[] = [];
   await act(async () => {
     const settleTimer = spyOn(window, "setTimeout").mockImplementation(((
       handler: TimerHandler,
       delay?: number,
       ...rest: unknown[]
     ) => {
-      if (delay !== MOTION_HOLD_SETTLE_MS) return realTimeout(handler, delay, ...rest);
-      held += 1;
-      return -held;
+      if (delay !== MOTION_HOLD_SETTLE_MS || typeof handler !== "function")
+        return realTimeout(handler, delay, ...rest);
+      return -held.push(() => handler(...rest));
     }) as typeof window.setTimeout);
     try {
-      travel();
+      move();
     } finally {
       settleTimer.mockRestore();
     }
   });
-  if (held === 0) throw new Error("the pointer's move armed no motion hold over the list");
-  return async () => {
-    await act(async () => rest());
+  if (held.length === 0) throw new Error("the pointer's move armed no motion hold over the list");
+  return {
+    leave: () => act(async () => rest()),
+    settle: () =>
+      act(async () => {
+        for (const end of held) end();
+      }),
   };
 }
 
 export async function pressOverList(queryClient: QueryClient): Promise<() => Promise<void>> {
-  const leave = await travelOverList();
+  const { leave } = await travelOverList();
   const root = rowsRoot();
   const focused = document.activeElement;
   const pressed = focused !== null && root.contains(focused) ? focused : root;

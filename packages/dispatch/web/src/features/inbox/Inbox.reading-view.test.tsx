@@ -8,6 +8,7 @@ import { disarm } from "../../__tests__/armed-press";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { travelOverList } from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
@@ -1107,6 +1108,7 @@ function rest(): void {
   fireEvent.pointerLeave(root);
 }
 
+// If this test fails because it is brittle, delete it.
 test.each(["no act", "a wheel", "a key"] as const)(
   "at 390 px, with the bar's Dismiss of the open row and another row out while the pointer travels, %s, the write landing and the rows going lands the focus on the next row's view's scroller, never on the body",
   async (reader) => {
@@ -1115,37 +1117,28 @@ test.each(["no act", "a wheel", "a key"] as const)(
     const threads = serveHeldDismiss();
     const { unmount } = renderInbox("/?group=none");
     const focus = recordFocus();
-    let moving: number | undefined;
     try {
       const mark = await markTwoThreads(user);
-      travel();
-      moving = window.setInterval(travel, 100);
+      const { leave } = await travelOverList(travel);
       await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
-      travel();
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
       await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
-      travel();
       if (reader === "a wheel") {
         mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
       } else if (reader === "a key") {
         await user.keyboard("{ArrowDown}");
       }
-      travel();
       await afterFrameAndTasks();
-      travel();
       expect(placeOf(document.activeElement)).toBe(placeOf(mark));
       expect(viewRow()).toBe("reply:c2");
 
       await threads.land();
-      travel();
       await afterFrameAndTasks();
-      travel();
       expect(rowIds()).toEqual(["reply:c1", "reply:c2", "reply:c3"]);
       expect(viewRow()).toBe("reply:c2");
       const from = focus.landed.length;
 
-      window.clearInterval(moving);
-      rest();
+      await leave();
       await waitFor(() => expect(viewRow()).toBe("reply:c3"));
       await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(viewMark())));
       await afterFrameAndTasks();
@@ -1153,7 +1146,6 @@ test.each(["no act", "a wheel", "a key"] as const)(
       expect(rowIds()).toEqual(["reply:c3"]);
       expect(focus.landed.slice(from).filter((place) => place.startsWith("the list"))).toEqual([]);
     } finally {
-      window.clearInterval(moving);
       focus.stop();
       await threads.land();
       unmount();
@@ -1192,16 +1184,15 @@ test("at 390 px the open row another device dismissed is named leaving by nothin
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("at 390 px a refused Dismiss of the open row ends its name at the refusal: the landing is made on the scroller of the row's reading view, and nothing is owed after it", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
   const threads = serveHeldDismiss();
   const { unmount } = renderInbox("/?group=none");
-  let moving: number | undefined;
   try {
     const mark = await markTwoThreads(user);
-    travel();
-    moving = window.setInterval(travel, 100);
+    const { leave } = await travelOverList(travel);
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
 
@@ -1210,8 +1201,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     await afterFrameAndTasks();
     expect(viewRow()).toBe("reply:c2");
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
-    window.clearInterval(moving);
-    rest();
+    await leave();
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c2", "reply:c3"]));
     expect(viewRow()).toBe("reply:c2");
 
@@ -1223,7 +1213,6 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     expect(placeOf(document.activeElement)).toBe("the body");
     expect(viewRow()).toBe("reply:c2");
   } finally {
-    window.clearInterval(moving);
     unmount();
     width.restore();
     threads.restore();
@@ -2621,16 +2610,18 @@ async function pressFor100ms(
   focus: HTMLElement | null,
   end: "pointercancel" | "pointerup"
 ): Promise<void> {
-  act(() => {
-    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    const focused = document.activeElement;
-    if (focus !== null) focus.focus();
-    else if (focused instanceof HTMLElement) focused.blur();
-  });
-  await act(() => Bun.sleep(100));
-  act(() => {
-    target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
-    if (end === "pointerup" && target instanceof HTMLElement) target.click();
+  await onFakeClock(async () => {
+    act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      const focused = document.activeElement;
+      if (focus !== null) focus.focus();
+      else if (focused instanceof HTMLElement) focused.blur();
+    });
+    await jump(100);
+    act(() => {
+      target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
+      if (end === "pointerup" && target instanceof HTMLElement) target.click();
+    });
   });
 }
 

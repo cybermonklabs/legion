@@ -28,10 +28,16 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
-import { afterTask, OWN_SEND_SIZES, pressDown, rest } from "../../__tests__/inbox-send-fixture";
+import {
+  afterTask,
+  OWN_SEND_SIZES,
+  pressDown,
+  rest,
+  travelOverList,
+} from "../../__tests__/inbox-send-fixture";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -46,7 +52,7 @@ import {
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { expectSameElements } from "../../__tests__/same-elements";
-import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
+import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -3288,7 +3294,7 @@ test("Show more in the Dismissed view, pressed from the keyboard, keeps the focu
     ).length;
   try {
     await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
-    await endWindowScroll();
+    await afterFrameAndTasks();
     const button = screen.getByRole("button", { name: "Show more" });
     act(() => button.focus({ preventScroll: true }));
     expect(button).toHaveFocus();
@@ -5383,6 +5389,7 @@ test.each([...OWN_SEND_SIZES])(
   }
 );
 
+// If this test fails because it is brittle, delete it.
 test("a bulk Snooze that lands while the pointer travels over the list lets the rows it took go once the pointer rests, and only the landing scrolls", async () => {
   const user = userEvent.setup();
   const rows = Array.from({ length: 12 }, (_, index) =>
@@ -5400,7 +5407,6 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
   const laidOut = layRowsDown(5 * LAID_ROW_PX);
   const scrolled = spyOn(window, "scrollBy");
   const { unmount } = renderInbox("/?group=waiting-on");
-  let moving: number | undefined;
   try {
     await screen.findByText("Question 12?");
     const [marked, last, nextRow, , , , resting] = rowIds().slice(2, 9) as [
@@ -5425,8 +5431,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     const trigger = screen.getByRole("button", { name: "Snooze selected asks" });
     act(() => trigger.focus());
     await user.keyboard("{Enter}");
-    travel();
-    moving = window.setInterval(travel, 100);
+    const { settle } = await travelOverList(travel);
     await user.keyboard("tom");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
@@ -5441,7 +5446,7 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     expect(rowIds()).toContain(last);
     scrolled.mockClear();
 
-    window.clearInterval(moving);
+    await settle();
     await waitFor(() => expect(rowIds()).not.toContain(last));
     const after = shortRow(nextRow);
     await waitFor(() => expect(after).toHaveFocus());
@@ -5451,7 +5456,6 @@ test("a bulk Snooze that lands while the pointer travels over the list lets the 
     expect(row.getBoundingClientRect().top).toBe(before + LAID_ROW_PX);
     expect(window.scrollY).toBe(2 * LAID_ROW_PX);
   } finally {
-    window.clearInterval(moving);
     unmount();
     scrolled.mockRestore();
     laidOut();
@@ -12354,11 +12358,13 @@ async function pressFor100ms(
   focus: HTMLElement | null,
   end: "pointercancel" | "pointerup"
 ): Promise<void> {
-  pressDown(target, focus);
-  await act(() => Bun.sleep(100));
-  act(() => {
-    target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
-    if (end === "pointerup" && target instanceof HTMLElement) target.click();
+  await onFakeClock(async () => {
+    pressDown(target, focus);
+    await jump(100);
+    act(() => {
+      target.dispatchEvent(new PointerEvent(end, { bubbles: true }));
+      if (end === "pointerup" && target instanceof HTMLElement) target.click();
+    });
   });
 }
 

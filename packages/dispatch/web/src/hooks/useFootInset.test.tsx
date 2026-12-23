@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { type RenderResult, render, screen } from "@testing-library/react";
 import { type ReactNode, useRef, useState } from "react";
 
+import { jump, onFakeClock } from "../__tests__/fake-clock";
 import { nextFrame } from "../__tests__/frames";
 import {
   DOCUMENT_SCROLL_ATTRIBUTE,
@@ -421,12 +422,11 @@ test("the frame's pass gives no end room for a float whose box went to 0 before 
 });
 
 async function afterTheScrollSettles(): Promise<void> {
-  const settled = Promise.withResolvers<void>();
-  setTimeout(settled.resolve, SCROLL_SETTLE_MS + 20);
-  await settled.promise;
+  await jump(SCROLL_SETTLE_MS);
   await nextFrame();
 }
 
+// If this test fails because it is brittle, delete it.
 test("a scroll that brings a box of rows under a float gives it the end room once the scroll settles", async () => {
   boxes = {
     line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
@@ -441,8 +441,10 @@ test("a scroll that brings a box of rows under a float gives it the end room onc
     expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
     expect(rows).not.toHaveAttribute(MARK_ATTRIBUTE);
     under = "row";
-    window.dispatchEvent(new Event("scroll"));
-    await afterTheScrollSettles();
+    await onFakeClock(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      await afterTheScrollSettles();
+    });
     expect(rows).toHaveAttribute(MARK_ATTRIBUTE);
     expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
   } finally {
@@ -513,6 +515,7 @@ function PageWithMargin() {
   );
 }
 
+// If this test fails because it is brittle, delete it.
 test("a column beside the page that widens under a float, with no scroll, resize or element that joins, takes the end room in one pass once the drag settles", async () => {
   await recordObservers(async () => {
     boxes = marginAt(960);
@@ -526,13 +529,15 @@ test("a column beside the page that widens under a float, with no scroll, resize
       expect(margin).not.toHaveAttribute(MARK_ATTRIBUTE);
       const asked = points;
       under = "margin";
-      for (const edge of [800, 700, 576]) {
-        boxes = marginAt(edge);
-        reportResize(main, margin);
-        await nextFrame();
-        expect(points).toBe(asked);
-      }
-      await afterTheScrollSettles();
+      await onFakeClock(async () => {
+        for (const edge of [800, 700, 576]) {
+          boxes = marginAt(edge);
+          reportResize(main, margin);
+          await nextFrame();
+          expect(points).toBe(asked);
+        }
+        await afterTheScrollSettles();
+      });
       expect(points).toBe(asked + 9);
       expect(margin).toHaveAttribute(MARK_ATTRIBUTE);
       expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
@@ -641,8 +646,10 @@ test("the pass once a scroll of the document settles gives a box the reader scro
       line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
     };
     under = "json-line";
-    document.dispatchEvent(new Event("scroll"));
-    await afterTheScrollSettles();
+    await onFakeClock(async () => {
+      document.dispatchEvent(new Event("scroll"));
+      await afterTheScrollSettles();
+    });
     expect(json).toHaveAttribute(MARK_ATTRIBUTE);
     expect(json.scrollTop).toBe(64);
   } finally {

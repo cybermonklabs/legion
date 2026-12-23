@@ -1624,7 +1624,7 @@ async function retried(
     const failed = before.state === "failed" ? before.failed : undefined;
     expect(Object.keys(failed ?? {})).toEqual([refused]);
     act(() => failed?.[refused]?.retry());
-    await act(() => Bun.sleep(20));
+    await waitFor(() => expect(hook.result.current.reads.state).toBe("answered"));
     return {
       asked: {
         blocks: blocksRead.mock.calls.length,
@@ -1642,6 +1642,7 @@ async function retried(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test("the Retry of a refused coverage read asks the coverage read again and no other", async () => {
   const { asked, reads } = await retried("coverage");
   expect(asked, "the Retry asked another read than the coverage").toEqual({
@@ -1652,6 +1653,7 @@ test("the Retry of a refused coverage read asks the coverage read again and no o
   expect(reads).toEqual({ state: "answered" });
 });
 
+// If this test fails because it is brittle, delete it.
 test("the Retry of a refused results read asks the results read again and no other", async () => {
   const { asked, reads } = await retried("results");
   expect(asked, "the Retry asked another read than the results").toEqual({

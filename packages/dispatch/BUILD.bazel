@@ -80,6 +80,10 @@ web_test_shard(
     name = "bun_test_web_inbox",
     size = "medium",
     srcs = [":web_unit_closure_srcs"],
+    bun_args = [
+        "--timeout",
+        "20000",
+    ],
     files = _INBOX_TESTS,
     tags = [
         "cpu:2",

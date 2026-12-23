@@ -203,7 +203,7 @@ envoy_bun_test(
     srcs = _NATS_LIVE,
     bun_args = [
         "--timeout",
-        "45000",
+        "15000",
     ] + ["./" + file for file in _NATS_LIVE],
     candidates = _TEST_SUPPORT,
     data = _SETTINGS + _WORKSPACE_DATA + ["//packages/contracts:fixtures/session-grant.json"],
