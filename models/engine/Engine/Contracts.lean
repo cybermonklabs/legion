@@ -178,7 +178,7 @@ def DaemonHandler : TimedFleet.Event → Prop
 
 def DispatchHandler : TimedFleet.Event → Prop
   | .base (.admission (.reply _)) | .base (.work (.answer _)) | .base (.terminal (.answer _))
-  | .base (.engine (.commit _)) | .base (.engine (.refuseStaleDuty _))
+  | .base (.engine (.commit _)) | .base (.engine (.refuseStaleDuty _)) | .base (.engine (.rearmDuty _))
   | .base (.engine (.commitParentChoice _)) | .base (.engine (.commitParentEffect _))
   | .base (.engine (.cancelParentChoice _)) | .base (.engine (.stopForChild _)) => True
   | _ => False
