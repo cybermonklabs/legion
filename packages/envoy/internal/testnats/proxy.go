@@ -360,16 +360,16 @@ func (a announcedBuild) rewrite(line []byte) []byte {
 	return append(append([]byte("INFO "), rewritten...), "\r\n"...)
 }
 
-// firstLine gathers a server's first line to a connection until it is whole, and hands it on
+// serverFirstLine gathers a server's first line to a connection until it is whole, and hands it on
 // rewritten by its announced build, with whatever followed it in the same read.
-type firstLine struct {
+type serverFirstLine struct {
 	announced announcedBuild
 	line      []byte
 }
 
 // add takes read, the server's next bytes, and answers what crosses now and whether the first line
 // was whole in them: nothing until it is.
-func (f *firstLine) add(read []byte) ([]byte, bool) {
+func (f *serverFirstLine) add(read []byte) ([]byte, bool) {
 	end := bytes.IndexByte(read, '\n')
 	if end < 0 {
 		f.line = append(f.line, read...)
@@ -818,12 +818,12 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	operations := &clientOperations{server: serverToClient}
 	var served *protocolStream
 	var keptLine func(line []byte)
-	var first *firstLine
+	var first *serverFirstLine
 	if serverToClient {
 		served = &protocolStream{fromServer: true}
 		keptLine = func(line []byte) { p.recordKept(c, line) }
 		if c.announced != nil {
-			first = &firstLine{announced: *c.announced}
+			first = &serverFirstLine{announced: *c.announced}
 		}
 	} else {
 		reader = src.RemoteAddr().String()
