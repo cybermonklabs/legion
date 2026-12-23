@@ -127,7 +127,7 @@ unset DISPATCH_TOKEN
 # pane: an agent would then take the operator's session file, settings, Envoy identity or GitHub
 # credential for its own (session_environment_names), and NATS_AUTH=broker would try a machine
 # identity this rig does not issue to panes. The driver keeps its own environment for its gh calls;
-# the daemon starts without it. Only engine-events supplies the rig daemon's own NATS seed.
+# the daemon starts without it.
 session_unsets=()
 while IFS= read -r name; do session_unsets+=(-u "$name"); done < <(session_environment_names)
 for name in $(compgen -e); do
@@ -484,7 +484,7 @@ role_app_entry() {
     "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "$3")" | jq -Rs .)"
 }
 
-# The two-merges scenario needs a second App because GitHub refuses self-approval.
+# two-merges and counter-control use distinct Apps; GitHub refuses App self-approval.
 write_role_apps() {
   {
     printf 'github_apps:\n'
@@ -514,14 +514,12 @@ write_legion_config() {
 start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
-  local -a seed_unsets=(-u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED) daemon_seed=()
+  local -a daemon_seed=()
   if [ "$scenario" = engine-events ]; then
     daemon_seed=("NATS_DAEMON_NKEY_SEED_FILE=$work/nats-daemon.seed")
-  else
-    seed_unsets+=(-u NATS_DAEMON_NKEY_SEED_FILE)
   fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-    env "${seed_unsets[@]}" \
+    env \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     "${daemon_seed[@]}" "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
@@ -755,12 +753,7 @@ if [ "$model_route" = key-file ]; then
   rm -f "$work/agent-model-key"
 fi
 write_role_apps
-if [ "$one_app" = yes ]; then
-  check_github_apps implement
-  implement_app_login=$(jq -er .implement <<<"$github_app_logins")
-else
-  read_app_logins
-fi
+read_app_logins
 realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
 require_proof_human
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"

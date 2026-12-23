@@ -78,7 +78,7 @@ A run whose plan registers fails when the issue does not reach `done` within 90 
 
 - The role Apps: both take their installation tokens from the secrets broker's `github-app` secrets through `token_command`, as a deployed daemon does ([docs/deployment.md](../../../docs/deployment.md)).
   The implement App defaults to the deployment's own (`lib/github-apps.sh`), or `SINGLE_NODE_IMPLEMENT_APP_ID` and `SINGLE_NODE_IMPLEMENT_APP_SECRET`.
-  The merge scenarios also require a distinct review App (`SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET`). `engine-events` uses the implement App alone.
+  `two-merges` and `counter-control` also require a distinct review App (`SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET`). `engine-events` uses the implement App alone.
   The rig proves the selected Apps against GitHub before it writes anything.
 
 - `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).

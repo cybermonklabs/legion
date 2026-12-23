@@ -1098,7 +1098,7 @@
     },
     {
       "script": "single-node-acceptance.sh",
-      "needs": "a devbox, from the operator's own session, whose gh is the proof human: docker with compose and room to build the Envoy image of the checkout it runs, tmux, mise with the Oh My Pi .omp-pin names, bun and this repository's node_modules, jq, curl, python3, git, jj, agent-secrets with the implement App's and the review App's broker github-app secrets (SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET), a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file), the real test repository it writes branches and pull requests on (SINGLE_NODE_REPOSITORY), and a Legion checkout or a prebuilt kit to run (--source, --kit)"
+      "needs": "a devbox, from the operator's own session, whose gh is the proof human: docker with compose and room to build the Envoy image, tmux, mise with the Oh My Pi .omp-pin names, bun and this repository's node_modules, jq, curl, python3, git, jj, agent-secrets with the implement App's broker github-app secret, and a separate review App (SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET) for two-merges and counter-control; a model route (LEGION_E2E_MODEL_ROUTE), the real test repository (SINGLE_NODE_REPOSITORY), a Legion checkout (--source), and Go to build the binaries unless --kit is supplied; engine-events also needs Go with --kit"
     },
     {
       "script": "prod-run.sh",

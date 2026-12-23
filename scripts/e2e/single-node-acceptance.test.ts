@@ -254,3 +254,73 @@ describe("the agents' stop and the GitHub read-back", () => {
     expect(r.err).toContain("legion/SN1-1");
   });
 });
+
+describe("engine-only startup credentials", () => {
+  for (const scenario of ["two-merges", "counter-control", "engine-events"]) {
+    test(`${scenario} gets only its own NATS settings`, () => {
+      const work = mkdtempSync(join(dir, "startup-"));
+      const composeDir = join(work, "source", "packages", "envoy", "deploy", "compose");
+      mkdirSync(composeDir, { recursive: true });
+      mkdirSync(join(work, "logs"));
+      writeFileSync(join(composeDir, "single-node.compose.yml"), "");
+      writeFileSync(join(work, "envoy-token"), "");
+      writeFileSync(join(work, "webhook-secret"), "");
+      writeFileSync(
+        join(work, "render"),
+        '#!/bin/sh\n[ "$1" = render ] || exit 1\n: >"$2/nats-daemon.seed"\nprintf "{}\\n"\n',
+        { mode: 0o755 }
+      );
+      const run = Bun.spawnSync(
+        [
+          "bash",
+          "-c",
+          `set -euo pipefail
+work=$1 scenario=$2
+source_root=$work/source root=$work evidence=$work
+nats_host=127.0.0.1 listener_container=fixture run_word=fixture review_app_id=1
+compose_project=fixture rig_service_wait=1 flags=$work/daemon-argv
+omp_home=$work profile=fixture state=$work realbin=$work rig_path=$PATH kit=$work
+dispatch_identity_listener_env=() app_key_unsets=() session_unsets=() dispatch_broker_daemon_env=()
+build_envoy_image() { envoy_image=fixture; }
+until_true() { :; }
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+go() {
+  [ "$scenario" = engine-events ] || fail "legacy startup built the engine helper"
+  cp "$work/render" "$3"
+}
+free_port() {
+  local port
+  port=$(cat "$work/port")
+  printf '%s\\n' "$((port + 1))" >"$work/port"
+  printf '%s\\n' "$port"
+}
+keep_port() { port_daemon=50003; }
+write_legion_config() { :; }
+legion_path() { printf '%s' "$2"; }
+start_kept() { printf '%s\\n' "$@" >"$flags"; daemon_pid=fixture; }
+await_start() { :; }
+${fn("start_envoy")}
+${fn("start_daemon")}
+printf '50000\\n' >"$work/port"
+start_envoy
+start_daemon`,
+          "legacy-rig",
+          work,
+          scenario,
+        ],
+        { env: { PATH: `${join(dir, "bin")}:${process.env.PATH}`, RECORDS: work } }
+      );
+      expect(run.stderr.toString()).toBe("");
+      expect(readFileSync(join(work, "docker"), "utf8")).toContain("up -d --wait");
+      expect(run.exitCode).toBe(0);
+      const compose = readFileSync(join(work, "envoy.compose.yml"), "utf8");
+      const args = readFileSync(join(work, "daemon-argv"), "utf8").split("\n");
+      const engine = scenario === "engine-events";
+      expect(compose).toContain("--port=50000");
+      expect(compose.includes("--config=/etc/nats/engine-nats.json")).toBe(engine);
+      expect(args.filter((arg) => arg.startsWith("NATS_DAEMON_NKEY_SEED_FILE="))).toEqual(
+        engine ? [`NATS_DAEMON_NKEY_SEED_FILE=${work}/nats-daemon.seed`] : []
+      );
+    });
+  }
+});
