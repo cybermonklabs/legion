@@ -114,8 +114,6 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 	return "Working copy: branch legion/" + workingCopyIssue + ", directory " + dir + "."
 }
 
-// workingCopyTaskOpening matches the complete workspace line, the implementation branch
-// instruction on the next line, and the start of the implementer's continue line.
 func workingCopyTaskOpening(text, line string) string {
 	const command = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`"
 	const continued = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
@@ -216,9 +214,6 @@ func (r *workingCopyRig) prompt(n int) string {
 	return prompts[n-1].Message
 }
 
-// other, with the owner's line inside the owner's text as the owner wrote it. The held task
-// opens with the workspace line, then the branch instruction and the implementer's continue
-// line. The prompt has the same opening, possibly preceded by notes.
 func (r *workingCopyRig) wantSent(sent, works, other string) {
 	r.t.Helper()
 	want, wrong := r.line(works), r.line(other)

@@ -409,7 +409,6 @@ func (m *newsModel) reenter() {
 	m.markOpenings(m.child)
 }
 
-// startReviewer runs every start of the child's reviewer and waits for the reviewer's machine.
 func (m *newsModel) startReviewer() {
 	m.t.Helper()
 	m.r.run(reviewerStarts)

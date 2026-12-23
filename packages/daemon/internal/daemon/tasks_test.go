@@ -191,8 +191,6 @@ func (r *tasksRig) startedAfter(task string, needs ...string) {
 	}
 }
 
-// startsFrom checks the head before the task's own work. For an implementing task, the agent
-// may have had to join more inputs after checking out the branch.
 func (r *tasksRig) startsFrom(task string, from ...string) {
 	r.t.Helper()
 	branch := claim.TaskBranch(r.key, task)
@@ -246,8 +244,6 @@ func (r *tasksRig) readsTheJoinedTree(also map[string]string) {
 	}
 }
 
-// examplePreparation checks the original tester ran after preparation and read the branch opened
-// by e's implementer, at d's passed head without an extra change.
 func (r *tasksRig) examplePreparation() {
 	r.t.Helper()
 	prep, test := r.stepOf("e", phase.Implementing, 1), r.stepOf("e", phase.Testing, 1)

@@ -946,7 +946,6 @@ func (j *joinedRun) copyAt(step taskStep, at string) string {
 	return j.inPod(step.dir, "rev-parse", "HEAD")
 }
 
-// firstTestRequest is c's first tester handoff at the head it read.
 func (j *joinedRun) firstTestRequest(c *stepClaimant, head string) api.HandoffCompleteRequest {
 	return api.HandoffCompleteRequest{Summary: joinedReport, Verdict: "fail", Commit: head, FailedTasks: []string{"a"},
 		Report: j.report(c.session, "test")}

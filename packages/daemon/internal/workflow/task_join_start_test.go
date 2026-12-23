@@ -441,7 +441,6 @@ func TestAHeldIssueBranchImplementerGetsPreparationWithoutLosingItsBrief(t *test
 	const copyLine = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
 	const continued = "Continue root. Issue: LEGION-208. Phase: implementing. Task: a. Step 2 of 2: implementer."
 	held := *waiting.ChildrenWait
-	// Before the cutover this generated brief had the same body and no preparation line.
 	body := taskAfterCopyOffer(t, "held implementer", held.Task, copyLine, legion208Prepare)
 	hasPrefix(t, "held implementer", body, continued)
 	holds(t, "held implementer", body, "Handoff: plan version 1 (")

@@ -228,11 +228,6 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
 }
 
-// gateOpened starts the first steps of an admitted member whose tree's gate is open. It settles
-// the plan first (planFirstStep). The issue stands at admitted: the waiting line
-// A child's own architect starts before its first worker (StartFirstPhase says why here). Its
-// start has no phase, entry or slot mark and names a task only while the next change carries a
-// request (requestedTask). The outbox tries an issue's starts one at a time, oldest first,
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err

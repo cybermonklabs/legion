@@ -383,7 +383,6 @@ func (l *tasksLive) stepWaitsForAgent() {
 	l.note("k's claim %s, session %s, works x's step", k.token, k.session)
 	l.yWaits(l.tasks()["y"], "while k works x's step")
 	l.workStep(k, x)
-	// X's newly runnable reviewer does not have to finish before k starts y.
 	start := l.takeStartsOf("y")["y"]
 	c := start.agent
 	y, _ := taskStepOf(start.prompt)

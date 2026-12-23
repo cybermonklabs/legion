@@ -173,8 +173,6 @@ func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) rec
 		MergedIntoIssueBase: intoIssue, MergedAsOwn: !intoIssue, Failing: []string{}}
 }
 
-// An own-merge retry must not be told to recreate the deleted branch. The reporter must accept
-// the merged head while that branch is absent on origin.
 func (l *issueBranchAfterMergeLive) ownMerge() {
 	t := l.t
 	issue := l.issues[0]
@@ -220,7 +218,6 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	}
 }
 
-// Merging into another issue does not make that merge a completion of this issue.
 func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	t := l.t
 	issue, carrier := l.issues[1], l.issues[3]
@@ -262,7 +259,6 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	}
 }
 
-// The next-change prompt gives the implementer enough information to prepare its own branch.
 func (l *issueBranchAfterMergeLive) nextChange() {
 	t := l.t
 	issue := l.issues[2]
@@ -293,7 +289,6 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	run := func(args ...string) (string, error) {
 		return workspace.RunCommand(ctx, procgroup.NoReaper, time.Minute, began, l.fixture.Env, ws.Dir, nil, args)
 	}
-	// Stand in for the role's authenticated gh command with the existing GitHub fixture.
 	roleGitHub := githubrest.Client{API: l.github.url, Token: "fixture-implementer"}
 	create := func(repo, ref, commit string) (bool, error) {
 		return false, roleGitHub.Post(ctx, "/repos/"+repo+"/git/refs", map[string]string{"ref": ref, "sha": commit}, nil)
@@ -330,7 +325,6 @@ func (l *issueBranchAfterMergeLive) workspace(issue string) string {
 	return located.Dir
 }
 
-// nextChangeWorkspace uses the shared clone layout required by branch preparation.
 func (l *issueBranchAfterMergeLive) nextChangeWorkspace(issue string) workspace.Workspace {
 	t := l.t
 	t.Helper()
@@ -345,7 +339,6 @@ func (l *issueBranchAfterMergeLive) nextChangeWorkspace(issue string) workspace.
 		}
 	}
 	l.fixture.Run(state, "jj", "git", "clone", "--colocate", l.origin.Dir(), located.Clone)
-	// Keep the origin's repository identity but send Git traffic to the test's bare repository.
 	url := workspace.GitHubURL(located.Repo)
 	l.fixture.Run(located.Clone, "git", "config", "url."+l.origin.Dir()+".insteadOf", url)
 	l.fixture.Run(located.Clone, "git", "config", "remote.origin.url", url)

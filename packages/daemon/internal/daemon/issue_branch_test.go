@@ -24,7 +24,6 @@ import (
 
 const branchBaseCommit = "c0ffee0123456789abcdef0123456789abcdef01"
 
-// branchCreated and branchExists are the stand-in's responses to a reference creation.
 var (
 	branchCreated = func() (int, string) {
 		return http.StatusCreated, `{"ref":"refs/heads/legion/LEGION-208","object":{"sha":"` + branchBaseCommit + `"}}`
@@ -34,8 +33,6 @@ var (
 	}
 )
 
-// branchGitHub records reference creation separately from reads so tests can tell
-// whether a daemon touched the remote branch.
 type branchGitHub struct {
 	url           string
 	mu            sync.Mutex
@@ -106,8 +103,6 @@ func (t roleTokens) ReadToken(_ context.Context, role appauth.AppRole, owner str
 	return appauth.Lease{Token: string(role) + "-app-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
-// branchAdmission records release/v7.1 as the root's base so the test can detect
-// provisioning that falls back to main.
 type branchAdmission struct {
 	runner *outbox
 	rt     *fake.Runtime

@@ -93,8 +93,6 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 			if winner == "" {
 				return fmt.Errorf("%w\nOrigin still has no %s.", refusal, ref)
 			}
-			// A first start excluded the start revision's ancestry from its check for
-			// unheld work. Only take that path if the newly created ref holds that start.
 			if s.Base == "" && winner != at {
 				return fmt.Errorf("%w\nOrigin has %s at %s instead of the start revision %s.", refusal, ref, winner, at)
 			}
@@ -118,7 +116,6 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 		if task.Dir != issue.Dir {
 			return StartedAt{}, prepare()
 		}
-		// The new branch will hold the start revision's ancestry, even if no local bookmark does.
 		return startAtBranch(run, jj, dir, s.Branch, "", at, at, prepare)
 	}
 	started, err := startAtBranch(run, jj, dir, s.Branch, base, s.MergedHead, at, prepare)
@@ -155,8 +152,6 @@ func originStartTips(git func(args ...string) (string, error), ref, startRef str
 	return old, at, nil
 }
 
-// fallbackStartTip prefers the recorded origin/HEAD branch if origin still has it.
-// Use its live tip, not the clone's cached commit. If the branch is gone, use live HEAD.
 func fallbackStartTip(git func(args ...string) (string, error), missingRef string) (base, at string, err error) {
 	const trackingPrefix = "refs/remotes/origin/"
 	recorded, err := git("for-each-ref", "--format=%(symref)", trackingPrefix+"HEAD")
@@ -200,7 +195,6 @@ func fallbackStartTip(git func(args ...string) (string, error), missingRef strin
 }
 
 func checkBranchOrigin(git func(args ...string) (string, error), issue Workspace, gitDir string) error {
-	// An insteadOf rewrite changes the transport, not the repository named in the GitHub call.
 	configured, err := git("config", "--get", "remote.origin.url")
 	if err != nil {
 		return err
@@ -250,14 +244,12 @@ func moveOriginBranch(git func(args ...string) (string, error), ref, old, at str
 	if fetchURL != pushURL {
 		return fmt.Errorf("cannot move %s: origin pushes to a different destination than it reads", ref)
 	}
-	// A push may have moved origin since the ancestry read.
 	if _, err := git("push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+old, "origin", at+":"+ref); err != nil {
 		return fmt.Errorf("move %s from %s to %s on origin: %w", ref, old, at, err)
 	}
 	return nil
 }
 
-// Fetch an object without changing the bookmarks read by the working-copy safety check.
 func needOriginCommit(git func(args ...string) (string, error), id string) error {
 	if _, err := git("cat-file", "-e", id+"^{commit}"); err == nil {
 		return nil
@@ -277,7 +269,7 @@ type StartedAt struct {
 	From       string
 	At         string
 	BehindBase bool
-	// Base is the branch Prepare used for a next change, including a default fallback.
+
 	Base string
 }
 

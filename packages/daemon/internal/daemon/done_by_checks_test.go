@@ -1707,7 +1707,6 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 	}
 }
 
-// prepareRepairBranch stands in for the agent preparing its branch before opening a repair.
 func (g *doneByChecksGitHub) prepareRepairBranch(branch string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()

@@ -297,8 +297,6 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 				t.Fatalf("queued brief owner part: want present = %t, got %q", want, held)
 			}
 
-			// The new schema has removed the issue_branch row that preceded this start.
-			// Queue only the supervise start that survived the migration, with its old words.
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				version := record.PlanVersion{Issue: key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: at}
@@ -416,8 +414,6 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 					saved := d
 					control.change(&saved)
 					want := saved.Task
-					// Old next-change metadata is not an implementation command for a reader,
-					// merger or separate retro. Its checkout instructions still get refreshed.
 					if control.name == "next_change" && tc.at != phase.Implementing {
 						want = got
 					}

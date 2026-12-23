@@ -19,8 +19,6 @@ func Head(ctx context.Context, github githubrest.Client, repo ghrepo.Repository,
 	return commit, err
 }
 
-// errNoRef is Head's answer for a branch GitHub does not have: errNoCommit, told apart from an
-// answer of a branch that names no commit.
 var errNoRef = fmt.Errorf("%w", errNoCommit)
 
 // NoBranch says whether err is Head's answer for a branch GitHub does not have.

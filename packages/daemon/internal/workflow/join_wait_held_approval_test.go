@@ -72,7 +72,6 @@ func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			// The new reviewer has not yet reported ancestry. Review A's exact head.
 			r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 			f, key := r.f, r.f.issue.Key
 			rejection := r.review(2, "head-a", "changes_requested", "Again.")
@@ -110,8 +109,6 @@ func TestADismissedRequestLeavesWithTheAttestationWait(t *testing.T) {
 		for _, dismiss := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s dismissed=%t", exit, dismiss), func(t *testing.T) {
 				t.Parallel()
-				// The new review has not yet reported ancestry. Put its pull request at A's
-				// exact head so the request can return A without guessing what it contains.
 				r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 				f, key := r.f, r.f.issue.Key
 				rejection := r.review(2, "head-a", "changes_requested", "Again.")
@@ -248,7 +245,6 @@ func TestJoinWaitMoveADismissedHeldApprovalPassesNothing(t *testing.T) {
 	ends := map[string]end{}
 	for _, variant := range []string{"held", "held then dismissed", "dismissed then held"} {
 		t.Run(variant, func(t *testing.T) {
-			// At this point the new review has no ancestry report. Use A's exact head.
 			r := rejoinedAtItsReviewer(t, "head-a", "head-a")
 			f, apply, key := r.f, r.apply, r.f.issue.Key
 			mustTake(t, "the second request for changes", apply("review-2", r.review(2, "head-a", "changes_requested", "Again.")))

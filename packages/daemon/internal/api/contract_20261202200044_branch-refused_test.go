@@ -15,8 +15,6 @@ func init() {
 		entry:  branchRefusedContract,
 		states: func(*testing.T) []State { return []State{branchRefusedState()} },
 		answers: func(*testing.T) map[AnswerID]answerFixture {
-			// The field census marshals bodies without shaping. Give it the historical
-			// wire bodies separately from the inputs the routes serve at every contract.
 			contract := entryNumber(branchRefusedContract)
 			historical := stateFor(branchRefusedState(), contract, contract, nil)
 			return map[AnswerID]answerFixture{

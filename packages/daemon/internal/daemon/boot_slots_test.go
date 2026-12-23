@@ -170,36 +170,22 @@ const issueSlotsMigration = 20261103183833
 
 const dispatchValueSequencesMigration = 20261120055717
 
-// preReleaseStore leaves issueSlotsMigration pending so the upgrade can run its backfills over
-// seeded records. It also leaves dispatchValueSequencesMigration and the fence migrations
-// pending (storeWithholding).
-// migration it still runs. No test of the first boot writes the copy of Dispatch's issues before
-// it migrates, so dispatchValueSequencesMigration finds no row of the copy and marks no project
-// for a refill.
 func preReleaseStore(t *testing.T) *store.Store {
 	t.Helper()
 	st, _ := storeWithholding(t, "legion_first_boot", issueSlotsMigration, dispatchValueSequencesMigration)
 	return st
 }
 
-// dispatch_issue_refills among them). The fixtures leave it pending alongside their other
-// omissions, and Store.Migrate applies it after them in version order.
 const treeFenceMigration = 20261222035058
 
 const blockerMergeReadsMigration = 20261222161319
 
 const sharedReturnReportsFenceMigration = 20261222161205
 
-// workerEventsFenceMigration installs worker-event triggers that call the tree fence.
 const workerEventsFenceMigration = 20261223023410
 
-// daemonTaskWritesRemovedMigration drops branch_refusals and close_comments, which
-// treeFenceMigration still needs. An older fixture replaying the fence must stop before this
-// migration so the upgrade installs the fence before dropping those tables.
 const daemonTaskWritesRemovedMigration = "20261223110655_daemon_task_writes_removed.up.sql"
 
-// storeWithholding opens a test database and seeds its schema with
-// migrateBeforeDaemonTaskWritesRemoval. It returns the store and its URL.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -212,9 +198,6 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 	return st, dsn
 }
 
-// migrateBeforeDaemonTaskWritesRemoval applies the migrations before the daemon task writes
-// removal, except the named versions, the tree fence and the migrations that use its function. A later
-// Store.Migrate applies everything left pending.
 func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, versions ...int) {
 	t.Helper()
 	all, err := migrations.All()

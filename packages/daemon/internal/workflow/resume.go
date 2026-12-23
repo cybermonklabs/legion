@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// booted is the daemon's boot (intake.DaemonBooted). It does five things, in this order.
-// Finally, the boot has the core settle the saved join waits in running trees that the fact
-// would not otherwise settle (recoverLegacyJoinWaits).
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
@@ -70,10 +67,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
 }
 
-// recoverLegacyJoinWaits finds current tasks still waiting for branch preparation that the
-// daemon no longer performs. Leave issues already set to settle to the normal fact pass;
-// it gives their pending starts to the core before settling. The core still decides whether
-// each saved start can run, using the task's input revisions and child holds in the record.
 func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
 	var candidates []string
 	for _, issue := range owners.issues {

@@ -249,7 +249,6 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
-  // A pull request can arrive during the check. Its presence does not tell us which copy the check used.
   if (of === "step" && input.step?.phase === "step" && report !== undefined) {
     const head = reportHead(report, COMMIT_ID_PATTERN);
     if (head === undefined) {

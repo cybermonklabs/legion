@@ -383,12 +383,6 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 	return open, nil
 }
 
-// (dispatch://INFRA-3178/spec R4). A leave closes no pull request, so the notice names each pull
-// request of the child's set that remains open (toldPullRequests). It also names each recorded
-// issue under the child that is not done, with its status, in key order. The move ends the child
-// alone, so an issue under it in the workflow runs on and one out of the workflow stays out
-// (record.Beneath, over members, the tree's records). A child with nothing to name gets the
-// first sentence alone. The record holds no state that says a pull request is in the merge
 func leftNotice(child record.Issue, status string, names []string, members []record.Issue) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
 	switch {
@@ -592,7 +586,6 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 	return pr.ChangedAfter(other)
 }
 
-// into a join branch of a base that pr's change went on through is told now (strandedNotice).
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]

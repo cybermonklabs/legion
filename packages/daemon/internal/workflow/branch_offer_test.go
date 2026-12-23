@@ -19,7 +19,7 @@ func TestBranchOfferUsesTheRecordedStartingRef(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := textPlan(textTask{id: "a", roles: []string{"implementer"}}, textTask{id: "b", roles: []string{"implementer"}, needs: tc.needs})
-			stored.Tasks[0].State = record.TaskDone // This generation has not recorded a passed head.
+			stored.Tasks[0].State = record.TaskDone
 			issue := record.Issue{Key: joinTextKey, DefaultBranch: "release/current", Repo: "acme/widgets"}
 			text := branchOfferText(t, issue, stored, stepPlace(1))
 			if !strings.Contains(text, "legion working-copy --branch legion/"+joinTextKey+".b --from ") || !strings.Contains(text, tc.from) {

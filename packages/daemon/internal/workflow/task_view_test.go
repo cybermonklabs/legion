@@ -113,7 +113,6 @@ func taskMovesRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task st
 	})
 }
 
-// its own starts directly unless the workflow's normal start holds it.
 func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task string, trigger TriggerKind, reason string) {
 	t.Helper()
 	taskMovesRaw(t, pool, engine, key, task, trigger, reason)
@@ -178,7 +177,6 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 		if !moved {
 			t.Fatal("A's approved last step did not pass")
 		}
-		// Read before this transaction settles or commits.
 		stored, err := engine.store.Plan(ctx, tx, root.Key, root.Generation)
 		if err != nil {
 			return err

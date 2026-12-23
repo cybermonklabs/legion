@@ -98,9 +98,6 @@ type taskTextDelivery struct {
 	refreshCopy bool
 }
 
-// withCurrentWorkerText refreshes branch instructions and adds reports for the entry that is
-// still open at the recorded task place. A retro beside the merge has its own open-run fence:
-// its task can stand at the merge while its brief names the retro.
 func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store, issue *record.Issue, stored *record.StoredPlan, taskID string, target taskTextDelivery, hasOwnerText bool, task string) (string, error) {
 	if target.retro {
 		generation := stored.Version.Generation
@@ -167,8 +164,6 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 	return withSharedReturnReports(ctx, tx, records, issue.Key, run.Ref, active.PassedHead, task)
 }
 
-// branchBriefPlace identifies the worker's place, not just the task's cursor. A joined
-// reviewer is queued under the lead step's phase, but the brief names the reviewer's own.
 func branchBriefPlace(active record.PlanTask, steps []record.PlanStep, run record.Run, queued phase.Phase) (record.TaskPlace, bool) {
 	ref := run.Ref.Place()
 	place := record.TaskPlace{Kind: ref.Kind, Position: ref.Place}

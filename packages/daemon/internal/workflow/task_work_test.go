@@ -36,8 +36,6 @@ type workTask struct {
 
 const workBranch = "legion/LEGION-208.b"
 
-// seedWorkTasks puts a at its tester's step on its own pull request and z waiting on a and b.
-// The issue's pull request #42 stays on the issue's branch for the cases where b has no branch.
 func seedWorkTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, state record.TaskState, place record.TaskPlace) {
 	t.Helper()
 	seedTasks(t, pool, root.Key, root.Generation,
@@ -50,7 +48,6 @@ func seedWorkTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, state re
 		Branch: branch, Base: "main", HeadSHA: "head-a", Failing: []string{}})
 }
 
-// seedWork puts b in the state the case names, with its branch, pull request or run where given.
 func seedWork(t *testing.T, task workTask) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)

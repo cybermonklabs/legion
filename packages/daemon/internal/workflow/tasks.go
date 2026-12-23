@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone requires usable revisions for each input the start will record, including
-// implementation inputs carried through checks. Runs without attestation require final done
-// for each direct need instead.
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	for _, need := range task.Needs {
 		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
@@ -108,7 +105,6 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if len(steps) == 0 {
 			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
 		}
-		// Arriving at the first step clears the saved start, so read it before moving.
 		row, _ := stored.TaskOf(id)
 		begun := row.WaitedStart
 		if begun.StepWaitFrom == "" && !begun.StartFirst && !begun.StartMovedBack &&
@@ -167,7 +163,6 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return nil
 }
 
-// given, including the reason and readmission the waiting start carried.
 func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild,
 	begun record.WaitedStart) error {
 	from := s.at()

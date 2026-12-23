@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// branchClient reads the issue's repository as GitHub serves it now, using the existing
-// Implement App's token for that owner, including when the issue predates a transfer.
 func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubrest.Client, error) {
 	recorded, err := issue.Repository()
 	if err != nil {
@@ -33,8 +31,6 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 	return github, nil
 }
 
-// readBranchTask finds the task whose ancestry the row can still read. An earlier generation,
-// a lingering tree or a removed task has no work.
 func (r *outbox) readBranchTask(ctx context.Context, row record.OutboxRow, generation uint64, id string) (record.Issue, *record.StoredPlan, record.PlanTask, error) {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -61,7 +57,6 @@ func (r *outbox) readBranchTask(ctx context.Context, row record.OutboxRow, gener
 	return issue, stored, task, nil
 }
 
-// inputsNotContained lists the missing input IDs and their commit IDs in task ID order.
 func inputsNotContained(sources, contained map[string]string) string {
 	var missing []string
 	for _, id := range slices.Sorted(maps.Keys(sources)) {
@@ -72,9 +67,6 @@ func inputsNotContained(sources, contained map[string]string) string {
 	return strings.Join(missing, ", ")
 }
 
-// The recorded ancestry read proves the needing task's second fence. The outbox makes a GitHub
-// outage or an input still at work a durable wait, without network calls under the project lock.
-// An input
 func (r *outbox) readTaskAttestations(ctx context.Context, row record.OutboxRow, payload record.TaskAttestationRead) error {
 	issue, stored, task, err := r.readBranchTask(ctx, row, payload.Generation, payload.Task)
 	if err != nil || stored == nil {

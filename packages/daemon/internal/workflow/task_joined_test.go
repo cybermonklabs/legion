@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// joinWaits plants a legacy branch-preparation wait on a running task and returns its attempt.
 func joinWaits(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, task string) int {
 	t.Helper()
 	var attempt int
@@ -188,8 +187,6 @@ func TestAStoppedAttesterPinsUpdatedInputsAtANewAttempt(t *testing.T) {
 	}
 }
 
-// adds f, `implementer:f tester:check-f`, needing nothing, z needing a and f. f's first step
-// comes due at once.
 func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(string, intake.Fact) intake.Result) (record.Issue, record.ChildrenWait) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Reviewing)

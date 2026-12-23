@@ -737,7 +737,6 @@ func migrateThrough(t *testing.T, store *Store, version int) int {
 	return applied
 }
 
-// migrationsThrough reads the embedded migrations up to and including version.
 func migrationsThrough(t *testing.T, version int) []migrations.Migration {
 	t.Helper()
 	all, err := migrations.All()

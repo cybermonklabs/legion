@@ -713,8 +713,6 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
 			return intake.Result{}, err
 		}
-		// Re-ask this task's round when its pull request merges into a join branch. Otherwise
-		// an approval saved before the merge keeps the task in reviewing.
 		if pr.Linked || own {
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 				return intake.Result{}, err
@@ -920,7 +918,6 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.Pul
 	return stackedCheckPath{}, nil
 }
 
-// task's.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
 	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
@@ -1436,8 +1433,6 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	return nil, e.waitEntered(ctx, tx, issue, view, pr)
 }
 
-// When the task's own pull request has merged on the issue's base, the closed sibling is not
-// reported as lost work (closedAfterMerge).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1543,9 +1538,6 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 	return nil
 }
 
-// closingMerge finds the merge that already carried the work of the closed sibling pull request.
-// An own merge onto another issue's branch qualifies only once a later merge carries it onto a
-// branch that is not another issue's (stackedCheckPath.carrier).
 func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
 	if closed.Task == "" {
 		return nil, nil
@@ -1576,7 +1568,6 @@ func (e *Engine) closedAfterMerge(ctx context.Context, tx pgx.Tx, issue record.I
 	return err
 }
 
-// and tells nobody: no `pr-merged` and no close notice. It answers whether it
 func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.PullRequest, what string, made time.Time) (bool, error) {
 	if pr.State == record.PullRequestMerged || made.IsZero() {
 		return false, nil

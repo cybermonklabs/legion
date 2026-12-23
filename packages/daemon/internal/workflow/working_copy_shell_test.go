@@ -67,8 +67,6 @@ func TestALaterRoleReusesItsWorkingCopyWithoutCreatingAnOriginRef(t *testing.T) 
 	if len(spans) == 0 {
 		t.Fatalf("reviewer's offer has no command: %q", offer)
 	}
-	// Do not let a regression issue a remote request. Both the CLI's creating mode
-	// and a direct GitHub call must be visible even if a surrounding shell ignores their exit.
 	const guard = `legion() { printf 'forbidden legion %s\n' "$*" >&2; exit 91; }
 gh() { printf 'forbidden gh %s\n' "$*" >&2; exit 92; }
 `

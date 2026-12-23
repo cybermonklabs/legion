@@ -702,7 +702,6 @@ func TestADeferredFirstStartKeepsItsProvenanceWithoutReinterpretingLegacyWork(t 
 						keyedTask{id: "y", steps: []string{step}, needs: needs, state: record.TaskWaiting},
 						keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 					if wait == record.StepWaitJoin {
-						// A legacy wait remains parked while its input x is not done.
 						seedTaskBranch(t, pool, root.Key, "y", claim.TaskBranch(root.Key, "y"))
 						seedRecord(t, pool, func(tx pgx.Tx) error {
 							records := record.NewStore()

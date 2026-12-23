@@ -161,7 +161,6 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }
 
-// A fresh copy can reuse a legacy plan, but not a reader's preparation from the previous run.
 func (e *Engine) stopFreshUnpreparedReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier *record.StoredPlan) error {
 	var copied *record.StoredPlan
 	merging, _ := earlier.MergingTask()

@@ -136,9 +136,6 @@ type startMarks struct {
 	obligationGeneration uint64
 }
 
-// file, in its own turn. A current copy does not move, so a later task can name the same start.
-// A change that merged nothing in its own repository names no start. A task with a branch of its
-// own prepares it from its recorded inputs.
 func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, task string, entry int64, marks startMarks) error {
 	move := newsOfTheIssue
 	if marks.reasserts {
@@ -169,9 +166,6 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 	return nil
 }
 
-// startAtOf gives an implementation step on the issue's own branch the instruction
-// to prepare it. A separate task branch starts from its own inputs. The starting merge comes
-// from the issue's own repository (record.Issue.NextChangeStart), not from a linked repository.
 func startAtOf(s TaskScope, role claim.Role) *record.StartAt {
 	issue := s.issue
 	if !record.OnNextChange(issue) || (s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key)) {

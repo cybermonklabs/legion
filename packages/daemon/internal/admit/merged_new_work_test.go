@@ -1426,7 +1426,6 @@ func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		mnwClosedRoot(t, pool, false, false)
-		// The retained merge row belongs to a different pull request than the issue's snapshot.
 		startMerge := record.Merge{Number: 12, Base: "release/v2", Head: "head-12"}
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutPullRequest(t.Context(), tx, record.PullRequest{
@@ -1483,7 +1482,6 @@ func TestEveryMergedContinuationKeepsItsStartMerge(t *testing.T) {
 		mnwClosedRoot(t, pool, true, false)
 		member := mnwIssue(mnwMember, mnwRoot, new(mnwRoot), phase.Implementing, "in_progress", 2)
 		member.NextChange, member.NextChanges = 2, 1
-		// The issue's merge snapshot below is deliberately different from the merge its worker starts from.
 		startMerge := record.Merge{Number: 10, Base: "release/v1", Head: "head-10"}
 		member.NextChangeStart = startMerge
 		putIssue(t, pool, member)

@@ -26,9 +26,6 @@ const (
 	dropOutboxKindsMigration       = 20261207062440
 )
 
-// migrateBeforePullRequestRekey keeps pull_requests keyed by issue and branch. It withholds the
-// rekey, its dependent migrations, and the drop of outbox_kinds, which the rekey still writes to.
-// The daemon's boot applies everything pending in version order.
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
 	migrateBeforeDaemonTaskWritesRemoval(t, st,

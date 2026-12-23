@@ -70,7 +70,6 @@ func hasPrefix(t *testing.T, who, task, want string) {
 	}
 }
 
-// taskAfterCopyOffer checks the workspace and command, then returns the task after the offer line.
 func taskAfterCopyOffer(t *testing.T, who, task, workspace, command string) string {
 	t.Helper()
 	hasPrefix(t, who, task, workspace)
@@ -264,7 +263,7 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	stored.Version.Source = record.PlanSourceOwner
 	stored.Tasks[0].State, stored.Tasks[0].PassedHead = record.TaskPassed, newer
 	stored.Tasks[1].JoinedInputs = map[string]string{"a": pinned}
-	stored.Steps["b"][1].Type = plan.TypeReview // An owner-defined pass/fail role, not the built-in reviewer.
+	stored.Steps["b"][1].Type = plan.TypeReview
 
 	critic := branchOfferText(t, issue, stored, stepPlace(2))
 	body := taskAfterCopyOffer(t, "critic", critic, issueCopy, "Use the issue's working copy for read-only inspection.")
@@ -275,8 +274,6 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
 		"git/refs", "Merge each listed commit", "push the result")
 
-	// The input exists on origin but is not in the issue's shared clone. Run the brief's
-	// commands without opening a task copy, and read the recorded commit, not the newer ref.
 	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
 		t.Fatalf("pinned input is already local before the fetch: %s", out)
 	}

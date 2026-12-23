@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// implementer and reviewer with no key; x and y need nothing and each starts with implementer
-// with the key k; and e needs a, d, x and y, with an implementer preparing its branch for a
-// custom check. A step of the key owner other than acceptance is another issue's work,
-// which this head does not carry, so the plan holds none.
 var keyedAgentsPlan = tasksPlan{order: []string{"c", "d", "a", "x", "y", "e"},
 	needs: map[string][]string{"c": nil, "d": {"c"}, "a": nil, "x": nil, "y": nil, "e": {"a", "d", "x", "y"}},
 	steps: map[string]string{"c": "implementer:cd reviewer:r", "d": "implementer:cd reviewer:r", "a": "implementer reviewer",

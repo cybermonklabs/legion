@@ -624,8 +624,8 @@ counter_legacy_branch_visible() {
   [ -n "$branches" ]
 }
 
-# GitHub stamps reviews and branch activity to whole seconds. Begin a new second after the
-# setup work so its recorded GitHub times cannot overlap the control.
+
+
 counter_window_start() { sleep 1; date -u +%FT%TZ; }
 
 counter_reviews_visible() {
@@ -658,8 +658,8 @@ counter_blind() {
 
 counter_review_replay() {
   local review=$evidence/counter/review blind=$evidence/counter/github-blind
-  # Re-read the live evidence without its outbox entries. Vary one match field at a time,
-  # leaving the recorded GitHub review ID intact so each mismatch can catch a missing check.
+
+
   bun -e '
     import assert from "node:assert/strict";
     const [counter, evidence, blind, posted, direct, otherIssue] = process.argv.slice(1);
@@ -938,8 +938,8 @@ run_counter_control() {
   printf '%s\n' "# Idle counter control" "" "Do not register a plan or write to GitHub." >"$work/spec.md"
   new_run counter-idle "$work/spec.md"
   idle_issue=$issue idle_dir=$run_dir
-  # In the older build, admission makes a branch. Create both issues before either starts,
-  # while the runner can still prove that the project's GitHub namespace is unused.
+
+
   if [ "$has_reviews" = t ]; then
     printf '%s\n' "# Review counter control" "" \
       "Open one scratch pull request for a one-line file, with no merge. Use it to compare a role's own GitHub write with a review submitted through Legion." >"$work/spec.md"
@@ -965,8 +965,8 @@ EOF
   runner watch --until-role architect --timeout 600 >/dev/null
   if [ "$has_reviews" = f ]; then
     begin control-legacy
-    # Sources from before submit_review can still show the real branch creation of admission.
-    # The driver does not insert a row, delete a ref, or ask the daemon to repeat the write.
+
+
     until_true 300 "GitHub to show the legacy source's branch from admission" counter_legacy_branch_visible
     ended=$(now)
     verdict=$(count_writes legacy --repo "$repo" --issue "$issue" --since "$admission_start" --until "$ended")
@@ -979,8 +979,8 @@ EOF
   fi
 
   begin control-observed-zero
-  # Parking the idle issue produces real supervise activity; no work or pull request exists
-  # to write. Start after admission, including the setup writes a historical source may make.
+
+
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
   dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null

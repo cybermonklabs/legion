@@ -184,8 +184,6 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 }
 
-// seedLegacyTasksPlan represents a plan accepted before the architect had to give a
-// test-only or review-only task its own preparation step.
 func (r *tasksRig) seedLegacyTasksPlan(p tasksPlan) {
 	r.t.Helper()
 	artifact := r.document("plan.md", r.planText(p))

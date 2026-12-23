@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startTaskCopy assigns the branch named in the brief, then reloads the plan so the
-// start uses that branch.
 func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue, task := s.issue, s.walk.Task
 	if _, err := e.store.AssignTaskBranch(ctx, tx, s.taskID); err != nil {
@@ -31,7 +29,6 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 	return nil
 }
 
-// snapshotTaskInputs records the input revisions before a start can compose its brief.
 func (e *Engine) snapshotTaskInputs(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
 	issue, stored, task := s.issue, s.plan, s.walk.Task
 	inputs, ready := stored.JoinInputs(task)
@@ -41,7 +38,6 @@ func (e *Engine) snapshotTaskInputs(ctx context.Context, tx pgx.Tx, s *TaskScope
 	if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task, "", inputs); err != nil {
 		return err
 	}
-	// A start held for children composes its brief before reloading the plan.
 	for i := range stored.Tasks {
 		if row := &stored.Tasks[i]; row.Task == task {
 			row.JoinedHead, row.JoinedInputs = "", inputs
@@ -65,8 +61,6 @@ func (e *Engine) StartCarriedTask(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), *restart, startMarks{freshSession: restart.StartFresh})
 }
 
-// taskJoined applies the ancestry read. Results from the removed preparation operation
-// have no effect, even if a carried task still has a legacy wait.
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	if !fact.ReadAttestations {
 		return intake.Result{}, nil

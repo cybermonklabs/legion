@@ -15,7 +15,6 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 	return e.startWith(ctx, tx, s, role, begun, startMarks{}, pull)
 }
 
-// startWaited sends a persisted or restarted step's start with marks. An explicit
 func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
 	pull, err := e.waitedPull(ctx, tx, s, begun)
 	if err != nil {
@@ -36,7 +35,6 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		begun.Readmission = readmissionIn(ctx, s.issue.Key)
 	}
 	if role == "" || s.walk.Wait == record.StepWaitJoin {
-		// The settle recovers legacy waits using the start already saved on the row.
 		return nil
 	}
 	var err error

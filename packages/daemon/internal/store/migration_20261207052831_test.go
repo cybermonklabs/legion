@@ -22,12 +22,6 @@ const legacyReviewerRunsVersion = 20261210084214
 
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMainVersions lists the migrations deferred until the historical step-run upgrade, in
-// stamp order. The upgrade adds the step runs and legacy reviewer runs, then updates their
-// generation bounds, adds the sign-off time and drops the round columns read by the step-run
-// backfill. Owner plan selections and attestation block identity need the generation added to
-// step_starts. The tree fence protects sign-offs and selections, and the shared-return,
-// blocker-merge and worker-event triggers need its function.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
 	signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion,
 	sharedReturnReportsFenceVersion, blockerMergeReadsVersion, AttestationBlockIdentityVersion,

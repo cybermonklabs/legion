@@ -65,7 +65,6 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 		sub: newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect), third: newLiveClaimIn(t, h, "LEGION-208", "LEGION-212", claim.RoleArchitect)}
 }
 
-// legacyReader records a completed reviewer-only task as an older daemon could leave it.
 func legacyReader(t *testing.T) (planWorld, dispatch.DocumentBlock, dispatch.DocumentBlock) {
 	t.Helper()
 	w := newPlanWorld(t, true)
@@ -116,7 +115,6 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 
 func TestAFreshRunStopsAnUnpreparedTaskFromAnEarlierPlan(t *testing.T) {
 	w, _, _ := legacyReader(t)
-	// Admission has opened a fresh generation for a child whose earlier run did not merge.
 	if _, err := w.h.store.Pool().Exec(t.Context(), `update issues set generation = 2 where key = 'LEGION-209'`); err != nil {
 		t.Fatalf("record a fresh generation: %v", err)
 	}
@@ -632,8 +630,6 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 					if err := records.MarkRunStarted(ctx, tx, key, 1, tree, at.Add(-time.Hour), true); err != nil {
 						return err
 					}
-					// Closing the child seeds a as done. Its implementation pass also records
-					// the revision that a later task can use.
 					if err := records.SetPassedHead(ctx, tx, key, 1, "a", passedHead); err != nil {
 						return err
 					}

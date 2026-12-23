@@ -108,8 +108,6 @@ func TestARestartedReviewerWhileATaskVerifiesReturnsNoInput(t *testing.T) {
 	if a := tasks["a"]; a.State != record.TaskPassed || a.Counts.Pass != 0 {
 		t.Fatalf("after the todo a = %s, pass %d; want it passed: the restart of r returns nothing", a.State, a.Counts.Pass)
 	}
-	// Model a stored ancestry proof of the actual pull request head. A saved input
-	// revision alone cannot make a GitHub rejection at a different commit fail A.
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		return record.NewStore().SetJoinedHeads(t.Context(), tx, waitRoot, r.Generation, "r", "head-r", map[string]string{"a": "head-a"})
 	})
@@ -251,7 +249,6 @@ func TestAnApprovedRestartedReviewerDoesNotCloseTheVerifying(t *testing.T) {
 	}
 }
 
-// restartAttester stops r and restarts it by a person's todo.
 func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	t.Helper()
 	apply := applyFactsRaw(t, rig.pool, rig.engine)
@@ -268,8 +265,6 @@ func restartAttester(t *testing.T, rig *waitRig, merged bool) {
 	mustTake(t, "a person's todo on the stopped root", apply("todo", todo))
 }
 
-// restartedAttesterReport supplies the ancestry evidence the completion route reads
-// for the active first step. The start itself saved only the input revisions.
 func restartedAttesterReport(t *testing.T, rig *waitRig, gen uint64, role claim.Role, agent claim.Agent, verdict, report string) intake.HandoffComplete {
 	t.Helper()
 	r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]

@@ -203,7 +203,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "task joined":
-				// Plant a wait from the previous release and recover it through the current settle.
 				joinWaits(t, pool, key, 1, "b")
 				settleOnce(t, pool, engine, key)
 			default:

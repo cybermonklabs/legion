@@ -36,8 +36,6 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 				applyRefusingNothing(t, pool, engine, next)
 			}
 			if !tc.child {
-				// Give the replacement review real work to read without taking over a's old
-				// pull request or advancing b, whose newer run is the competing recipient.
 				give(2, keyed(t, "a", "", []string{"implementer", "tester", "reviewer"}))
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
 					Number: 46, Branch: claim.TaskBranch(key, "d"), Base: "main", HeadSHA: "head-d", Failing: []string{}})

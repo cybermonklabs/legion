@@ -28,7 +28,6 @@ const (
 	foreignOther   = "OTHER-9"
 )
 
-// refusingOwnerTokens makes GitHub unavailable without recording an owner or an installation.
 type refusingOwnerTokens struct{}
 
 func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {

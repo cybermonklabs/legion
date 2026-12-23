@@ -16,13 +16,8 @@ import (
 
 const testerVerdictLabel = "Tester's verdict"
 
-// reviewerVerdictLabel labels the review's decision, with the head it read, beside the tester's
-// verdict: approved or changes_requested, as the reviewer's phases row keeps it.
 const reviewerVerdictLabel = "Reviewer's verdict"
 
-// over its current standing. A generated brief or a carried join can receive the current
-// branch instructions. Other saved work is returned as recorded. The standing,
-// saved report, selection and reason supply the brief. An agent wait keeps all of begun.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
 		return refreshBranchPreparation(issue, at, begun.StartTask)
@@ -146,7 +141,6 @@ func refreshBranchPreparation(issue record.Issue, at Standing, saved string) str
 		replaceBranchInputsNote + workingCopyEnd + body
 }
 
-// The input section follows the generated step header, before any author or handoff text.
 var savedBranchInputs = regexp.MustCompile(
 	"^(?: Input revisions:(?: [^\\s`]+ at `[^`\\r\\n]+`\\.)+)?" +
 		"(?: For task [^\\s`]+, read its input commit with `git ls-remote --exit-code origin [^`\\r\\n]+`\\.)*" +
@@ -155,8 +149,6 @@ var savedBranchInputs = regexp.MustCompile(
 		"| Ask the architect for the missing input commits for tasks [^\\r\\n]+? before you prepare this branch\\." +
 		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?")
 
-// The old first-step header could tell the worker to repair and push a daemon join.
-// Match that generated section before the saved reason, reports and owner text.
 var legacyBranchInputs = regexp.MustCompile(
 	"^ This task starts from (?:the work of task |the joined work of tasks )[^.\\r\\n]+\\." +
 		"(?: GitHub could not (?:join the work of |merge the join branch )[^\\r\\n]*?" +
@@ -167,7 +159,6 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 		return saved
 	}
 	if kind == branchPrepareOffer {
-		// A previous refresh may have inserted its input instructions before Continue.
 		if note, rest, ok := strings.Cut(body, workingCopyEnd); ok {
 			inputs := " " + note
 			if note == noBranchInputsNote || savedBranchInputs.FindString(inputs) == inputs {
@@ -179,8 +170,6 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 	if view != "" {
 		view = " " + view
 	}
-	// The title can contain the issue and phase words. Match the full generated step header
-	// before replacing input instructions, not just the issue and phase.
 	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerHeader)
 	if !ok {
 		return saved
@@ -198,8 +187,6 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 	return line + at.offer + body[:len(body)-len(rest)] + at.branchInputs + rest[len(previous):]
 }
 
-// generatedContinue recognizes the current opening of a worker brief without using
-// the title, which can change while the start is held. Do not inspect the saved body.
 func generatedContinue(text, key string, at phase.Phase) bool {
 	_, ok := generatedContinueTail(text, continuePhase(key, at))
 	return ok
@@ -294,9 +281,6 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason strin
 	return taskReported(issue, at, startReport(issue, handoff, at.reports), reason)
 }
 
-// taskReported composes the brief with the preceding report. A start that waited for daemon
-// preparation or for its agent keeps that report and names the task's current pull requests.
-// The report comes before the pull request lines and the reason.
 func taskReported(issue record.Issue, at Standing, report, reason string) string {
 	text := taskOpening(issue, at) + at.lines + report + at.own + at.pullNotes + at.links
 	if reason != "" {
@@ -309,9 +293,6 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 	return handoff.StepTask != "" && handoff.StepTask == to.task && handoff.StepPlace > 0 && handoff.StepPlace < to.place
 }
 
-// each sentence after a space. A start that waits for its agent keeps the report as written.
-// The standing names the task's pull request when the agent starts. A report given as a reason
-// passes the zero priorReports and names the report whole.
 func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) string {
 	var text string
 	if handoff.HandoffRecord != "" {
@@ -372,15 +353,12 @@ func deploymentStepReport(place int, step, verdict, summary string) string {
 	return text
 }
 
-// taskOpening puts the working copy line before text from Dispatch so a send can replace it
-// without reading the title. The branch preparation command, when present, follows that line.
 func taskOpening(issue record.Issue, at Standing) string {
 	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
 const continueOpening = "Continue "
 
-// continueLine follows a worker's working copy line and any branch preparation command. It names
 func continueLine(issue record.Issue, at phase.Phase) string {
 	text := continueOpening + issue.Title + continuePhase(issue.Key, at)
 	if view := viewSentence(issue); view != "" {

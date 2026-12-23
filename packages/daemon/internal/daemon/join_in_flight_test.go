@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// joinMigrations lists the migration suffixes to leave pending while seedOldDefaultSteps writes
-// the old rows. The seed has no join fields and writes phases.last_handoff and phases.rounds,
-// which boot drops. Leaving out run_retros.task_attestations lets boot default the existing row
-// to false. Boot creates task_attestations before adding its block identities and creates both
-// task_attestations and submitted_reviews before installing the fence and its dependent triggers.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
 	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
 	"_attestation_block_identity.up.sql", "_tree_fence.up.sql", "_shared_return_reports_fence.up.sql",
@@ -112,9 +107,6 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 	return nil
 }
 
-// newOldDefaultStepsRig seeds an issue in testing and one in implementing, each using the earlier
-// release's serial default steps. The fixture leaves joinMigrations and the daemon task write
-// removal and later migrations for boot.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

@@ -327,7 +327,6 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		if starts && s.plan.TaskAttestations && !s.plan.Implements(w.Task) {
 			row, _ := s.plan.TaskOf(w.Task)
 			if stopped || row.Counts.Pass > 0 {
-				// A stopped attester may have waited at no act for its inputs to pass again.
 				attempt, err := e.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, w.Task)
 				if err != nil {
 					return err

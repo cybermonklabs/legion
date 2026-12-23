@@ -238,9 +238,6 @@ func mergedIssue(t *testing.T) (v *issueVolume, ws, head string) {
 	return v, ws, head
 }
 
-// useRefCreateEndpoint directs git to the fixture repository while making the command's
-// GitHub ref-create call use the fixture's GitHub CLI. Only a create of an absent ref can
-// succeed through this endpoint.
 func (v *issueVolume) useRefCreateEndpoint(t *testing.T) {
 	t.Helper()
 	const url = "https://github.com/acme/widgets.git"
@@ -372,8 +369,6 @@ func TestWorkingCopyRefusesToMoveABranchOnAnUnrecognizedOrigin(t *testing.T) {
 	const ref = "refs/heads/" + branch
 	v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "update-ref", ref, head)
 
-	// issueCopy has replaced origin with a different repository (a bare repo at a
-	// local path). It has the right branch and tip but is not the issue's origin.
 	code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", head)
 	if got := v.remoteCommit(t, ref); got != head {
 		t.Errorf("unrecognized origin's %s moved from %s to %s", branch, head, got)

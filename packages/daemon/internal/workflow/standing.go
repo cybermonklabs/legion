@@ -50,7 +50,6 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	return workingCopyOf(issue, at, name, dir), nil
 }
 
-// workingCopyOffer renders the start commit or tells the worker which ref supplies it.
 func workingCopyOffer(issue record.Issue, branch, name, revision, startRef string) string {
 	from := shellprefix.Word(revision)
 	var resolve string
@@ -82,7 +81,6 @@ const preparedCopyOpening = "Open this task's working copy: `"
 const legacyCheckoutOpening = "` makes this task's working copy where it is not there yet and prints its directory." +
 	" With a `legion` that has no working-copy command: `"
 
-// preparedCopyOffer keeps an existing copy or checks out an existing branch from origin.
 func preparedCopyOffer(branch, name string) string {
 	return preparedCopyOpening + taskCopyFallback(branch, name, "", "", false) + "`." +
 		" The command keeps an existing copy. If there is no copy, it checks out the branch from origin." + workingCopyEnd
@@ -125,8 +123,6 @@ func pastCopyOffer(text, name string) (string, copyOfferKind) {
 	}
 }
 
-// taskCopyFallback runs in the shared clone to avoid snapshotting edits in the issue's workspace.
-// For an agent-prepared branch, create the remote ref over REST before fetching it.
 func taskCopyFallback(branch, name, revision, startRef string, create bool) string {
 	dir := shellprefix.Word(strings.ToLower(name))
 	at, origin := shellprefix.Word(branch), shellprefix.Word(branch+"@origin")
@@ -658,9 +654,6 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	return at, nil
 }
 
-// keepIssueBranchDeleted protects completion at the historical merged head: the plugin can only
-// report that head while the issue branch is absent on origin. Another task's or repository's
-// merge does not count, and a next change needs the branch again.
 func keepIssueBranchDeleted(issue record.Issue, branch string, own *record.PullRequest) bool {
 	issueBranch := claim.IssueBranch(issue.Key)
 	if (branch != "" && branch != issueBranch) || record.OnNextChange(issue) ||
@@ -674,7 +667,6 @@ func keepIssueBranchDeleted(issue record.Issue, branch string, own *record.PullR
 	return repo == "" || strings.EqualFold(repo, own.Repo)
 }
 
-// taskStepText anchors the generated branch instructions before the earlier steps' reports.
 func taskStepText(w Walk, words []string, place record.TaskPlace) string {
 	lines := taskSentence(w)
 	if place.Kind == record.PlaceStep {
@@ -686,8 +678,6 @@ func taskStepText(w Walk, words []string, place record.TaskPlace) string {
 const readInputsOpening = "Use the issue's working copy for read-only inspection."
 const missingInputRevisions = " Ask the architect for the missing input revisions before you continue."
 
-// Implementation steps prepare the branch. Steps that have neither prepared a branch nor a
-// pull request read the pinned inputs in the issue's working copy.
 func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir WorkspaceDir, w Walk, place record.TaskPlace, told planTold) (Standing, error) {
 	branch := w.Branch
 	if branch == "" {

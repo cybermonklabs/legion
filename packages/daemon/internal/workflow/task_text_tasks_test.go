@@ -22,10 +22,6 @@ const (
 	aNow = "Do a. Write its manual too."
 )
 
-// tasks with steps of their own. Task a (`implementer reviewer`) and b (`planner implementer:b
-// tester:bt`) need nothing; c (`implementer:c tester`) needs both, so it is the task that merges.
-// At the first step, a's implementer reads "Do a.", b's planner reads "Do b.", and c waits. Each
-// worker keeps its own run row (heldTaskOf reads it on its task's scope).
 func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})

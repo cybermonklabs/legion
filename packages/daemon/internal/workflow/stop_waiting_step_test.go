@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// waitingSteps seeds the stored waits of y and d. Task m runs its implementer keyed k; task y
-// waits for the same agent, and d's tester still has a wait for branch preparation saved by the
-// earlier release. Task z needs m, y and d and is the only task that merges. This answers the
-// pool, engine, issue and function that applies a fact.
 func waitingSteps(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)

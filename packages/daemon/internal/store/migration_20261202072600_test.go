@@ -21,8 +21,6 @@ func refusedBy(err error, code, constraint string) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == code && pgErr.ConstraintName == constraint
 }
 
-// The predecessor's kinds are fixed here so the check catches a missing kind even when
-// the live daemon no longer queues it.
 var kindsBeforeTaskCopies = []string{
 	"dispatch_status", "dispatch_message", "notice", "controller_notice", "supervise", "gate_seed",
 	"linger_close", "workspace_remove", "issue_branch", "issue_suspend", "check_wake",

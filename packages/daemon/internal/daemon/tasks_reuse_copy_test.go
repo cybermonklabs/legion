@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// last task, needs both and checks their work without a pull request.
 var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer tester reviewer", "c": "implementer input-check"}}

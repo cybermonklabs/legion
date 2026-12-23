@@ -28,8 +28,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
-			// The acceptance-only case resumes work with an already prepared pull request.
-			// Finishing A pins its revision; it does not prove what B's head contains.
 			const implemented = "head-b"
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)
@@ -41,11 +39,9 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 					t.Fatalf("B's implementation started with joined head %q and inputs %v; want no joined head and A at head-a",
 						started.JoinedHead, started.JoinedInputs)
 				}
-				// B's worker prepared and pushed head-b. The snapshot alone does not prove ancestry.
 				if result := completeRaw(t, f.pool, f.engine, "b-impl-without-read", done); !result.Unspent || result.Refusal == nil || result.Refusal.Code != "ATTESTATION_OLD_HEAD" {
 					t.Fatalf("B's implementation without an ancestry read = %+v (refusal %+v), want unspent ATTESTATION_OLD_HEAD", result, result.Refusal)
 				}
-				// completeRaw starts after the API's ancestry check, so supply the proof it would send.
 				done.AttestationRead = &intake.AttestationRead{
 					Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
 					Head: implemented, Inputs: map[string]string{"a": "head-a"},

@@ -9,8 +9,6 @@ import (
 
 const taskPullRequestRows = `select row(id, kind, issue, payload, attempts, next_at, last_error)::text from outbox order by id`
 
-// These rows belong to a release before the daemon stopped writing task branches.
-// Seed their stored form so this test does not require a current encoder or decoder.
 func queueHistoricalTaskAndWaitKinds(t *testing.T, st *Store) {
 	t.Helper()
 	tag, err := st.Pool().Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
@@ -22,7 +20,6 @@ func queueHistoricalTaskAndWaitKinds(t *testing.T, st *Store) {
 	}
 }
 
-// The newer migration deletes the two historical task kinds before this rollback can exercise them.
 const taskWriteFixtureEnd = daemonTaskWritesRemovedVersion - 1
 
 func TestMainWithoutTheSQLKindCatalogTakesTaskAndWaitKinds(t *testing.T) {

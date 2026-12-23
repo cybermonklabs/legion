@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An implementation run enters on a branch prepared by its agent, not by an outbox row.
 func (r *taskBranchRig) seedImplementationRun(t *testing.T, id, base string) record.Run {
 	t.Helper()
 	issue := taskBranchIssue
@@ -189,7 +188,6 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 			a := r.github.Commit(t, aBranch, map[string]string{"a.txt": "input\n"}, "A's passed work")
 			ctx := t.Context()
 			place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
-			// The implementation starts from A's recorded pass, then passes at its own head.
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
 					return err
@@ -212,7 +210,6 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 			}
 			head := r.github.Commit(t, branch, map[string]string{"c.txt": "own work\n"}, "C's passed work")
 			if tc.readBefore {
-				// The previous release prepared this task through an outbox row.
 				if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := recordtest.SeedLegacyJoinWait(ctx, tx, taskBranchIssue.Key, 1, "c", time.Now())
 					return err
@@ -231,7 +228,6 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "c", head); err != nil {
 					return err
 				}
-				// Only the read's comparison can say that C's passed head still contains A.
 				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "c", head, map[string]string{"a": a}); err != nil {
 					return err
 				}

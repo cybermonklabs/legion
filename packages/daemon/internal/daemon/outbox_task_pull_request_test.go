@@ -57,7 +57,6 @@ func TestLinkedMergeTakesTheMergeOfATaskWithoutItsOwnPullRequest(t *testing.T) {
 			fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "update-ref", "refs/heads/"+branch, head)
 			var ownNumber int
 			if tc.withOwn {
-				// The preparation agent, not the daemon, supplies the task's own pull request.
 				agent := githubrest.Client{Token: "preparation-agent", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse(issue.Repo))}
 				var pull githubrest.PullRequest
 				if err := agent.Post(ctx, "/pulls", map[string]string{"title": fmt.Sprintf("%s: %s", issue.Key, sink),

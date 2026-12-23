@@ -1125,8 +1125,6 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	c := keyed(t, "c", " Again.", []string{"implementer:c", "tester:check-c"}, "a")
 	merge := keyed(t, "m", "", mSteps, "a", "b")
 	if keep {
-		// Keep the legacy attester unchanged. Version 2 updates the running merger's brief
-		// instead; changing or restarting C's old reader is not a valid new plan.
 		c = keyed(t, "c", "", []string{"tester:c"}, "a")
 		merge.Text += " Recheck the accepted inputs before merging."
 	}

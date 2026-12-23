@@ -221,8 +221,6 @@ func (st *stepping) startCarriedTask(ti int, t Task) {
 		}
 	}
 	if !ready && !implements(t) {
-		// An attester's saved restart can be at a later step. Keep its place and exact
-		// start until it can run there; startReady would enter its first step instead.
 		return
 	}
 	if !ready {
@@ -235,7 +233,6 @@ func (st *stepping) startCarriedTask(ti int, t Task) {
 	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID})
 }
 
-// The start pins the inputs. It does not prove that any pull request head contains them.
 func withInputSnapshot(t Task, inputs []Input) Task {
 	t.Wait, t.JoinedHead, t.JoinedInputs = "", "", inputs
 	t.ReadCompared, t.ReadComparedKnown = nil, false

@@ -162,8 +162,6 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return waits[issue.Key].Open, err
 }
 
-// TASK_NOT_AT_PHASE, each changing nothing. A task at accepting with a legacy join wait is
-// refused SIGNOFF_JOIN_WAITING until its first step starts (signOffRefusal).
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -250,8 +248,6 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)
 }
 
-// Sign-off cannot move a task past its first step while the settle has not recovered its
-// legacy join wait.
 func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
 		standing, err := standingScopeOn(issue, stored)

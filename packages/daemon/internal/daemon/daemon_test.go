@@ -2106,8 +2106,6 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		t.Fatalf("open the daemon's store: %v", err)
 	}
 	defer st.Close()
-	// The admission transaction has committed. Check for a queued branch write as well as any
-	// request already sent, so a slow outbox cannot hide a branch write.
 	var title string
 	var queuedBranch bool
 	if err := st.Pool().QueryRow(ctx, `select title, exists (select 1 from outbox where issue = $1 and kind = 'issue_branch')

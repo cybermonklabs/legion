@@ -72,8 +72,6 @@ func (a *keptLaneAudit) ran(site string, row record.OutboxRow) {
 	}
 }
 
-// a live lease on the row itself, which only a simulated crash leaves standing, or a live
-// lease on another row of its issue's lifecycle lane. Other rules apply too.
 func keptBrokenRule(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) (string, error) {
 	var leased bool
 	if err := tx.QueryRow(ctx, "select coalesce(lease_until > $2, false) from outbox where id = $1", row.ID, now).

@@ -19,7 +19,6 @@ import (
 
 var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHead: strings.Repeat("0", 39) + "3"}
 
-// startLine is the opening of each next-change task, through its branch preparation command.
 const startLine = "Start your working copy at this change's branch before you change a file: " +
 	"`if legion working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null; then " +
 	"legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003; else "
@@ -248,7 +247,6 @@ esac
 	})
 }
 
-// startFallbackOf runs the command the task gives a role with no working-copy command in its binary.
 func startFallbackOf(t *testing.T, at StartAt) string {
 	t.Helper()
 	return "legion() { return 127; }; " + startCommandOf(t, at)

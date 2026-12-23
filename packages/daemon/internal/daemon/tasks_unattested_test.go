@@ -27,8 +27,6 @@ import (
 var unattestedReason = api.PlanReason{Task: "a", Reason: "task a has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, " +
 	"implementer at step 1, or a task that needs a with a tester or reviewer step and no step of the type implementation."}
 
-// version 2. ownerAccepts identifies a's own sign-off: it is not an attestation. control keeps a
-// stored plan whose downstream built-in tester attests a.
 type unattestedShape struct {
 	name              string
 	plan              tasksPlan
@@ -41,14 +39,11 @@ var unattestedShapes = []unattestedShape{
 	{name: "no_reader", plan: tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer"}}},
 	{name: "reader_attests_itself", plan: tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"b": {"a"}},
 		steps: map[string]string{"a": "implementer", "b": "implementer tester"}}},
-	// Version 1 has a custom reader of a; version 2 deletes it and makes m depend directly on a.
 	{name: "version_removes_reader", plan: tasksPlan{order: []string{"a", "c", "m"}, needs: map[string][]string{"c": {"a"}, "m": {"c"}},
 		steps: map[string]string{"a": "implementer", "c": "input-check", "m": "implementer tester"},
 		text:  map[string]string{"c": "Check a's committed work and report pass or fail."}}, removeWhileAWorks: "c"},
-	// The owner's acceptance follows the implementer but does not attest its work.
 	{name: "reader_review_does_not_attest", plan: tasksPlan{order: []string{"a"},
 		steps: map[string]string{"a": "implementer acceptance:owner"}}, ownerAccepts: true},
-	// The legacy control: a downstream built-in tester at its original step attests a.
 	{name: "control_independent_attester", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
 		steps: map[string]string{"a": "implementer", "c": "tester"}}, control: true},
 }
@@ -347,7 +342,6 @@ func (r *tasksRig) statesOf(task string) string {
 	return out.String()
 }
 
-// assertAWaitedForC fails the test unless a stood passed, not done, when c's reader was taken.
 func (r *tasksRig) assertAWaitedForC(at phase.Phase) {
 	r.t.Helper()
 	for _, step := range r.walked {

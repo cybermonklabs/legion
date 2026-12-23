@@ -12,8 +12,6 @@ import (
 
 var errNoCommit = errors.New("GitHub named no commit")
 
-// refCommit reads the commit a ref names. A 404 for the ref means it does not exist;
-// any other failed read returns GitHub's error.
 func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, bool, error) {
 	var read struct {
 		Object struct {

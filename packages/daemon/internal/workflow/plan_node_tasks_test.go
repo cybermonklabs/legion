@@ -135,8 +135,6 @@ func recreateTask(t *testing.T, c recreation) {
 	records := record.NewStore()
 	evidence := record.Attestation{Issue: root.Key, Generation: root.Generation, Task: "a", Attester: "c", Position: 1,
 		Entry: 1, SourceHead: "source", ReadHead: "joined", Verdict: "pass"}
-	// Plant the saved joins and verdict before the daemon boots. Cases with no work have the verdict
-	// of a carried task but no run in this generation; the other cases keep their real tester run.
 	token := claim.Token(treeRoleToken(t, root.Key, claim.RoleTester))
 	var oldStep string
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -221,7 +219,6 @@ func recreateTask(t *testing.T, c recreation) {
 		tester.Text = "The same task with changed instructions."
 	}
 	if c.state == record.TaskStopped {
-		// The edit rewrites a stopped task's steps, unlike a text edit of a running task.
 		tester.Steps = []plan.Step{{Role: "implementer", Key: "c"}, {Role: "tester"}}
 	}
 	mustTake(t, "the text edit", give(2, a, tester, d, e))
@@ -278,8 +275,6 @@ func recreateTask(t *testing.T, c recreation) {
 		if err != nil || len(before) != 0 {
 			t.Fatalf("the new task inherited evidence: %+v (%v)", before, err)
 		}
-		// Use the same stored evidence key and source head to exercise the attempt fence across
-		// blocks. This is a store write, not a report from the recreated task's implementer.
 		evidence.Attempt, evidence.Verdict = recreated.JoinAttempt, "fail"
 		if err := records.PutAttestation(ctx, tx, evidence); err != nil {
 			return err

@@ -569,8 +569,6 @@ func (r *tasksRig) openPullOf(branch string) int {
 	return 0
 }
 
-// prepareLegacyTask simulates an external agent preparing the branch of a stored plan that had
-// no implementation step. The agent uses its own clone and sends a real pull request to the fixture.
 func (r *tasksRig) prepareLegacyTask(c *stepClaimant, step taskStep, inputs ...string) {
 	r.t.Helper()
 	if len(inputs) == 0 {
@@ -852,8 +850,6 @@ func (r *tasksRig) taskRows() map[string]taskRow {
 	return tasks
 }
 
-// observe keeps, for each task the store holds running or done for the first time, the state
-// of every task at that moment (firstRunning).
 func (r *tasksRig) observe() {
 	r.t.Helper()
 	states := r.taskStates()
