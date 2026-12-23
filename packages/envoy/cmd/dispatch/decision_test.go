@@ -99,7 +99,7 @@ func decide(t *testing.T, decider *api.Decider) error {
 	if err == nil && result.Fault != "" {
 		t.Fatalf("the decision ended %s: %s", result.Fault, result.Detail)
 	}
-	if err == nil && result.Answers["fixture"].Noul != 0.9 {
+	if got := result.Answers["fixture"].Noul; err == nil && (got == nil || *got != 0.9) {
 		t.Fatalf("the typed decision returned %+v", result.Answers)
 	}
 	return err
@@ -332,7 +332,10 @@ func TestDecisionModelBootServesLeasedSocketClient(t *testing.T) {
 			State:     json.RawMessage(`{"fixture":"test"}`),
 			Questions: map[string]agentloop.Question{"fixture": {Type: "noul", Instructions: "Does the fixture match?"}},
 		}})
-	if err != nil || answer.Decision == nil || answer.Decision.Answers["fixture"].Noul != 0.9 {
+	if err != nil || answer.Decision == nil {
+		t.Fatalf("decision from the configured server = %+v, %v", answer, err)
+	}
+	if got := answer.Decision.Answers["fixture"].Noul; got == nil || *got != 0.9 {
 		t.Fatalf("decision from the configured server = %+v, %v", answer, err)
 	}
 	if calls := standIn.calls(); len(calls) != 1 || calls[0] != "Bearer fixture-bearer" {

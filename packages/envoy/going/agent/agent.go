@@ -43,6 +43,9 @@ type Config struct {
 	Slots           int
 	Hooks           bool
 	Watchdog        time.Duration
+	// PlanConfidence is the configured minimum probability for Do's judgments.
+	// Zero leaves typed planning disabled.
+	PlanConfidence float64
 }
 
 // errStuck is Run's end once the watchdog counted stuckLimit goroutines stuck.

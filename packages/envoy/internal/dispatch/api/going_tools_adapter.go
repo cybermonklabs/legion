@@ -23,18 +23,14 @@ import (
 // goingCandidateRead takes a resolved caller and a Doer bound to the same person. Exact issue
 // reads need a project check here: the issue detail handler reads a known key without it.
 func (s *server) goingCandidateRead(ctx context.Context, doer GoingDoer, caller model.Actor, name string, raw json.RawMessage) (agentwire.CallAnswer, error) {
-	var visibility []byte
 	visible := func(keys []string) (map[string]bool, error) {
-		if visibility == nil {
-			viewer, err := s.viewerOf(ctx, caller)
-			if err != nil {
-				return nil, err
-			}
-			visibility = access.VisibilityArgument(viewer)
+		viewer, err := s.viewerOf(ctx, caller)
+		if err != nil {
+			return nil, err
 		}
 		rows, err := s.deps.Store.Pool.Query(ctx, `
 			select candidate.key from unnest($1::text[]) as candidate(key)
-			where `+access.IssueProjectClause("candidate.key", "$2"), keys, visibility)
+			where `+access.IssueProjectClause("candidate.key", "$2"), keys, access.VisibilityArgument(viewer))
 		if err != nil {
 			return nil, err
 		}
@@ -177,10 +173,22 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 			query.Set("include", "children")
 		}
 		answer, err := get(goingtools.Issue, map[string]string{"key": issue}, query)
-		if err != nil || answer.Status != http.StatusOK || answer.Cut || !children {
+		if err != nil || answer.Status != http.StatusOK || answer.Cut {
 			return answer, err
 		}
-		return goingVisibleCandidateChildren(answer, visible)
+		// Read current visibility again after the facing route returns. Its
+		// issue detail read alone cannot attest the parent's project access.
+		if children {
+			return goingVisibleCandidateChildren(answer, issue, visible)
+		}
+		allowed, err := visible([]string{issue})
+		if err != nil {
+			return agentwire.CallAnswer{}, err
+		}
+		if !allowed[issue] {
+			return agentwire.CallAnswer{Status: http.StatusNotFound}, nil
+		}
+		return answer, nil
 	}
 
 	version := ""
@@ -257,7 +265,7 @@ func (s *server) goingReadCandidates(ctx context.Context, doer GoingDoer, name s
 
 // goingVisibleCandidateChildren keeps the direct children the person may read. A child's detail
 // rollup spans its entire subtree, including private projects, so this projection omits rollups.
-func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
+func goingVisibleCandidateChildren(answer agentwire.CallAnswer, parent string, visible func([]string) (map[string]bool, error)) (agentwire.CallAnswer, error) {
 	var detail map[string]json.RawMessage
 	if err := json.Unmarshal(answer.Body, &detail); err != nil {
 		return agentwire.CallAnswer{}, err
@@ -270,13 +278,20 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 	if err := json.Unmarshal(detail["children"], &children); err != nil {
 		return agentwire.CallAnswer{}, err
 	}
-	keys := make([]string, len(children))
-	for i, child := range children {
-		keys[i] = child.Key
+	if children == nil {
+		return agentwire.CallAnswer{}, errors.New("the issue read did not enumerate its children")
+	}
+	keys := make([]string, 1, len(children)+1)
+	keys[0] = parent
+	for _, child := range children {
+		keys = append(keys, child.Key)
 	}
 	allowed, err := visible(keys)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
+	}
+	if !allowed[parent] {
+		return agentwire.CallAnswer{Status: http.StatusNotFound}, nil
 	}
 	kept := children[:0]
 	for _, child := range children {
@@ -284,6 +299,9 @@ func goingVisibleCandidateChildren(answer agentwire.CallAnswer, visible func([]s
 			kept = append(kept, child)
 		}
 	}
+	// The current issue detail enumerates all direct children before this
+	// projection. Any redaction makes the list unusable for a split.
+	answer.CompleteChildren = len(kept) == len(children)
 	detail["children"], err = json.Marshal(kept)
 	if err != nil {
 		return agentwire.CallAnswer{}, err

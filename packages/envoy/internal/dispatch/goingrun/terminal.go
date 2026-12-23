@@ -94,24 +94,28 @@ func commitEnd(ctx context.Context, tx pgx.Tx, id string, end End) error {
 	return nil
 }
 
+// addBudgetUsed is shared by terminal results and drafts that park for review.
+// Its arguments follow the run id: calls, working milliseconds, tokens,
+// model milliseconds, pace milliseconds and tool milliseconds.
+const addBudgetUsed = `budget_used = budget_used || jsonb_build_object(
+	'calls', coalesce((budget_used->>'calls')::int, 0) + $2,
+	'working_ms', coalesce((budget_used->>'working_ms')::bigint, 0) + $3,
+	'tokens', coalesce((budget_used->>'tokens')::int, 0) + $4,
+	'model_ms', coalesce((budget_used->>'model_ms')::bigint, 0) + $5,
+	'pace_ms', coalesce((budget_used->>'pace_ms')::bigint, 0) + $6,
+	'tool_ms', coalesce((budget_used->>'tool_ms')::bigint, 0) + $7)`
+
 // endRun requires the run row lock. The caller logs the returned record only after commit.
 func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record, error) {
 	record := modelrun.Record{Aid: "bar-run", Outcome: end.State}
 	var firstText *time.Time
 	var finished time.Time
 	if err := tx.QueryRow(ctx, `
-		update going_runs set state = $2, stop_reason = nullif($3, ''), lease_token = null, lease_owner = null,
-		  lease_ends_at = null, finished_at = statement_timestamp(),
-		  budget_used = budget_used || jsonb_build_object(
-		    'calls', coalesce((budget_used->>'calls')::int, 0) + $4,
-		    'working_ms', coalesce((budget_used->>'working_ms')::bigint, 0) + $5,
-		    'tokens', coalesce((budget_used->>'tokens')::int, 0) + $6,
-		    'model_ms', coalesce((budget_used->>'model_ms')::bigint, 0) + $7,
-		    'pace_ms', coalesce((budget_used->>'pace_ms')::bigint, 0) + $8,
-		    'tool_ms', coalesce((budget_used->>'tool_ms')::bigint, 0) + $9)
+		update going_runs set state = $8, stop_reason = nullif($9, ''), lease_token = null, lease_owner = null,
+		  lease_ends_at = null, finished_at = statement_timestamp(), `+addBudgetUsed+`
 		where id = $1::uuid
 		returning id::text, created_at, first_text_at, finished_at, (budget_used->>'tokens')::int
-	`, id, end.State, end.Reason, end.Used.Calls, end.Used.WorkingMS, end.Used.Tokens, end.Used.ModelMS, end.Used.PaceMS, end.Used.ToolMS).
+	`, id, end.Used.Calls, end.Used.WorkingMS, end.Used.Tokens, end.Used.ModelMS, end.Used.PaceMS, end.Used.ToolMS, end.State, end.Reason).
 		Scan(&record.Run, &record.Started, &firstText, &finished, &record.OutputTokens); err != nil {
 		return modelrun.Record{}, fmt.Errorf("end run %s: %w", id, err)
 	}

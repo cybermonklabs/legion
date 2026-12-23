@@ -587,14 +587,19 @@ func s7Replies(t *testing.T, db *store.Store, id string) string {
 
 func s7Start(t *testing.T, client agentwire.Client, model *goingtest.Model) func() {
 	t.Helper()
+	return s7StartWorker(t, client, agent.Config{Model: agentloop.Model{
+		ID: "s7-prose-fixture",
+		Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: model.URL,
+			Token: func(context.Context) (string, error) { return "s7-fixture-key", nil }},
+	}})
+}
+
+func s7StartWorker(t *testing.T, client agentwire.Client, config agent.Config) func() {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- agent.Run(ctx, client, agent.Config{Model: agentloop.Model{
-			ID: "s7-prose-fixture",
-			Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: model.URL,
-				Token: func(context.Context) (string, error) { return "s7-fixture-key", nil }},
-		}})
+		done <- agent.Run(ctx, client, config)
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()

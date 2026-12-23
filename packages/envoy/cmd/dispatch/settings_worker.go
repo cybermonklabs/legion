@@ -38,6 +38,8 @@ const (
 	workerChatAddr     = "DISPATCH_AGENT_CHAT_ADDRESS"
 	workerChatModel    = "DISPATCH_AGENT_CHAT_MODEL"
 	workerChatQuota    = "DISPATCH_AGENT_CHAT_TOKENS_PER_MINUTE"
+
+	workerPlanConfidence = "DISPATCH_AGENT_PLAN_CONFIDENCE"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -59,6 +61,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: workerChatAddr, Required: "when running `envoy-dispatch agent`", Description: "Chat gateway's allocated Service IP and port. The worker does not resolve it through DNS."},
 		{Name: workerChatModel, Required: "when running `envoy-dispatch agent`", Description: "The chat model alias the worker can call with the scoped gateway key."},
 		{Name: workerChatQuota, Required: "when running `envoy-dispatch agent`", Description: "The chat deployment's tokens-per-minute quota, of which the worker uses three quarters."},
+		{Name: workerPlanConfidence, Required: "when drafting Do plans", Description: "Minimum probability for a typed planning judgment. Set it from the held-out decision evaluation, in (0.5, 1]. If unset, Do refuses to draft a plan; other requests are unchanged."},
 		{Name: "DISPATCH_AGENT_SLOTS", Required: "no", Description: "Maximum number of runs this worker works at once. Defaults to one."},
 		{Name: "DISPATCH_AGENT_SOCKET", Required: "no", Description: "Unix socket set by the local test supervisor. Not used by a production worker."},
 		{Name: "XDG_RUNTIME_DIR", Required: "no", Description: "Parent directory for the local test supervisor's Unix socket."},
@@ -183,6 +186,13 @@ func resolvePrivateWorker(env settingValues) (agentwire.Client, agent.Config, er
 			return agentwire.Client{}, agent.Config{}, errors.New("DISPATCH_AGENT_SLOTS needs a positive integer")
 		}
 	}
+	var confidence float64
+	if raw := value(workerPlanConfidence); raw != "" {
+		confidence, err = strconv.ParseFloat(raw, 64)
+		if err != nil || !(confidence > .5 && confidence <= 1) {
+			return agentwire.Client{}, agent.Config{}, fmt.Errorf("%s needs a probability greater than 0.5 and at most 1", workerPlanConfidence)
+		}
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	var dialer net.Dialer
@@ -193,5 +203,5 @@ func resolvePrivateWorker(env settingValues) (agentwire.Client, agent.Config, er
 	model := agentloop.Model{ID: value(workerChatModel), Effort: "off", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.AnthropicMessages, BaseURL: base, Transport: transport,
 	}}
-	return client, agent.Config{Model: model, Slots: slots, TokensPerMinute: quota}, nil
+	return client, agent.Config{Model: model, Slots: slots, TokensPerMinute: quota, PlanConfidence: confidence}, nil
 }

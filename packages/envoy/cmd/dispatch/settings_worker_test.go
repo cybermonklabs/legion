@@ -45,6 +45,23 @@ func workerSettingCases() map[string]func(*testing.T) {
 			_, _, err := resolvePrivateWorker(envGetter(values))
 			workerSettingError(t, err, workerTLSCAFile)
 		},
+		workerPlanConfidence: func(t *testing.T) {
+			values := privateWorkerEnv()
+			_, cfg, err := resolvePrivateWorker(envGetter(values))
+			if err != nil || cfg.PlanConfidence != 0 {
+				t.Fatalf("missing policy must leave Do disabled without disabling other runs: %+v, %v", cfg, err)
+			}
+			for _, raw := range []string{"bad", "NaN", "Inf", "0", "0.5", "1.01"} {
+				values[workerPlanConfidence] = raw
+				_, _, err := resolvePrivateWorker(envGetter(values))
+				workerSettingError(t, err, workerPlanConfidence)
+			}
+			values[workerPlanConfidence] = "0.91"
+			_, cfg, err = resolvePrivateWorker(envGetter(values))
+			if err != nil || cfg.PlanConfidence != .91 {
+				t.Fatalf("worker confidence = %g, err = %v", cfg.PlanConfidence, err)
+			}
+		},
 		"DISPATCH_AGENT_SLOTS": func(t *testing.T) {
 			values := privateWorkerEnv()
 			values["DISPATCH_AGENT_SLOTS"] = "3"

@@ -84,8 +84,8 @@ type Decision struct {
 	// rubric's levels, as the number the API sent.
 	Score json.RawMessage `json:"score,omitempty"`
 	// Noul is a noul answer's probability that the answer is yes, or the statement true,
-	// from 0 to 1.
-	Noul float64 `json:"noul,omitempty"`
+	// from 0 to 1. Nil means the provider supplied no probability, not zero.
+	Noul *float64 `json:"noul,omitempty"`
 	// Box is a box answer's edges, an object of top, bottom, left and right, each a fraction
 	// of the image's height or width.
 	Box json.RawMessage `json:"box,omitempty"`
@@ -204,6 +204,12 @@ func Decide(ctx context.Context, req DecideRequest) (DecideResult, error) {
 		case len(answer.Answers) == 0 || answer.Usage == nil:
 			result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("the answer holds no answers or no usage: %.500q", raw)
 		default:
+			for name, d := range answer.Answers {
+				if d.Type == "noul" && (d.Noul == nil || *d.Noul < 0 || *d.Noul > 1) {
+					result.Fault, result.Detail = FaultMalformed, fmt.Sprintf("the noul answer %q needs a probability from 0 to 1", name)
+					return result, nil
+				}
+			}
 			result.Answers = answer.Answers
 			result.Usage = answer.Usage.priced(req.Model.Price)
 		}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -164,7 +165,44 @@ func (s *server) goingGrantCallerChecked(ctx context.Context, q queryer, run str
 	}
 	// A person's own sign-in holds every scope, as optionalActor resolves a browser's.
 	person := model.Actor{Kind: "user", ID: grant.login, Credential: personCredential, Proven: true}
-	return goingBarCaller(person, true, run), nil
+	caller := goingBarCaller(person, true, run)
+	caller.goingGrantKind = grant.kind
+	return caller, nil
+}
+
+func (c resolvedCaller) hasGoingSignIn() bool {
+	return c.goingGrantKind == goingGrantSignIn || c.goingGrantKind == goingGrantIAP
+}
+
+// holdPlannerSignIn serializes storing a typed result with cookie sign-out.
+// Call after checking the grant and visibility in the same transaction, so
+// revocation need not wait for either of those reads.
+func holdPlannerSignIn(ctx context.Context, q queryer, run string, caller resolvedCaller) *agentwire.Error {
+	if !caller.hasGoingSignIn() {
+		return goingAgentRefusal(agentwire.CodeGrantEnded, "typed planning needs a live sign-in")
+	}
+	if caller.goingGrantKind != goingGrantSignIn {
+		return nil
+	}
+	var matches bool
+	var expires *time.Time
+	err := q.QueryRow(ctx, `
+		select coalesce(g.generation = s.generation, false), g.expires_at
+		from going_run_grants g join user_sessions s on s.login = g.login
+		where g.run_id = $1::uuid and g.kind = 'sign_in' and g.login = $2
+		for share of s`, run, caller.actor.ID).Scan(&matches, &expires)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows), err == nil && !matches:
+		ended := goingGrantEnded{Reason: goingGrantSessionEnded}
+		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+	case err != nil:
+		return goingAgentFailed(agentwire.CallCall, err)
+	case expires == nil || !time.Now().Before(*expires):
+		ended := goingGrantEnded{Reason: goingGrantSignInExpired}
+		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Reason: ended.Reason, Message: ended.Error()}
+	default:
+		return nil
+	}
 }
 
 // goingSignInStands checks a sign-in grant as CookieIdentity checks the cookie it was made from:

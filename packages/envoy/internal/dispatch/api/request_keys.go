@@ -427,9 +427,10 @@ type resolvedCallerKey struct{}
 // which only a decision made before the request's own layers carries: a caller refused once is
 // told why rather than told its spent proof did not verify.
 type resolvedCaller struct {
-	actor model.Actor
-	human bool
-	err   error
+	actor          model.Actor
+	human          bool
+	err            error
+	goingGrantKind string
 }
 
 // resolvedCredential is the credential of the caller ctx carries (resolvedCallerKey) where that

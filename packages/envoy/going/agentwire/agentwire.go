@@ -43,6 +43,11 @@ const (
 	// KindReadType describes an installed type, not its records. CallRequest.Arguments
 	// names one type as {"type":"…"}; an unknown type returns only the installed type names.
 	KindReadType = "read_type"
+	// KindIssueCandidates reads a current issue or its direct children using dispatch_read.
+	// KindPeopleCandidates reads directory matches with {"query":"…","limit":50}.
+	// Both are private worker calls made under the run's live person grant.
+	KindIssueCandidates  = "issue_candidates"
+	KindPeopleCandidates = "people_candidates"
 	// KindGitHub is a read of a repository through the server's GitHub App.
 	KindGitHub = "github"
 	// KindWeb is a read of a public web address.
@@ -89,8 +94,8 @@ type LineAnswer struct {
 	Line string `json:"line"`
 }
 
-// PlanProposal is the plan a run's model proposed: what it does, in one or two sentences, and
-// its changes, in the order they run.
+// PlanProposal is the worker's draft: what it does, in one or two sentences, and
+// its changes in the order they run.
 type PlanProposal struct {
 	Summary string       `json:"summary"`
 	Changes []PlanChange `json:"changes"`
@@ -394,6 +399,8 @@ type ClaimedRun struct {
 	Words        string `json:"words"`
 	// Context may carry only page data resolved under the run's current grant.
 	Context json.RawMessage `json:"context,omitempty"`
+	// ActingLogin is present only on private Do claims of a live signed-in person.
+	ActingLogin string `json:"acting_login,omitempty"`
 	// Kind is RunNewIssue for a run of the line File as a new issue, and "" for a run of the
 	// person's words.
 	Kind string `json:"kind,omitempty"`
@@ -423,6 +430,8 @@ type ClaimedRun struct {
 	// and that no saved step of the run answers yet, in order: the agent runs each before the
 	// run's next model call.
 	Rows []PlanRun `json:"rows,omitempty"`
+	// HasPlan keeps a recovered Do run on its existing review or execution path.
+	HasPlan bool `json:"has_plan,omitempty"`
 	// Turns are the runs of the conversation before this one, oldest first, the last
 	// EarlierTurns of them: what the person asked in each and the note of each of its steps.
 	Turns []Turn `json:"turns"`
@@ -575,7 +584,10 @@ type CallRequest struct {
 	Row       *PlanRow        `json:"row,omitempty"`
 	// Proposal is a plan call's proposal, and Asked a review call's rows.
 	Proposal *PlanProposal `json:"proposal,omitempty"`
-	Asked    []int         `json:"asked,omitempty"`
+	// ParkPlan, when present on a private Do plan call, parks the new waiting
+	// plan in the same transaction. It carries only the worker's own usage.
+	ParkPlan *Budget `json:"park_plan,omitempty"`
+	Asked    []int   `json:"asked,omitempty"`
 	// Repository and Path are a GitHub read's: the repository as owner/name, and the path of the
 	// read under the repository's API path, such as "pulls/12".
 	Repository string `json:"repository,omitempty"`
@@ -614,6 +626,9 @@ type CallAnswer struct {
 	ETag        string          `json:"etag,omitempty"`
 	Replayed    bool            `json:"replayed"`
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
+	// CompleteChildren is attested only by a successful direct-children read
+	// that did not cut the result or redact any child.
+	CompleteChildren bool `json:"complete_children,omitempty"`
 }
 
 // EndRequest ends the run's turn in State, done, waiting for its person, stopped or failed, with

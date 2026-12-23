@@ -202,7 +202,10 @@ func TestLiveDecide(t *testing.T) {
 		t.Errorf("usage %+v, want it metered and priced at the request's own price", result.Usage)
 	}
 
-	t.Logf("the answer: the label says the item is in stock, with probability %.3f", answer.Noul)
+	if answer.Noul == nil {
+		t.Fatal("the model returned no noul probability")
+	}
+	t.Logf("the answer: the label says the item is in stock, with probability %.3f", *answer.Noul)
 	t.Logf("usage: %d input, %d output; cost: $%.6f, at the price the request carried",
 		result.Usage.Input, result.Usage.Output, result.Usage.CostUSD)
 }

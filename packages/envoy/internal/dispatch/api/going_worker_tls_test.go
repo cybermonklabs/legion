@@ -51,11 +51,18 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		originalReads.ServeHTTP(w, r)
 	})
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		decisions.Add(1)
+		call := decisions.Add(1)
 		if r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer "+serverDecisionKey {
 			t.Error("typed request did not use the Dispatch decision credential")
 		}
-		_, _ = io.WriteString(w, `{"model":"fixture-decision","answers":{"zero":{"type":"noul","noul":0}},"usage":{"input_tokens":1,"output_tokens":1}}`)
+		noul := `,"noul":0`
+		switch call {
+		case 2:
+			noul = ""
+		case 3:
+			noul = `,"noul":null`
+		}
+		_, _ = io.WriteString(w, `{"model":"fixture-decision","answers":{"zero":{"type":"noul"`+noul+`}},"usage":{"input_tokens":1,"output_tokens":1}}`)
 	}))
 	defer provider.Close()
 	served.deps.Decider = &Decider{timeout: 2 * time.Second, model: agentloop.Model{ID: "fixture-decision", Endpoint: agentloop.Endpoint{
@@ -139,8 +146,17 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		t.Fatal("active lease did not return the typed decision")
 	}
 	zero, ok := answer.Decision.Answers["zero"]
-	if !ok || zero.Type != "noul" || zero.Noul != 0 {
+	if !ok || zero.Type != "noul" || zero.Noul == nil || *zero.Noul != 0 {
 		t.Fatal("the typed numeric zero was lost or changed on the wire")
+	}
+	for i, name := range []string{"missing-probability", "null-probability"} {
+		t.Run(name, func(t *testing.T) {
+			answer, err := good.Call(ctx, decision)
+			if err != nil || answer.Decision == nil || answer.Decision.Fault != agentloop.FaultMalformed ||
+				len(answer.Decision.Answers) != 0 || decisions.Load() != int32(i+2) {
+				t.Fatalf("missing and null must not become a numeric zero: %+v, %v", answer, err)
+			}
+		})
 	}
 	if token, err := good.Chat(ctx, agentwire.Lease{Run: id, LeaseToken: claim.LeaseToken}); err != nil || token != workerChatCanary {
 		t.Fatal("active lease did not return the scoped chat credential")

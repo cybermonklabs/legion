@@ -125,7 +125,10 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 		Decision: &agentwire.DecisionRequest{State: json.RawMessage(`"fixture"`),
 			Questions: map[string]agentloop.Question{"answer": {Type: "noul", Instructions: "Does it match?"}}}}
 	answer, err := client.Call(ctx, req)
-	if err != nil || answer.Decision == nil || answer.Decision.Answers["answer"].Noul != 0.9 {
+	if err != nil || answer.Decision == nil {
+		t.Fatalf("valid call = %+v, %v", answer, err)
+	}
+	if got := answer.Decision.Answers["answer"].Noul; got == nil || *got != 0.9 {
 		t.Fatalf("valid call = %+v, %v", answer, err)
 	}
 	foreignReq := req
