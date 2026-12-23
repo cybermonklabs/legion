@@ -632,6 +632,7 @@ func joinToken(cache *Cache, hash [sha256.Size]byte, lookUp func(context.Context
 // Control: JoinToken counting every answer as admitting (a nil admits) looks the token up again,
 // and the row fails at its count of lookups.
 func TestALateRefusalOfAJoinedTokenLookupIsHandedOn(t *testing.T) {
+	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		fake := clocktest.New(cacheStart)
 		cache := NewCache(fake)
@@ -668,6 +669,7 @@ func TestALateRefusalOfAJoinedTokenLookupIsHandedOn(t *testing.T) {
 //
 // Control: JoinToken's admits leaving ExpiresBy out answers ErrStaleAnswer, and the row fails.
 func TestATokenWhoseExpiryComesDuringTwoLateLookupsIsHandedOnExpired(t *testing.T) {
+	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		fake := clocktest.New(cacheStart)
 		cache := NewCache(fake)
@@ -710,6 +712,7 @@ func TestATokenWhoseExpiryComesDuringTwoLateLookupsIsHandedOnExpired(t *testing.
 //
 // Control: ForgetToken clearing the takes answers a take again after the drop, and the row fails.
 func TestATokensUseIsTakenOnceAMinuteWhateverTheDrops(t *testing.T) {
+	t.Parallel()
 	fake := clocktest.New(cacheStart)
 	cache := NewCache(fake)
 	hash, token := keptToken("dsp_used")

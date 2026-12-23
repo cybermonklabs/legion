@@ -1735,6 +1735,7 @@ func (s *movingSpend) moveNext(by time.Duration) {
 // answer its decision read even where its proof's spend outlasted it, and that LiveKeptUntil
 // spends nothing of the source address's rate bucket.
 func TestVerifyKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
+	t.Parallel()
 	spend := &movingSpend{}
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
