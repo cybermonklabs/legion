@@ -20,24 +20,6 @@ import (
 
 const numberedIssue = "LEGION-2610"
 
-// A step whose role an earlier agent of the issue holds the name of runs as a second agent of that
-// role, on a claim and in a session of its own. The reachable case: the plan ran once
-// as `implementer:a tester:a reviewer`, so key a's agent took the name implementer and did the
-// implementer's step on the claim `…-implementer`, leaving that claim on the implementer's phases
-// row; a later version `implementer tester:a reviewer` drops the key from step 1, so the agent of
-// that step is named implementer-2 (record.NameAgents), and key a moves to the tester's step. When
-// the stopped task restarts at step 1, the implementer's entry runs that step: enter names the step
-// a second agent works on the claim of that agent (record.StepRunClaim), implementer-2's own, from the
-// entry on, so the start the entry queues reaches implementer-2 (record.Run.Claim), the launch
-// spawns implementer-2 in a session of its own, and a completion from key a's claim for that step
-// is refused as another claim's (intake.StepWorkerFence). Key a's own claim, which no longer works
-// the implementer's step, keeps its session: nothing stops it, and no launch resumes it.
-//
-// The fault this catches: enter left the implementer's row naming key a's claim, so
-// the start read that carried claim as the worker and the launch landed
-// on key a's `…-implementer` with implementer-2 named, which abandons key a's session for a fresh
-// one. The control, planted at enter's claim: with enter naming the role's own token in place of
-// the step's agent's, the start reaches `…-implementer` and the launch resumes key a's session.
 func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	t.Parallel()
 	r := newBuilderRig(t)
@@ -148,12 +130,6 @@ func (r *builderRig) moveBack(fact intake.BackwardMove) *intake.Refusal {
 
 const crossRoleIssue = "LEGION-2611"
 
-// A keyed agent that works a step of another role runs that step on the role's own claim, not on
-// its own name's claim. Key a's agent, named
-// implementer by the implementer step of `implementer:a tester:a reviewer`, works the tester step
-// too; when that step is entered, its start reaches the tester's own claim `…-tester`, and never
-// key a's `…-implementer`. The control, the wide rule: a start that ran a step on its stored
-// agent's claim would reach `…-implementer`, abandoning the tester's claim for key a's.
 func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	t.Parallel()
 	r := newBuilderRig(t)
@@ -223,13 +199,6 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 
 const carriedIssue = "LEGION-2612"
 
-// An entered step names exactly the claim that works it, so a claim an earlier step or version left
-// on the role's row never stays on a row whose step the role's own claim works. The implementer's
-// row carries `…-implementer-2` from an earlier version that ran a second agent of the role; a
-// later version's step 1 is the role's own implementer. When the stopped task restarts at step 1,
-// the entry names the row's claim none (the role's own), so the start reaches `…-implementer`, not
-// the `…-implementer-2` the row carried. The control, the `if named != ""` guard back: the row
-// keeps `…-implementer-2` and the start reaches it, a claim no step of this version works.
 func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	t.Parallel()
 	r := newBuilderRig(t)
@@ -287,15 +256,6 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 
 const ownStepIssue = "LEGION-2613"
 
-// A numbered agent of a role is refused the completion and the move back of a step the role's own
-// claim works. implementer-2 has no run, so the route names the task that merges as its
-// completion's task (api's completingTask), and the workflow core's step-worker fence refuses it
-// HANDOFF_NOT_THE_STEPS_WORKER: that task's implementing step is the role's own claim's.
-// The implementer's entry run names its own token (record.Run.Claim), so the step-worker fence
-// refuses any other claim of the role its move back (Engine.backward, BACKWARD_REFUSED).
-// The plan carries a planner, so implementing moves back to planning and the move reaches that
-// fence rather than the phase guard: the role's own claim's move back is taken, the control that
-// the refusal is the fence's. A fence that reads no worker would let a numbered claim through.
 func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.T) {
 	t.Parallel()
 	r := newBuilderRig(t)

@@ -47,10 +47,6 @@ func cutBy(record map[string]any) int {
 	return int(cut)
 }
 
-// A helper that writes more log lines than the daemon relays of one act, each longer than the
-// daemon logs of a line, has the daemon relay the first LinesRelayed of them, each cut to
-// LineKept with the bytes cut named on its record, and, once the act is over, log one line naming
-// how many it dropped: at every act whose lines the daemon relays.
 func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -122,8 +118,6 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 	}
 }
 
-// What a helper answers that the daemon logs as a value — why a launch's workspace needs a
-// provision — is cut to LineKept, and the record names the bytes cut.
 func TestAHelpersAnswerIsLoggedCutToTheBound(t *testing.T) {
 	t.Parallel()
 	rig := newPaneUserRig(t)
@@ -145,10 +139,6 @@ func TestAHelpersAnswerIsLoggedCutToTheBound(t *testing.T) {
 	}
 }
 
-// A helper of the boot's credential fix-up that names more clones it rewrote, and more entries it
-// passed over, than the boot names with a line each has the boot name the first EntriesLogged of
-// each, each path cut to LineKept with the bytes cut named, and count the rest of each in one
-// line, and go on.
 func TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	const over = 3
@@ -188,9 +178,6 @@ func TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRe
 	}
 }
 
-// A pane that leaves more entries below the shared clones than the backfill names with a line
-// each has the backfill name the first EntriesLogged, count the rest in one line, and still read
-// the clone beside them.
 func TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) {
 	t.Parallel()
 	const over = 3
@@ -223,12 +210,6 @@ func TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) 
 	}
 }
 
-// What a helper of the pane user's writes, the daemon reads into an error, or into a log line's
-// error, cut to LineKept bytes with the bytes cut named, at every act and read that quotes it: the
-// error the boot's credential fix-up answered, which the boot logs as it goes on; the kind of a
-// line out of an act's order, which ends the act; why the pane user could not read an overlay,
-// which the boot probe's refusal quotes; and the self-test's answer whose number is a megabyte,
-// which the decode's error quotes whole. Each is a megabyte, as a pane may write it.
 func TestAnErrorAHelperWroteReachesTheDaemonCutToTheBound(t *testing.T) {
 	t.Parallel()
 	const mark = "pane-chose:"

@@ -1,5 +1,3 @@
-// Package errorbody keeps Dispatch's HTTP refusals in apirefusal. It checks
-// writes, not uses of a response type for decoding.
 package errorbody
 
 import (
@@ -17,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// Analyzer reports writes that bypass Dispatch's shared refusal writer.
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
 	Doc:  "reports Dispatch JSON refusals built or written outside apirefusal",

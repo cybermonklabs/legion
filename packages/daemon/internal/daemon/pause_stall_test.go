@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// An agent a project's pause stopped is no stall: its turn ended at the stop, so the record of the
-// last step its claim holds names no turn, however old that step is. The stall backstop's sweep
-// leaves it alone — no relaunch, no report from its machine, and no notice to its owner.
-//
-// Two guards keep it so: the sweep posts the backstop only over a claim in StateWorking
-// (backstopStalledTurns), and the machine's table ignores the backstop over a suspended claim
-// (supervise's onStallBackstop rows). The negative control undoes both: the backstop then ends
-// the stopped agent's "turn", brings its session back and tells its owner a worker-stalled notice.
 func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	t.Parallel()
 	rig := newBackstopRig(t)
@@ -40,13 +32,6 @@ func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	}
 }
 
-// A round over a pod a project's pause holds, whose one role the pause stopped (suspended as
-// released, its process let go), is no stalled round: past its bound it tells nobody — neither
-// the controller nor an architect — because the pause stopped the role on purpose and its resume
-// or the role's ready ends the hold (podlessRound, roundClock.held).
-//
-// The negative control is podlessRound's hold check undone: the sweep tells the controller, past
-// the bound, that no claim of the issue records a process in a pod.
 func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -78,11 +63,6 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	}
 }
 
-// After a project's pause ends, an update round left open over a pod whose one role, the
-// architect, the pause stopped goes on over that pod while the pause's hold still stands: the store
-// reads the pod as unused (store.PausePodHold.UnusedSince), so the hold no longer keeps the round
-// waiting (podHolds.held). The round replaces the pod by issue over the launcher's clean read of
-// every head of its disk, which ends the hold, and launches no role.
 func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing.T) {
 	t.Parallel()
 	r := newPauseDaemonRig(t, nil)

@@ -42,8 +42,6 @@ func newOwedPassTimer() *owedPassTimer {
 	return &owedPassTimer{clock: clocks.Real(), floor: owedPassRest, moved: make(chan struct{}, 1)}
 }
 
-// Owe is the owe of a fact, a catch-up release or a tree cleanup's confirmation, with the owed
-// count after it.
 func (o *owedPassTimer) Owe(owed uint64) {
 	o.mu.Lock()
 	o.owed = max(o.owed, owed)
@@ -51,9 +49,6 @@ func (o *owedPassTimer) Owe(owed uint64) {
 	o.wake()
 }
 
-// Passed is a committed pass's report: it paid the owed count it read when it began, and the rest
-// runs from its end where it began after every pass reported before it. It counts the pass in the
-// rest's cycle by its start on the timer's clock, its report's arrival less its duration (count).
 func (o *owedPassTimer) Passed(report admit.PassReport) {
 	now := o.clock.Now()
 	took := report.Ended.Sub(report.Began)

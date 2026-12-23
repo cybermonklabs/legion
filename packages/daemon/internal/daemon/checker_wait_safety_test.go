@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod keeps a waiting checker's pod for
-// another role's turn and for unpushed work, in a done issue and a lingering tree. A verifying
-// issue keeps its pod whatever its roles do (the verifying hold). In a done issue and a lingering
-// tree only the open check makes the pod the release's, so a suspension the operator or the
-// controller holds over that other role keeps the pod too, until its holder resumes the role, and
-// the release takes the pod after that.
 func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) {
 	t.Parallel()
 	names := []string{"verifying", "done", "lingering", "done-controller", "lingering-controller"}

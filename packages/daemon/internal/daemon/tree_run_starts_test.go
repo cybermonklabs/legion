@@ -57,12 +57,6 @@ func (r *mainPathRig) assertBackOnTheTreesRun(logs *syncBuffer, start entryStart
 	}
 }
 
-// A root's next change raises the root's own generation and leaves its tree's run, which its
-// architect runs on (record.Issue.ArchitectGeneration), and the supervise fence holds every start
-// of that architect to that run. So a wake of the architect's released pod after the change queues
-// its start on the tree's run (workflow's wakeRow), and the start brings the architect back with
-// the wake's task. A start of the root's own generation is finished without acting, with the wake
-// already taken, and the architect stays released.
 func TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -82,11 +76,6 @@ func TestAWokenRootArchitectComesBackOnTheTreesRunAfterItsRootsNextChange(t *tes
 	r.assertBackOnTheTreesRun(logs, start, root, "The wake's start", wake)
 }
 
-// The resume a cancelled idle release queues for each claim it had suspended (the outbox's
-// releaseResume, store.CancelIssueRelease) is a start of that role. For a root's architect after
-// the root's next change, it is a start on the tree's run, so it brings the architect back. A
-// resume of the root's own generation is finished without acting, the release's mark is already
-// gone, and the architect stays released until a wake.
 func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -151,11 +140,6 @@ func startsAt(starts []entryStartRow) []string {
 	return named
 }
 
-// The reconcile of a tree's news tells the root's architect its summary by a news-only start
-// (the outbox's settleNews). After the root's next change that start serves the tree's run, which
-// the architect runs on, so the fence lets it through and it gives the architect its summary. A
-// start of the root's own generation is finished without acting, and the summary stays owed while
-// a later reconcile queues the same start again.
 func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -186,11 +170,6 @@ func TestARootArchitectsNewsOnlyStartReachesItOnTheTreesRunAfterItsRootsNextChan
 	}
 }
 
-// The reconcile queues a claim's news-only start only where none is queued for it already
-// (newsStartQueued), and it reads that from the claim's run (readOwedHolders, record.Store.RoleRuns).
-// The run of a root's architect is the tree's run, which the root's next change leaves. So a
-// news-only start the architect was queued on that run, still waiting, is the architect's one start
-// after the change, and the reconcile queues no second one beside it.
 func TestAQueuedNewsOnlyStartOfTheTreesRunIsTheRootArchitectsOnlyOneAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

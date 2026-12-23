@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A child that left the workflow ends its unpublished catch-up whatever status a person writes on
-// it afterwards, short of the todo that re-enters it. A person can move a parked child to a status
-// only a running issue has (in_progress here) without a todo: the engine re-enters a child on todo
-// alone (workflow's dispatchIssue), so the child stays done at the same generation, with its own
-// architect suspended by the park, while admission records the status the person wrote (its
-// recordObservation). Nothing supersedes the catch-up then and its claim has not ended, so a check
-// that reads only the out-of-workflow statuses lets the row wait again on every tick, publishing to
-// a role nobody holds and warning from the seventh attempt, for as long as the child stands so.
-// The child's phase says it runs nothing (record.InWorkflow reads both), and its next launch writes
-// a fresh catch-up, so the row finishes without a publish.
 func TestAParkedChildsCatchUpEndsAfterAPersonMovesItToARunningStatus(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)

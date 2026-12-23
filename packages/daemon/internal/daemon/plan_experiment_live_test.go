@@ -1,26 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the group of each new issue: a project declares the experiment
-// planning, whose arm a runs each issue as its owner gives it (plan owner) and whose arm b runs the
-// project's default steps (plan default). The whole daemon records the group each new issue is
-// drawn into, the operator reads it with the real `legion state`, the owner of an issue of a has
-// its plan taken, and the owner of an issue of b is answered PLAN_NOT_TAKEN.
-// scripts/e2e/experiment.sh builds this driver with `-tags e2e` and owns the nats-server and the
-// PostgreSQL it runs against.
-//
-// Nothing of the draw's path is stood in for. Dispatch is the real server this checkout builds
-// (startScratchDispatchOn), on a database of its own, its events on the script's broker, which the
-// daemon consumes, as the person's handover proof runs it (personHandoverRig). The daemon is the
-// whole daemon (run, through startDaemonLogging) with dispatch_url at that server. Each issue is
-// created and handed to Legion as the person's todo through Dispatch's API, as at the dashboard;
-// its owner writes its plan as the document plan.md with the real `dispatch artifact`
-// (packages/envoy-client/bin/dispatch.ts under bun), as its prompt tells it to, and gives it with
-// register_plan through the daemon's API, as its plugin does; and the operator reads the groups
-// with the `legion` this checkout builds.
-//
-// What is stood in for lies outside the draw: GitHub's REST API (blockersGitHub), the Apps'
-// tokens (workflowTokenRecorder), Envoy's listener (unreachable, as the rig leaves it), and the
-// panes, which the package's fake runtime launches and nothing plays.
 package daemon
 
 import (
@@ -60,12 +39,6 @@ type experimentIssue struct {
 	grant func() string
 }
 
-// TestExperimentLive drives the proof's steps against one Dispatch and the daemon booted twice on
-// one database: first with the experiment at mode on and the arm a, for two issues, then with the
-// arm b, for a third. Each issue keeps the arm of its draw whatever the settings say later, which
-// the operator's line after the second boot shows, and each record of a step names the variant of
-// its issue, which `dispatch steps` prints.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestExperimentLive(t *testing.T) {
 	fixtureenv.Live(t)

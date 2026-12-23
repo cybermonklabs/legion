@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Each read observes stored links and statuses anew; a done middle cuts the whole chain above it.
 func TestLoadAcrossExplanationTransitions(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('AA', 'A', 'alice'), ('BB', 'B', 'alice')`)
@@ -50,7 +49,6 @@ func TestLoadAcrossExplanationTransitions(t *testing.T) {
 	))
 	seed(t, db, `insert into issue_links (issue_key, kind, target_key) values ('AA-2', 'blocked_by', 'BB-1')`)
 	read(inherited)
-	// Establish a snapshot before the close; both its active inputs and boundary stay unchanged.
 	tx := snapshot(t, db)
 	before, err := LoadAcross(t.Context(), tx, keys, readable)
 	if err != nil {
@@ -113,31 +111,26 @@ func TestLoadAcrossAllInputsAndBoundaries(t *testing.T) {
 	authorized.DoneBoundary = []string{"AA-5", "HH-1"}
 	read(readsHH, authorized)
 	read(everyProject, authorized)
-	// A private done issue contributes nothing at all, exactly as if its stored link were absent.
 	seed(t, db, `delete from issue_links where issue_key = 'HH-1' and kind = 'blocked_by' and target_key = 'BB-1'`)
 	if absent := read(readable, entry); !reflect.DeepEqual(hidden, absent) {
 		t.Fatalf("hidden done dependent = %+v, absent = %+v", hidden, absent)
 	}
 	seed(t, db, `insert into issue_links (issue_key, kind, target_key) values ('HH-1', 'blocked_by', 'BB-1')`)
-	// The readable set decides access, including when the excluded project is public.
 	seed(t, db, `update projects set visibility = 'public' where key = 'HH'`)
 	read(readable, entry)
 	read(readsHH, authorized)
 	seed(t, db, `update projects set visibility = 'private' where key = 'HH'`)
 	read(readable, entry)
-	// Reopening a non-winning boundary still adds it as an input and exposes the next boundary.
 	seed(t, db, `update issues set status = 'todo', closed_at = null where key = 'AA-5'`)
 	entry.RankInputs = []string{"AA-1", "AA-2", "AA-3", "AA-4", "AA-5"}
 	entry.DoneBoundary = []string{"AA-6"}
 	read(readable, entry)
-	// Reinserting the diamond in the opposite order changes neither the rank nor its path.
 	seed(t, db, `
 		delete from issue_links where target_key = 'BB-1' and issue_key = any('{AA-2,AA-3}');
 		insert into issue_links (issue_key, kind, target_key) values
 		  ('AA-2', 'blocked_by', 'BB-1'), ('AA-3', 'blocked_by', 'BB-1');
 	`)
 	read(readable, entry)
-	// Inputs describe possible rank changes even when the requested issue's own rank wins.
 	seed(t, db, `update issues set rank = '0' where key = 'BB-1'`)
 	entry.Inherits, entry.RankSource, entry.RankChain = false, "", nil
 	read(readable, entry)

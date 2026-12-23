@@ -1,34 +1,5 @@
 //go:build e2e
 
-// The role-profile live proofs' reads of a repository's own role files and skills
-// (role_profile_live_test.go):
-//
-//   - the scratch repository: the issues' repository as the stand-in GitHub serves it to the
-//     daemon, from a store of git's own objects (roleProfileScratch), which holds a
-//     `.legion/roles/<role>.md` with a marker of its own for every role, and a skill
-//     with a marker and a reference file under each of `.omp/skills/` and `.claude/skills/`. The
-//     workspaces are git's own clones of the public repository, which holds none of these: the
-//     daemon reads them through GitHub's API alone, at the commit the default branch stands at.
-//     Each leg is served one copy (roleProfileLegSpec.copy): the files with no front matter, the
-//     same files under front matter that says `mode: replace` or `mode: overlay`, no role file
-//     and no skill at all, or this checkout's own `.legion/roles/*.md` as Legion's repository
-//     holds them.
-//   - where the files reach each first request: after Legion's role text and before the
-//     addressing, under the daemon's line that says the file applies except for the task, the
-//     handoff and the `legion` operations; under `mode: replace` in place of Legion's role text but
-//     its Working with Legion section; under `mode: overlay` as with no front matter; and nowhere
-//     where the copy holds no file for the role.
-//   - the layer of Legion's own guidance: launched on Legion's own role files, each line of its own
-//     of this checkout's file for the role stands in the request's repository-file part and nowhere
-//     in Legion's role text.
-//   - the controller of the project whose default repository it is, which is offered both skills
-//     and reads each one's reference file.
-//   - the run's deployment files and settings, none of which names `.legion/roles`.
-//
-// Each expected text is the driver's own: the files it serves, the Working with Legion section it
-// cuts from Legion's composition itself (workingWithLegionOf), and the check's words for the
-// precedence line (roleProfilePrecedence), so a daemon that reads, places or words any of them
-// otherwise fails the read rather than agreeing with itself.
 package daemon
 
 import (

@@ -114,8 +114,6 @@ func (d *issueLogDispatch) SetStatusAt(_ context.Context, read dispatch.Issue, s
 	return d.IssueRow(context.Background(), ownerMoveChild)
 }
 
-// SetStatusMarked is this stand-in's own SetStatusAt too: without it the embedded stand-in's own
-// would take the write, and the log would show none.
 func (d *issueLogDispatch) SetStatusMarked(ctx context.Context, read dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
 	return d.SetStatusAt(ctx, read, status)
 }
@@ -331,17 +329,6 @@ func (r *ownerMoveRig) restored(after int64) {
 	}
 }
 
-// The owning architect's move of a child stands over every status write of the child that the
-// daemon queued or has in flight when the move arrives (dispatch://INFRA-3178 R3, the plan's list
-// L2). Each row puts the writes in its order through the daemon's two handlers, as the consumer
-// applies Dispatch's events, and runs the outbox's status executor against a Dispatch that answers
-// from one event log. "In flight" is a set-back whose lease the lane took before the owner's
-// events reached the log: its read is taken before them (rows 3, 4, 6 and 9) or after them (row
-// 5). Rows 1 to 3 hold through the drop of the child's status writes and the executor's own stop at
-// a third status. Rows 4 to 6 end with Dispatch back at the status the set-back observed, so only
-// the set-back's read of the events after its write stops it. Rows 7 to 9 hold that read to its
-// narrow meaning: only a status change after the set-back's write cancels it, so a worker's own
-// writes are still set back.
 func TestTheOwningArchitectsDoneStandsOverAStatusWriteTheDaemonQueuedOrHasInFlight(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

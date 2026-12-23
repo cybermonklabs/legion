@@ -106,16 +106,6 @@ func corePointRows(t *testing.T, pool *store.Pool, issue string) (int, int) {
 	return rows, attempts
 }
 
-// A due point of an issue the workflow core holds and steps no event of (corerun.ErrPointHeld: an
-// issue held for its plan's tasks that no task needs) is a wait, not a failure: the outbox logs
-// "outbox row waits", never "outbox row failed", and the row stays queued for its backoff, since
-// the point applies once the issue's architect registers the version that ends the hold.
-//
-// The controls, on the same seed and the same lane: a plan of one task that no task needs, whose
-// issue is not held, delivers its points and logs neither line; and a row of another core, which
-// the runner refuses and nothing of the daemon repairs, logs "outbox row failed". The fault it
-// catches is corerun.ErrPointHeld carried bare out of deliverCorePoint, which the outbox's settle
-// reads as a failure and logs at ERROR on every attempt for as long as the hold stands.
 func TestADuePointOfAHeldIssueWaitsAndIsNoFailure(t *testing.T) {
 	t.Parallel()
 	t.Run("the issue is held for its plan's tasks that no task needs", func(t *testing.T) {

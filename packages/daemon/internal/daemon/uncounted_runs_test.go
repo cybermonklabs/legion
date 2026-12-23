@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A run the release before this one started has no row in step_starts, so the record names no
-// agent of a run on its issue, and a fact its agent's request applies waits for nothing
-// (api's apply). The boot gives the run an open row (workflow's OpenUncountedRuns), so the
-// planner's completion waits for its stream (the daemon says the wait began,
-// overrides.streamWaitBegan), and the record of planning ends naming the model that answered
-// last, under the id of the count 0, with the planner and the moment its entry was raised. The
-// control takes the row out after the boot, as a boot without that pass leaves the store: the
-// completion applies at once, with no wait for the planner's stream, and since the boot's row is
-// the one path a run no start counted is ended by, it ends no run of planning, and Dispatch holds
-// no record of it once every step record the same fact queued, the next step's start among them,
-// has left the outbox.
 func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForItsStream(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -96,8 +85,6 @@ func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForIts
 	}
 }
 
-// The boot opens a run no start counted once: a boot that runs again finds the run's row open and
-// counts nothing again, and neither boot queues a record of the run.
 func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)

@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A run of provider errors of a phase worker's claim tells the issue's architect and the controller
-// through two outbox rows, a notice and a controller notice, and each row's lane is woken only once
-// both rows have committed. The notices are written on a goroutine of their own, outside any fact
-// (providerErrorRunReached), so their transaction has to open the commit scope itself. Without that
-// scope the records' wake runs at the write, inside the transaction (projectRecords.wakeOnCommit):
-// the lane looks before the row is there, finds nothing, and the notice waits for the outbox's
-// sweep, which runs every outboxLease.
 func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -90,17 +83,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	}
 }
 
-// A run of provider errors of a phase worker reaches the issue's architect on its own role topic,
-// as every notice of the issue does (deliverNotice), and the project's controller on the
-// controller's role topic, once the registered controller session holds it live, each as
-// `provider-errors on <issue>` and each under its own row's key. The
-// architect is who narrows the work the provider keeps refusing, and the controller is who
-// compacts or refreshes the claim's session, so the controller relays nothing
-// (#4065). A run of the tree's architect's own claim reaches the controller
-// alone: the architect copy would wake the very session the provider keeps refusing, for one more
-// failing turn, and the controller holds that work. A run of a child's own architect's claim
-// reaches the architect above that child, here the root's, and never the child's own architect,
-// which still holds its role, so the controller relays nothing for it either.
 func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"
@@ -197,14 +179,6 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 	}
 }
 
-// A run of provider errors of a keyed agent's claim, which works a step of another role in the
-// claim it started on its first step, names that claim in the controller's notice
-// (record.Notice.Claim, intake.NamedClaim): two claims can hold one role of an issue, so the claim
-// is the key of admission's check for a notice that still waits (record.NoticePerClaim). The
-// architect's copy names none, since the walk to the architect and the notice's text read the
-// role. A run of the role's own claim names no claim in either row, which each reader takes as
-// the role's own token (record.ClaimOrOwn). Here the agent of key a, `…-implementer`, works the
-// tester's step of LEGION-1.
 func TestAProviderErrorsNoticeNamesAKeyedAgentsClaimToTheControllerAlone(t *testing.T) {
 	t.Parallel()
 	const reason = "6 turns in a row on claude-opus-4-8 ended in the provider's reasoning_extraction content filter"

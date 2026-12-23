@@ -22,20 +22,6 @@ func heldTaskClock(clock *heldClock) heldTaskOption {
 	}
 }
 
-// A root architect's start task names a decision a person made while nobody in the root's tree
-// could hear it, and the turn that serves the task starts late: Oh My Pi acknowledges the prompt,
-// spends longer than the five-second wait on its pre-turn work, so the daemon takes the task back
-// under its id (supervise's noTurn), and the next send of it is answered busy, because Oh My Pi
-// is preparing that very turn. When the turn starts it is the first prompt's, still outstanding
-// (supervise.Machine.outstanding), so it confirms the task, and the write that records the
-// confirmation tells the decision the task's delivery holds (store's tellKeptDecisions): its row
-// goes. The prompt's result settles the task, and nothing names the decision again — neither the
-// turn's end, nor the catch-up of the architect's next launch, nor the next start sent to it.
-//
-// Before, the late start confirmed nothing, the row stayed held by the delivery, and the task was
-// sent again at the turn's end, naming the decision once more: dispatch://INFRA-3135 measured the
-// same `decided` notice four times from 05:52Z, and again in a catch-up at 05:55:02Z
-// (dispatch://INFRA-3276, spec version 26).
 func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	t.Parallel()
 	clock := &heldClock{}

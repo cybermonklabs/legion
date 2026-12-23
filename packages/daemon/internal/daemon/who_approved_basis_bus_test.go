@@ -26,20 +26,6 @@ func reviewShown(state string, version, latest int, by map[string]any, kind any,
 	return shown
 }
 
-// An approval ends or opens a step's wait on an ancestor's approval request only where it is a
-// person's or Dispatch's carry of one, through the bus. Each row is a
-// root of its own whose spec step waits, pending, on an open approval request of version 4 of its
-// own ancestor's primary document, an issue the daemon does not record. The seeds that the
-// registration and the boot queue read the request while it is open and finish; from then on the
-// fake holds every read of the ancestor's document, so a seed that a delivery queues stays in the
-// outbox until the row releases it. The ancestor's approval of version 4 by a session, by an App,
-// of kind `plan_review` and by nobody (`{}`), each stored, served and published, queues no seed,
-// leaves the step pending and logs the rule's line naming that review. A person's approval queues
-// exactly one seed, and the released read opens the step; a person's changes request of version 4,
-// and a session's, each queue one seed, and the released read ends the wait, since a changes
-// request keeps the effect it has now. Dispatch's carry of a person's approval of 4 onto version 5
-// (`carries_version` 4), its envelope alone published, queues one seed, and the released read
-// opens the step on version 4, with no registration.
 func TestAPendingBasisOpensOnlyOnAPersonsApprovalThroughTheBus(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)

@@ -26,40 +26,6 @@ type roundShape struct {
 	want  roundMembership
 }
 
-// One predicate gives the claims a pod update round asks and the claims it waits for
-// (waitingClaims), so a claim is in both sets or in neither (dispatch://INFRA-4109 R2). A claim
-// in the wait set and not in the ask set holds the pod until the round's bound for an answer
-// nobody asked for: that is how a claim the daemon suspended held BET-1182's, OSSV-300's and
-// OSSV-313's pods to their bounds. A claim the daemon suspended (daemon, exit, released, unknown)
-// is in neither set, because it runs no process and no turn in the pod (R1). A suspension that
-// holds (the operator's or the controller's) is in both, as dispatch://INFRA-2981 R5 made the
-// operator's.
-//
-// A claim a project's pause stopped is suspended released, and it is the pause's, not R1's,
-// while the pause still owes its role a launch: the pause kept the pod for the work on its disk
-// (decision 12 of dispatch://INFRA-3759). The store reads what the pause owes role by role
-// (store.PausePodHold.Owed), and the daemon reads it for the claim's own role (podHolds.owes). So
-// the claim is in both sets under a hold that stands, and under a hold that ended at the resume,
-// wherever the hold owes its role a launch. A hold that owes its role nothing keeps it in neither
-// set. No clock decides it: a let-out before the round opened changes nothing. The pause keeps no
-// other source in the round: a claim the daemon's own rule suspended is in neither set under a
-// hold that stands too.
-//
-// Each row is one shape of claim, with the membership the rule gives it, read at the round's
-// clock over the pause's holds the row names. The ask side is roundAsks: a claim the round asks,
-// or asks once its agent is ready (askRound reads it through unaskedClaims and SaidReady). The
-// wait side is the readings that hold the replacement for a claim before the bound:
-// waitingClaims, heldClaims and readRoundEnd's holding. The replacement's hold (holding) also
-// holds a claim that a project's pause still keeps and that the round does not ask (R8,
-// unansweredClaims). That claim is in neither of the round's two sets, and this table's wait side
-// would read it as waited for. No row of this table has that shape:
-// TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule reads it. Each reading is taken
-// over the claim alone, and again beside a worker that answered and records a process in the
-// round's pod, so the two group shapes must agree. For a claim that answered, the wait side is
-// read once more with the answer cleared, so both sides of that row are compared.
-//
-// The last check walks supervise.States() and supervise.SuspendSources(). A state or a source
-// added to supervise without a row here fails it.
 func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 	t.Parallel()
 	const round = podUpdateRound
@@ -224,33 +190,6 @@ type owedLaunchState struct {
 	sets, answeredAsked bool
 }
 
-// dispatch://INFRA-4109 review round 5: one rule says whether a project's pause keeps the pod of a
-// round for a claim (podHolds.owes), and each reader takes it from that rule. The readers are what
-// holds the pod of a round with no process in it, read over every claim of the issue
-// (roundPodEnds), the same reading at a launch into the pod with the claim as the launching claim
-// (launchRoundPodEnds, roundPodEndsAtLaunch), the round's two sets (roundAsks, waitingClaims,
-// through roundClock.passesOver), and what holds a replacement through a process before the
-// round's bound (readRoundEnd's unanswered, unansweredClaims; spec v19 R8). Review rounds 3, 4
-// and 5 each found a claim state that the keep left out, so this table names every state.
-//
-// Each row is one state of supervise.States(), and a suspended claim has one row for each source
-// of supervise.SuspendSources(). The pause's hold of the pod ended at the resume, before the round
-// opened, and it still owes the claim's role, the implementer, a launch. The claim is a member of
-// the round that no ask reached. The other member is a tester that answered and that the daemon
-// then suspended, so no process runs in the pod. Each row is read with and without a locator in
-// the round's pod, with and without a session, and with and without an answer of the round. The
-// row gives the answers for a claim that has not answered. A session changes no keep: a launch
-// that forgot its role's lost session records no session. A claim with no session is in neither
-// set, but where the pause keeps the pod for it, it still holds a replacement through a process
-// before the bound: the round's end holds the replacement for the claim exactly where the round
-// waits for it or the pause keeps the pod for it. An answered claim keeps nothing and is in no
-// wait.
-//
-// The keep is read from the reason that each reading answers (a project's pause owes the
-// implementer a launch), because a suspension that holds holds the pod for a reason of its own.
-//
-// The last check walks supervise.States() and supervise.SuspendSources(). A state or a source
-// added to supervise without a row here fails it.
 func TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule(t *testing.T) {
 	t.Parallel()
 	const round = podUpdateRound

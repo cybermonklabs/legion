@@ -1,9 +1,3 @@
-// The seams the whole-daemon tests of a next change's own todo write hold the daemon at
-// (next_change_write_scratch_dispatch_test.go), which newNextChangeWriteRig boots the done-by-checks
-// rig with (doneByChecksOptions.tune and dispatchURL): the gate of the outbox's status rows
-// (statusRowGate), the hold of an event the consumers deliver (consumedEventHold), the failure of a
-// row's finish (finishFailure), and a proxy between the daemon's Dispatch client and the scratch
-// Dispatch that answers one issue's marked status write as its test chooses (doneByChecksProxy).
 package daemon
 
 import (
@@ -66,7 +60,6 @@ const (
 	proxyNotServed = "answered the router's 404, not forwarded"
 )
 
-// String is the write as the log shows it.
 func (w proxiedWrite) String() string {
 	text := fmt.Sprintf("%s %s status %s at expected_sequence %d", w.method, w.path, w.status, w.expectedSequence)
 	if w.writeID != "" {

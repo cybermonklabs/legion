@@ -75,8 +75,6 @@ func (p *recordedProber) ProbeImage(_ context.Context, probe sandbox.ImageProbe)
 	return p.report, nil
 }
 
-// probe-boot runs the Kubernetes runtime's boot probe and refuses any other runtime by name.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
@@ -87,8 +85,6 @@ func TestProbeBootRefusesARuntimeWithoutTheSandboxProbe(t *testing.T) {
 	}
 }
 
-// probe-boot reads the configuration's files as boot does, so a file boot refuses refuses it too.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	cfg, _ := probeBootConfig(t, "https://127.0.0.1:1")
@@ -99,9 +95,6 @@ func TestProbeBootRefusesWhatBootRefusesOfTheFilesItNames(t *testing.T) {
 	}
 }
 
-// A cluster without Agent Sandbox is refused by name, as boot refuses it, before any probe; the
-// cluster is only read, and Dispatch is asked nothing.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T) {
 	var mu sync.Mutex
@@ -140,12 +133,6 @@ func TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe(t *testing.T)
 	}
 }
 
-// On a cluster boot's check passes, probe-boot runs the cluster check and then the image probe a
-// booting daemon runs (sandboxBootOf, one value for both), on a runtime built from the Options boot
-// reads and holding no token source, store or connections, and it answers the probe's report. The
-// prober is built only once the check's last read, the census's Sandbox list, has been made. It
-// opens no store (its Postgres cannot be reached), connects to no NATS and asks Dispatch nothing.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (probeBootConfig).
 func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	var mu sync.Mutex

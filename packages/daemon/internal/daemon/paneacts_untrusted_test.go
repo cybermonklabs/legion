@@ -20,9 +20,6 @@ func (s sayingSwitch) Host(_ context.Context, _ string, _ any, answer func(line 
 	return nil
 }
 
-// Every field of every line a helper writes is read as untrusted input: a line that would panic
-// the daemon, or name a path the daemon then acts on, is refused as a line out of its order and
-// the act fails with it, having run none of what the line named.
 func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

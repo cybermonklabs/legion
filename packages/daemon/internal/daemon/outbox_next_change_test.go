@@ -25,11 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// Each kind of status row makes its write through one client call, and only the todo that starts a
-// next change goes on the marked route (dispatch.Client.SetStatusMarked), which stores the row's
-// UUID on the write's own event: every other tested kind writes on PATCH (SetStatusAt).
-// The kinds are read from record.StatusRowKinds, so a kind added there is asked too. The hand-over
-// writes through HandOver, which TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite holds.
 func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 	t.Parallel()
 	for _, kind := range record.StatusRowKinds {
@@ -105,15 +100,6 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 	return client, pool
 }
 
-// The todo that starts a next change settles every answer its marked write can meet, one subtest
-// for each state the row can run in and each answer: no identity is kept for a write never sent,
-// each request's identity is committed before it goes, the row's UUID is made once and goes on
-// every request, a request after one whose outcome is unknown goes only once the events after that
-// request's sequence settled it, an answer that settles nothing goes back as an error that carries
-// no Dispatch code (so the permanent-refusal rule retries it), the router's 404 is written on PATCH
-// at once, each request, marked or on PATCH, holds the row of the daemon's fenced writes at the
-// reading it goes at, a reading another unsettled write holds is fenced before any request goes,
-// and the outbox deletes no identity.
 func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("call Dispatch POST /api/v2/issues/LEGION-208/status-writes: read tcp: connection reset by peer")

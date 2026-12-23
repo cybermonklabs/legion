@@ -55,10 +55,6 @@ func ownerFamilies() []ownerFamily {
 	}
 }
 
-// An owner whose commit's reply is lost keeps its success work: the store says the transaction
-// committed, so the work runs once, and a retry that finds the change made runs it no second
-// time. A commit that never landed runs none of it, and the retry that makes the change runs it
-// once.
 func TestAnOwnerWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	t.Parallel()
 	for _, family := range ownerFamilies() {
@@ -495,8 +491,6 @@ type podHoldRow struct {
 	at      time.Time
 }
 
-// A cancel's hook that runs late, after a newer pass recorded a hold of another reason, leaves
-// that newer streak as it is: the cancel's hold committed with the cancel, and the hook only logs.
 func TestALateCancelHookLeavesANewerHoldStreak(t *testing.T) {
 	t.Parallel()
 	rig := newCancelRig(t)
@@ -550,10 +544,6 @@ func TestALateCancelHookLeavesANewerHoldStreak(t *testing.T) {
 	want("after the check row ran again")
 }
 
-// A wake whose take's outcome the store cannot say fails, and its row's retry resumes the claim:
-// the take committed, so the retry's take is refused by the open resume the first one recorded,
-// and the refused branch resumes a claim still released. The take's line follows the store's
-// answer.
 func TestAWakeWhoseTakeOutcomeIsUnknownIsResumedByItsRetry(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -616,9 +606,6 @@ func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
 	}
 }
 
-// An unowned pass counts only the releases its own transactions answered: a release whose
-// outcome was unknown is not counted, even when the watcher runs its hook while the pass is still
-// running. The pass is held open before its second issue while the store answers the first.
 func TestAnUnownedPassCountsOnlyTheReleasesItsTransactionsAnswered(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -731,14 +718,6 @@ func (r *pauseStopRig) wantWork(t *testing.T, want int, when string) {
 
 const pauseStopMatch = "update project_pause_stops"
 
-// A stop transaction whose commit's reply is lost keeps what its commit owes: the store says it
-// committed, so the released row's line and the wake of its start row's lane come once each, as
-// they do for a stop whose reply came back, and the stop the machine makes again, which writes no
-// second start row, does neither again. A stop whose commit never landed does neither, and the
-// stop made again does. A stop whose outcome the store cannot say fails, so the machine owes it;
-// its line and wake follow the store's answer, and the stop made again then adds nothing. None of
-// them wakes the role-holder publication: the stop suspends the architect as released, which
-// keeps its role, so its claim's write changes no holder.
 func TestAPauseStopWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 	t.Parallel()
 	replyLost := func(t *testing.T, r *pauseStopRig) {

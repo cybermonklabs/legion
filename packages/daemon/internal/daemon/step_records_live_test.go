@@ -1,27 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for the record of each step of an issue: the whole daemon writes each
-// start and each end of a step onto the issue in Dispatch, and a person reads them back with the
-// real `dispatch steps` command. scripts/e2e/step-records.sh builds this driver with `-tags e2e`
-// and owns the nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch, as handoff-records.sh's driver starts it), on a database of its own on
-// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped and started again on the same database
-// and port for the outage. The daemon is the whole daemon (run, the function `legion start` calls,
-// through startDaemonLogging) with dispatch_url at that server, so every step record it writes goes
-// through its outbox and its Dispatch client to the real route. The issue walks as the package's
-// whole-daemon tests walk it (stepRecordsRig, step_records_rig_test.go): each role over the worker
-// stream and the daemon's own routes, its handoff record written to Dispatch under its own
-// session, a person's review and the merge as GitHub's envelopes on the broker, and the
-// architect's sign-off through its own route. The reader is the real `dispatch` CLI
-// (packages/envoy-client/bin/dispatch.ts under bun), run as a person of the project with the
-// personal token Dispatch minted for that person.
-//
-// What is stood in for lies outside the records: GitHub's REST API (stepRecordsGitHub), the Apps'
-// tokens (workflowTokenRecorder), Envoy's listener (noticeListener), and the panes, which the
-// package's fake runtime launches and the driver plays, each answering with the model
-// stepRecordsModel names in Oh My Pi's message_end frame.
 package daemon
 
 import (
@@ -115,17 +93,6 @@ type stepRecordsLive struct {
 	reader  string
 }
 
-// TestStepRecordsLive drives the proof's steps against one booted daemon and one Dispatch, over
-// one issue that walks planning to done with one failed review. The handoff of planning,
-// implementing and testing is read from Dispatch at each completion, so Dispatch is stopped only
-// once the issue is in reviewing for the second time. The second review approves, but the offline
-// sign-off is refused without a phase move or an applied fact. The same Dispatch restarts for the
-// acceptance status write, then stops before the sign-off fact applies. The sign-off and retro
-// complete in that outage. The second review, acceptance and retro ended records must appear within
-// the outbox's longest backoff and one lease after Dispatch restarts again. The merge then takes the
-// issue to verifying, the read of its checks closes it, and the merge's ended record must appear
-// within the same bound after the merge.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 func TestStepRecordsLive(t *testing.T) {
 	t.Run("walk", func(t *testing.T) {

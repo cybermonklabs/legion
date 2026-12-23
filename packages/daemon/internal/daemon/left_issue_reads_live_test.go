@@ -1,59 +1,5 @@
 //go:build e2e
 
-// The live proof that a read of an issue's checks that nothing will use ends when the issue leaves
-// the workflow, while a read that an open production check will use stays and backs off past a
-// minute, on the real-process development stack, which scripts/e2e/left-issue-reads.sh builds with
-// `-tags e2e` and runs over the nats-server and the PostgreSQL it owns
-// (scripts/e2e/lib/live-daemon-proof.sh's run).
-//
-// Nothing between a person's status move and the daemon's outbox is stood in for. Dispatch is the
-// real envoy-dispatch, on a database of its own, with its events on the run's broker and a GitHub
-// App of the run's own whose every call goes to the check states proof's stand-in of GitHub; the
-// daemon is the whole daemon (run, through startDaemonLogging), consuming Dispatch's events off the
-// broker, over the fake runtime, which launches no agent. The daemon's dispatch_url names a
-// dispatchFront before that Dispatch, which holds each GET of the two issues' results route
-// unanswered, so each read of their checks the daemon makes fails as a route that times out fails,
-// at the daemon's Dispatch client's 10 s, and which forwards every other call of the daemon's.
-//
-// The project, its default repository and the two issues are made through Dispatch's routes as a
-// person makes them, each issue at testing with the legion label, and the daemon's record of each
-// is written through its store: in verifying since its merge an hour ago, its stored wait entered
-// then, its tree's lifecycle open, and one read of its checks (close_read) queued due now. K1 has no
-// production check, so after its leave nothing reads its checks; K2 has an open production check
-// of its merge, with its look open and its bound's timer (check_bound) queued, whose next look
-// reads the newest read of the checks. The project's production_check is the tester.
-//
-// The rows, in order. Each prints `== <row>`, what it drove and read, and `ok <row> (<s>s)` or
-// `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL fails
-// the run.
-//
-//   - reads-time-out, driven by the boot: within 60 s of the boot each issue's results route has
-//     been read twice at the front, and each read the front holds ended 9 to 12 s after it arrived,
-//     both read off the front's own clock (held-to-timeout); each issue's close_read row then has
-//     at least one failed attempt in the daemon's store (row-retries).
-//   - backlog: each issue moved to backlog as the person, through Dispatch's route; the daemon logs
-//     `workflow: issue left the workflow` with that issue and status=backlog, and that line's
-//     moment is the issue's leave, t_left (left).
-//   - no-reader-no-row, K1: by t_left+15 s K1 has no close_read row (row-gone); the daemon logged,
-//     for K1, the leave's drop of the waiting read, the executor's end of the read it held at the
-//     leave, or the executor's end, with no call, of a read nothing uses (dropped-line); and from
-//     t_left+15 s to t_left+165 s no read of K1's results reaches the front (no-read-after-leave).
-//   - open-check-keeps-its-read, K2: its close_read row stands (row-kept), and so does its
-//     check_bound row (timer-kept); within 8 min of the boot its close_read row has failed 8 times,
-//     and its next_at is then at least 120 s after the end, at the front, of the read of that row's
-//     last failed attempt: the first read of K2's results to reach the front after the daemon's
-//     `outbox close read starts` line of that row and attempt, the eighth held read where K2 has
-//     one close_read row (backoff-past-a-minute). next_at is the outbox's clock, the daemon's
-//     process's own, and the front's ends are that process's clock too.
-//
-// The evidence directory keeps front.json, every read the front held, with its path, arrival and
-// end; outbox-<key>.txt, each issue's outbox rows, read before the backlog and after each of the
-// last two rows; the daemon's own log (daemon.log) and Dispatch's (dispatch.log).
-//
-// The file names each line of the daemon it reads as a string and reads the outbox by SQL, never
-// through a symbol of the daemon's that holds or reads either: so it builds against a daemon that
-// lacks those lines, which the first negative control of scripts/e2e/docs/left-issue-reads.md runs
-// it on.
 package daemon
 
 import (
@@ -137,11 +83,6 @@ func (row leftReadsRow) String() string {
 		row.id, row.kind, row.attempts, leftReadsStamp(row.nextAt), lease, row.lastError)
 }
 
-// A read of an issue's checks that nothing will use ends at the issue's leave, and the daemon
-// reads that issue's results no more; a read that an open production check of the issue will use
-// stays, with the check's timer, and its retry backs off past a minute. TestLeftIssueReadsLive
-// holds both on the whole daemon, in the four rows the file's header names, in order.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live), and its rows hold the daemon to spans of the wall clock (a held read's 9 to 12 s, the 15 s after a leave, the 120 s after the eighth failed read) that the load of tests beside it could push it past.
 func TestLeftIssueReadsLive(t *testing.T) {
 	fixtureenv.Live(t)

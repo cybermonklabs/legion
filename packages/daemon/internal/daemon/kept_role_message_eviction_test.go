@@ -29,11 +29,6 @@ func evictedRetiredClaim(t *testing.T, sup *supervisor, pool *store.Pool, token 
 
 const capPromptUndeliveredLine = "outbox cap prompt finished undelivered: no live session holds the role"
 
-// The review round cap's prompt to a role whose claim was retired ends at once, inside the hour,
-// before anything publishes, with its log line naming the retirement: no session of a retired claim
-// holds the role again. It ends so whether the daemon still holds the claim's machine or evicted it
-// and reads the stored claim. The listener keeps nothing for the role, so a prompt that were
-// published would leave its row waiting.
 func TestACapPromptToARetiredRoleEndsAtOnceHeldOrEvicted(t *testing.T) {
 	t.Parallel()
 	for _, evicted := range []bool{false, true} {

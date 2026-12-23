@@ -47,11 +47,6 @@ var fileless = []runtime.Variant{
 	{Experiment: "memory", Name: "none", MemoryBlock: true},
 }
 
-// A project that names overlays hands the arms that carry them to the tmux runtime whatever its
-// mode is: the mode decides which new trees are drawn into the memory group, and a tree drawn
-// into it before the mode moved to off still has files to name. A project with no block hands
-// over the same two arms carrying no file, which names nothing in a pane: that is the pane every
-// deployment built before this release.
 func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -74,8 +69,6 @@ func TestAProjectThatNamesOverlaysHandsThemToTheTmuxRuntimeAtEveryMode(t *testin
 	}
 }
 
-// The Sandbox runtime is handed the same list on the same rule, since a pod's role of a unit
-// drawn into an arm names that arm's overlays whatever the project's mode is now.
 func TestAProjectThatNamesOverlaysHandsThemToTheSandboxRuntimeAtEveryMode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -159,10 +152,6 @@ func inMemory(spec runtime.SpawnSpec, instructions string) bool {
 	return reflect.DeepEqual(spec.Variants, want) && reflect.DeepEqual(spec.Prompt.VariantInstructions, paths)
 }
 
-// Every role of a tree the draw put in the memory group launches in that arm: the spec says so,
-// so each runtime names the arm's overlays last, and its prompt ends with the instructions the
-// daemon materialized at boot, after the deployment's own. A role of a tree with no group, and
-// the daemon's controller, carry neither.
 func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
 	t.Parallel()
 	const instructions = "/state/memory-instructions.md"
@@ -191,11 +180,6 @@ func TestMemoryReachesOnlyTheRolesOfAMemoryTree(t *testing.T) {
 	}
 }
 
-// `mode: off` draws no new tree into the memory group and takes memory from no tree already
-// drawn into it: the launch follows the record, so a tree the daemon recorded `memory` keeps its
-// overlays and its instructions while the file still names that arm, whatever the mode is now.
-// Only taking the arm out of the file takes the files away (dispatch://INFRA-990's spec: every
-// tree keeps its group for its life; INFRA-1101's R3 and R6).
 func TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff(t *testing.T) {
 	t.Parallel()
 	const instructions = "/state/memory-instructions.md"
@@ -212,9 +196,6 @@ func TestAMemoryTreeKeepsItsFilesAfterTheProjectMovesToModeOff(t *testing.T) {
 	}
 }
 
-// An arm with no instructions file is allowed: the tree's roles get the overlays and nothing is
-// appended to their prompt. A reader that cannot answer refuses the launch rather than running
-// the tree in no arm at all.
 func TestMemoryWithoutInstructionsAppendsNothingAndAFailedReadRefuses(t *testing.T) {
 	t.Parallel()
 	on := memorySpecs(t, "")
@@ -239,10 +220,6 @@ func TestMemoryWithoutInstructionsAppendsNothingAndAFailedReadRefuses(t *testing
 	}
 }
 
-// The boot read of a project's memory overlays refuses a file no pane could read, naming the key
-// and the file, as role_config_files' own read refuses one. It does not read the mode: a tree
-// already drawn into the memory group names those overlays under any mode, so an unreadable one
-// would stop its roles at off as surely as at on. A project with no overlays has none to read.
 func TestMemoryOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 	t.Parallel()
 	want := "projects.test.memory.config_files names /etc/legion-memory/absent.yml, which a memory-group role's Oh My Pi could not read: "
@@ -260,13 +237,6 @@ func TestMemoryOverlaysNoPaneCouldReadRefuseTheBoot(t *testing.T) {
 	}
 }
 
-// The tmux boot gate reads each workflow role's whole PI_CONFIG_FILES, the project's memory
-// overlays after that role's own, so a memory overlay Oh My Pi refuses beside a role's own file
-// refuses the boot naming both keys, rather than failing that role's every launch. The controller
-// is in no memory group, so its value is its own overlays alone and a memory overlay it would
-// refuse stops nothing. The mode is not read: at off the gate probes the same value, since a tree
-// already drawn into the memory group starts on it. A project with no overlays is probed as it
-// was before the block existed.
 func TestTheTmuxBootGateReadsAMemoryRolesWholeValue(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

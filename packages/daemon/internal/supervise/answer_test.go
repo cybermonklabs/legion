@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// The machine keeps the model that answered last, as the agent's stream names it: the
-// record of a step names the model that served it. A fresh session answers with its own model, so
-// what the session before it answered is no answer of the claim's any more, also when that answer
-// reaches the machine after the fresh session registered. The read never waits on a decision, so
-// a transaction that writes a step record may make it while the machine is deciding.
 func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -52,9 +47,6 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	if got := h.m.LastAnswer(); got != (Answer{}) {
 		t.Fatalf("the answer of the fresh session before it answered = %+v, want none: b/2 answered the session before it", got)
 	}
-	// The registration is handled on its own HTTP request (api's claims register), while an
-	// answer of the replaced process waits behind the stream's queue and the claim's inbox, so the
-	// answer can reach the machine after the fresh session registered.
 	h.must(StreamAnswered{Claim: h.token, Model: "old/late", Generation: replaced})
 	if got := h.m.LastAnswer(); got != (Answer{}) {
 		t.Fatalf("the fresh session's answer after a late answer of the replaced launch = %+v, want none: old/late answered the session before it", got)
@@ -63,8 +55,6 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	if got := h.m.LastAnswer(); got.Model != "c/3" {
 		t.Fatalf("the fresh session's answer = %+v, want c/3", got)
 	}
-	// The shim reconnecting keeps the launch and its session, so an answer read on the connection
-	// the reconnect replaced, and handled after it, is still the session's.
 	h.conns.Remove(h.token)
 	h.conns.Register(h.token, h.conn)
 	h.must(StreamAnswered{Claim: h.token, Model: "d/4", Generation: h.generation()})
@@ -73,13 +63,6 @@ func TestTheMachineKeepsTheLastAnswer(t *testing.T) {
 	}
 }
 
-// A resume continues the session it resumes, so an answer an earlier launch of that session gave
-// is the session's own, also when it reaches the machine after the operator's suspend and resume
-// did: those are handled on their own requests, while the answer waits behind the stream's queue
-// and the claim's inbox. The session stays and the generation moves, and the queued answer is the
-// last one until the resumed process answers. The stream keeps the order a claim's frames arrive
-// in across its connections (stream.Listener's register), so no answer of the earlier launch comes
-// after one of the resumed process.
 func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -104,9 +87,6 @@ func TestAQueuedAnswerSurvivesAResumeOfTheSameSession(t *testing.T) {
 	}
 }
 
-// A resume the runtime answers with a missing session spawns a fresh agent in the same try
-// (Machine.startFresh), so that launch starts a session of its own: an answer of the lost
-// session's launch is no answer of the fresh one, and the fresh agent's own answers are.
 func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -131,12 +111,6 @@ func TestAnAnswerOfALostSessionIsNoneOfTheFreshAgentThatReplacedIt(t *testing.T)
 	}
 }
 
-// A claim's write keeps the model that answered last in its session (Claim.AnsweredModel) only
-// when it writes the claim retired. A retired machine ignores every later answer, so that is the
-// model it names for as long as the daemon holds it, and a reader of the stored claim names the
-// same model once the daemon evicted the machine. A live claim's write keeps none: an answer
-// writes nothing, so a model a write kept could have been replaced since. A machine built again
-// from the retired row names the kept model, as the machine that wrote it did.
 func TestARetiredClaimsWriteKeepsItsLastAnswer(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

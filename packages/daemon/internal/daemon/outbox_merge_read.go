@@ -27,19 +27,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The bounds of the merge read: one bounded pass of GETs, resumed where it stopped.
 const (
-	// MergeReadPassGETs is the GET attempts one pass spends, across every pending merge read of a
-	// daemon (mergeReadPassCount) and in the census: a page, a deferred redirect's GET and a retry
-	// each spend one. A count is one attempt, saved before it is sent: a links read against a
-	// Dispatch that does not serve the issue row read sends up to three GETs for that one attempt
-	// (dispatch.Client.IssueRow's fallback reads). The census's report divides its GETs by it for
-	// the lower bound of the passes they took (ceil(gets/MergeReadPassGETs)).
-	MergeReadPassGETs = 8
-	mergeReadPass     = time.Minute
-	mergeReadTurnGap  = time.Second
-	// MergeReadSlotWait is when a read that found the database-wide slot held tries again. The wait
-	// spends no GET and no attempt.
+	MergeReadPassGETs   = 8
+	mergeReadPass       = time.Minute
+	mergeReadTurnGap    = time.Second
 	MergeReadSlotWait   = time.Second
 	mergeReadStageBound = 10 * time.Second
 	mergeReadAttempts   = record.MergeReadMaxFailures

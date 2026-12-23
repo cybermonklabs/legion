@@ -54,7 +54,6 @@ func newDispatchFront(t *testing.T, upstream string) *dispatchFront {
 	return f
 }
 
-// URL is the front's base URL, which a daemon's dispatch_url names.
 func (f *dispatchFront) URL() string { return f.url }
 
 func (f *dispatchFront) hold(path string) {

@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A boot publishes the design-gate steps it is configured with onto the project's Dispatch row,
-// through the outbox: the boot queues one row addressed to the project key and the lane writes
-// it. The daemon keeps no record of what it last published, so a boot that finds its own row
-// still unpublished queues no second; and because that row can have been queued by a boot on a
-// list the operator has changed since, the boot writes its own list into it. A boot after the
-// row ran publishes again — which is what lets a deployment that changed its list have the new
-// one written without anyone asking.
 func TestGatedStepsPublishAtBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -89,8 +82,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
-// The publish executor refuses a runner with no Dispatch client rather than dropping the row, as
-// every other Dispatch write of the outbox does: the row is retried once a client is there.
 func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, time.Now())
@@ -100,14 +91,6 @@ func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 	}
 }
 
-// The router's 404 of a Dispatch that has no route for a write (dispatch.NoRoute) is a wait only
-// for a kind whose route a Dispatch may not serve yet: the record lane's step records and plans,
-// and the role holders' publication (waitsForTheRoute). The outbox's execute, which each row's run
-// passes, decides it by the row's kind, so a step record and a plan wait here though their
-// executors say nothing of that answer, and the wait wraps nothing of Dispatch's refusal, so no
-// permanentRefusal ends the row on it. The gated steps' publication, whose route stands on every
-// Dispatch it is sent to, meets the same answer as a failure, and retries it. A handler's 404
-// NOT_FOUND "not found", which a Dispatch that serves the route answers, is no wait for any kind.
 func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T) {
 	t.Parallel()
 	now := time.Now()

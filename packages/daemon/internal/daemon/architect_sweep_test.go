@@ -26,23 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The runtime's entry sweep reaches a root's own architect: on its own period it applies an
-// intake.EntrySweep, and admission sends the architect of a root standing at admitted the work
-// the entry its phases row names. Nothing else happens here — no Dispatch event, no completion,
-// no boot — which is the fixture the measured defect leaves behind (dispatch://INFRA-2614): a
-// root admitted with its architect's entry raised, holding its slot, and an architect claim that
-// was never created because the start that would have created it reached nobody.
-//
-// The task the sweep sends is derived again from the record as it stands
-// (workflow.ArchitectStartTask) rather than read off the phases row, because a kept decision is
-// claimed by the outbox row that names it: the row's stored text is a different string here, so
-// the two readings tell apart.
-//
-// The sweep then keeps its period, and the row it wrote the first time is the row the root still
-// holds. A start of that architect is queued, so the root is owed nothing (workflow's
-// ArchitectStartPending, OwedEntry), and the runtime applies a sweep only while admission says
-// something is owed (applyEntrySweep, admit's OwesEntryWork). So over many further periods no
-// later sweep is applied at all, and no second start row is written.
 func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -142,19 +125,6 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 }
 
-// A stall alone runs the sweep. The project is quiet — no Dispatch event, no completion, no tick
-// of the controller — and its one root's architect holds the task of its entry, queued twenty
-// minutes ago, with no turn of its claim confirming it. That architect is owed nothing the pass
-// sends: the daemon writes no second start while that task stands (workflow's
-// ArchitectStartPending). So the gate the runtime asks before each sweep must open for the stall
-// itself (admit's OwesEntryWork): a gate that asked only whether a role is owed its entry's work
-// would apply no fact, and the controller would hear of the stall at the project's next fact,
-// which in a quiet project is its own hourly tick.
-//
-// The next sweep applies its fact and wakes the controller with the first arm's words. The mark
-// that fact wrote is what shuts the gate again, so a sweep after it applies nothing and the
-// controller is woken once. The project's controller is registered, as the daemon tells a stall
-// only to a controller that is (admit's wakeStalledArchitects).
 func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -247,14 +217,6 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	return root
 }
 
-// The state serves, on each root's own view, the arms of the architect-stalled reading that hold
-// for its architect (api.Issue.ArchitectStalls), read in the state's own snapshot by the reading
-// the admission pass wakes the controller from (admit's ArchitectStallArms), and it serves them
-// whether or not the controller was told. So the arm is on the root's view while no controller
-// is registered, when the daemon tells nobody and marks nothing. It is there once a controller
-// registers, while the state's own read has queued no wake for it, and it is still there after the
-// sweep has told that controller: `legion state` prints that key and judges no arm of its own, so
-// the view is the one place an operator reads which arms hold.
 func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheControllerWasTold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

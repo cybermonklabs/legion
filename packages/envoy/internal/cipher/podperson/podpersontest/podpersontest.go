@@ -1,7 +1,3 @@
-// Package podpersontest is a stand-in of a person's pods' cluster, as podperson.Persons reads it:
-// the tokens its API server accepts, each for one pod, and its pods with their labels. Cluster
-// answers in process (podperson.Cluster); Serve answers over HTTP as the Kubernetes API server
-// does, for a broker process a test starts.
 package podpersontest
 
 import (
@@ -18,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 )
 
-// Cluster is the stand-in's state. Every method may be called from any goroutine.
 type Cluster struct {
-	mu sync.Mutex
-	// tokens is each token the API server accepts, with the account, pod and audiences it names.
-	tokens map[string]token
-	// pods is each pod by <namespace>/<name>.
-	pods map[string]podperson.Pod
-	down error
-	// reviews and reads count the calls.
+	mu             sync.Mutex
+	tokens         map[string]token
+	pods           map[string]podperson.Pod
+	down           error
 	reviews, reads int
 }
 
@@ -35,13 +27,10 @@ type token struct {
 	audiences []string
 }
 
-// New answers a cluster that accepts no token and holds no pod.
 func New() *Cluster {
 	return &Cluster{tokens: map[string]token{}, pods: map[string]podperson.Pod{}}
 }
 
-// AddPod makes the pod namespace/name of UID uid, running as the ServiceAccount subject, with
-// labels, and makes the API server accept token as bound to it for the specified audiences.
 func (c *Cluster) AddPod(raw, subject, namespace, name, uid string, labels map[string]string, audiences ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -53,13 +42,10 @@ func (c *Cluster) AddPod(raw, subject, namespace, name, uid string, labels map[s
 	c.pods[namespace+"/"+name] = podperson.Pod{UID: uid, Labels: held}
 }
 
-// Owned is the labels of a pod whose owner label names local.
 func Owned(local string) map[string]string {
 	return map[string]string{podperson.OwnerLabel: local}
 }
 
-// DeletePod deletes the pod namespace/name, and the API server stops accepting every token bound
-// to it, as it does for a deleted pod's bound tokens.
 func (c *Cluster) DeletePod(namespace, name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -72,7 +58,6 @@ func (c *Cluster) DeletePod(namespace, name string) {
 	}
 }
 
-// Label sets the label key of the pod namespace/name to value, or takes it off for "".
 func (c *Cluster) Label(namespace, name, key, value string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -88,28 +73,23 @@ func (c *Cluster) Label(namespace, name, key, value string) {
 	pod.Labels[key] = value
 }
 
-// Down makes every call fail with err, or answer again for nil.
 func (c *Cluster) Down(err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.down = err
 }
 
-// Calls answers how many TokenReviews and pod reads the cluster answered or refused.
 func (c *Cluster) Calls() (reviews, reads int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.reviews, c.reads
 }
 
-// ReviewToken answers podperson.Cluster's TokenReview: an accepted token's account and pod only
-// when a requested audience matches one of the token's audiences.
 func (c *Cluster) ReviewToken(ctx context.Context, raw string, audiences []string) (podperson.Review, error) {
 	review, _, err := c.review(ctx, raw, audiences)
 	return review, err
 }
 
-// review returns the audiences shared by the token and request, as the API server does.
 func (c *Cluster) review(_ context.Context, raw string, audiences []string) (podperson.Review, []string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -133,7 +113,6 @@ func (c *Cluster) review(_ context.Context, raw string, audiences []string) (pod
 	return held.review, matched, nil
 }
 
-// Pod answers podperson.Cluster's pod read.
 func (c *Cluster) Pod(_ context.Context, namespace, name string) (podperson.Pod, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -152,10 +131,6 @@ func (c *Cluster) Pod(_ context.Context, namespace, name string) (podperson.Pod,
 	return podperson.Pod{UID: pod.UID, Labels: labels}, nil
 }
 
-// Serve answers the cluster over HTTP as the Kubernetes API server answers a create of
-// authentication.k8s.io/v1 TokenReview and a get of a pod, each only with the bearer token bearer,
-// and 401 otherwise; a cluster that is Down answers 503. A review of an accepted token answers
-// the intersection of its audiences and those requested in status.audiences. It answers the URL.
 func (c *Cluster) Serve(t *testing.T, bearer string) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

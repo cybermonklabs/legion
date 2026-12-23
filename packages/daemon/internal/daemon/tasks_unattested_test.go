@@ -1,15 +1,3 @@
-// An implementation task reaches done only with an attestation by a step of another task's or of
-// its own after its work (R24), through the whole daemon (tasksRig, tasks_rig_test.go): an owner
-// gives, through register_plan, a plan in which implementation task a has no step that attests it,
-// and register_plan refuses it with the reason that names a and says how to attest it, stores
-// nothing and logs one plan_refused_unattested line; a version that deletes a's only reader while a
-// works is refused, and the reader stays and attests a. The control gives a an independent
-// attesting reader, and the rig drives a through its real facts, its implementer's completion, its
-// retro and the merge, to the issue's end, where a waits for that reader's pass before it is done.
-// A plan an older release stored with such a task is taken and warned of across a restart where it
-// is given again untouched, and refused where a version changes the task's text or its steps. Each
-// test reads the answer, the daemon's own JSON log and the plan rows of the store, and logs OUTCOME
-// lines.
 package daemon
 
 import (
@@ -155,15 +143,6 @@ func (r *tasksRig) assertUnattestedRefusal(shape string, version, status int, bo
 	return true
 }
 
-// The plan in force of the issue is version 1, task a with the one step implementer, stored as a
-// release before the check of attestation took it (seedUnattestedPlan); the daemon then restarts on
-// the same store. After the restart, a give again of version 1 is taken, the old plan untouched,
-// with exactly one plan_would_refuse line at Warn that names the version, a and the reason.
-// Version 2, which changes only a's text, version 3, which changes a's steps to `implementer
-// planner`, and version 4, which gives its implementer a key, each change a, so each is refused
-// naming a, stores nothing and logs one plan_refused_unattested line and no warning
-// (assertUnattestedRefusal). The control, version 5, attests a with a reviewer, and is taken with no
-// warning.
 func TestAStoredPlanNoStepAttestsIsWarnedOfAfterARestart(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

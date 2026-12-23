@@ -57,9 +57,6 @@ func recordListenerReady(t *testing.T, pool *store.Pool, at time.Time) {
 	}
 }
 
-// R7: the daemon releases nothing unless the Envoy listener has reported itself ready within
-// fifteen minutes. The gate runs before the pass reads a single pod, so a daemon that has heard
-// nothing releases nothing at all rather than deciding each pod and then declining.
 func TestTheDaemonReleasesNothingWithoutAFreshListenerReport(t *testing.T) {
 	t.Parallel()
 	t.Run("no report at all", func(t *testing.T) {
@@ -89,9 +86,6 @@ func TestTheDaemonReleasesNothingWithoutAFreshListenerReport(t *testing.T) {
 	})
 }
 
-// R5: a resume with no first turn ten minutes after its wake writes one warning naming the
-// issue, the role and the step it waits on, and is marked, so it warns once however many passes
-// read it. The clock is the test's: every time comes from the pass's own now.
 func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 	t.Parallel()
 	w, pool, logged := wakeRuntime(t)
@@ -146,9 +140,6 @@ func stuckMark(t *testing.T, pool *store.Pool, id int64) bool {
 	return stuck
 }
 
-// R5 and R9: a backstop that came due while the daemon was down fires at the first pass after it
-// starts. The row is read from the database the restarted daemon opens, and the pass applies one
-// fact per row under the row's own id, so the backstop fires once.
 func TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts(t *testing.T) {
 	t.Parallel()
 	_, pool, _ := wakeRuntime(t)
@@ -180,13 +171,6 @@ func TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts(t *testing.
 	}
 }
 
-// A backstop that comes due wakes its pod's lifecycle lane once, whether its fact's commit reply
-// came back or was lost and the store said it committed: the fact's wake queues the role's start
-// row through the project's records, which wake that row's lane once the fact commits
-// (projectRecords.wakeOnCommit), so the pass wakes nothing beside it. The wake's two lines — the
-// close of the resume a pod that went away left open, and the pod coming back — say what the
-// fact's transaction wrote, so each is a hook of its commit: a fact whose commit never landed
-// writes neither, and the pass's retry, which fires the backstop, writes each once.
 func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -311,18 +295,6 @@ func (h *terminalHandler) applied() []string {
 	return append([]string(nil), h.facts...)
 }
 
-// A supervisor keeps one durable-state callback (supervisor.OnDurableState assigns it), so the
-// daemon's two readers of those states are one callback: the workflow facts a claim's ready and
-// failure are, and the stamps a released pod's resume is measured by. Registering them as two
-// callbacks left only the second, which dropped every ClaimReady and ClaimFailed the workflow
-// runs on.
-//
-// The callback is taken from the supervisor the boot's attach installed it on, never called as a
-// method: a second registration in attach would be the same defect again, and only the hook the
-// supervisor ends up holding shows it.
-//
-// R5: the first turn is stamped from the woken claim reaching working, not from a delivery's
-// confirmation, because a wake for a notice or a hook prompt carries no delivery.
 func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *testing.T) {
 	t.Parallel()
 	w, pool, _ := wakeRuntime(t)

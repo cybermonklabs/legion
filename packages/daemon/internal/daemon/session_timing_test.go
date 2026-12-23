@@ -51,41 +51,6 @@ func millis(d time.Duration) string {
 	return grouped.String() + " ms"
 }
 
-// TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses weighs the session-timing rule
-// over the values this build compiles, not over the text they are written in.
-//
-// A live pane keeps its Envoy registration by refreshing it: a session's last registration keeps
-// it live only until the listener's live window closes, and every refresh renews it. The numbers
-// that decide whether a live pane keeps reading live are declared once each in packages/contracts
-// and generated into both languages, and this test holds the arithmetic over them. When that
-// arithmetic breaks, a pane whose process is still running reads unresponsive, and every reader
-// that asks the listener for live sessions alone is told it is not there: messages to it are
-// refused, its role lookups answer gone, and nothing logs an error.
-//
-// The rule has one part, and sessionTimingProblems is it: three refresh intervals plus one whole
-// listener call fall strictly short of the live window. A sum equal to the window fails as surely
-// as one past it. The window closes that long after the listener accepted a write, while the
-// third refresh is only posted three intervals after that acceptance and still owes its round
-// trip, and setInterval only ever fires late; at equality the third refresh's budgeted completion
-// reaches the very instant the window closes, leaving no scheduling margin at all. The call is
-// budgeted at its worst: every attempt's timeout plus the longest retry wait between each two
-// (resolveCallTiming, packages/envoy-client/src/transport.ts).
-//
-// The pass deadline is not in that sum, and that is not an oversight. A pass that stalls does not
-// hold the refresh back until its deadline: the heartbeat's own backstop posts the refresh at the
-// first tick where a pass is still running and the last accepted registration is a whole interval
-// old, whatever the deadline is. So the gap a stalled pass can open between two accepted
-// registrations is at most two intervals and one listener call, which the sum above already
-// covers. MIN_PASS_DEADLINE_MS, and ENVOY_PASS_DEADLINE_MS over it, only floor how long one pass
-// may run, and raising either must not fail this test.
-//
-// What this test cannot bind:
-//
-//   - A pane started with ENVOY_HEARTBEAT_MS set: that overrides the interval for that pane
-//     alone, and no declaration records it.
-//   - A listener started with ENVOY_SESSION_LIVE_WINDOW set: envconf.SessionWindows gives that
-//     deployment a live window of its own, which no test of the source can see. Only the
-//     declared window is weighed here.
 func TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses(t *testing.T) {
 	t.Parallel()
 	build := sessionTiming{

@@ -111,10 +111,6 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	return task
 }
 
-// The boot's start of a daemon-suspended phase owner resumes it by rule. If that owner can never
-// launch, the resume spends its launch budget and the claim fails; the start row then finishes
-// rather than retrying the failed claim with fresh budgets (RequestRetry), so the owner is launched
-// exactly the budget's times however many ticks follow, and stays failed for the boot report.
 func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -152,10 +148,6 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	}
 }
 
-// The linger's suspension of a claim in a turn waits for that turn to end. An architect's sign-off,
-// which moves its tree into linger, is a tool call inside a turn that goes on after it: stopping it
-// at the stop timeout cuts off what the turn was doing. The linger's own expiry, which closes the
-// tree whatever its claims are doing, bounds the wait.
 func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -200,9 +192,6 @@ func operatorSuspend(t *testing.T, sup *supervisor, token claim.Token) {
 	}
 }
 
-// An operator's suspend holds until the operator resumes the claim: a phase moving on to the role
-// does not resume it. The start waits, logged once at Info naming who suspended the claim, and
-// once the operator resumes the claim, its task is given.
 func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -262,10 +251,6 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	return token
 }
 
-// A claim suspended before migration 0038 recorded who suspended it is resumed by every trigger
-// main resumed it on, here its phase's start, as on re-admission or a child's re-entry. Most such
-// rows are the daemon's own (a lingering tree, a parked child, a re-entry's interrupted worker), so
-// holding them for the operator would leave the trees main ran again parked.
 func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -292,9 +277,6 @@ func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	}
 }
 
-// The daemon keeps its own controller running by rule. A controller suspended before migration
-// 0038 recorded who suspended it is relaunched, as main relaunched it; one the operator suspended
-// stays suspended until the operator resumes it.
 func TestTheControllerKeeperResumesEveryControllerButOneTheOperatorSuspended(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -382,9 +364,6 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	return rt, sup, architect, implementer, readmit, tick
 }
 
-// Re-admitting a tree whose claims the daemon suspended when the tree closed resumes them: the
-// root's architect, and the worker of the child's own phase, each relaunch their sessions, rather
-// than the tree inheriting claims that never run again.
 func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	t.Parallel()
 	rt, sup, architect, implementer, readmit, _ := readmissionRig(t, func(sup *supervisor, token claim.Token) {
@@ -402,12 +381,6 @@ func TestReadmissionResumesTheClaimsTheTreesCloseSuspended(t *testing.T) {
 	}
 }
 
-// A root parked after its architect exhausted the launch budget keeps that failed claim and its
-// session into re-admission. Forgetting that stopped claim's session before the root is admitted
-// again makes the workflow start a fresh architect rather than repeat the failed resume. The
-// re-admission relaunches every role of each member it carries (admit's startMidPhaseMembers),
-// so the architect's own launch is read out of the calls by its claim rather than counted
-// against their number.
 func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T) {
 	t.Parallel()
 	rootArchitect := mustClaimToken(t, "LEGION-208", claim.RoleArchitect)
@@ -464,9 +437,6 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	}
 }
 
-// Re-admission does not override an operator's suspend: the starts it queues wait until the
-// operator resumes each claim, and then go on, the child's worker given the task to carry its
-// phase on.
 func TestReadmissionWaitsForTheOperatorToResumeTheClaimsItSuspended(t *testing.T) {
 	t.Parallel()
 	rt, sup, architect, implementer, readmit, tick := readmissionRig(t, func(sup *supervisor, token claim.Token) { operatorSuspend(t, sup, token) })
@@ -540,9 +510,6 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 	}
 }
 
-// A daemon that boots with a suspended claim owning its issue's current phase resumes it: nothing
-// else will, since the phase's start already ran before the restart. The resumed worker relaunches
-// its own session and is told to carry its phase on.
 func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

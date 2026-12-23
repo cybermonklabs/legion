@@ -1,6 +1,3 @@
-// The whole-daemon test of a session the release before left running with an edit it had not
-// committed (R20 of the working-copy change), on the rig of an issue the release before left
-// (leftIssueRig, tasks_release_rig_test.go).
 package daemon
 
 import (
@@ -23,29 +20,6 @@ const (
 	editInProgressText = "the implementer's edit, not committed at the move\n"
 )
 
-// R20. The store holds the issue as the release before left it, at a migration before every one of
-// this release's (seedLeftIssueRig), and the pod that release made for it outlives the move, on that
-// release's worker image, whose `legion` has no working-copy command (tasksPod.olderImage), its
-// workspace checked out whole on the issue's branch, with an edit the implementer had not committed:
-// a new file, and a line added to a file the branch tracks (podWithAnEditInProgress). The store is
-// migrated to this release's schema, this release's daemon boots on it and resumes the implementer
-// in the session the release before recorded, and sends it its task.
-//
-// The task reaches the implementer, naming the issue's own working copy and no `legion
-// working-copy`, since it works on the issue's own branch with no start at a branch, so the
-// implementer, starting its turn as the rig's roles do (startChange), runs nothing the pod's older
-// `legion` lacks. Nothing the daemon or the implementer's start did touched that working copy: the
-// runtime was asked to change no working copy (no adoption and no start at a branch), the
-// workspace's commit and its status are as the implementer left them, the edit holds the same
-// bytes, and the pod and its workspace are the ones the release before made, with no workspace
-// removal queued. A task that names the command gives its plain-jj form beside it, which the
-// supervise and workflow text tests run against a real jj layout
-// (TestTheStartLinesPlainJJStartsTheCopyOnlyWhereItLeavesNoWork,
-// TestTheOfferOfATasksCopyMakesItInPlainJJWhereItIsNotThere).
-//
-// The fault it catches is a delivery that changes the working copy before the task reaches the
-// agent, as the adoption on main did: main's send of that task asks the runtime to adopt the
-// issue's working copy first, and the test fails on its count of those asks.
 func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterTheMove(t *testing.T) {
 	t.Parallel()
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), leftInImplementing)

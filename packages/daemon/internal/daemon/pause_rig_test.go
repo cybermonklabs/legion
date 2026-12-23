@@ -67,11 +67,6 @@ func newPauseRuntime(clock *waveClock) *pauseRuntime {
 	return rt
 }
 
-// Spawn and Resume record the launch once the embedded fake has answered, so the fake's own
-// record of the call, which lastLaunch reads for the launch's boot token, is in place before a test
-// that waits on launchesOf sees the launch. Recorded first, a test could read the claim's
-// previous launch from the fake and dial its shim with that launch's boot token, which the daemon
-// refuses as a stale worker generation. The launch's moment is the clock's at the ask.
 func (r *pauseRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	at := r.clock.Now()
 	loc, err := r.Runtime.Spawn(ctx, spec)

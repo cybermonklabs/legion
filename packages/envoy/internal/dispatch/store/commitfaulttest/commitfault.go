@@ -1,8 +1,3 @@
-// Package commitfaulttest sits on the wire between a test's Postgres pool and Postgres and acts on
-// the first commit a connection sends once armed: the way a commit's answer, or the commit itself,
-// is lost in the network. A commit is a transaction's COMMIT, which pgx sends as the simple query
-// "commit", or, under a marker, a marked statement sent outside a transaction block, which Postgres
-// commits at the Sync that ends it.
 package commitfaulttest
 
 import (
@@ -19,59 +14,38 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Mode is what an armed Fault does to the commit it acts on.
 type Mode string
 
 const (
-	// LostAnswer forwards the commit, waits for Postgres's answer and drops it, and the connection.
 	LostAnswer Mode = "lost-answer"
-	// Unsent drops the commit and the connection, so Postgres ends the transaction unanswered.
-	Unsent Mode = "unsent"
-	// Held keeps the commit from Postgres, tells the client the connection broke, and hands the
-	// connection to Fault.Held, whose Release sends it.
-	Held Mode = "held"
-	// Cut is LostAnswer, after which the database cannot be reached: each read and write of every
-	// connection of the pool fails, and so does each dial.
-	Cut Mode = "cut"
+	Unsent     Mode = "unsent"
+	Held       Mode = "held"
+	Cut        Mode = "cut"
 )
 
-// Fault is the fault a pool's connections meet. Configure the pool's configuration with it, or wrap
-// its dial into that configuration (pgx.ConnConfig.DialFunc), before the pool opens.
 type Fault struct {
-	mu     sync.Mutex
-	mode   Mode
-	marker string
-	armed  bool
-	cut    bool
-	// AfterCommit runs once Postgres answered a forwarded commit, before the client is told of the
-	// lost answer: a write another connection makes after the commit.
+	mu          sync.Mutex
+	mode        Mode
+	marker      string
+	armed       bool
+	cut         bool
 	AfterCommit func()
-	// Held receives the connection whose commit a Held fault keeps.
-	Held chan *Conn
+	Held        chan *Conn
 }
 
-// New is a Fault no commit meets until Arm.
 func New() *Fault { return &Fault{Held: make(chan *Conn, 1)} }
 
-// Arm makes the next commit meet mode. With a marker, only the commit of a transaction whose
-// statements carried marker's bytes does, so the other work of a server on the same pool, which
-// commits too, passes through. A statement's text goes on the wire only where pgx does not run it
-// from its statement cache, so a pool whose marked statements must be seen is one Configure set up.
 func (f *Fault) Arm(mode Mode, marker string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mode, f.marker, f.armed = mode, marker, true
 }
 
-// Configure puts each connection of a pool built from config on f's wire, and makes the pool send
-// each statement with its text (pgx.QueryExecModeDescribeExec), so a marker meets the statement it
-// is armed for however often a connection ran that statement before.
 func (f *Fault) Configure(config *pgxpool.Config) {
 	config.ConnConfig.DialFunc = f.Wrap(config.ConnConfig.DialFunc)
 	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 }
 
-// take is the mode a commit of a transaction that sent marked meets, which disarms the fault.
 func (f *Fault) take(marked bool) Mode {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -94,7 +68,6 @@ func (f *Fault) markerOf() string {
 	return f.marker
 }
 
-// Wrap is dial with each connection it makes on the fault's wire; a nil dial dials as net.Dialer.
 func (f *Fault) Wrap(dial func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
@@ -111,15 +84,6 @@ func (f *Fault) Wrap(dial func(ctx context.Context, network, addr string) (net.C
 	}
 }
 
-// Conn is one connection on a Fault's wire.
-//
-// pgx writes on the caller's goroutine and, once a write takes longer than a few milliseconds,
-// reads on a background one (pgconn's bgreader), so Write returns at once and Read alone reads the
-// socket: a commit whose answer is lost is forwarded by Write, and Read takes in the answer up to
-// Postgres's ReadyForQuery, so the transaction has ended, and hands none of it on. dropping, keep
-// and broken are atomic, since Write sets them and Read reads them; mode is set before dropping;
-// started, marked, inBlock and pending are Write's alone, and answer is Read's, as pgx hands
-// reading from one goroutine to the other only under the background reader's lock.
 type Conn struct {
 	net.Conn
 	fault    *Fault
@@ -134,9 +98,6 @@ type Conn struct {
 	keep     atomic.Bool
 }
 
-// scan reads p, whole frontend messages: commit is whether it holds the simple query COMMIT, opens
-// and ends whether it holds a simple query that opens or ends a transaction block, and executes
-// whether a Sync in it ends a statement it runs, a simple query or an Execute.
 func scan(p []byte) (commit, opens, ends, executes bool) {
 	var execute bool
 	for len(p) >= 5 {
@@ -167,7 +128,6 @@ func scan(p []byte) (commit, opens, ends, executes bool) {
 	return commit, opens, ends, executes
 }
 
-// hasReady is whether p, Postgres's answers from a message's start, holds a whole ReadyForQuery.
 func hasReady(p []byte) bool {
 	for len(p) >= 5 {
 		size := int(binary.BigEndian.Uint32(p[1:5]))
@@ -182,7 +142,6 @@ func hasReady(p []byte) bool {
 	return false
 }
 
-// readUntilReady reads Postgres's answers on conn up to its ReadyForQuery.
 func readUntilReady(conn net.Conn) error {
 	header := make([]byte, 5)
 	for {
@@ -211,7 +170,6 @@ func (c *Conn) Write(p []byte) (int, error) {
 		c.marked = true
 	}
 	commit, opens, ends, executes := scan(p)
-	// A marked statement outside a transaction block commits at its Sync, with no COMMIT.
 	autocommit := c.marked && !c.inBlock && !opens && executes
 	c.inBlock = (c.inBlock || opens) && !ends
 	if !commit && !autocommit {
@@ -247,7 +205,6 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if c.broken.Load() {
 			return 0, io.ErrUnexpectedEOF
 		}
-		// A read begun before the commit went can be the one its answer arrives on.
 		if n == 0 || !c.dropping.Load() {
 			return n, err
 		}
@@ -259,8 +216,6 @@ func (c *Conn) Read(p []byte) (int, error) {
 	return 0, io.ErrUnexpectedEOF
 }
 
-// drop takes in the rest of the commit's answer, up to its ReadyForQuery, then loses it: the cut,
-// the write AfterCommit makes, and the end of the connection all come after Postgres committed.
 func (c *Conn) drop() {
 	buffer := make([]byte, 4096)
 	for !hasReady(c.answer) {
@@ -289,7 +244,6 @@ func (c *Conn) Close() error {
 	return c.Conn.Close()
 }
 
-// Release sends the held commit to Postgres, waits for its answer and closes the connection.
 func (c *Conn) Release() error {
 	defer c.Conn.Close()
 	if _, err := c.Conn.Write(c.pending); err != nil {

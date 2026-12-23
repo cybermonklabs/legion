@@ -19,12 +19,6 @@ func rowProfile(held string, reads *int) func(context.Context, claim.Token, uint
 	}
 }
 
-// Under tmux the keeper compares the role profile the controller's running generation was launched
-// on, as its claim_launches row names it, with the project's setting (compareProfile), a row that
-// names none read as legacy. A row that matches relaunches nothing and is read once per generation;
-// one that does not relaunches the controller once, resuming its session, and a controller in a
-// turn only once that turn ends. The control: a keeper that reads no row (launchProfile nil, as
-// before this change) leaves the controller on the profile it was launched on.
 func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -95,11 +89,6 @@ func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *t
 	})
 }
 
-// The keeper confirms the record of the generation whose ready the machine took, at that ready
-// (confirmLaunch), and only of a claim that reads ready, working or idle: a claim the route read
-// launching again, at a later generation, confirms nothing, since that generation's ready is still
-// to come. A record that names a later generation is no fault: the keeper says so at Info and the
-// start message still goes.
 func TestTheKeeperConfirmsTheGenerationWhoseReadyItTook(t *testing.T) {
 	t.Parallel()
 	k, sup, _, logs := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})

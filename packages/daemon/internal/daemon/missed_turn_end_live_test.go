@@ -1,13 +1,5 @@
 //go:build e2e
 
-// The live proof that a phase task queued on a worker in a turn of its own reaches that worker
-// within one sweep of the turn's end when the daemon never reads the turn's agent_end
-// (scripts/e2e/missed-turn-end.sh). It runs on the rig (RIG.md) as the first-message phase proof
-// does: the whole daemon, scratch Dispatch, this checkout's listener and real Oh My Pi panes under
-// the real `legion worker-shim`. The tester's first message opens a turn of the tester's own, no
-// task's, which the proof's model holds; the implementer's handoff_complete then opens testing, so
-// testing's task is queued on the working tester; the relay drops that turn's agent_end; and the
-// daemon must find the agent idle by asking it, and send the task under the id it was queued with.
 package daemon
 
 import (
@@ -36,11 +28,6 @@ const missedEndTaskText = "Phase: testing"
 
 const missedEndOverLine = "a turn that held an unread phase task is over"
 
-// TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive queues testing's task on a tester that is
-// in a turn of its own, drops that turn's agent_end on its way to the daemon, and holds the task to
-// reach the tester within one sweep of the rig's runtime and the agent's answer to that sweep's ask
-// (localObserveInterval plus WorkerRPCTimeout) of the drop, under the delivery id it was queued with.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 	run := startFirstMessagePhase(t, "scripts/e2e/missed-turn-end.sh", "Missed turn end proof")

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// WaitRequest declares a wait for the authenticated session's current stored run.
 type WaitRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
@@ -26,7 +25,6 @@ type WaitRequest struct {
 	WakeAt     string      `json:"wakeAt"`
 }
 
-// WaitView identifies the stored run as well as its declaration and work stamps.
 type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
@@ -43,7 +41,6 @@ type WaitView struct {
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
 }
 
-// WaitViewOf exposes the declaration on run without changing its stored identity.
 func WaitViewOf(run record.Run) *WaitView {
 	if run.Wait == nil || run.Wait.EndedAt != nil {
 		return nil

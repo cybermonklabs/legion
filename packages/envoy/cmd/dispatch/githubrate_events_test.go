@@ -198,24 +198,20 @@ func callIn(t *testing.T, ctx context.Context, counter *githubrate.Counter, gith
 // messages, each scope's calls GitHub was sent equal the calls the counter told its recorder of,
 // which feeds envoy_dispatch_github_requests_total (no call here is a 304, which only the messages
 // count, as they alone count a refused call). Each message's encodings are the only forms the
-// store accepts: every time RFC 3339 in UTC with Z although the process's zone and its clock's are
-// not UTC, previous_read_at null on seq 1 and the previous read_at after, leaving written false,
+// store accepts: every time RFC 3339 in UTC with Z even when the inputs use a non-UTC offset,
+// previous_read_at null on seq 1 and the previous read_at after, leaving written false,
 // the envelope's source the payload's program, and dedupe_key and Nats-Msg-Id its
 // source_event_id. An installation the next list leaves out gets one last message with leaving
 // true, then none. A message carrying a window, calls and a hold has the shape of the lane's
 // example.
 func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
-	// Not parallel: it sets time.Local, which every test of the package reads.
-	local := time.Local
-	time.Local = time.FixedZone("x", -8*3600)
-	t.Cleanup(func() { time.Local = local })
+	t.Parallel()
 	client, js := githubRateHub(t, 0)
-	start := time.Date(2026, 12, 19, 3, 40, 30, 0, time.UTC)
+	zone := time.FixedZone("test", -8*3600)
+	start := time.Date(2026, 12, 19, 3, 40, 30, 0, time.UTC).In(zone)
 	reset := start.Add(50 * time.Minute)
 	github := countedGitHub(t, reset)
-	// The clock reads in the process's zone, as clock.Real() does, so a time written without .UTC()
-	// ends -08:00.
-	fake := clocktest.New(start.In(time.Local))
+	fake := clocktest.New(start)
 	counter := githubrate.NewCounterWithClock(fake.Now)
 	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	var recordedMu sync.Mutex
@@ -232,7 +228,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		{ID: 303, AppID: 4242, AccountLogin: "gone", SuspendedAt: start}}, 4242)
 	publications := newGitHubRatePublications(metrics.New())
 	identity := githubrateevents.Identity{Program: githubrateevents.ProgramDispatch, Deployment: "dispatch-60a4923",
-		Process: "dispatch-60a4923-7d9f8c6b5-x2x9q/1", StartedAt: start.Add(-time.Hour).In(time.Local)}
+		Process: "dispatch-60a4923-7d9f8c6b5-x2x9q/1", StartedAt: start.Add(-time.Hour)}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go githubRatePass(busGitHubRate(client), busGitHubRateReady(client), counter, scopes, identity, publications, fake, nil, slog.New(slog.DiscardHandler)).Run(ctx)
@@ -241,7 +237,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		t.Helper()
 		at := start.Truncate(time.Minute).Add(time.Duration(minute) * time.Minute)
 		fake.AwaitArmedAt(t, fmt.Sprintf("the pass's wait for minute %d", minute), at)
-		fake.Set(at.In(time.Local))
+		fake.Set(at)
 		testwait.Until(t, fmt.Sprintf("%d messages after minute %d", want, minute), func() (int, bool) {
 			info, err := js.StreamInfo(bus.Stream)
 			if err != nil {
@@ -266,7 +262,7 @@ func TestAMessageEveryMinutePerScopeAlsoWhenQuiet(t *testing.T) {
 		if minute == 2 {
 			counter.Accumulator().AddHold("101", githubrate.Hold{
 				HoldID: githubrate.HoldID("installation:101", fake.Now()), ScopeKind: githubrate.ScopeInstallation, ScopeID: "101",
-				Stops: githubrate.StopsAll, StartedAt: fake.Now().In(time.Local), Until: fake.Now().Add(5 * time.Minute).In(time.Local),
+				Stops: githubrate.StopsAll, StartedAt: fake.Now(), Until: fake.Now().Add(5 * time.Minute),
 				Cause: githubrate.CauseSecondaryLimit, Detail: "You have exceeded a secondary rate limit; Retry-After 300",
 			})
 		}

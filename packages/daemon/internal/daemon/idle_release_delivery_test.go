@@ -17,20 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A wake the role's open resume refuses resumes a claim that is still released all the same, and
-// this is the case that makes it necessary: the delivery wake commits its take and then resumes
-// the claim in process, so a resume the store refuses, or a daemon that restarts between the two,
-// leaves the role released with its resume open. Only a release closes an open resume, and a pod
-// that is fully released is never released again, so without this the role's every later wake —
-// a delivery, a CI settlement, a role message, its own backstop — would read that resume as a pod
-// already on its way and resume nothing, for as long as the issue lives.
-//
-// The take is made here without the resume behind it, which is what both shapes leave in the
-// record: a resume that failed after its take committed, and a daemon that came back up between
-// the two and reads the claim released with the resume open. The wake that meets it takes no wake
-// of its own — the resume already recorded is still the role's one open resume — and brings the
-// claim back. No pause held that resume, so the wake says at Warn that it stands open with no
-// process behind it (logRefusedByOpenResume).
 func TestAWakeResumesAClaimLeftReleasedUnderAnOpenResume(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -80,13 +66,6 @@ func TestAWakeResumesAClaimLeftReleasedUnderAnOpenResume(t *testing.T) {
 	}
 }
 
-// A workflow wake taken while a release stood (R3 of dispatch://INFRA-3589), after the release
-// recorded the role, holds the role's one open resume, and its start waits for the release's
-// teardown row (record's outboxInOrder). The teardown clears the release's mark before its row
-// leaves the outbox, so a delivery's wake can meet that open resume before the start
-// runs. That is a normal order of the release (store.Store.TakeDeliveryWake), so the delivery's
-// wake says so at Debug and writes no Warn that the resume stands open with no process behind it.
-// It resumes the role, as it does for every open resume over a released claim.
 func TestADeliveryWakeMeetingAWakeWhoseStartIsQueuedLogsAtDebug(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -122,12 +101,6 @@ func TestADeliveryWakeMeetingAWakeWhoseStartIsQueuedLogsAtDebug(t *testing.T) {
 	}
 }
 
-// A delivery for a role whose claim a release still running has recorded as `released` takes no
-// wake. That release runs to its end whatever wakes the role, and the delivery's wake resumes the
-// claim in process, so a resume now would launch the role in the pod the teardown is about to
-// take. The row waits 30 seconds instead, as a routine wait, and reads the role again. Once the
-// teardown has recorded the release and cleared its mark, the next attempt takes the wake against
-// that release and resumes the role, in the new pod.
 func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -180,13 +153,6 @@ func TestADeliveryWakeWaitsForTheTeardownOfAReleaseThatRecordedItsRole(t *testin
 	}
 }
 
-// The class search of dispatch://INFRA-3589 at 45fc14a3, entries 33 and 42. A cancel of a release
-// queues a start for each claim it resumes and resumes none itself, so the claim reads `released`
-// until that start runs, and its pod never went away (store.CancelIssueRelease). A delivery for
-// that role in that time takes no wake: a wake would record a resume of a pod that no release
-// took, and the records would count that pod's return. The row waits 30 seconds, as a routine
-// wait, while the start is queued. The start resumes the role in the same pod, and the row's next
-// attempt finds the claim live and publishes, so the role still gets its delivery.
 func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -246,13 +212,6 @@ func TestADeliveryWakeAfterACancelWaitsForTheCancelsStartAndRecordsNoResume(t *t
 	}
 }
 
-// A tree root's architect starts at the tree's run, which a next change of the root leaves behind
-// the root's own generation (record.Issue.GenerationOf). A cancelled release queued the architect's
-// start at that run, as the daemon's builder writes it (releaseResume), and the claim reads
-// `released` until that start runs. A delivery for the architect in that time looks for the start
-// at the run it serves (deliveryWake, store.Store.TakeDeliveryWake). So it takes no wake, records
-// no resume, resumes nothing in process and waits as a routine wait. The control is a tester of
-// the same root, whose start serves the root's own generation.
 func TestADeliveryWakeOfARootsArchitectWaitsForItsStartQueuedAtTheTreesRun(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester} {

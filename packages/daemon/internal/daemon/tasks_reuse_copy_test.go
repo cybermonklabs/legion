@@ -1,5 +1,3 @@
-// The whole-daemon test that the later steps of a task on its own branch work in the working copy
-// its implementer made, on the tasks rig (tasksRig, tasks_rig_test.go).
 package daemon
 
 import (
@@ -17,20 +15,6 @@ var implementerTesterReviewer = tasksPlan{order: []string{"a", "b", "c"},
 	needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 	steps: map[string]string{"a": "implementer", "b": "implementer tester reviewer", "c": "tester"}}
 
-// The tester and the reviewer of a task on its own branch work in the working copy its implementer
-// made. The implementer's turn runs the `legion working-copy --branch <task branch>` its task
-// offers, which makes the task's copy beside the issue's (`<key>.<part>`), commits there and pushes.
-// The tester's and the reviewer's tasks then name that same directory on their working copy line,
-// and the command each runs in its own turn answers that directory and makes no other copy: the
-// pod's clone holds one worktree of the branch, the rig made one copy of it, and that copy stands
-// on the implementer's pushed commit. No send asked the runtime to adopt a working copy.
-//
-// The fault it catches: a release whose send changes a working copy for each step, or whose later
-// roles each get a copy of their own, so the tester or the reviewer works somewhere the
-// implementer's work is not. It fails on the release before this one, which adopted the working
-// copy ahead of each phase task's prompt, a call to the runtime that the rig's startChange and this
-// test's last check each fail on, and whose tasks offered no `legion working-copy`, so the rig's
-// roles make no copy and the implementer of b is told a directory nobody made.
 func TestATasksTesterAndReviewerWorkInTheCopyItsImplementerMade(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)

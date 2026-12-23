@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The release asks each running role of a pod once, the reviewer's included, with the one text
-// supervise.ReleaseTask builds for the release's round, the issue and the release's bound. Both
-// roles run in one pod with unpushed work, so the release asks both of them in one ask, and each
-// role is asked once. The issue has a pull request open, which the rig's GitHub answers, since a
-// reviewer's launch reads the head it reviews and its base from it and is refused without one.
 func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 	t.Parallel()
 	plan := idleRigPlan{TakeTurn: true, Unpushed: &idleRigReadUnpushed{Commits: 1}, AnswerRelease: true}

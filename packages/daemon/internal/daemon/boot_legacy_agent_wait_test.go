@@ -22,25 +22,6 @@ import (
 
 const legacyAgentWaitsMigration = 20261218200127
 
-// A wait for an agent that an earlier release wrote on a step's row, with no start obligation of
-// the workflow core's behind it (plan_tasks.agent_wait_effect 0, as 20261217084907 left every
-// wait), starts its step once the agent is free after the deploy: tasks x and y each test on agent
-// k, x runs, y's step waits for k on such a row, and z, a reviewer's, needs both. The deploy's
-// migration gives y's wait the held start the core's busy entry writes: its mark e, and the open
-// start obligation LEGION-208/y/1/tester/agent-wait of episode e, at or below the subject's minted.
-// The daemon boots, with no conversion of its own; y still waits; x's tester passes, which frees
-// k, and y's step starts once. It holds on a first deploy, where the core has no state of the issue
-// yet, and where the core already keeps one.
-//
-// A wait at a retro its line holds is migrated as a step's is: tasks x and r each have agent k
-// implement, x implements, and r, at its retro (run by its last implementation step, k), waits for
-// k. The migration gives r the held start of its retro place (LEGION-209/r/2/implementer/agent-wait),
-// and once x's implementer passes, which frees k, r's retro starts once. A wait at a retro its line
-// holds no place for (the run walks the retro beside the merge) is one the release before never
-// writes and the core cannot hold, so the migration refuses it, naming the row, and changes nothing.
-//
-// The fault it catches is a wait nobody holds after the deploy: without the migration the loader
-// skips the row, whose mark names no open obligation, and y waits for ever.
 func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
