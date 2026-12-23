@@ -90,6 +90,7 @@ func (l *statesListener) start() {
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
 		"ENVOY_GITHUB_CI_COPIES=on",
+		"ENVOY_MERGE_WINDOW_APP_ID=" + strconv.Itoa(statesWindowAppID),
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
@@ -164,11 +165,21 @@ func (l *statesListener) post(event string, body map[string]any) {
 	l.postAs(event, "check-states-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.FormatInt(l.deliveries.Add(1), 10), body)
 }
 
+// statesHookTarget is the hook target whose webhook sends a delivery, as GitHub names it in
+// X-GitHub-Hook-Installation-Target-Type and -ID: its type (repository for a repository's webhook,
+// integration for a GitHub App's) and its id.
+type statesHookTarget struct {
+	kind string
+	id   int
+}
+
 // postAs sends one GitHub webhook delivery of event to the listener's /webhook/github under the
 // delivery id delivery, signed with the run's secret as GitHub signs it, and requires its 200: the
 // route answers once it has recorded a CI delivery in the CI record, or published every other
-// delivery's envelope. A row that delivers the same event again names its delivery id here.
-func (l *statesListener) postAs(event, delivery string, body map[string]any) {
+// delivery's envelope, and answers 200 to a delivery it ignores as well. A row that delivers the
+// same event again names its delivery id here. Where target is given, the delivery comes as the
+// webhook of that hook target sends it.
+func (l *statesListener) postAs(event, delivery string, body map[string]any, target ...statesHookTarget) {
 	t := l.t
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -185,14 +196,20 @@ func (l *statesListener) postAs(event, delivery string, body map[string]any) {
 	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-GitHub-Delivery", delivery)
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	sent := delivery
+	for _, hook := range target {
+		request.Header.Set("X-GitHub-Hook-Installation-Target-Type", hook.kind)
+		request.Header.Set("X-GitHub-Hook-Installation-Target-ID", strconv.Itoa(hook.id))
+		sent += fmt.Sprintf(" of hook target %s %d", hook.kind, hook.id)
+	}
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
-		t.Fatalf("post the %s delivery %s to the Envoy listener: %v", event, delivery, err)
+		t.Fatalf("post the %s delivery %s to the Envoy listener: %v", event, sent, err)
 	}
 	defer response.Body.Close()
 	answer, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("the Envoy listener answered the %s delivery %s %d %s, want 200", event, delivery, response.StatusCode, answer)
+		t.Fatalf("the Envoy listener answered the %s delivery %s %d %s, want 200", event, sent, response.StatusCode, answer)
 	}
 }
 
@@ -217,9 +234,12 @@ func pullRequestHook(action string, pull statesPull, before string) map[string]a
 }
 
 // checkRunHook is the check_run delivery of action for run at pull's head, as GitHub Actions'
-// check run of a pull request's job is sent: it lists the pull request, which keys the record.
+// check run of a pull request's job is sent: it lists the pull request, which keys the record, and
+// its check_suite carries the suite's created_at, the run's start, as a delivery's does and a
+// listing's does not.
 func checkRunHook(action string, pull statesPull, head string, run statesRun) map[string]any {
 	object := statesRunObject(head, run)
+	object["check_suite"].(map[string]any)["created_at"] = run.startedAt.UTC().Format(time.RFC3339)
 	object["pull_requests"] = []any{map[string]any{
 		"number": pull.number,
 		"head":   map[string]any{"ref": pull.branch, "sha": head},

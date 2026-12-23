@@ -75,9 +75,9 @@ func settledRunsByApp(t *testing.T, st State) []CheckRunRef {
 // record keeps the newest run of ci-ok of each App: the settlement's check_runs names ci-ok once,
 // by its newest run, as it always has, and check_runs_by_app names Actions' run that passed beside
 // the other App's that failed. The arrival that changes what check_runs_by_app names is a change
-// like any other: it moves the snapshot, re-arms the settled head, clears its settled hash and
-// restarts its quiet period. A run of Actions older than the one the record keeps of it, and that
-// run delivered again, change nothing.
+// like any other: it moves the snapshot, re-arms the settled head and restarts its quiet period. A
+// run of Actions older than the one the record keeps of it, and that run delivered again, change
+// nothing.
 func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	actionsPassed := appsRun(100, appsActions, "completed", "success", at+"4:00Z")
@@ -95,8 +95,8 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := stampFake()
+			s := openStampingStore(t, conn, fake)
 			build := recordRunsCheck("build", 50, "completed", "success", at+"1:00Z")
 			build.AppID = appsActions
 			recordAll(t, s, append([]contracts.CIObservation{build}, row.first...)...)
@@ -104,7 +104,7 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 			fake.Advance(time.Second)
 			recordAll(t, s, row.then)
 			st, written := recordRunsStored(t, s)
-			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted || st.SettledHash != "" ||
+			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
 				t.Fatalf("run %d of App %s did not change the record as a change does: before %+v, after %+v", row.then.CheckRunID, row.then.AppID, settled, st)
 			}
@@ -129,12 +129,11 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 	}
 }
 
-// A record of this release keeps the runs of other Apps in a field that the listener and the
-// Dispatch of the release before do not know. That release reads the record's checks as written,
-// each name once, and its write drops the field, which leaves a record of the earlier form: this
-// release reads it by its checks alone, its settlement naming each check once in check_runs and
-// leaving check_runs_by_app out, and its next write of the named App's run, as the reconcile's
-// read of GitHub writes it again, fills check_runs_by_app.
+// A record of this release keeps the runs of other Apps in a field that the listener of the
+// release before does not know. That release reads the record's checks as written, each name once,
+// and its write drops the field, which leaves a record of the earlier form: this release reads it
+// by its checks alone, its settlement naming each check once in check_runs and leaving
+// check_runs_by_app out, and its next write of the named App's run fills check_runs_by_app.
 func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	const at = "2026-12-20T00:0"
 	conn, cleanup := connectNATS(t)
@@ -212,7 +211,7 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
+			fake := stampFake()
 			s := openStore(t, conn, WithClock(stampsOn(t, fake)), row.option)
 			own := func(status, conclusion, observedAt string) contracts.CIObservation {
 				run := recordRunsCheck(row.name, 300, status, conclusion, observedAt)
@@ -327,23 +326,23 @@ func TestMergeStatesLeavesThePrimaryAppOutOfSecondaryRuns(t *testing.T) {
 	}
 }
 
-func TestAReadWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
+// A later observation of a run that names no App, of a run the record keeps beside the name's own
+// run (State.ChecksByApp), completes that run under the App it was kept for, and leaves the name's
+// own run, another App's newer one, in its place.
+func TestAWriteWithoutAnAppCompletesAKnownSecondaryRun(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
-	writer := dispatchWriter(t, conn)
 	const namedApp = "98765"
 	run := appsRun(100, namedApp, "in_progress", "", "2026-12-20T00:03:00Z")
 	recordAll(t, s, run, appsRun(200, appsOther, "completed", "failure", "2026-12-20T00:05:00Z"))
 	run.AppID, run.Status, run.Conclusion, run.ObservedAt = "", "completed", "success", "2026-12-20T00:06:00Z"
-	if _, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil {
-		t.Fatal(err)
-	}
+	recordAll(t, s, run)
 	st, _ := recordRunsStored(t, s)
 	if got := st.ChecksByApp[appsCIOK][namedApp]; got.CheckRunID != 100 || got.Status != "completed" || got.Conclusion != "success" {
-		t.Fatalf("the verify read left App %s's run %+v, want run 100 completed with success", namedApp, got)
+		t.Fatalf("the write without an App left App %s's run %+v, want run 100 completed with success", namedApp, got)
 	}
 	if got := st.Checks[appsCIOK]; got.CheckRunID != 200 || got.AppID != appsOther {
-		t.Fatalf("the verify read replaced the other App's newer run: %+v", got)
+		t.Fatalf("the write without an App replaced the other App's newer run: %+v", got)
 	}
 }

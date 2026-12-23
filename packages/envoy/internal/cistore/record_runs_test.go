@@ -60,17 +60,6 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	return st, entry.Revision()
 }
 
-// recordRunsPut is when the bucket last put recordRunsHead's record, read as recordRunsStored reads
-// it: the Created a carriage of the record answers where it carries the head (Carriage.Created).
-func recordRunsPut(t *testing.T, s *Store) time.Time {
-	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
-	if err != nil {
-		t.Fatalf("read the record: %v", err)
-	}
-	return entry.Created()
-}
-
 // A head's runs are one write, and every rule a run meets written alone holds inside it: a queued
 // run never replaces the same run finished (observationMayReplace), an older run never replaces a
 // newer one of its name (checkRunIDIsOlder), and a run the record lacks is recorded. The write
@@ -224,7 +213,6 @@ func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, 
 		*st = recorded
 		st.SettledEmitted = true
 		st.EmittedCount = 1
-		st.SettledHash = recorded.Hash()
 		st.LastEventAt = fake.Now().Add(-time.Minute).UnixMilli()
 	})
 	return recordRunsStored(t, s)
@@ -235,10 +223,10 @@ func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, 
 // than a workflow_dispatch run's failed job of the same name, and either may arrive first. In both
 // orders the record keeps the skipped run as the check, the highest id as for every check, and the
 // failed run as its concluded run (Check.Concluded), and the second run's write is a change like
-// any other: it moves the snapshot, re-arms the settled head, clears its settled hash and restarts
-// its quiet period. The settlement names the skipped run in check_runs and in the skipped group,
-// and no failure in failed or failing_checks, exactly as without the concluded run, which it names
-// in concluded_runs with its group alone. The failed run delivered again changes nothing.
+// any other: it moves the snapshot, re-arms the settled head and restarts its quiet period. The
+// settlement names the skipped run in check_runs and in the skipped group, and no failure in failed
+// or failing_checks, exactly as without the concluded run, which it names in concluded_runs with
+// its group alone. The failed run delivered again changes nothing.
 func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 	for _, order := range []struct {
 		name          string
@@ -250,14 +238,14 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := stampFake()
+			s := openStampingStore(t, conn, fake)
 			recordAll(t, s, recordRunsCheck("build", 100, "completed", "success", "2026-11-22T00:03:00Z"), order.first)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
 			recordAll(t, s, order.second)
 			st, written := recordRunsStored(t, s)
-			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted || st.SettledHash != "" ||
+			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
 				t.Fatalf("run %d did not change the record as a change does: before %+v, after %+v", order.second.CheckRunID, settled, st)
 			}
@@ -369,9 +357,10 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 
 // A neutral run is a conclusion its job chose, not a skip: a neutral run newer than a failed run of
 // its name decides the check alone, as it did before checks kept concluded runs, in either order the
-// two arrive, and the failed run arriving after it changes nothing. The record keeps no concluded
-// run, and the settlement names the check in the skipped group, where classify puts a neutral run,
-// and in no concluded_runs.
+// two arrive, and the failed run arriving after it changes nothing the settlement reads: it is kept
+// among the name's other runs (State.Runs) and moves neither the snapshot nor the generation. The
+// record keeps no concluded run, and the settlement names the check in the skipped group, where
+// classify puts a neutral run, and in no concluded_runs.
 func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 	neutral := recordRunsCheck("go-tests", 300, "completed", "neutral", "2026-11-22T00:05:00Z")
 	for _, order := range []struct {
@@ -387,11 +376,11 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, order.first)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, order.second)
-			st, written := recordRunsStored(t, s)
-			if order.lateFailure && written != revision {
-				t.Fatalf("the failed run under the neutral run moved the record's revision from %d to %d", revision, written)
+			st, _ := recordRunsStored(t, s)
+			if order.lateFailure && (st.Hash() != before.Hash() || st.Generation != before.Generation || len(st.Runs["go-tests"]) != 1) {
+				t.Fatalf("the failed run under the neutral run moved the snapshot or the generation, or was not kept: before %+v, after %+v", before, st)
 			}
 			want := Check{Name: "go-tests", CheckRunID: 300, URL: neutral.URL, Status: "completed", Conclusion: "neutral", ObservedAt: neutral.ObservedAt}
 			if got := st.Checks["go-tests"]; got != want {
@@ -407,8 +396,8 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 
 // An older run that did not conclude is no concluded run: under a skipped run of its name, an older
 // run that is queued, in progress, completed with no conclusion (which classify reads as running)
-// or itself skipped changes nothing, so the record keeps no concluded run and the settlement names
-// none.
+// or itself skipped changes nothing the settlement reads, so the record keeps no concluded run and
+// the settlement names none. The run is kept among the name's other runs (State.Runs).
 func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -424,12 +413,15 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, concludedSkipped)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, tc.run)
-			st, written := recordRunsStored(t, s)
-			if written != revision || st.Checks["go-tests"].Concluded != (ConcludedRun{}) {
-				t.Fatalf("the %s run 200 moved the record's revision from %d to %d and left go-tests %+v; want no change",
-					tc.name, revision, written, st.Checks["go-tests"])
+			st, _ := recordRunsStored(t, s)
+			if st.Checks["go-tests"] != before.Checks["go-tests"] || st.Hash() != before.Hash() || st.Generation != before.Generation {
+				t.Fatalf("the %s run 200 changed go-tests from %+v to %+v; want no change of what the settlement reads",
+					tc.name, before.Checks["go-tests"], st.Checks["go-tests"])
+			}
+			if kept := st.Runs["go-tests"]; len(kept) != 1 || kept[0].CheckRunID != 200 {
+				t.Fatalf("the %s run 200 is kept as %+v, want it among the name's other runs", tc.name, kept)
 			}
 			if sum := SummaryOf(st); sum.ConcludedRuns != nil {
 				t.Fatalf("the settlement names concluded runs %+v, want none", sum.ConcludedRuns)

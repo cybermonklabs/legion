@@ -76,7 +76,6 @@ func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 		case slices.Contains(cipherContracts, dep):
 			return false
 		case dep == envoyModule+"/internal/cistore", strings.HasPrefix(dep, envoyModule+"/internal/cistore/"),
-			dep == envoyModule+"/cievidence/kvask", strings.HasPrefix(dep, envoyModule+"/cievidence/kvask/"),
 			internalUnder(dep, "dispatch"), internalUnder(dep, "cipher"),
 			strings.HasPrefix(dep, "github.com/google/go-github/"):
 			return true

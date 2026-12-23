@@ -1,0 +1,182 @@
+package cistore
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+// runIDs are the ids of runs, in their order.
+func runIDs(runs []Check) []uint64 {
+	ids := make([]uint64, len(runs))
+	for i, run := range runs {
+		ids[i] = uint64(run.CheckRunID)
+	}
+	return ids
+}
+
+// rewriteAsEarlierBuild writes recordRunsHead's record again as a listener or a Dispatch of the
+// build before writes it: encoding/json drops each member its State does not know, the runs, their
+// mark, the suites' facts and each run's suite, start and end. edit then changes it as that
+// writer's own write does.
+func rewriteAsEarlierBuild(t *testing.T, s *Store, edit func(st *State)) {
+	t.Helper()
+	st, revision := recordRunsStored(t, s)
+	edit(&st)
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("encode the record: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	delete(wire, "runs")
+	delete(wire, "runs_whole")
+	delete(wire, "suite_facts")
+	for _, check := range wire["checks"].(map[string]any) {
+		for _, member := range []string{"suite_id", "started_at", "completed_at"} {
+			delete(check.(map[string]any), member)
+		}
+	}
+	if raw, err = json.Marshal(wire); err != nil {
+		t.Fatalf("encode the earlier build's record: %v", err)
+	}
+	if _, err := s.watcher.KV().WatchHandle().Update(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA), raw, revision); err != nil {
+		t.Fatalf("write the earlier build's record: %v", err)
+	}
+}
+
+// Each run of a name is kept with its suite, start and end: Checks holds the run of the highest
+// id, as the listener settles from it, and Runs every other run of the name, of every App and
+// suite, sorted by id. A run older than the one Checks holds lands in Runs without moving the
+// listener's settlement or its quiet period, and a later observation of a run in Runs replaces it
+// there by the rule an observation of the run in Checks meets.
+func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
+	ctx := context.Background()
+	dispatched := suiteRun("unit-tests-2 / test", 149586833002, contracts.GithubActionsAppID, "131569297724")
+	pull := suiteRun("unit-tests-2 / test", 149587544943, contracts.GithubActionsAppID, "131569176232")
+	other := suiteRun("unit-tests-2 / test", 149590000000, "57789", "131569999999")
+	for _, run := range []contracts.CIObservation{pull, other} {
+		if err := s.Record(ctx, run); err != nil {
+			t.Fatalf("record run %d: %v", run.CheckRunID, err)
+		}
+	}
+	before, _ := recordRunsStored(t, s)
+	fake.Advance(time.Minute)
+	queued := dispatched
+	queued.Status, queued.Conclusion, queued.CompletedAt, queued.ObservedAt = "queued", "", "", "2026-12-10T23:05:01Z"
+	if err := s.Record(ctx, queued); err != nil {
+		t.Fatalf("record the older run queued: %v", err)
+	}
+	if err := s.Record(ctx, dispatched); err != nil {
+		t.Fatalf("record the older run finished: %v", err)
+	}
+	if err := s.Record(ctx, queued); err != nil {
+		t.Fatalf("record the older run queued again: %v", err)
+	}
+	st, _ := recordRunsStored(t, s)
+	held := st.Checks["unit-tests-2 / test"]
+	if held.CheckRunID != 149590000000 || held.SuiteID != "131569999999" || held.AppID != "57789" {
+		t.Fatalf("Checks holds %+v, want run 149590000000 of suite 131569999999", held)
+	}
+	runs := st.Runs["unit-tests-2 / test"]
+	if got := runIDs(runs); !reflect.DeepEqual(got, []uint64{149586833002, 149587544943}) {
+		t.Fatalf("Runs holds %v, want the two other runs sorted by id", got)
+	}
+	want := Check{Name: dispatched.CheckName, CheckRunID: 149586833002, URL: dispatched.URL, Status: "completed", Conclusion: "success",
+		ObservedAt: dispatched.ObservedAt, AppID: contracts.GithubActionsAppID, SuiteID: "131569297724",
+		StartedAt: "2026-12-10T23:05:01Z", CompletedAt: "2026-12-10T23:09:44Z"}
+	if runs[0] != want {
+		t.Fatalf("the older run is kept as %+v, want %+v", runs[0], want)
+	}
+	if runs[1].SuiteID != "131569176232" || runs[1].Concluded != (ConcludedRun{}) {
+		t.Fatalf("the run Checks held before is kept as %+v, want it with its suite and no concluded run", runs[1])
+	}
+	if st.Hash() != before.Hash() || st.Generation != before.Generation || st.LastEventAt != before.LastEventAt {
+		t.Fatalf("an older run moved the settlement or the quiet period: before %+v, after %+v", before, st)
+	}
+}
+
+// A record this build's listener creates starts whole, as one any other write of this build
+// creates does (recordRuns).
+func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	if err := s.Record(context.Background(), suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	if st, _ := recordRunsStored(t, s); !st.RunsWhole {
+		t.Fatalf("the record the listener created = %+v, want its runs whole", st)
+	}
+	other := suiteRun("test", 7, contracts.GithubActionsAppID, "100")
+	other.Number = "43"
+	if _, err := s.recordRuns(context.Background(), []contracts.CIObservation{other}); err != nil {
+		t.Fatalf("write the run through recordRuns: %v", err)
+	}
+	if st := getState(t, s, recordRunsOwner, recordRunsRepo, "43", recordRunsSHA); !st.RunsWhole {
+		t.Fatalf("the record recordRuns created = %+v, want its runs whole", st)
+	}
+}
+
+// A record that a writer of the build before rewrote, which drops the runs and their mark, reads
+// as not whole, and this build's next write keeps it so, since the runs it adds are only the runs
+// written since.
+func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	ctx := context.Background()
+	if err := s.Record(ctx, suiteRun("test", 7, contracts.GithubActionsAppID, "100")); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	rewriteAsEarlierBuild(t, s, func(*State) {})
+	if st, _ := recordRunsStored(t, s); st.RunsWhole {
+		t.Fatalf("the rewritten record = %+v, want it not whole", st)
+	}
+	if err := s.Record(ctx, suiteRun("lint", 8, contracts.GithubActionsAppID, "100")); err != nil {
+		t.Fatalf("record a run after the rewrite: %v", err)
+	}
+	if st, _ := recordRunsStored(t, s); st.RunsWhole {
+		t.Fatalf("this build's write after the rewrite left %+v, want it not whole", st)
+	}
+}
+
+// Runs that a writer of the build before dropped stay out of the record: that writer drops Runs
+// and writes a newer run of the name into Checks, and this build's next run of the name keeps
+// only the run Checks held, so the record reads as not whole.
+func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	ctx := context.Background()
+	first := suiteRun("test", 7, contracts.GithubActionsAppID, "100")
+	second := suiteRun("test", 8, contracts.GithubActionsAppID, "200")
+	third := suiteRun("test", 9, contracts.GithubActionsAppID, "300")
+	fourth := suiteRun("test", 10, contracts.GithubActionsAppID, "400")
+	for _, run := range []contracts.CIObservation{first, second} {
+		if err := s.Record(ctx, run); err != nil {
+			t.Fatalf("record run %d: %v", run.CheckRunID, err)
+		}
+	}
+	rewriteAsEarlierBuild(t, s, func(st *State) {
+		st.Checks["test"] = Check{Name: "test", CheckRunID: 9, URL: third.URL, Status: third.Status, Conclusion: third.Conclusion, ObservedAt: third.ObservedAt}
+	})
+	if err := s.Record(ctx, fourth); err != nil {
+		t.Fatalf("record run 10: %v", err)
+	}
+	st, _ := recordRunsStored(t, s)
+	if got := runIDs(st.Runs["test"]); st.RunsWhole || !reflect.DeepEqual(got, []uint64{9}) {
+		t.Fatalf("after the earlier writer's write the record holds runs %v, whole %v; want only run 9, not whole", got, st.RunsWhole)
+	}
+}

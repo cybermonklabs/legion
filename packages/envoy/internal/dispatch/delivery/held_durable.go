@@ -65,7 +65,7 @@ func intakeHoldName(durable string) string { return "delivery-intake-" + durable
 // intakeFallbackRetry is how long an intake whose grant refused its durable's config delivers from
 // the fallback's config (heldDurable.fallback) before its check takes the durable over again with
 // its own (heldDurable.check). A try under a grant that still refuses it costs a take-over -- the
-// open heads' marks (markOpenHeadsOwed), a delete, the refused create, and the fallback's create at
+// open heads' marks (cievents.MarkOpenHeadsOwed), a delete, the refused create, and the fallback's create at
 // the ack floor, which delivers again what was in flight -- so it is tried four times an hour
 // rather than at each check. A process's first take-over tries its own config at once.
 const intakeFallbackRetry = 15 * time.Minute
@@ -237,7 +237,7 @@ type heldDurable struct {
 	handle func(delivery *intakeDelivery, message intakeMessage)
 	// beforeTakeOver, when not nil, runs in each take-over under this intake's hold, before the
 	// take-over changes the durable, and a take-over it fails does not go on: the delivery
-	// intake's mark of every issue with an open head (markOpenHeadsOwed). Nil for the job intake
+	// intake's mark of every issue with an open head (cievents.MarkOpenHeadsOwed). Nil for the job intake
 	// and for a held durable outside this package.
 	beforeTakeOver func(ctx context.Context) error
 	// fallback, when not nil, is the config a take-over creates the durable with in place of
@@ -279,10 +279,9 @@ type heldDurable struct {
 	subscribing func()
 	// bound, when not nil, is the owner's take-over callback: it runs on the run loop once each
 	// take-over has bound the durable, with the subject recorded and the subscription delivering,
-	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. The
-	// delivery intake starts its CI record watch there (heldRecordWatch.start), which must not
-	// block the run loop; the job intake sets none; a held durable outside this package names one
-	// (NewHeldDurable).
+	// so work it queues on a key (HeldDurable.Queue) runs on that subscription's keyed runner. It
+	// must not block the run loop. The two intakes of this package set none; a held durable outside
+	// this package names one (NewHeldDurable).
 	bound func()
 	// boundHook, when not nil, runs once a take-over has bound the durable, before the take-over
 	// returns. It is nil outside tests: a test sets it to hold a take-over that has bound the

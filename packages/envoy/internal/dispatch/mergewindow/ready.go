@@ -263,14 +263,17 @@ func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readine
 }
 
 // requiredChecksRefusal names the first name of required, in its order, that has not passed at
-// pr's ChecksHead, and how it stands there: failed, still running, or with no passing run, which
-// is a name with no run there at all or one whose run concluded without passing. Each required
-// check's own result counts, not the end of all the head's checks: a check that is not required
-// holds nothing, also while it runs. For a pinned check, each named App must have a passing run.
-// The window accepts skipped or neutral runs as GitHub does. A same-name commit status or a run
-// from an App not named by the rules cannot satisfy a pin. The window's own checks and the bot's
-// own check never hold readiness. The approval check's configured App is judged by checkApproval,
-// not by the CI record. Any other pins on the approval check's name still apply.
+// pr's ChecksHead, and how it stands there: failed, still running, read as neither by the reason
+// the view gives (PullRequest.NotPassedChecks, a name the record's gaps leave unread or whose runs
+// do not decide), or with no passing run, which is a name with no run there at all or one whose run
+// concluded without passing. Each required check's own result counts, not the end of all the head's
+// checks: a check that is not required holds nothing, also while it runs. For a pinned check, each
+// named App must have a passing run (PullRequest.CheckRuns), and a name the view reads as neither
+// stands by its reason. The window accepts skipped or neutral runs as GitHub does. A same-name
+// commit status or a run from an App not named by the rules cannot satisfy a pin. The window's own
+// checks and the bot's own check never hold readiness. The approval check's configured App is
+// judged by checkApproval, not by the CI record. Any other pins on the approval check's name still
+// apply.
 // It answers two empty strings when each required check passed.
 func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]int64, approvalCheck ApprovalCheck) (string, string) {
 	for _, name := range required {
@@ -290,6 +293,9 @@ func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]
 			if stands == "" {
 				continue
 			}
+			if reason := pr.NotPassedChecks[name]; reason != "" {
+				stands = "reads " + reason
+			}
 		case approvalCheck.Name != "" && name == approvalCheck.Name:
 			continue
 		case slices.Contains(pr.FailedChecks, name):
@@ -298,6 +304,8 @@ func requiredChecksRefusal(pr PullRequest, required []string, apps map[string][]
 			continue
 		case slices.Contains(pr.RunningChecks, name):
 			stands = "is still running"
+		case pr.NotPassedChecks[name] != "":
+			stands = "reads " + pr.NotPassedChecks[name]
 		default:
 			stands = "has no passing run"
 		}

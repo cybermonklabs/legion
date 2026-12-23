@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # The CI webhook rig of W2-E1 (README.md beside this file). Run it in a remote build Job:
 #
-#   load.sh [--smoke] [--listener-bin PATH] [rates.json]
+#   load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]
 #
 # It exits 0 when every check passed, 1 when a check failed, and 2 when it could not see what a
-# check reads (UNKNOWN), or on a usage error.
+# check reads (UNKNOWN), or on a usage error. --retention names the stream's retention the run
+# starts the listener on and checks for: interest (the default), with the listener's keeper, or
+# limits, which production runs until a NATS release passes the drain and restart gate, with no
+# keeper. On interest, the listener build given must hold the keeper.
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -12,16 +15,23 @@ ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
 SMOKE=0
 LISTENER_BIN=
+RETENTION=interest
 RATES=$HERE/rates-e1-intake.json
+USAGE="usage: load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --smoke) SMOKE=1 ;;
     --listener-bin)
-      [ "$#" -ge 2 ] || { echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
       LISTENER_BIN=$2
       shift
       ;;
-    -*) echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2 ;;
+    --retention)
+      [ "$#" -ge 2 ] && { [ "$2" = interest ] || [ "$2" = limits ]; } || { echo "$USAGE" >&2; exit 2; }
+      RETENTION=$2
+      shift
+      ;;
+    -*) echo "$USAGE" >&2; exit 2 ;;
     *) RATES=$1 ;;
   esac
   shift
@@ -133,29 +143,32 @@ EOF
   "$NATSD" -c "$DATA/nats-$i.conf" > "$OUT/nats-$i.log" 2>&1 &
   PIDS+=("$!")
 done
-# The full /healthz answers 200 only once JetStream is current with a meta leader; js-enabled-only
-# answers before that, and the buckets' create then times out.
+# Each server is ready once its full health check (/healthz) answers ok, which it does only once the
+# cluster's JetStream meta group has a leader. The bucket creation below needs that leader and times
+# out without it; /healthz?js-enabled-only=true answers ok as soon as JetStream is on, before there
+# is a leader, so it is not the check.
 for i in 0 1 2; do
   ready=0
   for _ in $(seq 1 120); do
     if curl -fsS "http://127.0.0.1:$((18222 + i))/healthz" > /dev/null 2>&1; then ready=1; break; fi
     sleep 1
   done
-  [ "$ready" = 1 ] || unknown "nats-server $i did not become ready; see $OUT/nats-$i.log"
+  [ "$ready" = 1 ] || unknown "nats-server $i did not become healthy; see $OUT/nats-$i.log"
 done
 "$DATA/bin/infra" buckets create --nats "$NATS_URL" --replicas 3 > "$OUT/buckets.log" 2>&1 || unknown "envoy-infra buckets create failed; see $OUT/buckets.log"
 
-# The listener creates ENVOY_NOTIFICATIONS itself. The listener-build contract (README.md): a build
-# that holds P3 and the interest-retention keeper, started with ENVOY_NOTIFICATIONS_RETENTION=interest
-# (unset, it keeps limits retention), switches the stream to interest retention once its keeper
-# exists; a build without the keeper leaves it on limits, and the run stops here. The listener's API
-# key is drawn for the run, and Dispatch presents it.
+# The listener creates ENVOY_NOTIFICATIONS itself, on the run's retention
+# (ENVOY_NOTIFICATIONS_RETENTION; unset, it keeps limits retention). The listener-build contract
+# (README.md): with --retention interest, a build that holds P3 and the interest-retention keeper
+# switches the stream to interest retention once its keeper exists, and a build without the keeper
+# leaves it on limits, and the run stops here; with --retention limits, the stream stays on limits
+# and no keeper is read. The listener's API key is drawn for the run, and Dispatch presents it.
 LISTENER_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 AGENT_KEY=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 env -i PATH="$PATH" HOME="$DATA/home" PORT=19020 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=ci-events-rig NATS_URLS="$NATS_URLS" \
   ENVOY_API_TOKEN="$LISTENER_KEY" ENVOY_ALLOW_REMOTE_NATS=1 ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$SECRET" \
   ENVOY_REVIEWER_APP_ID=1 ENVOY_NATS_REPLICAS=3 ENVOY_STREAM_MAX_BYTES="$STREAM_MAX_BYTES" ENVOY_GITHUB_CI_COPIES=on \
-  ENVOY_NOTIFICATIONS_RETENTION=interest \
+  ENVOY_NOTIFICATIONS_RETENTION="$RETENTION" \
   "$DATA/bin/listener" > "$OUT/listener.log" 2>&1 &
 LPID=$!
 PIDS+=("$LPID")
@@ -167,13 +180,15 @@ for _ in $(seq 1 300); do
 done
 [ "$ready" = 1 ] || unknown "the listener did not open its webhooks; see $OUT/listener.log"
 
-# stream_holds FILE: the stream read into FILE is on interest retention, three copies and the run's
-# byte limit, and a keeper consumer of the stream's generation holds every subject but GitHub's CI
-# copies. Its reads are written beside FILE.
+# stream_holds FILE: the stream read into FILE is on the run's retention, three copies and the run's
+# byte limit, and on interest retention a keeper consumer of the stream's generation holds every
+# subject but GitHub's CI copies. Its reads are written beside FILE.
 stream_holds() {
   local file=$1 generation keeper
   nats stream info ENVOY_NOTIFICATIONS --json > "$file" 2> /dev/null || return 1
-  jq -e --argjson bytes "$STREAM_MAX_BYTES" '.config.retention == "interest" and .config.num_replicas == 3 and .config.max_bytes == $bytes' "$file" > /dev/null || return 1
+  jq -e --argjson bytes "$STREAM_MAX_BYTES" --arg retention "$RETENTION" \
+    '.config.retention == $retention and .config.num_replicas == 3 and .config.max_bytes == $bytes' "$file" > /dev/null || return 1
+  [ "$RETENTION" = interest ] || return 0
   generation=$(jq -r '.config.metadata["dispatch.stream-generation"] // empty' "$file")
   for keeper in "keep-to-max-age-g$generation" keep-to-max-age; do
     if nats consumer info ENVOY_NOTIFICATIONS "$keeper" --json > "$file.keeper" 2> /dev/null; then
@@ -191,7 +206,8 @@ for _ in $(seq 1 300); do
   kill -0 "$LPID" 2> /dev/null || break
   sleep 1
 done
-[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on interest retention with a keeper that leaves out the CI copies, three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*): the listener build does not meet the contract in README.md"
+[ "$retained" = 1 ] || unknown "ENVOY_NOTIFICATIONS is not on $RETENTION retention (with a keeper that leaves out the CI copies, on interest retention), three copies and max_bytes $STREAM_MAX_BYTES (see $OUT/stream-start.json*): the listener build does not meet the contract in README.md"
+echo "retention: $RETENTION" > "$OUT/retention.txt"
 
 # Dispatch on a database of its own on the Job's server: it creates dispatch-ci at its first bind.
 DBNAME=ci_events_$$
@@ -240,8 +256,10 @@ done
 
 # sample PHASE appends one line to samples.jsonl: Dispatch's metrics, dispatch-ci's state, the
 # stream's state and, in the live phase, the age of the oldest live CI send Dispatch has neither
-# applied nor parked, read in one repeatable-read snapshot. A read that fails stops the sampler
-# rather than writing a zero.
+# applied nor parked, read in one repeatable-read snapshot. The snapshot's transaction is not read
+# only, since it loads the sends into a temporary table, which Postgres refuses in a read-only
+# transaction; it writes nothing else, and the table is dropped at its commit. A read that fails
+# stops the sampler rather than writing a zero.
 : > "$OUT/samples.jsonl"
 sample() {
   local phase=$1 ts metrics consumer stream live=null
@@ -270,7 +288,7 @@ SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NO
   'oldest_seconds', coalesce(extract(epoch FROM transaction_timestamp() - min(sent_at) FILTER (WHERE NOT done)), 0))
 FROM (
   SELECT l.*, EXISTS (SELECT 1 FROM applied_deliveries a WHERE a.delivery_id = l.delivery
-      AND a.effect = CASE l.kind WHEN 'workflow_job' THEN 'ci_job_ack' WHEN 'check_run' THEN 'ci_check_run' END
+      AND a.effect = CASE l.kind WHEN 'workflow_job' THEN 'ci_workflow_job' WHEN 'check_run' THEN 'ci_check_run' END
       AND NOT EXISTS (SELECT 1 FROM ci_event_held h WHERE h.delivery_id = a.delivery_id AND h.effect = a.effect))
     OR EXISTS (SELECT 1 FROM ci_event_parked p WHERE p.delivery = l.delivery) AS done
   FROM live_sends l

@@ -22,6 +22,7 @@
         ]
       },
       "ref": "dispatch://ACME-1/artifact/verification-md#b-k1",
+      "repo": "acme/widgets",
       "results": [
         {
           "actor": {

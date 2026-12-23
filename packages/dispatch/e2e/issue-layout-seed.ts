@@ -121,7 +121,8 @@ export interface WholeIssueSeed {
    *  under it. */
   readonly answeredAskId: string;
   /** The checks of the Verification document, by the state each one is seeded in; `all` is
-   *  every check, and `uncontrolled` is a pass whose result records no negative control. */
+   *  every check, and `uncontrolled` is the check whose block names no negative control, which
+   *  holds a pass. */
   readonly checks: {
     readonly all: readonly string[];
     readonly failed: string;

@@ -65,8 +65,10 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)})
 }
 
-func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha string, mutate func(*State) bool) (changed bool, err error) {
-	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, heldOnly: true, done: make(chan combineOutcome, 1)})
+// updateHeld is update for a held write (pendingMutation.heldOnly), which writes only a record the
+// bucket holds; status is as update's.
+func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha, status string, mutate func(*State) bool) (changed bool, err error) {
+	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, heldOnly: true, done: make(chan combineOutcome, 1)})
 }
 
 func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string, own *pendingMutation) (changed bool, err error) {
@@ -102,7 +104,8 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 			return false, err
 		}
 	}
-	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha})
+	// A record this write creates holds every run written to it, so it starts whole (State.RunsWhole).
+	return s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
 }
 
 // leave ends the wait of a queued caller whose ctx ended, returning cause unless the write that

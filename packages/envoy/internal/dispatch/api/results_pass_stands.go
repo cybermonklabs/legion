@@ -70,13 +70,13 @@ func (p passRoles) any() bool {
 // without subjects, so a read at one commit (`?at=`) gives the same answer.
 //
 // A `before_merge` check read at one commit a reader named (`?at=`) answers as a subject at that
-// commit does (namedCommitStands), a check CI proves from its check runs read at that commit. So
+// commit does (namedCommitStands), a check CI proves from Dispatch's CI record of that commit. So
 // a reader of one head, such as a read of an issue at its newest merge's final head, tells a fail
 // there from no result there.
 //
 // A check whose repository Dispatch could not read answers unknown, since it could compare
 // nothing at all. So does a check CI proves with no subjects, on a read that names no commit,
-// whose check runs GitHub could not be read for, for model.PassStandsReasonReadFailed: it holds
+// whose CI Dispatch could not read, for model.PassStandsReasonReadFailed: it holds
 // no result, and the read that would have made one failed. A check CI proves with subjects asks
 // that of each subject alone, at its own head (subjectState). So does a check whose standing pass
 // is held up only by a commit Dispatch could not place. A `before_merge` check of an issue whose
@@ -171,14 +171,15 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 // recorded results decide it. The runs of heads at other commits do not decide it, though a run at
 // the same commit in another repository among the check's heads counts there as at any head.
 //
-// A head whose `ci` the window's snapshot could not decide (ciCaseSnapshotUndecided) leaves the
-// commit unknown for snapshot_undecided instead, unless another head's read there failed.
+// A head whose `ci` the gate's read of Dispatch's CI record could not decide
+// (ciCaseRecordUndecided) leaves the commit unknown for record_undecided instead, unless another
+// head's read there failed.
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
 	reason := ""
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
-			// A read that failed decides over a run the snapshot could not decide, whichever
-			// head comes first.
+			// A read that failed decides over a run the record could not decide, whichever head
+			// comes first.
 			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
 				break
 			}
@@ -195,19 +196,19 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	return stands
 }
 
-// passStandsReasonSnapshotUndecided is why a check is unknown at a commit where the merge window's
-// snapshot, the gate's evidence (ciSnapshotEvidence), decides no run of it: unread, as a failed
-// read is, so no pass there stands and a run in another repository at that commit can still fail
-// it, but no read failed, so the gate keeps the results read (gateResultsOf). Only the gate's read
-// at a head holds a snapshot, so no route serves this reason.
-const passStandsReasonSnapshotUndecided = "snapshot_undecided"
+// passStandsReasonRecordUndecided is why a check is unknown at a commit where the merge gate's read
+// of Dispatch's CI record there (readCIRecordAt) could not decide it: unread, as a failed read
+// is, so no pass there stands and a run in another repository at that commit can still fail it,
+// but no read failed, so the gate keeps the results read (gateResultsOf). Only the gate's read at
+// a commit answers it, so no route serves this reason.
+const passStandsReasonRecordUndecided = "record_undecided"
 
 // unreadReason is the reason an unread `ci` leaves a check or a subject unknown for:
-// snapshot_undecided where the window's snapshot decided no run (ciCaseSnapshotUndecided), and
-// read_failed for every other unread read.
+// record_undecided where the gate's read of the record could not decide (ciCaseRecordUndecided),
+// and read_failed for every other unread read.
 func unreadReason(ci *model.CheckCI) string {
-	if ci != nil && ci.Case == ciCaseSnapshotUndecided {
-		return passStandsReasonSnapshotUndecided
+	if ci != nil && ci.Case == ciCaseRecordUndecided {
+		return passStandsReasonRecordUndecided
 	}
 	return model.PassStandsReasonReadFailed
 }

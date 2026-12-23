@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -15,12 +14,12 @@ import (
 // 45 minutes - so the counts also live in ci_reconcile_passes, and this is how anyone reads them
 // without a shell on the pod. It reads rows and nothing else: a row with no end time is read as a
 // pass still running only while its process is live, the lease is held and it is the newest row
-// (cireconcile.RecentPasses), and this route decides none of that itself.
+// (recentCIPasses), and this route decides none of that itself.
 func (s *server) listCIReconcilePasses(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	passes, err := cireconcile.RecentPasses(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow())
+	passes, err := recentCIPasses(r.Context(), s.deps.Store.Pool, s.ciPassLiveWindow())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

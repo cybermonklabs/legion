@@ -95,8 +95,8 @@ var ErrNotGitHubRepo = errors.New("not an owner/name GitHub allows")
 // person put the canonical form they store to it and refuse a name it refuses, each through
 // ParseGitHubRepo (api's parseSourceRepo, and parseIssueRepo, which an issue's own repository
 // and a project's default repository are read by). Delivery, wherever it turns a stored name into a
-// GitHub path, cireconcile's splitRepo, the architecture importer's resolve and api's readCIRuns
-// each refuse one there, so a name stored before the routes held it to the rule, or by direct
+// GitHub path, cireconcile's splitRepo and the architecture importer's resolve each refuse one
+// there, so a name stored before the routes held it to the rule, or by direct
 // SQL, reaches GitHub through none of them. Delivery's linked pull requests
 // (linkedPullRequestTerms) read a link's owner and name in SQL by the same patterns
 // (GitHubOwnerPattern, GitHubNamePattern), and refuse a name of `.` or `..` there; a read that
@@ -111,4 +111,17 @@ func SplitGitHubRepo(full string) (owner, name string, err error) {
 		return "", "", fmt.Errorf("repository %q is %w: an owner of letters, digits, - and _, and a name of 1 to 100 letters, digits, ., - and _ that is not . or .., nor empty, . or .. once a trailing .git is trimmed", full, ErrNotGitHubRepo)
 	}
 	return owner, name, nil
+}
+
+// RepoKey is the key a repository's rows are compared by without case: repo in the form Dispatch
+// stores one it reads (ParseExternalRepo, which lower-cases it and trims one trailing `.git` off
+// its name), where repo has that shape, and else repo lower-cased. The results read keys each head
+// of a check CI proves by it, and the architecture importer each version of a repository's CI
+// checks map (ci_check_maps.repo) and the row that names the version in force
+// (ci_check_map_heads.repo), so the read finds the rows the import stored.
+func RepoKey(repo string) string {
+	if parsed, ok := ParseExternalRepo(repo); ok {
+		return parsed
+	}
+	return strings.ToLower(repo)
 }

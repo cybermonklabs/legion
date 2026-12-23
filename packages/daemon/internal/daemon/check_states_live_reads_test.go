@@ -213,7 +213,7 @@ const statesCIBucket = "envoy_ci_state"
 // makeCIBucket makes the CI record's bucket on the run's broker before the listener starts, with
 // lifetime as its age limit, as the listener would make it (cistore.Open: one copy, file storage)
 // but for that limit: the listener opens a bucket it finds as it is (bus.EnsureKeyValue), and Dispatch
-// reads the limit off the bucket it binds (the CI record watch, the CI reconcile pass), so every
+// reads the limit off the bucket it binds (the CI reconcile pass), so every
 // record of the run leaves the bucket lifetime after its last write, as a deployment's records
 // leave it seven days after theirs.
 func (b *statesBus) makeCIBucket(t *testing.T, lifetime time.Duration) nats.KeyValue {
