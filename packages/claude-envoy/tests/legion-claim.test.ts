@@ -757,11 +757,11 @@ test("a claim under this session's own id that is never granted stops the pane o
   expect(stops).toBe(1)
 })
 
-test("a registration the daemon failed (5xx) is logged and leaves the pane to the registration deadline", async () => {
+test("a registration the daemon failed (5xx) stops the pane without replaying", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
-  const { fetch } = daemonAnswering(() =>
+  const { fetch, posted } = daemonAnswering(() =>
     Response.json({ error: "register failed" }, { status: 503 }),
   )
   const lines: string[] = []
@@ -783,14 +783,11 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
     },
     onFirstTurn: firstTurnNow,
   })
-  // A boot that failed before a registration claims nothing, and says so at once rather than
-  // leaving a caller waiting for a step that is never coming.
   await claim.claimed
-  expect(lines).toEqual([
-    "claims/register registration failed (503): register failed",
-    "claim boot failed before a registration; the daemon's registration deadline relaunches the pane: POST /legion/v1/claims/register failed with 503: register failed",
-  ])
-  expect(stops).toBe(0)
+  expect(lines).toEqual(["claims/register registration failed (503): register failed"])
+  expect(posted.map(({ path }) => path)).toEqual(["/legion/v1/claims/register"])
+  expect(claim.capability()).toBeUndefined()
+  expect(stops).toBe(1)
 })
 
 async function bootOn(
