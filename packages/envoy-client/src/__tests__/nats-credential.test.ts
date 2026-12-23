@@ -1,6 +1,13 @@
 import { beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
@@ -306,6 +313,7 @@ let stackBin = "";
 interface CalloutHub {
   readonly natsUrl: string;
   refusals(): number;
+  readonly twiceRefused: Promise<void>;
   serviceRefusals(): number;
   logs(): string;
   stop(): Promise<void>;
@@ -329,21 +337,41 @@ async function startCalloutHub(
   const { PATH = "" } = process.env;
   const budget = () => ({ timeoutMs: deadline - Date.now(), tailLines: 10 });
   const processes: Subprocess[] = [];
+  let natsLogsDone: Promise<unknown> | undefined;
   const stop = async () => {
     for (const child of processes.reverse()) await stopProcess(child, "SIGTERM");
+    await natsLogsDone;
   };
   try {
     const natsLog = path.join(work, "natsd.log");
-    const natsOut = openSync(natsLog, "a");
+    const twiceRefused = Promise.withResolvers<void>();
+    let refused = 0;
+    writeFileSync(natsLog, "");
+    const logLine = (line: string) => {
+      appendFileSync(natsLog, `${line}\n`);
+      if (line.includes("authentication error") && ++refused === 2) twiceRefused.resolve();
+    };
+    const record = async (output: ReadableStream<Uint8Array>) => {
+      const decoder = new TextDecoder();
+      let partial = "";
+      for await (const bytes of output) {
+        const lines = (partial + decoder.decode(bytes, { stream: true })).split("\n");
+        partial = lines.pop() ?? "";
+        for (const line of lines) logLine(line);
+      }
+      partial += decoder.decode();
+      if (partial !== "") logLine(partial);
+    };
     const natsd = Bun.spawn(
       [
         path.join(bin, "natsd"),
         ...["-p", "-1", "-m", "-1"],
         ...["-store_dir", path.join(work, "nats-store"), "-callout-keys", keys],
       ],
-      { env: { PATH, HOME: work }, stdout: natsOut, stderr: natsOut }
+      { env: { PATH, HOME: work }, stdout: "pipe", stderr: "pipe" }
     );
-    closeSync(natsOut);
+    natsLogsDone = Promise.all([record(natsd.stdout), record(natsd.stderr)]);
+    void natsLogsDone.catch(() => {});
     processes.push(natsd);
     await awaitReady("natsd", natsd, natsLog, budget(), (signal) => natsdHealthy(natsLog, signal));
     const addresses = natsdAddresses(natsLog);
@@ -368,12 +396,12 @@ async function startCalloutHub(
       readFileSync(file, "utf8")
         .split("\n")
         .filter((line) => line.includes(text)).length;
-    const refusals = () => count(natsLog, "authentication error");
+    const refusals = () => refused;
     const serviceRefusals = () => count(calloutLog, "refused a NATS connection");
     const tail = (file: string) => readFileSync(file, "utf8").split("\n").slice(-40).join("\n");
     const logs = () =>
       `calloutd.log, its last 40 lines:\n${tail(calloutLog)}\nnatsd.log, its last 40 lines:\n${tail(natsLog)}`;
-    return { natsUrl, refusals, serviceRefusals, logs, stop };
+    return { natsUrl, refusals, twiceRefused: twiceRefused.promise, serviceRefusals, logs, stop };
   } catch (error) {
     await stop();
     throw error;
@@ -465,28 +493,27 @@ describe.skipIf(!envoyStackEnabled)(
             (late) => void late.close()
           );
           connection = opened;
-          const reconnected: number[] = [];
+          const reconnected = Promise.withResolvers<void>();
+          let brokerBack = false;
           void (async () => {
             for await (const status of opened.status()) {
               note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              if (brokerBack && status.type === Events.Reconnect) reconnected.resolve();
             }
           })();
           opened.subscribe("notifications.envoy.deliver.ses_e2e");
           await byDeadline(opened.flush(), rowDeadline, "natsd's answer to the flush");
           const warnings: string[] = [];
+          const warned = Promise.withResolvers<void>();
           stopKeeping = keepNatsCredential(opened, credential, (text) => {
             note(`keeper: ${text}`);
             warnings.push(text);
+            warned.resolve();
           });
 
           note("the broker goes away");
           broker.state.down = true;
           const reconnectMs = RETRY_FIRST_WAIT_MS + BROKER_REDIAL_CAP_MS + BROKER_REDIAL_POLL_MS;
-          const until = async (holds: () => boolean, by: number) => {
-            while (!holds() && Date.now() < by) await Bun.sleep(100);
-            return holds();
-          };
           const into = (at: number) => `${Math.round((at - started) / 1000)} s into the row`;
           const failed = (what: string) =>
             new Error(
@@ -498,22 +525,25 @@ describe.skipIf(!envoyStackEnabled)(
               ].join("\n")
             );
           const refusedBy = rowDeadline - reconnectMs - TRADE_DEADLINE_MS;
-          if (!(await until(() => hub.refusals() >= 2, refusedBy)))
+          await byDeadline(hub.twiceRefused, refusedBy, "two connection refusals").catch(() => {
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
+          });
           expect(opened.isClosed()).toBe(false);
           const warnedBy = rowDeadline - reconnectMs;
-          if (!(await until(() => warnings.length > 0, warnedBy)))
+          await byDeadline(warned.promise, warnedBy, "a keeper warning").catch(() => {
             throw failed(`the keeper had not warned by ${into(warnedBy)}`);
+          });
           for (const one of broker.state.minted) {
             expect(warnings.join("\n")).not.toContain(one.value);
           }
 
           note("the broker is back");
-          const back = Date.now();
+          brokerBack = true;
           broker.state.seconds = 900;
           broker.state.down = false;
-          if (!(await until(() => reconnected.some((at) => at > back), rowDeadline)))
+          await byDeadline(reconnected.promise, rowDeadline, "a reconnect").catch(() => {
             throw failed(`the connection had not come back by ${into(rowDeadline)}`);
+          });
           expect(opened.isClosed()).toBe(false);
           expect(
             await byDeadline(opened.rtt(), rowDeadline, "natsd's answer to the round trip")
@@ -557,11 +587,12 @@ describe.skipIf(!envoyStackEnabled)(
             (late) => void late.close()
           );
           connection = opened;
-          const reconnected: number[] = [];
+          const reconnected = Promise.withResolvers<void>();
+          let tokenRevoked = false;
           void (async () => {
             for await (const status of opened.status()) {
               note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              if (tokenRevoked && status.type === Events.Reconnect) reconnected.resolve();
             }
           })();
           const warnings: string[] = [];
@@ -574,11 +605,9 @@ describe.skipIf(!envoyStackEnabled)(
           note("the broker revokes the token, and the connection redials");
           const revoked = broker.state.minted[0]?.value ?? "";
           broker.state.revoked.add(revoked);
-          const at = Date.now();
+          tokenRevoked = true;
           await byDeadline(opened.reconnect(), rowDeadline, "the reconnect nats.js was asked for");
-          while (!reconnected.some((when) => when > at) && Date.now() < rowDeadline)
-            await Bun.sleep(100);
-          if (!reconnected.some((when) => when > at))
+          await byDeadline(reconnected.promise, rowDeadline, "a reconnect").catch(() => {
             throw new Error(
               [
                 `the connection had not come back by ${Math.round((rowDeadline - started) / 1000)} s into the row; natsd refused ${hub.refusals()} connection(s), and the broker minted ${broker.state.minted.length} token(s)`,
@@ -587,6 +616,8 @@ describe.skipIf(!envoyStackEnabled)(
                 hub.logs(),
               ].join("\n")
             );
+          });
+          await byDeadline(hub.twiceRefused, rowDeadline, "two connection refusals");
           expect(hub.refusals()).toBeGreaterThanOrEqual(2);
           expect(broker.state.minted.length).toBe(2);
           expect(warnings.join("\n")).toContain(
