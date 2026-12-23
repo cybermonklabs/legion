@@ -135,9 +135,13 @@ theorem typedFinalFirstWriterBeforeConclusion (r : Runner Original) (start finis
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le ordered
   clear ordered
   induction offset with
-  | zero => rw [empty] at found; cases found
+  | zero =>
+    change (r.state start).native.dutyDrain.dispositions (issue, old, duty) = some record at found
+    rw [empty] at found
+    cases found
   | succ offset ih =>
     let k := start + offset
+    change (r.state (k + 1)).native.dutyDrain.dispositions (issue, old, duty) = some record at found
     have prev (saved : (r.state k).native.dutyDrain.dispositions (issue, old, duty) = some record) :
         ∃ j, start ≤ j ∧ j < k + 1 ∧ r.event j = .dutyDrain issue old duty record ∧ record.conclusion ≠ .carry ∧
           (r.state j).dutyDrainMayRecord issue old duty record ∧ DutyFinalAt r j (issue, old, duty) record := by
@@ -173,7 +177,7 @@ theorem exactA2DrainFinalHasFirstWriter (r : Runner Original) (boot : Boots r) {
     intro actual seen
     have same := Option.some.inj (seen.symm.trans foundRow)
     subst actual
-    rw [stamp])
+    exact Nat.le_of_eq stamp)
   have noLegacy : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, old, duty) = none := by
     cases atFence : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, old, duty) with
     | none => rfl
@@ -242,8 +246,9 @@ theorem stillOpenFrozenDutyHasNoEarlyFinal (r : Runner Original) (boot : Boots r
     obtain ⟨k, after, before, _, noncarry, allowed, final⟩ :=
       exactA2DrainFinalHasFirstWriter r boot configured fenced later draining duty.native record saved
     obtain ⟨stillOpen, sameRun⟩ := openRun k after before
-    have captured := (NativeDutyDrain.State.frozenCut (R9BSilent.bootedTypedCutIsFrozen r boot k key.issue old)).trans
-      (same k after (Nat.le_of_lt before))
+    have captured : (r.state k).native.dutyDrain.cut (timed (r.state k)) key.issue .a2 old duty.native = some snapshot :=
+      (NativeDutyDrain.State.frozenCut (R9BSilent.bootedTypedCutIsFrozen r boot k key.issue old)).trans
+        (same k after (Nat.le_of_lt before))
     rcases allowed.2.2.2.2 with ⟨_, _, ⟨_, direct⟩ | ⟨prior, proposed, carry, _, resolved⟩⟩
     · exact (noncarry (directRecordOfOpenDebtMustCarry r captured sameKey stillOpen sameRun direct)).elim
     · have actualFence : DutyFenceAt r key.issue old fence := ⟨fenced.1, fenced.2.1, target, fenced.2.2⟩

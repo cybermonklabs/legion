@@ -240,7 +240,8 @@ theorem runningLegacyArchHasLastNativeHandoff (r : Runner Original) (b : Boundar
       (by omega) draining advanced (fun j lower upper gen picked => missing ⟨j, lower, upper, gen, picked⟩)
     rcases legacy with active | reversing
     · exact OpaqueModeDrain.Phase.noConfusion (stay.1.symm.trans active)
-    · exact OpaqueModeDrain.Phase.noConfusion (stay.1.symm.trans reversing)
+    · have impossible := (OpaqueModeDrain.Phase.draining.inj (stay.1.symm.trans reversing)).1
+      cases impossible
   obtain ⟨settled, later, beforeEnd, ⟨gen, picked⟩, first⟩ :=
     firstConclusionInInterval r key.issue (fence + 1) n existsExit
   have window (k : Nat) (lower : fence < k) (upper : k ≤ settled) :=
@@ -364,7 +365,8 @@ theorem historicalLateSourceFromLastNativeHandoff (r : Runner Original) (b : Bou
     a2DrainHasNoLegacyWorkerCut r boot configured fenced lo
       (fun j h1 h2 => (draining j h1 (Nat.le_trans h2 hi)).2)
       (fun j h1 h2 => by
-        obtain ⟨⟨row, found, _, stamp⟩, phase⟩ := draining j h1 (Nat.le_trans h2 hi)
+        obtain ⟨basis, phase⟩ := draining j h1 (Nat.le_trans h2 hi)
+        obtain ⟨row, found, _, stamp⟩ := basis.1
         obtain ⟨visible, seen, aligned⟩ := drainingUsesIssueEpoch r boot limits configured j key.issue .a2 .a1 phase
         have same := Option.some.inj (seen.symm.trans found)
         subst visible
@@ -387,7 +389,7 @@ theorem historicalLateSourceFromLastNativeHandoff (r : Runner Original) (b : Bou
   · intro k lo hi
     obtain ⟨run, phase⟩ := draining k lo hi
     obtain ⟨row, found, aligned⟩ := drainingUsesIssueEpoch r boot limits configured k key.issue .a2 .a1 phase
-    obtain ⟨⟨actual, seen, _, stamp⟩, _⟩ := run
+    obtain ⟨actual, seen, _, stamp⟩ := run.1
     have exactRow := Option.some.inj (seen.symm.trans found)
     subst actual
     obtain ⟨snapshotMissing, noProposal, noFinal, _⟩ := history k lo hi
