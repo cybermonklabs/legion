@@ -102,7 +102,9 @@ const versionsBlockersMigration = "20261222063651_versions_prompts_blockers.up.s
 func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
+	holdBlockerRefreshes(t, store)
 	versionsBlockersIssues(t).send(store)
+	refreshBlockers(t, store)
 	return store
 }
 
@@ -143,10 +145,11 @@ func TestTheSpecAndPlanVersionsOfAnIssue(t *testing.T) {
 		replacements []string
 	}{
 		{"reads no issue.created", []string{"type IN ('issue.created', 'artifact.created', 'artifact.version')", "type IN ('artifact.created', 'artifact.version')"}},
-		{"counts a version each event names", []string{"arrayFilter((y, i) -> i = 1 OR (y.1, y.2, y.3) != (named[i - 1].1, named[i - 1].2, named[i - 1].3), named, arrayEnumerate(named))", "named"}},
-		{"knows no document by its name", []string{"x.5 = 'spec.md', 'spec', x.5 = 'plan.md', 'plan', ''", "''"}},
+		{"counts a version each event names", []string{"GROUP BY project, issue_key, document, artifact_id, version\n", "GROUP BY project, issue_key, document, artifact_id, version, event_id\n"}},
+		{"knows no document by its name", []string{"e.4 = 'spec.md', 'spec', e.4 = 'plan.md', 'plan', ''", "''"}},
+		{"finds the spec by its creation event alone", []string{"e.3 = 'issue.created' OR spec, 'spec'", "e.3 = 'issue.created', 'spec'"}},
 	} {
-		restore := changedViewOf(t, store, versionsBlockersMigration, "document_versions", control.replacements...)
+		restore := changedView(t, store, "document_versions", control.replacements...)
 		if got := timelineRows(t, store, countsQuery); got == wantCounts {
 			t.Errorf("control: events.document_versions that %s still gives %q", control.what, got)
 		}
@@ -176,6 +179,78 @@ func TestTheSpecAndPlanVersionsOfAnIssue(t *testing.T) {
 	}
 	if got := timelineRows(t, store, countsQuery); got != wantCounts {
 		t.Errorf("events.document_versions_by_issue after the agent's refill: got %q, want %q", got, wantCounts)
+	}
+}
+
+func TestTheDocumentVersionsOfAnIssueReadInLinearMemory(t *testing.T) {
+	store := versionsBlockersStore(t)
+	admin := store.Client(telemetrytest.Admin)
+	for _, statement := range []string{
+		"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) " +
+			"VALUES (39999999, 'issue.created', 'TL', 'TL-90', 'user', 'ann@example.com', '2026-12-15 00:00:00', " +
+			"'{\"primary_artifact_id\":\"spec-90\",\"status\":\"todo\",\"labels\":[]}', now64(3))",
+		"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) " +
+			"SELECT 40000000 + number, 'artifact.created', 'TL', 'TL-90', 'session', 'ses_e90', toDateTime64('2026-12-15 00:00:00', 3, 'UTC') + number, " +
+			"concat('{\"artifact\":{\"id\":\"ev-', toString(number), '\",\"name\":\"evidence.md\",\"role\":\"\",\"versions\":[{\"number\":1,\"authors\":[]}]}}'), " +
+			"now64(3) FROM numbers(2500)",
+		"INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) " +
+			"SELECT 41000000 + number, 'artifact.version', 'TL', 'TL-90', 'session', 'ses_e90', toDateTime64('2026-12-16 00:00:00', 3, 'UTC') + number, " +
+			"concat('{\"artifact_id\":\"ev-', toString(number), '\",\"name\":\"evidence.md\",\"version\":{\"number\":2,\"authors\":[]}}'), " +
+			"now64(3) FROM numbers(2500)",
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	store.CreateControlDatabase(t)
+	old := strings.Replace(migrationStatement(t, versionsBlockersMigration, "CREATE OR REPLACE VIEW events.document_versions\n"),
+		"VIEW events.document_versions\n", "VIEW control.document_versions\n", 1)
+	if err := admin.Exec(t.Context(), old); err != nil {
+		t.Fatalf("make control.document_versions: %v", err)
+	}
+	read := func(view string) (string, int, error) {
+		t.Helper()
+		comment := "document-versions-" + uuid.NewString()
+		rows, err := admin.Query(t.Context(), "SELECT document, artifact_id, version FROM "+view+" WHERE project = 'TL' AND issue_key = 'TL-90' "+
+			"SETTINGS log_comment = '"+comment+"', max_threads = 2, max_memory_usage = 800000000 FORMAT TabSeparated")
+		if err != nil {
+			return "", 0, err
+		}
+		return strings.TrimSuffix(rows, "\n"), testwait.Until(t, "the query log's row of the read "+comment, func() (int, bool) {
+			if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT intDiv(memory_usage, 1048576) FROM system.query_log WHERE type = 'QueryFinish' AND log_comment = '"+comment+"'"))
+			if len(got) == 0 {
+				return 0, false
+			}
+			mib, err := strconv.Atoi(got[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return mib, true
+		}), nil
+	}
+	const want = "spec\tspec-90\t1"
+	rows, mib, err := read("events.document_versions")
+	if err != nil {
+		t.Fatalf("read TL-90's versions through events.document_versions: %v", err)
+	}
+	t.Logf("TL-90's versions read in %d MiB", mib)
+	if rows != want || mib >= 64 {
+		t.Errorf("events.document_versions of TL-90 gives %q in %d MiB, want %q in under 64 MiB", rows, mib, want)
+	}
+	rows, mib, err = read("control.document_versions")
+	switch {
+	case telemetry.IsCode(err, memoryLimitExceeded):
+		t.Logf("control: the view before 20261223150000_document_versions_linear fails to read TL-90's versions at a memory limit: %v", err)
+	case err != nil:
+		t.Errorf("control: the view before the linear one fails to read TL-90's versions with %v, want more than 256 MiB or a memory limit (code %d)", err, memoryLimitExceeded)
+	default:
+		t.Logf("control: the view before 20261223150000_document_versions_linear reads TL-90's versions in %d MiB", mib)
+		if rows != want || mib <= 256 {
+			t.Errorf("control: the view before the linear one gives %q in %d MiB, want %q in more than 256 MiB or a memory limit (code %d)", rows, mib, want, memoryLimitExceeded)
+		}
 	}
 }
 
@@ -312,7 +387,7 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 		{"ignores the blocker's done", "\n            AND NOT arrayExists(x -> x.1 <= m AND m < x.2, blocker_done)", ""},
 		{"ignores the waiter's done", " AND NOT arrayExists(x -> x.1 <= m AND m < x.2, waiter_done)", ""},
 	} {
-		restore := changedViewOf(t, store, versionsBlockersMigration, "issue_blocker_waits", control.from, control.to)
+		restore := changedBlockerRules(t, store, "issue_blocker_waits_rules", control.from, control.to)
 		if got := timelineRows(t, store, blockerQuery); got == wantBlocker {
 			t.Errorf("control: events.issue_blocker_waits that %s still gives TL-9 %q", control.what, got)
 		}
@@ -342,19 +417,21 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	before := read()
 	const unrelated = "INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) " +
 		"SELECT 30000000 + number, 'issue.created', 'ZZOLD', concat('ZZOLD-', toString(number)), 'user', 'ann@example.com', " +
-		"toDateTime64('2025-01-01 00:00:00', 3, 'UTC'), '{\"status\":\"todo\",\"labels\":[],\"blocked_by\":[\"ZZOLD-1\"]}', now64(3) FROM numbers(1000)"
+		"toDateTime64('2025-01-01 00:00:00', 3, 'UTC'), '{\"status\":\"todo\",\"labels\":[],\"blocked_by\":[\"ZZOLD-1\"]}', now64(3) FROM numbers(2000)"
 	if err := admin.Exec(t.Context(), unrelated); err != nil {
 		t.Fatalf("%s: %v", unrelated, err)
 	}
+	refreshBlockers(t, store)
 	after := read()
-	t.Logf("TL's blocker summary read %d rows, and %d once 1,000 events of another project are stored", before, after)
+	t.Logf("TL's blocker summary read %d rows, and %d once 2,000 waits of another project are stored", before, after)
 	if after-before >= 1000 {
-		t.Errorf("TL's blocker summary read %d rows more once 1,000 events of another project are stored, want fewer than 1,000", after-before)
+		t.Errorf("TL's blocker summary read %d rows more once 2,000 waits of another project are stored, want fewer than 1,000", after-before)
 	}
-	restore := changedViewOf(t, store, versionsBlockersMigration, "issue_blocker_waits",
-		"WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String} AND whole)", "WHERE whole)")
+	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits",
+		"AND project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}",
+		"AND lower(toString(project)) = lower(splitByChar('-', {issues:String})[1]) AND ilike(issue_key, {issues:String})")
 	if unbounded := read(); unbounded-after < 1000 {
-		t.Errorf("control: the blocker summary that finds the blockers in every project's events read %d rows, %d more than the bounded one, want at least 1,000 more", unbounded, unbounded-after)
+		t.Errorf("control: the blocker summary that reads every project's stored waits read %d rows, %d more than the bounded one, want at least 1,000 more", unbounded, unbounded-after)
 	}
 	restore()
 }

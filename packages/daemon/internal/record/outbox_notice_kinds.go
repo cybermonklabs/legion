@@ -107,8 +107,6 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
-
 const WorkspaceNoReaderNotice NoticeKind = "workspace-no-reader"
 
 const OwnerStepNotice NoticeKind = "owner-step"

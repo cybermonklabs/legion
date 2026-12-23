@@ -148,10 +148,6 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 	}
 }
 
-// task_branch and admits every kind in kindsBeforeTaskCopies.
-// It drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches, keeps the task,
-// and deletes the version row.
-// The roll forward through TaskCopies tests the same historical check again.
 func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationAppliesAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

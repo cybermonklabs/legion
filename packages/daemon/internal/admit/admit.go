@@ -2110,6 +2110,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			now := a.now()
+			if err := a.openPromotedFlowRun(ctx, tx, candidate, now); err != nil {
+				return admitted, released, err
+			}
 			if takes {
 				slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 				if err != nil {
@@ -2543,6 +2546,7 @@ func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	for key, applied := range releasing {
 		if a.pending[key].stamp == applied.stamp {
 			delete(a.pending, key)
+			a.stamps++
 		}
 	}
 }
@@ -2615,6 +2619,9 @@ func (a *Admission) returnMembersOfRunningTrees(ctx context.Context, tx pgx.Tx, 
 			a.logOnCommit(ctx, "admission clears the members' return an earlier release's promotion already made",
 				"issue", root.Key, "generation", root.Generation)
 			continue
+		}
+		if err := a.store.OpenFlowRun(ctx, tx, root, a.now(), "admission", false); err != nil {
+			return wrote, err
 		}
 		if err := a.returnOwedMembers(ctx, tx, root, issues, facts.OwedRows, false, a.now()); err != nil {
 			return wrote, err
@@ -2762,6 +2769,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 		if err != nil {
 			return err
+		}
+		if started {
+			if err := a.store.OpenFlowRun(ctx, tx, member, now, "admission", standing.carriedSlot); err != nil {
+				return err
+			}
 		}
 		if held {
 			continue
@@ -3234,16 +3246,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 }
 
 func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
-	if held == nil || held.State != supervise.StateRetired {
-		return false
-	}
-	if owed.WriteMark > held.RetiredAtWriteMark {
-		return false
-	}
-	if p := held.Pending; p != nil && p.StillWorked(owed.Generation, owed.Phase, held.State) {
-		return false
-	}
-	return true
+	return held != nil && held.State == supervise.StateRetired && owed.WriteMark <= held.RetiredAtWriteMark
 }
 
 func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -97,6 +96,7 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 				return logLines(t, &logged, slog.LevelInfo, "refused a sign-off of a task whose first step has not started")
 			}
 			fact := intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"}
+			wantMessage := "task x of " + key + " is waiting for its first step to start; sign it off after the step starts"
 			result, err := factAnswered(t, pool, engine, "sign-off-x", fact)
 			t.Logf("the sign-off: error %v; refusal %+v; unspent %t; sign-off marks of X %d", err, result.Refusal, result.Unspent, signOffMarks(t, pool, key, "x"))
 			joinWaitHeld(t, pool, engine, key, "x", stepPlace(1), before, "after the owner's sign-off before X's join")
@@ -104,8 +104,8 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 				t.Errorf("X's starts after the sign-off = %+v, want none before its join", starts)
 			}
 			if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_JOIN_WAITING" || result.Refusal.Status != 409 ||
-				!strings.Contains(result.Refusal.Message, "waiting for its first step to start") {
-				t.Errorf("the sign-off before X started: error %v, refusal %+v; want 409 SIGNOFF_JOIN_WAITING", err, result.Refusal)
+				result.Refusal.Message != wantMessage {
+				t.Errorf("the sign-off before X started: error %v, refusal %+v; want 409 SIGNOFF_JOIN_WAITING with %q", err, result.Refusal, wantMessage)
 			}
 			if marks := signOffMarks(t, pool, key, "x"); marks != 0 {
 				t.Errorf("the sign-off before X's join left %d sign-off marks of X, want none", marks)
@@ -121,10 +121,10 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("judge the sign-off before X's join read-only: %v", err)
 			}
-			if judged == nil || judged.Code != "SIGNOFF_JOIN_WAITING" {
-				t.Errorf("the route's judgement of the sign-off before X's join = %+v, want SIGNOFF_JOIN_WAITING", judged)
+			if judged == nil || judged.Code != "SIGNOFF_JOIN_WAITING" || judged.Status != 409 || judged.Message != wantMessage {
+				t.Errorf("the route's judgement of the sign-off before X started = %+v, want 409 SIGNOFF_JOIN_WAITING with %q", judged, wantMessage)
 			}
-			if lines := refusedLines(); len(lines) != 2 {
+			if lines := refusedLines(); len(lines) != 2 || lines[1]["issue"] != key || lines[1]["task"] != "x" || lines[1]["code"] != "SIGNOFF_JOIN_WAITING" {
 				t.Errorf("after the judgement, the refused sign-offs' log lines = %+v, want two, one for each refused call; the log:\n%s", lines, logged.String())
 			}
 		})

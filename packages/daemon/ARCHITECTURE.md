@@ -100,15 +100,15 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementation step must need other tasks. The daemon prepares its branch and opens its pull request if that branch holds work the base lacks. Its steps attest the work of the tasks it needs.
+  A tester, reviewer or acceptance step reads the pull request its task's implementer opens. It follows that implementer.
+  A custom check can omit implementation when it reads one input and does not merge the issue's work.
   Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).
   The engine's attestation and that check judge which step attests by one rule, `plan.StepAttests`.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   For a task with implementation, the daemon records the input revisions and names them in the implementation brief. The implementer prepares the branch on origin and merges those revisions.
-  For a task with no implementation step, the daemon attempts the join before it starts the first step. That step repairs any conflicts that remain.
-  An input's pass of its own last step lets the dependent task start but does not make the input done: in a task with no implementation step, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step, those steps attest only that task's own work.
+  A custom check without implementation reads its pinned input in the issue's working copy without preparing a task branch.
+  An input's own last pass lets a dependent task start but does not make the input done. A check without implementation attests the input it read. If the check fails, only the named inputs go back, and the check reads the corrected revisions. Testing and review in a task with implementation attest its own work.
   The separate `task_attestation_read` outbox row checks which input revisions the head of the task's last pass contains. It makes no GitHub writes.
   A failure of an input already reworking the head the attester read does not restart the input.
   The worker of its last implementation step gets the report in an Envoy message, and the report stays with that step's task text for the same head even if the input moves back again.
@@ -169,8 +169,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
 
-- Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
-  It reviews its task's pull request while that is open; else, while the issue's own pull request is not open, the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else its task's merged or closed pull request.
+- The roles of a prepared task share its branch's working copy. The reviewer reads the head and base recorded at launch, not the working copy's moving head.
+  The built-in reviewer uses an active assignment from its tree's architect (`assign_review`) in preference to its task's pull request, even if the latter is open.
+  The assignment is active only while the issue's generation, its tree's run, and its own pull request still match the assignment's basis.
+  When the reviewer names a pull request, a matching active assignment supplies the head.
+  An unnamed submission still targets the task's own pull request.
+  A confirmed submission clears the exact matching assignment in the transaction that records or reads back the review.
+  Returning an identical confirmed review also fulfills an assignment of the same pull request at the same head, without another post.
+  To replace an unfinished side review, assign the pull request of the task the reviewer serves.
+  When `submit_review` completes that replacement, subsequent launches read the task's pull request at its current head.
+  An issue can record or link an assigned pull request without changing the assignment.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
   An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
   Recording an assignment retries a reviewer failed under that cause and no other failed reviewer, so repeated assignments cannot restart a crash-looping one.
@@ -179,10 +187,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Every role gets the issue's working copy as `LEGION_WORKSPACE`, and a step finds its own from its task's branch: the issue's working copy for the issue's branch, and a sibling named for the branch for any other.
   The daemon's delivery of a task changes no working copy.
   The daemon queues no standalone issue-branch creation or reset.
-  The agent runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory. The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
-  A next change's phase task on the issue's branch instead gives `legion working-copy --branch <branch> --base <base> --merged-head <commit>`. The commit is the merged pull request's final head, not the merge or squash commit. The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors. It refuses to move the working copy if the move would leave unpushed work behind.
+  The implementer runs `legion working-copy --branch <branch> --from <revision>` in its own turn to prepare its branch and print the working copy's directory. The command creates a missing branch on origin at that revision, or at the head of origin's default branch if `--from` is omitted.
+  A next change's implementer on the issue's branch instead gets `legion working-copy --branch <branch> --base <base> --merged-head <commit>`. The commit is the merged pull request's final head, not the merge or squash commit. The command creates a missing branch at the base or resets an existing branch there only if its tip is the merged head or one of its ancestors. It refuses to move the working copy if the move would leave unpushed work behind.
   The command reports branch creation and reset failures to the agent. The issue record and `legion state` show no branch refusal.
-  Every role of a task works in the task's one working copy, so the tester and the reviewer reuse the implementer's.
+  The tester and reviewer reuse the working copy the implementer prepared.
   A change to the shared clone takes the clone's lock, and a task's checkout takes its own working copy's lock and lets the clone's lock go before it writes files, so one task's checkout does not hold the clone's lock while it writes files.
   Removing a task from a plan does not remove its working copy. On tmux, issue-wide removal still removes the task working copies before the issue's own, in the daemon's process without a pane user or in the pane user's bounded helper.
 
@@ -228,7 +236,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
-- A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
+- A repository's `.legion/roles/<role>.md` overlays or replaces a built-in role prompt but keeps its `Working with Legion` section.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.
   So launches before a push has been heard since a launch first read the branch read the head and the file, the first launch of each role after a following push reads the file once and the controller walks its skills again at the new commit, and launches between pushes read nothing.

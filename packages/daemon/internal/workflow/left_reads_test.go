@@ -108,7 +108,6 @@ const (
 var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindCloseRead:             droppedWhereUnread,
 	record.OutboxKindPendingBasisSeed:      droppedWhereUnread,
-	record.OutboxKindStackedCarryRead:      droppedWhereUnread,
 	record.OutboxKindDispatchStatus:        droppedByMainsLeave,
 	record.OutboxKindGatewayClass:          keptByLeave,
 	record.OutboxKindSupervise:             keptByLeave,
@@ -242,8 +241,6 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.MergeRead{Issue: waitRoot, Generation: waitGeneration, Requester: claim.RoleController, Request: "Make the page load again."},
 		record.ForwardMergeRead{ID: "forward-208", Generation: waitGeneration, Task: "t1", Repo: waitRepo, Number: waitRootNumber,
 			BaseBranch: "main", From: headOne, Head: headTwo},
-		record.StackedCarryRead{Repo: waitRepo, Branch: branch, Base: "legion/LEGION-100.b", After: now, Commit: headOne,
-			Number: waitRootNumber, Head: headTwo},
 		record.StepRecord{ID: "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", Task: "t1", Step: 1, Kind: "step",
 			Role: string(claim.RoleImplementer), Generation: waitGeneration},
 		record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Generation: waitGeneration, Source: "default",

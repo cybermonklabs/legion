@@ -25,16 +25,18 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 
 func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
+		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
+			return err
+		}
+	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
+		return err
+	}
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
 	}
 	if err := e.store.ClearReleasedForWait(ctx, tx, issue.Key); err != nil {
 		return fmt.Errorf("clear the slot release of %s for what it waits on: %w", issue.Key, err)
-	}
-	if leaveSpendsStackedWaits(status) {
-		if err := e.store.ClearStackedCheckWaits(ctx, tx, issue.Key); err != nil {
-			return err
-		}
 	}
 	if err := e.untellUnresumedChanges(ctx, tx, issue); err != nil {
 		return err
@@ -97,11 +99,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return err
 		}
-		paths, err := e.checkPathsAtClose(ctx, tx, merges)
-		if err != nil {
-			return err
-		}
-		return e.openChecksIfMerged(ctx, tx, issue, merges, paths, false)
+		return e.openChecksIfMerged(ctx, tx, issue, merges, false)
 	}
 	plan, err := e.retroAtClose(ctx, tx, issue, status)
 	if err != nil {
@@ -122,10 +120,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	paths, err := e.checkPathsAtClose(ctx, tx, merges)
-	if err != nil {
-		return err
-	}
 	op := record.SuperviseOp("suspend")
 	if status == "done" {
 		op = "issue_close"
@@ -136,8 +130,7 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	podFree := len(retro) == 0
 	var checking claim.Token
-	checked := slices.ContainsFunc(paths, func(path stackedCheckPath) bool { return path.carrier != nil || path.waitFor != "" })
-	if checked && e.checkRole() != "" {
+	if len(merges) > 0 && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
@@ -152,12 +145,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		if checking != "" {
 			podFree = podFree && !slices.ContainsFunc(checks, record.ProductionCheck.Open)
-			for _, path := range paths {
-				if path.carrier == nil {
-					podFree = podFree && path.waitFor == ""
-					continue
-				}
-				merge := e.carriedMerge(issue, *path.carrier)
+			for _, pr := range merges {
+				merge := e.mergeOf(issue, *pr)
 				podFree = podFree && slices.ContainsFunc(checks, func(check record.ProductionCheck) bool {
 					return e.checkStands(issue, check, merge)
 				})
@@ -256,10 +245,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
+	return e.openChecksIfMerged(ctx, tx, issue, merges, lingers)
 }
-
-func leaveSpendsStackedWaits(status string) bool { return status != record.DoneStatus }
 
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
@@ -273,12 +260,6 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status stri
 	if !used {
 		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindCloseRead,
 			"workflow: an issue that left the workflow drops the read of its checks that waits to run; nothing reads it"); err != nil {
-			return err
-		}
-	}
-	if leaveSpendsStackedWaits(status) {
-		if err := e.dropWaitingRows(ctx, tx, *issue, status, record.OutboxKindStackedCarryRead,
-			"workflow: an issue that left the workflow drops the stacked carry read that waits to run; the leave spent its waits"); err != nil {
 			return err
 		}
 	}
@@ -421,22 +402,6 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.leave(ctx, tx, root, root.Status, "Legion's admission")
 }
 
-func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*record.PullRequest) ([]stackedCheckPath, error) {
-	paths := make([]stackedCheckPath, len(merges))
-	for at, pr := range merges {
-		if !pr.MergedIntoIssueBase {
-			paths[at].carrier = pr
-			continue
-		}
-		path, err := e.stackedMergePath(ctx, tx, pr)
-		if err != nil {
-			return nil, err
-		}
-		paths[at] = path
-	}
-	return paths, nil
-}
-
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -462,7 +427,7 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 	for at := range set {
 		pr := &set[at]
 		otherTask := pr.Task != "" && (own == nil || pr.Task != own.Task)
-		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
+		if pr.State != record.PullRequestMerged || otherTask || own != nil && e.samePullRequest(*own, *pr) ||
 			!madeInRun(pr, false, issue, run) {
 			continue
 		}
@@ -541,7 +506,7 @@ func (e *Engine) snapshotRow(issue record.Issue, own *record.PullRequest, set []
 	return nil
 }
 
-func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest) (bool, error) {
+func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest, takingLinked bool) (bool, error) {
 	before := issue.Merge
 	if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, e.mergeOf(*issue, merge)); err != nil {
 		return false, err
@@ -551,6 +516,15 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return false, err
 	}
 	issue.Merge = fresh.Merge
+	if e.snapshotNames(*issue, merge.Repo, merge.Number) {
+		var takenLinked *record.PullRequest
+		if takingLinked && merge.Linked && merge.Task == "" {
+			takenLinked = &merge
+		}
+		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge, takenLinked); err != nil {
+			return false, err
+		}
+	}
 	return issue.Merge.Number != before.Number || issue.Merge.SHA != before.SHA || !e.sameRepository(issue.Merge.Repo, before.Repo), nil
 }
 
@@ -586,34 +560,10 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 	return pr.ChangedAfter(other)
 }
 
-func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
-	for at, pr := range merges {
-		path := paths[at]
-		switch {
-		case path.stranded != nil:
-			if path.stranded.Repo == pr.Repo && path.stranded.Number == pr.Number {
-				continue
-			}
-			if err := e.strandedNotice(ctx, tx, issue, pr.Branch, path.stranded); err != nil {
-				return err
-			}
-		case path.waitFor != "" && e.checkRole() != "":
-			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
-				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
-			wait := record.StackedCheckWait{Issue: issue.Key, Branch: pr.Branch, Base: path.waitFor, After: path.after}
-			if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, wait.Base, wait.After); err != nil {
-				return err
-			}
-			if err := e.carryIfAlreadyMerged(ctx, tx, issue, wait); err != nil {
-				return err
-			}
-		case path.carrier != nil:
-			if err := e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake); err != nil {
-				return err
-			}
-		case e.checkRole() != "":
-			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed, so no production check opened",
-				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
+func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, wake bool) error {
+	for _, pr := range merges {
+		if err := e.openCheck(ctx, tx, issue, e.mergeOf(issue, *pr), wake); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -624,34 +574,22 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 	if err != nil || len(checks) == 0 {
 		return err
 	}
-	var merges []*record.PullRequest
 	var opened []record.Merge
 	if status == record.DoneStatus {
-		if merges, _, err = e.mergesOfRun(ctx, tx, issue, "the leave"); err != nil {
-			return err
-		}
-		paths, err := e.checkPathsAtClose(ctx, tx, merges)
+		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the leave")
 		if err != nil {
 			return err
 		}
-		for _, path := range paths {
-			if path.carrier != nil {
-				opened = append(opened, e.carriedMerge(issue, *path.carrier))
-			}
+		for _, pr := range merges {
+			opened = append(opened, e.mergeOf(issue, *pr))
 		}
 	}
 	for _, check := range checks {
 		if slices.ContainsFunc(opened, func(merge record.Merge) bool { return !e.checksMerge(check, merge) }) {
 			continue
 		}
-		message := "workflow: production check of a run that left with no merge closes as not run"
-		if slices.ContainsFunc(merges, func(pr *record.PullRequest) bool {
-			return pr.MergedIntoIssueBase || !e.checksMerge(check, e.mergeOf(issue, *pr))
-		}) {
-			message = "workflow: production check closes as not run because the new run's merge opens no check now"
-		}
-		e.logOnCommit(ctx, message, "issue", issue.Key, "mergeCommit", check.MergeSHA, "status", status,
-			"generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
+		e.logOnCommit(ctx, "workflow: production check of a run that left with no merge closes as not run", "issue", issue.Key,
+			"mergeCommit", check.MergeSHA, "status", status, "generation", issue.Generation, "openedGeneration", check.OpenedGeneration)
 		if err := e.markCheckClosed(ctx, tx, &check, record.CheckNotRun, ""); err != nil {
 			return err
 		}
@@ -694,7 +632,7 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 			return judgedMerge{}, err
 		}
 		if merge != nil {
-			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge)
+			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge, false)
 			if err != nil {
 				return judgedMerge{}, err
 			}
@@ -1017,6 +955,9 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, err
 	}
 	if err := e.closeLinger(ctx, issue.Tree); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), "linger-closed"); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {

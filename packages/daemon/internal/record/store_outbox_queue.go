@@ -61,7 +61,7 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 }
 
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish, write_mark`
 
 const (
 	enqueueOutboxSQL = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
@@ -164,6 +164,15 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 		return fmt.Errorf("enqueue the start of %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+func (s *Postgres) StartPredatesRetirement(ctx context.Context, tx pgx.Tx, id int64, token claim.Token) (bool, error) {
+	var stopped bool
+	err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox o join claims c on c.token = $2
+		where o.id = $1 and c.state = $3 and o.write_mark <= c.retired_at_write_mark
+	)`, id, string(token), string(supervise.StateRetired)).Scan(&stopped)
+	return stopped, err
 }
 
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {

@@ -66,7 +66,7 @@ func TestOnMainTable(t *testing.T) {
 				"evidence a<-c fail",
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
 		{name: "the_merge_gate_of_a_task_on_main_opens",
-			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
+			start: mergedGateAt(mergedGateLacking, PullRequestOpen, mergedGatePull(PullRequestOpen)),
 			on:    []string{"m"},
 			event: NewSettle(300),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",

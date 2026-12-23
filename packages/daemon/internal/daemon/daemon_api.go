@@ -96,8 +96,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
+	state := stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun)
+	if workflow != nil {
+		state.flowReasons = workflow.flowReadingReasons
+		state.flowVersion = workflow.flowSnapshotVersion
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:                   stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
+		State:                   state,
 		ConsumerLag:             consumerLag,
 		Intake:                  giveUps,
 		CallerPod:               callerPodOf(s.runtime),

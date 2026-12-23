@@ -1,16 +1,11 @@
 //go:build e2e
 
-// This proof distinguishes completion after an issue's own merge from completion after a merge
-// into another issue. It also checks that the implementer's next-change task names the previous
-// merge even though its branch is missing. The script runs the real reporter in a colocated jj
-// clone to check what it sends to the daemon.
 package daemon
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,7 +63,7 @@ func TestIssueBranchAfterMergeLive(t *testing.T) {
 	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
 		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())
 	l.check("arm-one-no-branch-after-own-merge-completion-at-merged-head-taken", l.ownMerge)
-	l.check("arm-two-merge-into-another-issue-refused", l.mergeIntoAnotherIssue)
+	l.check("arm-two-merge-into-another-issue-taken", l.mergeIntoAnotherIssue)
 	l.check("arm-three-next-change-branch-at-base", l.nextChange)
 }
 
@@ -167,10 +162,9 @@ func changeOf(issue string) map[string]string {
 
 func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) record.PullRequest {
 	m := l.merges[issue.key]
-	intoIssue := m.base != "main"
 	return record.PullRequest{State: record.PullRequestMerged, Issue: issue.key, Repo: liveRepo, Number: issue.number,
 		Branch: claim.IssueBranch(issue.key), Base: m.base, HeadSHA: m.head, MergeSHA: m.mergeSHA, MergedAt: at, HeadUpdatedAt: at,
-		MergedIntoIssueBase: intoIssue, MergedAsOwn: !intoIssue, Failing: []string{}}
+		MergedAsOwn: true, Failing: []string{}}
 }
 
 func (l *issueBranchAfterMergeLive) ownMerge() {
@@ -178,8 +172,8 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	issue := l.issues[0]
 	l.on(issue.key)
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
-	l.note("before the boot: %s's pull request #%d squash-merged into main at head %s as %s, %s deleted on origin with refs/pull/%d/head at %s; the record holds #%d merged into main, into no other issue's branch",
-		issue.key, issue.number, merged.head, merged.mergeSHA, branch, issue.number, merged.head, issue.number)
+	l.note("before the boot: %s's pull request #%d squash-merged into main at head %s as %s, %s deleted on origin with refs/pull/%d/head at %s",
+		issue.key, issue.number, merged.head, merged.mergeSHA, branch, issue.number, merged.head)
 	implementer, prompt := l.startTask()
 	tip := l.origin.Head(t, branch)
 	l.note("%s's implementer took its task; origin's branches: %s", issue.key, l.originBranches())
@@ -195,11 +189,8 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 	if tip != "" {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %s after the implementer took its task, want no such branch", branch, tip))
 	}
-	command := "legion working-copy --branch " + branch
-	for _, line := range strings.Split(prompt.Message, "\n") {
-		if strings.Contains(line, command+" --from ") || strings.Contains(line, command+" --base ") {
-			failures = append(failures, fmt.Sprintf("the delivered retry brief offers to recreate deleted ref refs/heads/%s: %s", branch, line))
-		}
+	if line := branchPreparationOffer(prompt.Message, branch); line != "" {
+		failures = append(failures, fmt.Sprintf("the delivered retry brief offers to recreate deleted ref refs/heads/%s: %s", branch, line))
 	}
 	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
@@ -213,6 +204,9 @@ func (l *issueBranchAfterMergeLive) ownMerge() {
 			failures = append(failures, fmt.Sprintf("%s stands in %s after the completion was taken, want testing", issue.key, stands))
 		}
 	}
+	if tip := l.origin.Head(t, branch); tip != "" {
+		failures = append(failures, fmt.Sprintf("origin holds %s at %s after completion, want no such branch", branch, tip))
+	}
 	if len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "; "))
 	}
@@ -223,8 +217,8 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	issue, carrier := l.issues[1], l.issues[3]
 	l.on(issue.key)
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
-	l.note("before the boot: %s's pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the record holds #%d merged into %s's branch (MergedIntoIssueBase)",
-		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, issue.number, carrier.key)
+	l.note("before the boot: %s's own pull request #%d merged into %s at head %s as %s; its branch %s stayed at that head and the destination was %s's branch",
+		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, carrier.key)
 	implementer, prompt := l.startTask()
 	tip := l.origin.Head(t, branch)
 	l.note("%s's implementer took its task; origin's branches: %s", issue.key, l.originBranches())
@@ -236,27 +230,37 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 		workspace, l.standing(workspace), branch, merged.head)
 	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
-	stands := l.holdsIn(issue.key, phase.Implementing)
-	l.note("%s stands in %s for %s after the answer", issue.key, stands, liveSettle)
 	var failures []string
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q after the implementer took its task, want it still at %s", branch, tip, merged.head))
 	}
-	if command := "legion working-copy --branch " + branch + " --from "; !strings.Contains(prompt.Message, command) {
-		failures = append(failures, fmt.Sprintf("the delivered brief for a merge into another issue has no branch preparation %q", command))
+	if line := branchPreparationOffer(prompt.Message, branch); line != "" {
+		failures = append(failures, fmt.Sprintf("the delivered retry brief offers to prepare its already merged branch %s: %s", branch, line))
 	}
 	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
-	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
-		failures = append(failures, err.Error())
+	if !outcome.OK {
+		failures = append(failures, fmt.Sprintf("the client %s, want the completion taken", outcome))
+	} else if stands := l.phaseAfterWait(issue.key, phase.Testing); stands != phase.Testing {
+		failures = append(failures, fmt.Sprintf("%s stands in %s after completion, want testing", issue.key, stands))
 	}
-	if stands != phase.Implementing {
-		failures = append(failures, fmt.Sprintf("%s moved to %s after the answer, want it to stay in implementing", issue.key, stands))
+	if tip := l.origin.Head(t, branch); tip != merged.head {
+		failures = append(failures, fmt.Sprintf("origin holds %s at %q after completion, want it still at %s", branch, tip, merged.head))
 	}
 	if len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "; "))
 	}
+}
+
+func branchPreparationOffer(prompt, branch string) string {
+	command := "legion working-copy --branch " + branch
+	for _, line := range strings.Split(prompt, "\n") {
+		if strings.Contains(line, command+" --from ") || strings.Contains(line, command+" --base ") {
+			return line
+		}
+	}
+	return ""
 }
 
 func (l *issueBranchAfterMergeLive) nextChange() {

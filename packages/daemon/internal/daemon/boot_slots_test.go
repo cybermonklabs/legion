@@ -184,6 +184,8 @@ const sharedReturnReportsFenceMigration = 20261222161205
 
 const workerEventsFenceMigration = 20261223023410
 
+const flowRunsMigration = 20261223063823
+
 const daemonTaskWritesRemovedMigration = "20261223110655_daemon_task_writes_removed.up.sql"
 
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
@@ -212,7 +214,7 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut], func(migration migrations.Migration) bool {
 		switch migration.Version {
-		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration:
+		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			return true
 		default:
 			return slices.Contains(versions, migration.Version)

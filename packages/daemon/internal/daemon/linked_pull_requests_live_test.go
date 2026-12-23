@@ -24,6 +24,7 @@ const (
 	pullRequestRekeyMigration      = 20261204192929
 	nextChangeFollowsRepoMigration = 20261206031656
 	dropOutboxKindsMigration       = 20261207062440
+	retiredMergeRowsMigration      = 20261223090502
 )
 
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
@@ -31,7 +32,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	migrateBeforeDaemonTaskWritesRemoval(t, st,
 		pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-		ownerPlanSelectionMigration, attestationBlockIdentityStamp)
+		ownerPlanSelectionMigration, attestationBlockIdentityStamp, retiredMergeRowsMigration)
 }
 
 func (r *stepRecordsRig) linkInDispatch(number int, more map[string]any) createdIssue {

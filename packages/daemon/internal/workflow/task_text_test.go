@@ -676,7 +676,7 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
-func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
+func TestEarlierPlanRoleReportsKeepTheirTaskAndStep(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing,
 		Running: []record.RunningStep{

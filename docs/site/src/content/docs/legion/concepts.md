@@ -166,8 +166,7 @@ Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
 as the first step of its plan after the implementer's (`testing` on the default steps) unless its
 pull request merged during the wait, with a task that names the children that merged during
-the wait. A merge into another issue's branch or a join branch is no merge of the parent or of a child here. The
-return asks for no merge of the base into its branch, which takes its base under the
+the wait. The return asks for no merge of the base into its branch, which takes its base under the
 rules of any other pull request.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
 That scratch merge is pushed nowhere.
@@ -970,31 +969,10 @@ When a merge fails, the decision is the merger's, on GitHub's own answer: wait f
 waits for, merge again at the head it re-reads, or tell the architect what no worker can do — a
 repository setting or an App permission only a person can change.
 
-On a repository that deletes a merged branch, GitHub points a pull request whose base is another
-Legion issue's branch at the default branch by itself when the base merges. A merge into such a
-base, by a person or by a merger, closes nothing and moves no phase:
-the daemon records the merge and tells the architect that owns the issue (the architect above a
-child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge. A merge into a join branch does not justify closing the issue.
-For a merge into another issue's branch or a join branch, the merger leaves the other open pull
-requests alone and tells the architect which ones still need a decision.
-Once the work reaches the issue's base, the merger closes only the pull requests the merge makes obsolete.
-It lists the pull requests it actually closed in its merge report and in a Dispatch comment on the issue.
-The production check, where the project runs one, waits for the change to reach the default
-branch or a branch that is not another issue's.
-A wait on the branch of another task of the other issue is carried by the merge of that
-issue's task that merges into the default branch only where GitHub shows that task's branch
-holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
-that branch with the head of the merged pull request, whose tree the merge puts on the default
-branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
-identical. If the daemon cannot confirm that the later merge carries the change, it keeps the wait,
-opens no check, and tells the architect in a `pr-merged-into-base` notice. A merge into the join
-branch made of the pull request's own head leaves the wait on that head, which a later merge of it
-carries. A path into another issue's join branch made of another branch ([another issue's
-branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
-no production check and records no wait. The `pr-merged-into-base` notice tells the architect
-why: the change does not reach its task's branch on its own.
+The merge of a task's own pull request counts as its merge regardless of the destination branch.
+The architect checks where the change went. The merge supplies the record for the issue's production check, if configured.
+The merger closes only sibling pull requests whose changes it confirms reached the issue's base.
+It leaves unconfirmed pull requests open and tells the architect. It lists the pull requests it closed in its merge report and in a Dispatch comment.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
@@ -1503,12 +1481,8 @@ The retro's task says that the issue is closed. The retro moves the closed issue
 daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
-its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-which starts the issue's next change. A pull request that merged into another issue's branch or a
-join branch is the exception: that issue stays in `merging` until you, or for a child its
-architect, end it with `done`, or, after a merge into a join branch, whose change is on no base,
-until a later merge of the task's branch, so its retro sends an unmet requirement to the architect
-of the tree's root, as after a close.
+its pull request merged, the retro uses `report_defect` to record the requirement for the issue's
+next change.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
@@ -1544,8 +1518,9 @@ claim waits `launching` with no process, and the daemon logs one WARN line, `sup
 claim's launches failed launch_failure_limit times within the hour; …`, with `failedLaunches`,
 `limit`, `until` (the moment the claim is launched again) and the `cause` of the latest failure.
 `legion state --json` shows the claim's `wake` as `launch-held`, due at that moment, and does not
-list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn. Only the
-agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
+list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn.
+Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
+Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
 issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
 among them, but not an architect's `rerun_child`) clears the count: each launches the claim at

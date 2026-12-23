@@ -95,7 +95,7 @@ func TestAReturnToAStartItsWalkHoldsNoPlaceOfIsRefused(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{})
 }
 
-func TestAReturnFromChildrenToAStepOfADeploymentRoleStartsThatRole(t *testing.T) {
+func TestAReturnFromChildrenToAStepOfAPlanRoleStartsThatRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -197,7 +197,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	}
 }
 
-func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
+func TestAnOpenChildHoldsTheStartOfAPlanRoleStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -218,7 +218,7 @@ func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 	}
 }
 
-func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
+func TestAParentAtAPlanRoleStepWaitsForAnOpenChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -242,7 +242,7 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	}
 }
 
-func TestAWaitAtADeploymentStepNamesTheStepItGoesBackTo(t *testing.T) {
+func TestAWaitAtAPlanRoleStepNamesTheStepItGoesBackTo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
