@@ -28,9 +28,6 @@ import (
 
 var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
-// requestTimeout bounds each GitHub and Dispatch request, from its send to the end of its body,
-// except an artifact download, which artifactDeadline bounds. It is a variable only so a test can
-// lower it.
 var requestTimeout = 2 * time.Minute
 
 type options struct {
@@ -38,13 +35,9 @@ type options struct {
 	run, self                                                            int64
 	days, layers                                                         int
 	staging                                                              bool
-	// githubTokenCommand is goal's --github-token-command, empty for GH_TOKEN.
-	githubTokenCommand string
-	// jobMinutesFile is goal's --job-minutes-file, job-minutes.sh's file, empty for none.
-	jobMinutesFile string
-	// mainRef is writer's and goal's --main-ref, the ref of main in the checkout whose
-	// first-parent history counts the merges into main.
-	mainRef string
+	githubTokenCommand                                                   string
+	jobMinutesFile                                                       string
+	mainRef                                                              string
 }
 
 type result struct{ failures, unknown, summary []string }
@@ -56,7 +49,6 @@ func (r *result) unread(format string, args ...any) {
 	r.unknown = append(r.unknown, fmt.Sprintf(format, args...))
 }
 
-// judged runs check and reports whether it added no UNKNOWN.
 func (r *result) judged(check func()) bool {
 	n := len(r.unknown)
 	check()
@@ -69,19 +61,14 @@ type subcommand struct {
 	newRecord   func() any
 	collect     func(context.Context, *apiClient, options, any) error
 	check       func(any, options) result
-	// failFirst exits 1 for a FAIL over an UNKNOWN: each FAIL such a check reports comes only from
-	// inputs it read, so one decides the run.
-	failFirst bool
+	failFirst   bool
 }
 
-// failingFirst is command with failFirst set.
 func failingFirst(command subcommand) subcommand {
 	command.failFirst = true
 	return command
 }
 
-// newSubcommand pairs a record type with its collector and checker. The record each subcommand
-// decodes and checks is the one its newRecord made, so the assertions below cannot fail.
 func newSubcommand[R any](name, description string, collect func(context.Context, *apiClient, options, *R) error, check func(*R, options) result) subcommand {
 	return subcommand{
 		name:        name,

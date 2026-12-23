@@ -231,15 +231,9 @@ heavy runs to the deployment repository's `legion/remote-test/legion-remote-test
 commit (its guide is beside it). These whole runs leave the
 pod, and CI runs each of them in the merge group or train, before the change merges, and also on
 a pull request whose change reaches it, where its timeout is short or moderate and it is not
-tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a draft. CI runs the harness lane of
-`packages/dispatch`'s `test` script as `//packages/dispatch:bun_test_harness_cached`, which starts
-its own Postgres (its `postgres_bun` service), so its cases that need a server run there and fail
-without one, as the comment above that target in its `BUILD.bazel` says. A
-role whose change touches those cases runs the affected files by name in `packages/dispatch`, such
-as `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts` with
-`LEGION_TEST_PG_DSN` set. Where the project's deployment instructions
-name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
-and the vet out too, those instructions win.
+tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a
+draft. Where the project's deployment instructions name another place for a heavy run, or send a
+compile out of the pod, which takes the typecheck and the vet out too, those instructions win.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.
@@ -258,13 +252,11 @@ worker per CPU. On a 180-CPU machine whose user may run 4,096 tasks, that failed
 EAGAIN). The dispatch lanes and `test:e2e-lib` ran eight workers until INFRA-6469, and their Bazel
 targets asked for eight CPUs (`cpu:8`), which a 4-CPU test leg admits only when it runs nothing
 else: each waited up to 990 s for its leg to empty. With four workers each asks for four (`cpu:4`)
-and starts beside the leg's other tests. On a 4-CPU pod (x86, 2026-12-20, uncached, the harness
-lane without its database rows), four workers took 311 s and 370 s for
-`//packages/dispatch:bun_test` against eight's 411 s and 467 s, 134 s to 169 s in three runs for
-`//packages/dispatch:bun_test_harness_cached` against 138 s and 150 s, and 36 s to 55 s in three
-runs for `//scripts/e2e/lib:bun_test` against 47 s and 52 s. In pi-legion most tasks are
-the Oh My Pi processes its tests start, and Oh My Pi sizes each of its thread pools to the
-machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp-harness.ts`,
+and starts beside the leg's other tests. On a 4-CPU pod (x86, 2026-12-20, uncached), four workers
+took 311 s and 370 s for `//packages/dispatch:bun_test` against eight's 411 s and 467 s, and 36 s
+to 55 s in three runs for `//scripts/e2e/lib:bun_test` against 47 s and 52 s. In pi-legion most
+tasks are the Oh My Pi processes its tests start, and Oh My Pi sizes each of its thread pools to
+the machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp-harness.ts`,
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 

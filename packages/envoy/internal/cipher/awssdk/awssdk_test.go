@@ -1,10 +1,10 @@
 package awssdk_test
 
 import (
-	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,8 +15,8 @@ import (
 )
 
 // TestLoadConfigLogsThroughTheBrokersLogger: the AWS configuration the broker loads writes the
-// SDK's lines through Log, as slog lines of the default logger, a warning at WARN and a debug line
-// at DEBUG, each with the SDK's text in its text field.
+// SDK's lines as records of the default slog logger, a warning at WARN and a debug line at DEBUG,
+// each with the SDK's text in its text attribute.
 func TestLoadConfigLogsThroughTheBrokersLogger(t *testing.T) {
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "AWS_") {
@@ -32,24 +32,27 @@ func TestLoadConfigLogsThroughTheBrokersLogger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cfg.Logger.(awssdk.Log); !ok {
-		t.Fatalf("the configuration logs through %T, want awssdk.Log", cfg.Logger)
-	}
-	var written logtest.Buffer
-	defer slog.SetDefault(slog.Default())
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&written, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	var recorder logtest.Recorder
+	logtest.SetDefault(t, &recorder)
 	cfg.Logger.Logf(smithylogging.Warn, "falling back to %s", "IMDSv1")
 	cfg.Logger.Logf(smithylogging.Debug, "a debug line")
-	var lines []map[string]any
-	for line := range strings.SplitSeq(strings.TrimSpace(written.String()), "\n") {
-		var fields map[string]any
-		if err := json.Unmarshal([]byte(line), &fields); err != nil {
-			t.Fatalf("a line is no JSON: %q", line)
-		}
-		lines = append(lines, fields)
+	type line struct {
+		level     slog.Level
+		msg, text string
 	}
-	if len(lines) != 2 || lines[0]["msg"] != awssdk.Message || lines[0]["level"] != "WARN" || lines[0]["text"] != "falling back to IMDSv1" ||
-		lines[1]["msg"] != awssdk.Message || lines[1]["level"] != "DEBUG" || lines[1]["text"] != "a debug line" {
-		t.Fatalf("the SDK's lines are %v; want a WARN and a DEBUG line of %q with their text", lines, awssdk.Message)
+	var got []line
+	for _, record := range recorder.Records() {
+		l := line{level: record.Level, msg: record.Message}
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "text" {
+				l.text = attr.Value.String()
+			}
+			return true
+		})
+		got = append(got, l)
+	}
+	want := []line{{slog.LevelWarn, awssdk.Message, "falling back to IMDSv1"}, {slog.LevelDebug, awssdk.Message, "a debug line"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the SDK's records are %+v; want %+v", got, want)
 	}
 }
