@@ -94,7 +94,7 @@ export async function projectsCommand(context: CommandContext): Promise<Dispatch
   };
 }
 
-/** `dispatch project-update` sets one project setting. */
+/** `dispatch project-update` sets the requested project settings. */
 export async function projectUpdateCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor } = context;
   const key = stringArg(args, "project");
@@ -102,11 +102,22 @@ export async function projectUpdateCommand(context: CommandContext): Promise<Dis
   try {
     const mode = optionalString(args, "default_mode");
     if (mode === "a1" || mode === "a2") {
-      const updated = await client.updateProjectDefaultMode(key, mode);
+      const proven = optionalString(args, "proven_sessions");
+      const updated = await client.updateProjectDefaultMode(
+        key,
+        mode,
+        proven === undefined ? undefined : proven === "on"
+      );
+      const setting = updated.proven_sessions ? "on" : "off";
+      const sessions = proven === undefined ? "" : ` Proven sessions: ${setting}.`;
       return withWriteRecipients(
         {
-          text: `Project ${updated.key} (${updated.name}): new issues use ${updated.default_mode}.`,
-          details: { project: updated.key, default_mode: updated.default_mode },
+          text: `Project ${updated.key} (${updated.name}): new issues use ${updated.default_mode}.${sessions}`,
+          details: {
+            project: updated.key,
+            default_mode: updated.default_mode,
+            ...(proven === undefined ? {} : { proven_sessions: updated.proven_sessions }),
+          },
         },
         updated
       );

@@ -12,11 +12,14 @@ import (
 func TestWorkRecordDeliveryBindingsAndTaskTerminal(t *testing.T) {
 	t.Parallel()
 	rig, caller, key, revision := newWorkLedgerRig(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set default_repo='example/project' where key='WORK'`); err != nil {
+		t.Fatal(err)
+	}
 	path := "/api/v2/issues/" + key + "/work-record"
 	body := func(second int) map[string]any {
 		return map[string]any{
 			"request_id": uuid.NewString(), "run_epoch": 1, "mode_epoch": 1, "expected_revision": revision,
-			"authority_epoch": 1, "expected_record_revision": 0, "verification_version": 1, "delivers": "Implementation",
+			"authority_epoch": 1, "expected_record_revision": 0, "verification_version": 1, "delivers": "repository",
 			"pull_requests": []any{
 				map[string]any{"repo": "example/project", "number": 1, "task_id": "first", "carrier_issue": key},
 				map[string]any{"repo": "example/project", "number": second, "task_id": "second", "carrier_issue": key},
@@ -59,7 +62,10 @@ func TestRuntimeCanReadItsProjectWorkRecordButDaemonAndForeignRuntimeCannot(t *t
 		token.Session, token.Scope, token.Projects = "legion-runtime:"+project, "legion-runtime", []string{project}
 		rig.broker.Says(project, token)
 	}
-	for _, row := range []struct{ token string; allowed bool }{{"WORK", true}, {"OUTSIDE", false}, {"daemon", false}, {"worker", false}} {
+	for _, row := range []struct {
+		token   string
+		allowed bool
+	}{{"WORK", true}, {"OUTSIDE", false}, {"daemon", false}, {"worker", false}} {
 		got := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/issues/"+key+"/work-record", row.token, nil))
 		if (got.Code == http.StatusOK) != row.allowed {
 			t.Errorf("token %s: status=%d body=%s", row.token, got.Code, got.Body)
@@ -117,4 +123,71 @@ func TestAWorkDecisionSettlesAndDefersItsObligationsWithItsActions(t *testing.T)
 		t.Fatalf("valid action: status=%d body=%s", good.Code, good.Body)
 	}
 	assertObligations("decided", true)
+}
+
+func TestA2ArchitectClaimsCustodyBeforeReadingOrDeciding(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues
+		set status='in_progress', claimed_by=null, claimed_at=null where key=$1`, key); err != nil {
+		t.Fatal(err)
+	}
+	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
+	rig.broker.Says("foreign-daemon", liveDaemonTokenOf(caller.jkt, "OUTSIDE"))
+	path := "/api/v2/issues/" + key
+	checkCustody := func(holder string, status int) {
+		t.Helper()
+		res := rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", holder, nil))
+		if res.Code != status {
+			t.Fatalf("%s reading the work record: status=%d body=%s, want %d", holder, res.Code, res.Body, status)
+		}
+		if status == http.StatusOK {
+			var record engineevent.EngineWorkRecord
+			if err := json.Unmarshal(res.Body.Bytes(), &record); err != nil || record.Custodian == nil || *record.Custodian != holder {
+				t.Fatalf("work record does not name its architect: %s", res.Body)
+			}
+		}
+	}
+	post := func(in engineevent.EngineSessionFactRequest, token string, status int) {
+		t.Helper()
+		res := rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", token, in))
+		if res.Code != status {
+			t.Fatalf("%s posting %s: status=%d body=%s, want %d", token, in.State, res.Code, res.Body, status)
+		}
+	}
+	decide := func(holder string, status int) {
+		t.Helper()
+		res := rig.serve(caller.presenting(t, http.MethodPost, path+"/work-record/decisions", holder, workLedgerBody(revision)))
+		if res.Code != status {
+			t.Fatalf("%s recording its decision: status=%d body=%s, want %d", holder, res.Code, res.Body, status)
+		}
+	}
+	checkCustody("architect", http.StatusForbidden)
+	decide("architect", http.StatusForbidden)
+	receipt := engineevent.EngineSessionFactRequest{
+		RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+		SessionAttempt: uuid.NewString(), SessionID: new("architect"), AgentKey: new("work-architect"), Role: "architect", State: "starting", Cause: "starting",
+	}
+	post(receipt, "daemon", http.StatusOK)
+	checkCustody("architect", http.StatusForbidden)
+	receipt.RequestID, receipt.State, receipt.Cause = uuid.NewString(), "running", "running"
+	post(receipt, "foreign-daemon", http.StatusForbidden)
+	post(receipt, "worker", http.StatusForbidden)
+	post(receipt, "daemon", http.StatusOK)
+	checkCustody("architect", http.StatusForbidden)
+	decide("architect", http.StatusForbidden)
+	claimed := rig.serve(caller.presenting(t, http.MethodPut, path+"/claim", "architect", map[string]any{
+		"actor": claimActorBody("architect", "Architect"),
+	}))
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("the proven architect's non-force claim: status=%d body=%s", claimed.Code, claimed.Body)
+	}
+	var status string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select status from issues where key=$1`, key).Scan(&status); err != nil || status != "in_progress" {
+		t.Fatalf("the claim changed the issue's status to %q (%v)", status, err)
+	}
+	checkCustody("architect", http.StatusOK)
+	checkCustody("worker", http.StatusForbidden)
+	decide("worker", http.StatusForbidden)
+	decide("architect", http.StatusOK)
 }

@@ -186,19 +186,19 @@ func cutOf(answer Introspection) (time.Time, error) {
 // request a verifier decides.
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
-		Session:      answer.Session,
-		Person:       answer.Person,
-		PersonPod:    answer.PersonPod,
-		Service:      answer.Service,
-		Projects:     slices.Clone(answer.Projects),
-		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
-		ReadOnly:     shape == shapeReadOnly,
-		ResultsOnly:  shape == shapeResults,
-		ApproveOnly:  shape == shapeApproveOnly,
+		Session:       answer.Session,
+		Person:        answer.Person,
+		PersonPod:     answer.PersonPod,
+		Service:       answer.Service,
+		Projects:      slices.Clone(answer.Projects),
+		ProjectScope:  oauthwire.BaseProjectScope(answer.ProjectScope),
+		ReadOnly:      shape == shapeReadOnly,
+		ResultsOnly:   shape == shapeResults,
+		ApproveOnly:   shape == shapeApproveOnly,
 		LegionRuntime: shape == shapeLegionRuntime,
-		CI:           run,
-		Cut:          cut,
-		Held:         answer.Held,
+		CI:            run,
+		Cut:           cut,
+		Held:          answer.Held,
 	}
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject

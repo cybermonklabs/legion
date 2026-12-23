@@ -177,6 +177,8 @@ type issueWriteCall struct {
 	// the neighbours it names (boardrank.PlanMove): writeIssue resolves it once, for a move that
 	// names one.
 	rankVisibility []byte
+	// Engine requests have already authorized the close and locked the event owners.
+	heldClose *issueCloseCoreAttempt
 }
 
 // issueWriteCallStep is what the write of one step of a status change (POST
@@ -288,7 +290,8 @@ type issueWriteResult struct {
 // comment included, in a transaction of its own, which it commits. Then it publishes what it
 // appended. Each refusal is an error that writeHandlerError answers with the status, code and text
 // the PATCH answers.
-func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
+func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, settleBeforeClose func(context.Context, string)) (issueWriteResult, error) {
+	held := call.heldClose
 	input, actor := call.fields, call.writer.actor
 	// needs or blocked_by replaces the issue's whole list of blocked-by links, and needs_add and
 	// needs_remove change the links they name alone (mergeNeeds), so a write takes one kind or the
@@ -443,7 +446,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// document versions and asks; the checks under the owner lock decide each close this read lets
 	// through (refuseP0BeforeSettlement). A close that moves the issue between equal neighbours while
 	// an earlier release serves is refused before them too (probeEqualMove).
-	if closes {
+	if closes && held == nil {
 		if err := s.probeEqualMove(ctx, call); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -459,23 +462,27 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
-		s.settleIssueBeforeClose(call.outliving, key)
+		settleBeforeClose(call.outliving, key)
 	}
-	// Use a fresh snapshot per statement. In particular, a controller check at the start
-	// of the write phase must see any change since the read phase.
-	pool, err := s.readyPool()
-	if err != nil {
-		return issueWriteResult{}, err
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if s.deps.TestHooksEnabled {
-		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
-			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
+	var tx pgx.Tx
+	if held == nil {
+		// Controller rechecks in the write phase need a fresh snapshot.
+		pool, err := s.readyPool()
+		if err != nil {
+			return issueWriteResult{}, err
 		}
+		tx, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+		if err != nil {
+			return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
+		}
+		defer tx.Rollback(ctx)
+		if s.deps.TestHooksEnabled {
+			if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
+				return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
+			}
+		}
+	} else {
+		tx = held.tx
 	}
 	// A close withdraws the issue's open asks and a reopen restores them, writing their blocks
 	// into the issue's documents, which reach their rooms through the ledger's commit. That
@@ -486,7 +493,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// the links' owners) or the issue it reads back before the commit holds them (its external
 	// links, one batch of their own: writeExternalLinks).
 	documentCtx, ledger := s.deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	ledgerPassed := false
+	defer func() {
+		if !ledgerPassed {
+			ledger.Discard()
+		}
+	}()
 	rankPlan, err := planBoardMove(ctx, tx, call) // before any lock
 	if err != nil {
 		return issueWriteResult{}, err
@@ -511,7 +523,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// which every write of an issue's links takes, so two such writes of one issue merge one after
 	// the other and each keeps the change of the other.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
-	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
+	ruleStatus := held == nil && input.Status != nil && s.deps.ParentStatusRule.On()
 	var checkStatusRights bool
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
@@ -620,13 +632,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// A listed child's status depends on its chain in its own project even when the child is open.
 	// A reopen can also change the chain in a project that does not itself hold the rule.
 	var chain []string
-	if input.Status != nil || parentProvided {
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
-	} else {
-		err = lockPatchOwners(ctx, tx, key, named...)
-	}
-	if err != nil {
-		return issueWriteResult{}, err
+	if held == nil {
+		if input.Status != nil || parentProvided {
+			chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
+		} else {
+			err = lockPatchOwners(ctx, tx, key, named...)
+		}
+		if err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
@@ -638,9 +652,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	before, err := s.loadIssue(ctx, tx, key)
-	if err != nil {
-		return issueWriteResult{}, err
+	var before model.Issue
+	if held == nil {
+		before, err = s.loadIssue(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	} else {
+		before = held.before
 	}
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
@@ -764,9 +783,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		statusAfter = &status
 	}
 	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
-	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
-	if err != nil {
-		return issueWriteResult{}, err
+	var statusAuthority statusAuthorization
+	if held == nil {
+		statusAuthority, err = s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if reopen == reopenAsController && s.deps.ParentStatusRule.holds(before.Project) {
 		// decidePatchReopen matched the status binding, and reopen.recheck holds it until commit.
@@ -949,19 +971,22 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// id, and it is read for the issue as the patch leaves it: its status, its labels
 	// and its parent (writeAdviceBefore), and the open asks the close withdraws or the reopen
 	// restores, whose rows the patch writes afterwards (adviceAsks). Nothing else the patch writes
-	// changes what it reads.
-	afterRow := adviceIssueRow{project: before.Project, parent: afterParent, labels: before.Labels}
-	afterStatus := before.Status
-	if input.Status != nil {
-		afterStatus = status
+	// changes what it reads. Engine requests return a durable decision, not PATCH advice.
+	var advice *writeAdvice
+	if held == nil {
+		afterRow := adviceIssueRow{project: before.Project, parent: afterParent, labels: before.Labels}
+		afterStatus := before.Status
+		if input.Status != nil {
+			afterStatus = status
+		}
+		if labelsAfter != nil {
+			afterRow.labels = *labelsAfter
+		}
+		advice = s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
+			excluded: scopedAskIDs(closingAsks.asks),
+			opened:   scopedAskIDs(restore.restored),
+		})
 	}
-	if labelsAfter != nil {
-		afterRow.labels = *labelsAfter
-	}
-	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: scopedAskIDs(closingAsks.asks),
-		opened:   scopedAskIDs(restore.restored),
-	})
 	// The external links' owners are read here, before the first write, in one statement: a URL
 	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
 	// refused before the transaction takes its id, and the write phase rewrites the links in one
@@ -1070,36 +1095,34 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
 	}
-	// Every owner this transaction appends to must be in one LockOwners call before the
-	// first append: the issue itself, the status-change parent, both ends of a reparent, and each
-	// issue under it that takes its priority from it, which the write appends to where it moves what
-	// the issue passes down. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
-	// owner locks, so LockOwners returns at once.
-	owners := []model.Event{issueOwner(key).event("", actor, nil)}
-	ownerKeys := map[string]bool{key: true}
-	addOwner := func(parentKey *string) {
-		if parentKey == nil || ownerKeys[*parentKey] {
-			return
+	if held == nil {
+		// Collect every event owner in the lock order shared by issue writes.
+		owners := []model.Event{issueOwner(key).event("", actor, nil)}
+		ownerKeys := map[string]bool{key: true}
+		addOwner := func(parentKey *string) {
+			if parentKey == nil || ownerKeys[*parentKey] {
+				return
+			}
+			ownerKeys[*parentKey] = true
+			owners = append(owners, issueOwner(*parentKey).event("", actor, nil))
 		}
-		ownerKeys[*parentKey] = true
-		owners = append(owners, issueOwner(*parentKey).event("", actor, nil))
-	}
-	if statusChanged {
-		addOwner(afterParent)
-	}
-	if parentChanged {
-		addOwner(before.Parent)
-		addOwner(afterParent)
-	}
-	for _, below := range inheriting {
-		addOwner(&below.Key)
-	}
-	for _, owner := range above.owners() {
-		addOwner(owner)
-	}
-	if len(owners) > 1 {
-		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-			return issueWriteResult{}, err
+		if statusChanged {
+			addOwner(afterParent)
+		}
+		if parentChanged {
+			addOwner(before.Parent)
+			addOwner(afterParent)
+		}
+		for _, below := range inheriting {
+			addOwner(&below.Key)
+		}
+		for _, owner := range above.owners() {
+			addOwner(owner)
+		}
+		if len(owners) > 1 {
+			if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
+				return issueWriteResult{}, err
+			}
 		}
 	}
 	// The asks' rows and events come before the status event, and their document writes, queued
@@ -1276,7 +1299,39 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, before, after, changedFields, call.writeID)
+	engineController := statusAuthority.controller
+	if statusChanged && !engineController && !s.deps.ParentStatusRule.holds(before.Project) {
+		engineController, err = lockStatusControllerForIssueWrite(ctx, tx, call.writer, before.Project)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if len(above.moves) > 0 {
+		projects := []string{after.Project}
+		for _, move := range above.moves {
+			projects = append(projects, move.before.Project)
+		}
+		slices.Sort(projects)
+		projects = slices.Compact(projects)
+		if len(projects) > 1 {
+			// The engine trigger otherwise takes these project counters in traversal order.
+			if _, err := tx.Exec(ctx, `insert into project_event_seq (project,last)
+				select project, 0 from unnest($1::text[]) project order by project
+				on conflict (project) do update set last=project_event_seq.last`, projects); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
+	var closeFact *issueCloseCoreFact
+	if held != nil {
+		closeFact = &held.fact
+		if closeFact.basis != nil {
+			if err := s.saveEngineCloseBasis(ctx, tx, closeFact.issue, actor, *closeFact.basis); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
+	}
+	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, engineController, before, after, changedFields, call.writeID, closeFact)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1411,6 +1466,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	if held != nil {
+		if err := ledger.FlushWrites(ctx); err != nil {
+			return issueWriteResult{}, err
+		}
+		held.commit.ledgers = append(held.commit.ledgers, ledger)
+		ledgerPassed = true
+		after.LastSeq = appendedIssueLastSeq(key, appended)
+		return issueWriteResult{issue: after, appended: appended, withdrawn: withdrawn, closed: closing, wrote: true}, nil
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
@@ -1435,14 +1499,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	for _, moved := range above.keys() {
 		s.storeBodyDisplayTrees(ctx, moved, aboveComments[moved])
-	}
-	if closing && (step == nil || !step.sweepsLater) {
-		// The commit's notification closes the issue's rooms on every process; the sweep catches
-		// the ask blocks written since the close forked each document (sweepClosedIssueAsks).
-		// It runs after the publish so every event reaches subscribers in commit order. A step of
-		// a status change that sweeps later leaves it to its caller, which runs it after the
-		// call's last step with the asks this answers.
-		s.sweepClosedIssueAsks(call.outliving, key, withdrawn, actor)
 	}
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,

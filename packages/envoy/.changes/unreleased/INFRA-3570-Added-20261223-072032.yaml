@@ -1,5 +1,5 @@
 kind: Added
-body: Dispatch records the workflow mode and epochs on each issue. The project default applies to new issues only. A project daemon can read the engine event feed in commit order without replacing its existing event subscriptions.
+body: Dispatch records each issue's mode and epochs. The project default applies to new issues only. During a rolling update, an older outbox can omit an engine notification. Daemons use GET /api/v2/engine/events to fill gaps in the live feed.
 time: 2026-12-23T07:20:32Z
 custom:
   Issue: INFRA-3570

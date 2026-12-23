@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-
 func (s *server) postWorkSessionObligation(w http.ResponseWriter, r *http.Request) {
 	in := v2Body[engineevent.EngineObligationRequest](r)
 	_, owedErr := time.Parse(time.RFC3339Nano, in.OwedSince)
@@ -20,7 +19,7 @@ func (s *server) postWorkSessionObligation(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, apicode.InvalidJSON, "Name the session state source, when it became owed, and its deadline.")
 		return
 	}
-	req := engineRequest{ID: in.RequestID, Kind: "obligation", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision}
+	req := engineRequest{ID: in.RequestID, Kind: "obligation", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision, PublishEngineAnswer: true}
 	if !s.requireWorkFactDaemon(w, r, req) {
 		return
 	}

@@ -277,10 +277,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
-	if err := r.seedProtectedBases(ctx); err != nil {
-		slog.Warn("dispatch delivery: seed protected bases", "error", err)
-		githubreads.NoteFailure(ctx, err)
-	}
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	parentErr := r.ReadParentPullRequests(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is

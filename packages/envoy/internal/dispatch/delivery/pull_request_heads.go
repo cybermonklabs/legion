@@ -558,6 +558,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
+	var finalization finalizationRead
+	if broker != nil && head.State != "open" {
+		// Take the issue and repository locks before appending an attribution
+		// event takes the project's sequence lock.
+		finalization, err = lockHeadFinalization(ctx, tx, head.Repo, head.Number, left, head.IssueKey)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
 	written := headWritten{repo: head.Repo}
 	if applied {
 		if head.windowClaimRead {
@@ -597,8 +606,8 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
-	if broker != nil && head.State != "open" {
-		finalized, err := finalizePullRequest(ctx, tx, broker, head.Repo, head.Number)
+	if finalization.base != "" {
+		finalized, err := writeFinalization(ctx, tx, broker, strings.ToLower(head.Repo), head.Number, finalization)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -3560,11 +3569,6 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// (envelopeHeadState), which leaves the row unread for the next pass too. headLaidRules decides
 	// whether this event's stamp can replace the one the row holds.
 	state, stated := envelopeHeadState(payload)
-	if state == "merged" && payload["action"] == "closed" {
-		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil && !cannotSeeRepository(err) {
-			in.tuning.log.Warn("dispatch delivery: seed a protected default before finalizing", "repo", repoFull, "error", err)
-		}
-	}
 	var checkedAt *time.Time
 	if attributed.complete && stated && (state != "merged" || (payload["base_ref"] != "" && payload["merge_commit_sha"] != "")) {
 		now := time.Now()

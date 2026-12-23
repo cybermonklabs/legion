@@ -71,7 +71,21 @@
     },
     "x-auth": "any",
     "x-cli": {
-      "no_command": "The worker uses its launch identity to submit a report."
+      "bindings": [
+        {
+          "path": "work report",
+          "bind": [
+            {
+              "in": "path",
+              "name": "key",
+              "flag": "--issue"
+            }
+          ],
+          "examples": [
+            "work report --issue CORE-1 --file report.json"
+          ]
+        }
+      ]
     },
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,

@@ -3,12 +3,19 @@
 package daemon
 
 import (
+	"crypto/x509"
 	"encoding/json"
-	"fmt"
+	"encoding/pem"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func init() { registerEngineContractCase("engine-replay", testEngineReplay) }
@@ -25,12 +32,32 @@ func testEngineReplay(t *testing.T) {
 			t.Fatalf("move %s to %s: HTTP %d: %s", issue, target, status, answer)
 		}
 	}
+	credentials := rankCredentials{t: t}
+	token, key, _ := credentials.mintWithKey(ciphertest.Introspection{
+		Session: "legion-daemon:LEGION", Scope: "legion-status", Person: "smoke@example.test",
+		ProjectScope: "named", Projects: []string{"LEGION"},
+	})
+	home := t.TempDir()
+	tokenFile, keyFile := filepath.Join(home, "token"), filepath.Join(home, "key.pem")
+	writeProofFile(t, tokenFile, token+"\n")
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProofFile(t, keyFile, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
 	read := func(after int64) engineevent.EngineEventsPage {
 		t.Helper()
-		path := fmt.Sprintf("/api/v2/engine/events?project=LEGION&after=%d", after)
-		code, answer := dispatchAnswerWith(t, d.base, http.MethodGet, path, nil, r.token("daemon", "LEGION"))
-		if code != http.StatusOK {
-			t.Fatalf("replay after %d: HTTP %d: %s", after, code, answer)
+		cmd := exec.CommandContext(testwait.Context(t), "bun", "run", "packages/envoy-client/bin/dispatch.ts",
+			"engine", "events", "--project", "LEGION", "--after", strconv.FormatInt(after, 10))
+		cmd.Dir = r.root
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home,
+			"DISPATCH_URL=" + d.base, "DISPATCH_BROKER_TOKEN_FILE=" + tokenFile, "DISPATCH_BROKER_DPOP_KEY_FILE=" + keyFile}
+		answer, err := cmd.Output()
+		if err != nil {
+			if exit, ok := err.(*exec.ExitError); ok {
+				t.Fatalf("dispatch engine events after %d: %v\n%s\n%s", after, err, answer, exit.Stderr)
+			}
+			t.Fatal(err)
 		}
 		var page engineevent.EngineEventsPage
 		if err := json.Unmarshal(answer, &page); err != nil {

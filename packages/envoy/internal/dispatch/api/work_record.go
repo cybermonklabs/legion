@@ -55,7 +55,7 @@ func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	person := human || actor.Proven && actor.Credential.Holds(model.ScopePerson)
+	person := human || actor.Credential.IsPerson()
 	custodian := actor.Proven && credentialProvesSession(actor) && actor.ID == issue.Custodian &&
 		!actor.Credential.Holds(model.ScopeLegionStatus) && (actor.Credential == nil || !actor.Credential.Delegated)
 	if !person && !custodian && !workRuntimeActor(actor, issue.Project) {
@@ -118,7 +118,10 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 
 func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
 	key := record.IssueKey
-	for _, source := range []struct { sql string; target any }{
+	for _, source := range []struct {
+		sql    string
+		target any
+	}{
 		{`select coalesce(jsonb_agg(payload order by payload->>'recorded_at', report_id), '[]'::jsonb) from work_reports where issue_key = $1 and state <> 'awaiting_receipt'`, &record.Reports},
 		{`select coalesce(jsonb_agg(payload order by recorded_at, fact_id), '[]'::jsonb) from issue_session_facts where issue_key = $1`, &record.SessionFacts},
 		{`select coalesce(jsonb_agg(to_jsonb(o) order by o.owed_since, o.obligation_id), '[]'::jsonb) from (

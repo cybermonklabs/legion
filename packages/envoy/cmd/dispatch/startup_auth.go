@@ -144,10 +144,10 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		Address: auth.ForwardedAddress,
 		// These opt-ins depend on Dispatch's route and body gates; a verifier without those
 		// gates must refuse the limited shapes whole.
-		ServesReadOnly:    true,
-		ServesResults:     true,
-		ServesApproveOnly: true,
-		ServesDelegation:  true,
+		ServesReadOnly:      true,
+		ServesResults:       true,
+		ServesApproveOnly:   true,
+		ServesDelegation:    true,
 		ServesLegionRuntime: true,
 	})
 }

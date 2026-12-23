@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -210,6 +211,10 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		}
 	}
 	e.Notify = b.Notify(e)
+	architect, hasArchitect := e.Payload.(architectEventPayload)
+	if hasArchitect {
+		e.Payload = architect.envelope
+	}
 	actor, err := json.Marshal(e.Actor)
 	if err != nil {
 		return fmt.Errorf("encode event actor: %w", err)
@@ -268,25 +273,30 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
-	var engineColumn, engineValue string
+	var projectionColumns, projectionValues, returnedArchitect string
 	if e.Engine != nil {
 		projection, err := json.Marshal(e.Engine)
 		if err != nil {
 			return fmt.Errorf("encode engine event: %w", err)
 		}
 		args = append(args, projection)
-		engineColumn = `, engine_payload`
-		engineValue = fmt.Sprintf(", $%d", len(args))
+		projectionColumns = `, engine_payload`
+		projectionValues = fmt.Sprintf(", $%d", len(args))
+	}
+	if hasArchitect {
+		projectionColumns += `, architect_envelope`
+		projectionValues += `, true`
+		returnedArchitect = `, payload`
 	}
 	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
 	// outbox lease holder during a roll, so settle it in the insert without a destination.
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at`+engineColumn+`)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at`+projectionColumns+`)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end`+engineValue+`)
+				case when $4 = 'message.withdrawn' then now() end`+projectionValues+`)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
-				`+storedRankRevision+` as rank_revision
+				`+storedRankRevision+` as rank_revision`+returnedArchitect+`
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
@@ -296,13 +306,21 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
-		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
+		select id, seq, created_at, thread_logins, closed_at, rank_revision`+returnedArchitect+` from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
 		var rankRevision *int64
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision); err != nil {
-			return fmt.Errorf("insert event: %w", err)
+		var scanErr error
+		if hasArchitect {
+			var stored json.RawMessage
+			scanErr = row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &stored)
+			event.Payload = stored
+		} else {
+			scanErr = row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision)
+		}
+		if scanErr != nil {
+			return fmt.Errorf("insert event: %w", scanErr)
 		}
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)
@@ -561,6 +579,12 @@ func Quiet(e model.Event) bool {
 	}
 	switch e.Type {
 	case "issue.status_changed", "issue.labels_changed", "issue.parent_changed":
+		return true
+	case engineevent.EngineEventPullRequestFinalized, engineevent.EngineEventRequestAnswered,
+		engineevent.EngineEventWorkObligationOpened, engineevent.EngineEventWorkObligationDecided,
+		engineevent.EngineEventWorkSessionRequested, engineevent.EngineEventWorkTaskTerminal,
+		engineevent.EngineEventWorkReportRecorded, engineevent.EngineEventSessionFactRecorded,
+		engineevent.EngineEventIssueCloseBasis:
 		return true
 	case "references.published":
 		// A late index publishes positions for cursor readers, not an owner's activity.

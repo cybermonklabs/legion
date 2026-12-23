@@ -25,30 +25,24 @@ import (
 
 // Ledger is what the document operations joined to one database transaction produce until it
 // ends: the events they generate, their writes to live documents (see liveWrite) and the versions
-// they write. Join, and joinAtOnce for the decisions step's restore of one issue, are the only ways
-// to join a transaction, so an operation that has one always has its ledger. Commit ends the
-// transaction the way every caller must: it runs the transaction's write queue, records the
-// writes' authors and takes out the authors its versions listed in the transaction itself, runs
-// the steps registered to follow those writes (AfterWrites), commits, marks the in-flight credits
-// its versions listed consumed, records the writes' latest edit source in their rooms, and
-// publishes the writes to their rooms, in that order. Discard, which callers defer right after
-// Join, drops whatever a transaction that did not commit left behind.
+// they write. Join and joinAtOnce attach document operations to a transaction. Commit ends an
+// ordinary joined transaction; a writer inside a savepoint runs FlushWrites there and calls
+// CommitFlushed on the outer transaction. A savepoint release does not make a document durable.
+// Discard drops whatever a transaction that did not commit left behind.
 //
 // A joined transaction runs in two phases. Its read phase takes the locks it needs - advisory
 // locks, none of which gives it a transaction id - reads, and does every operation's document
 // work; each operation queues its writes (write) instead of running them, and the caller queues
-// its own beside them (Queue). The write phase is Commit: every queued write puts its statements
+// its own beside them (Queue). Each queued write puts its statements
 // on one batch, in the order the writes were made, so the events they append keep their order,
 // and the batch goes to the server pipelined, in one round trip (store.WriteBatch), with the
 // statements recording the transaction's settlement credit after them; the steps a caller
 // registered to follow the batch run next (AfterWrites), and the commit follows. The transaction
-// holds a transaction id from the batch's first write to its commit, and no document work runs in
-// between; nor does a wait for this process to read a result, but for the round trip of each step
-// after the batch, which needs a value the batch's results give in Go and none other can. What a
-// queued write leaves that a later read of the same transaction would have seen - a document's
-// head, a version's number and time, an anchor's quote, an approval request's state, a source's
-// references - the ledger holds in memory (pendingRoom, NextVersion, RegisterPendingAnchor,
-// recordPendingApproval, referenced), and the read takes it from there.
+// holds a transaction id from the batch's first write to its commit; ordinary document work
+// runs before that batch. The write phase waits only for the round trip of each step
+// after the batch, which needs a value the batch's results give in Go and none other can.
+// The ledger supplies values its queued writes have not stored yet, such as document heads,
+// versions, anchor quotes, approval states and references.
 //
 // A writer that runs its operations in a transaction of its own, which no caller joined, carries
 // no `tx` and marks its ledger `ownTx` instead: a settlement (settleRoomWithin) and the block-id
@@ -1266,17 +1260,19 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	if err := l.commitReading(ctx, read); err != nil {
 		return err
 	}
+	l.publishCommitted(ctx)
+	return nil
+}
+
+func (l *Ledger) publishCommitted(ctx context.Context) {
 	l.publish()
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
 	for _, room := range l.owedSettlements {
 		l.service.scheduleSettle(room)
 	}
-	return nil
 }
 
-// publishEvents publishes the events this ledger's document operations appended, in the order
-// they appended them.
 func (l *Ledger) publishEvents() {
 	for _, event := range l.events {
 		l.service.events.Publish(event)
@@ -1292,37 +1288,75 @@ func (l *Ledger) commit(ctx context.Context) error {
 // commitReading is commit with read, where there is one, run on the transaction once the write
 // phase has (CommitReading).
 func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, pgx.Tx) error) error {
-	err := l.runQueue(ctx, l.commitWrites)
-	if err == nil {
-		err = l.runAfterWrites(ctx)
-	}
+	err := l.FlushWrites(ctx)
 	if err == nil && read != nil {
 		err = read(ctx, l.tx)
 	}
 	if err != nil {
-		// The transaction rolls back, so its writes reached neither the store nor a room: what it
-		// leaves behind is what a transaction that never committed leaves (Discard). The rollback
-		// runs on the caller's context: once that has ended, pgx closes the connection rather than
-		// wait on a database that may not answer, and Postgres rolls back the transaction of a
-		// connection that is gone.
+		// On cancellation pgx closes the connection, which rolls back the transaction.
 		_ = l.tx.Rollback(ctx)
 		l.Discard()
 		return err
 	}
-	captures := make([]roomCapture, 0, len(l.versions)+len(l.flushes)+len(l.order))
+	return commitLedgers(ctx, l.tx, l)
+}
+
+// FlushWrites runs the ledger's writes without ending its transaction. An enclosing request can
+// then append a receipt that depends on those writes without publishing a savepoint's changes.
+func (l *Ledger) FlushWrites(ctx context.Context) error {
+	if err := l.runQueue(ctx, l.commitWrites); err != nil {
+		return err
+	}
+	return l.runAfterWrites(ctx)
+}
+
+// CommitFlushed commits the outer transaction and publishes the flushed ledgers in write order.
+// Each ledger must belong to that transaction or to a released savepoint and cover disjoint
+// documents. The caller must discard the ledgers when it abandons the transaction.
+func CommitFlushed(ctx context.Context, tx pgx.Tx, ledgers ...*Ledger) error {
+	if err := commitLedgers(ctx, tx, ledgers...); err != nil {
+		return err
+	}
+	for _, ledger := range ledgers {
+		ledger.publishCommitted(ctx)
+	}
+	return nil
+}
+
+func commitLedgers(ctx context.Context, tx pgx.Tx, ledgers ...*Ledger) error {
+	if len(ledgers) == 0 {
+		return tx.Commit(ctx)
+	}
+	var size int
+	for _, ledger := range ledgers {
+		size += len(ledger.versions) + len(ledger.flushes) + len(ledger.order)
+	}
+	captures := make([]roomCapture, 0, size)
+	for _, ledger := range ledgers {
+		captures = ledger.appendCommitCaptures(captures)
+		// Advance under the document's advisory lock; a writer taking it after commit
+		// must see the new cursor. A failed commit invalidates the affected rooms.
+		ledger.takeRoomCursors()
+	}
+	err := ledgers[0].service.commitConsuming(ctx, tx, captures, func(error) {
+		for _, ledger := range ledgers {
+			ledger.endRebuilds()
+		}
+	})
+	for _, ledger := range ledgers {
+		ledger.finishCommit(err)
+	}
+	return err
+}
+
+func (l *Ledger) appendCommitCaptures(captures []roomCapture) []roomCapture {
 	for _, written := range l.versions {
 		captures = append(captures, roomCapture{room: written.artifactID, capture: written.capture})
 	}
 	for _, flush := range l.flushes {
 		captures = append(captures, flushCapture(flush))
 	}
-	// Each write leaves its room a shadow (roomShadow), installed by the commit under its state's
-	// lock, after the flushes' classes are marked stored. The shadow's document is the write's
-	// fork, so here is the last point the fork is the write's own, where its rendering is checked
-	// (checkRendering): once the commit drops the document's advisory lock, the room's worker
-	// stores the browser updates that lock held back and measures each on the shadow
-	// (roomShadow.measure), before the publish or after it. A write that has finished released its
-	// fork, so it has none to check.
+	// Check the fork before another writer can take the document's advisory lock.
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
 		if l.service.checkRendering != nil && !write.finished {
@@ -1332,32 +1366,15 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
-	// The cursors before the commit, not after it: this transaction holds the document's advisory
-	// lock until the commit drops it, and the writers queued on that lock take it the instant it
-	// goes. Recorded after the commit, a derived write - a settlement - would read the head this
-	// commit wrote against a cursor still standing one version behind it and be refused
-	// (ErrRoomBehindHead), and a browser's append would land past a gap this process's own write
-	// left in its room's cursor. Nothing can read a cursor standing at a version this commit has
-	// not yet made durable and write durable state from it: every durable writer of the document
-	// takes that lock first, and catch-up, which reads the cursor without it, only skips the rows
-	// such a cursor already names (catchUpRoom). A commit that fails fails these rooms (fail), so
-	// the instance holding such a cursor is dropped with them.
-	l.takeRoomCursors()
-	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
-		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
-		// history the commit left from here.
-		l.endRebuilds()
-	})
-	if err == nil && l.service.afterLiveCommit != nil {
-		for _, artifactID := range l.order {
-			l.service.afterLiveCommit(artifactID)
-		}
-	}
+	return captures
+}
+
+func (l *Ledger) finishCommit(err error) {
 	l.versions = nil
 	if err != nil {
 		l.fail(err)
 		l.flushes = nil
-		return err
+		return
 	}
 	for _, flush := range l.flushes {
 		if flush.storedContentChange() {
@@ -1367,11 +1384,9 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	l.noteAppended()
 	l.flushes = nil
 	l.creditRooms()
-	return nil
 }
 
 // runAfterWrites runs, in the ledger's transaction, each step registered to follow the write
-// phase's batch (AfterWrites), each as a batch of its own (store.RunWrite), in the order they were
 // registered, and returns the first failure as that batch returned it. runQueue has sealed the
 // ledger, so no step is registered meanwhile.
 func (l *Ledger) runAfterWrites(ctx context.Context) error {

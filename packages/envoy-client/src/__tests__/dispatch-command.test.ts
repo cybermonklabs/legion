@@ -1457,6 +1457,25 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
 // DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
 // it; `dispatch projects` marks each project that has it on.
 describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
+  test("project-update sends both settings together in one PATCH", async () => {
+    const { result, requests } = run(
+      "dispatch_project_update",
+      { project: "CORE", default_mode: "a2", proven_sessions: "on" },
+      () => Response.json({ ...projectBody(true), default_mode: "a2" })
+    );
+    expect((await result).details).toEqual({
+      project: "CORE",
+      default_mode: "a2",
+      proven_sessions: true,
+    });
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
+      "PATCH /api/v2/projects/CORE",
+    ]);
+    expect(JSON.parse(requests[0]?.body ?? "")).toEqual({
+      default_mode: "a2",
+      proven_sessions: true,
+    });
+  });
   test("default mode sends PATCH and prints the stored mode", async () => {
     const { result, requests } = run(
       "dispatch_project_update",

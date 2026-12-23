@@ -21,8 +21,6 @@ const (
 	keptPrefix      = "notifications.envoy.kept."
 )
 
-const DispatchEngineTopicPrefix = "notifications.dispatch.engine."
-
 func IsDispatchEngineTopic(topic string) bool {
 	return strings.HasPrefix(topic, DispatchEngineTopicPrefix)
 }

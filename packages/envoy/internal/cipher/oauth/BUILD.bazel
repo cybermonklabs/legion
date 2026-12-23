@@ -68,6 +68,7 @@ go_test(
         "k3_dispatch_states_test.go",
         "launcher_credential_test.go",
         "launcher_key_test.go",
+        "legion_runtime_test.go",
         "legion_status_test.go",
         "locked_buffer_helpers_test.go",
         "minted_test.go",

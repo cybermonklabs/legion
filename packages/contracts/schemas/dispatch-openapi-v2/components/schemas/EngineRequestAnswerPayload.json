@@ -20,10 +20,7 @@
     "request_kind": {
       "type": "string"
     },
-    "result": {},
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
-    }
+    "result": {}
   },
   "required": [
     "request_id",

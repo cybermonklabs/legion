@@ -49,6 +49,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	}
 	// Timer that stays.
 	go reconcile.Run(ctx, deliveryReconcileLeases)
+	go delivery.RunProtectedBaseReads(ctx, database.Pool, appCtx.GitHub(), broker, wakes.protectedBaseReads)
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
 	// Woken loop with a recurring missed-notification scan; each batch claims its own work.

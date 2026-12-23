@@ -153,7 +153,7 @@ func newEdgeRepositories(brokerURL string, account ciphertoken.Account, projects
 // a Dispatch frame the edge cannot place in a project (withheldDispatchProjectUnread).
 func newEdgeWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_edge_github_withheld_total",
-		"Frames the edge listener withheld from a session, by reason: not_in_project, project_not_held, ambiguous_key, prototype_key and dispatch_project_unread acknowledged undelivered, answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
+		"Frames the edge listener withheld from a session, by reason: engine_feed, a notification for the project daemon; not_in_project, project_not_held, ambiguous_key, prototype_key and dispatch_project_unread acknowledged undelivered; answer_unknown acknowledged undelivered with its gap mark owed to the session's next frame")
 }
 
 // read asks the broker for project's repositories now, and keeps the answer when it is a whole

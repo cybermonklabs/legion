@@ -225,6 +225,7 @@ import {
 } from "../src/legion-roles";
 import {
   agentSubject,
+  DISPATCH_ENGINE_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchEngineProjectSubject,
   dispatchEngineSubject,
@@ -1420,6 +1421,8 @@ func LegacyDispatchIssueSubject(issueKey, typ string) string {
 func DispatchRecordSubject(project, issueKey, typ string) string {
 	return ${dispatchRecordSubjectText}
 }
+
+const DispatchEngineTopicPrefix = ${JSON.stringify(DISPATCH_ENGINE_TOPIC_PREFIX)}
 
 func DispatchEngineSubject(project, issueKey, typ string) string {
 	return ${dispatchEngineSubjectText}

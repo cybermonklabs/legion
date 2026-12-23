@@ -290,7 +290,7 @@ type Caller struct {
 	// The broker grants that scope to a Legion daemon's own token alone. This package reads the
 	// word and decides nothing with it: the reader decides what it allows (Dispatch,
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
-	LegionStatus bool
+	LegionStatus  bool
 	LegionRuntime bool
 	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
 	// ordinary (non-consented) token. The broker grants it only to the configured pod proving
@@ -365,7 +365,7 @@ type Options struct {
 	// it admits the token on the approve list's routes and caller-introspection routes.
 	ServesApproveOnly bool
 	// ServesDelegation requires the service to restrict delegated writes and retain both identities.
-	ServesDelegation bool
+	ServesDelegation    bool
 	ServesLegionRuntime bool
 }
 
@@ -391,10 +391,10 @@ type Verifier struct {
 	arm WaitArm
 
 	// Each opt-in stays explicit so SessionCaller and existing services refuse new token shapes.
-	servesReadOnly    bool
-	servesResults     bool
-	servesApproveOnly bool
-	servesDelegation  bool
+	servesReadOnly      bool
+	servesResults       bool
+	servesApproveOnly   bool
+	servesDelegation    bool
 	servesLegionRuntime bool
 }
 
@@ -481,10 +481,10 @@ func New(options Options) (*Verifier, error) {
 		now:       now,
 		logger:    logger,
 
-		servesReadOnly:    options.ServesReadOnly,
-		servesResults:     options.ServesResults,
-		servesApproveOnly: options.ServesApproveOnly,
-		servesDelegation:  options.ServesDelegation,
+		servesReadOnly:      options.ServesReadOnly,
+		servesResults:       options.ServesResults,
+		servesApproveOnly:   options.ServesApproveOnly,
+		servesDelegation:    options.ServesDelegation,
 		servesLegionRuntime: options.ServesLegionRuntime,
 	}, nil
 }

@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -11,7 +13,20 @@ import (
 
 func TestVerifiedCloseRefusesAnEmptyDeliverySet(t *testing.T) {
 	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			testEmptyCloseRefusal(t, mode)
+		})
+	}
+}
+
+func testEmptyCloseRefusal(t *testing.T, mode string) {
+	t.Helper()
 	rig, caller, key, revision := newWorkLedgerRig(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode=$2 where key=$1`, key, mode); err != nil {
+		t.Fatal(err)
+	}
 	body := workLedgerBody(revision)
 	body["actions"] = []engineevent.EngineCloseAction{{ActionID: uuid.NewString(), Kind: "close", Result: "verified", TargetIssue: key}}
 	response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+key+"/work-record/decisions", "architect", body))
@@ -22,6 +37,13 @@ func TestVerifiedCloseRefusesAnEmptyDeliverySet(t *testing.T) {
 	var status string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, key).Scan(&status); err != nil || status == "done" {
 		t.Fatalf("refused close changed the issue's status to %q: %v", status, err)
+	}
+	var architectNull, engineNull bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select (payload->'payload'->'verification_version') = 'null'::jsonb,
+		       (engine_payload->'payload'->'verification_version') = 'null'::jsonb
+		from events where issue_key=$1 and type='issue.close_basis'`, key).Scan(&architectNull, &engineNull); err != nil || !architectNull || !engineNull {
+		t.Fatalf("unapproved close basis must publish null verification_version to both readers: %t, %t, %v", architectNull, engineNull, err)
 	}
 }
 
@@ -43,7 +65,7 @@ func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 		  values ($1,1,$2,'repository','[{"repo":"acme/repo","number":17,"task_id":"ship","carrier_issue":""}]')`,
 			[]any{key, verification.Version.Number}},
 		{`insert into work_pr_finalized(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base)
-		  values ($1,'acme/repo',17,'ship','merged',$2,'main',true)`, []any{key, commit}},
+		  values ($1,'acme/repo',17,'ship','merged',$2,'infra-x/branch',false)`, []any{key, commit}},
 		{`insert into work_session_requests(request_id,issue_key,task_id,role,state)
 		  values ($1,$2,'ship','merger','running')`, []any{request, key}},
 	} {
@@ -76,6 +98,10 @@ func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 			}
 		}
 	}
+	assertUnmet(close(), "delivery", "request", "after_merge")
+	if _, err := rig.database.Pool.Exec(ctx, `update work_pr_finalized set base_ref='main', protected_base=true where issue_key=$1`, key); err != nil {
+		t.Fatal(err)
+	}
 	assertUnmet(close(), "request", "after_merge")
 	if _, err := rig.database.Pool.Exec(ctx, `update work_session_requests set state='reported' where request_id=$1`, request); err != nil {
 		t.Fatal(err)
@@ -95,4 +121,78 @@ func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 	if answer := close(); answer.Answer != "committed" {
 		t.Fatalf("fulfilled close basis: %+v; result %s", answer, answer.Result)
 	}
+}
+
+func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	child := createdIssue(t, "create child under the managing parent",
+		createIssueUnder(t, rig.handler, "WORK", "Unfinished child", parent, nil)).Key
+	post := func(holder, result string, reason *string) engineevent.EngineHTTPAnswer {
+		t.Helper()
+		body := workLedgerBody(revision)
+		body["actions"] = []engineevent.EngineCloseAction{{
+			ActionID: uuid.NewString(), Kind: "close", Result: result, TargetIssue: child, Reason: reason,
+		}}
+		response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", holder, body))
+		if result == "cancelled" && reason == nil {
+			requireTaken(t, "cancellation without a reason is outside the contract", response, http.StatusBadRequest)
+			return engineevent.EngineHTTPAnswer{}
+		}
+		var answer engineevent.EngineHTTPAnswer
+		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Answer == "" {
+			t.Fatalf("close result: HTTP %d %s", response.Code, response.Body)
+		}
+		return answer
+	}
+	checkRefused := func(answer engineevent.EngineHTTPAnswer, reason string) {
+		t.Helper()
+		if answer.Answer != "refused" || answer.Reason == nil || *answer.Reason != reason {
+			t.Fatalf("close result %+v; want refusal %s", answer, reason)
+		}
+	}
+	reason := "The parent will do this work instead."
+	checkRefused(post("worker", "cancelled", &reason), "writer_not_permitted")
+	checkRefused(post("architect", "verified", nil), "close_basis_unmet")
+	post("architect", "cancelled", nil)
+	if answer := post("architect", "cancelled", &reason); answer.Answer != "committed" {
+		t.Fatalf("the managing parent's cancellation did not commit: %+v", answer)
+	}
+	var status, disposition, recordedReason string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select status,
+		(select engine_payload->'payload'->>'reason' from events where issue_key=$1 and type='issue.status_changed' order by seq desc limit 1),
+		(select payload->'actions'->0->>'reason' from work_decisions where issue_key=$2)
+		from issues where key=$1`, child, parent).Scan(&status, &disposition, &recordedReason); err != nil ||
+		status != "done" || disposition != "cancelled_by_parent" || recordedReason != reason {
+		t.Fatalf("child cancellation returned status=%q disposition=%q reason=%q: %v", status, disposition, recordedReason, err)
+	}
+}
+
+func TestManagingParentCannotCancelAChildInAnUnlistedPrivateProject(t *testing.T) {
+	t.Parallel()
+	rig, caller, parent, revision := newWorkLedgerRig(t)
+	createTestProject(t, rig.handler, "OTHER")
+	child := createdIssue(t, "create child in the other project",
+		createIssueUnder(t, rig.handler, "OTHER", "Child across projects", parent, nil)).Key
+	run := func(expected int) *httptest.ResponseRecorder {
+		t.Helper()
+		body := workLedgerBody(revision)
+		body["actions"] = []engineevent.EngineCloseAction{{
+			ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: child,
+			Reason: new("The parent takes the work."),
+		}}
+		answer := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+parent+"/work-record/decisions", "architect", body))
+		requireTaken(t, "managing parent writes against the child's scope", answer, expected)
+		return answer
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility='private' where key='OTHER'`); err != nil {
+		t.Fatal(err)
+	}
+	if denied := run(http.StatusForbidden); !strings.Contains(denied.Body.String(), "PROJECT_SCOPE") {
+		t.Fatalf("cross-project close did not get the project scope refusal: %s", denied.Body)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility='public' where key='OTHER'`); err != nil {
+		t.Fatal(err)
+	}
+	run(http.StatusOK)
 }

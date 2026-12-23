@@ -28,6 +28,7 @@ import (
 // withheldPrivateProject is the reason envoy_private_frames_withheld_total counts a frame under
 // that is of a private project the session's token does not name.
 const withheldPrivateProject = "private_project_not_named"
+const withheldEngineFeed = "engine_feed"
 
 // withheldFrameUnread is the reason envoy_private_frames_withheld_total counts a frame under, on a
 // session's agent subject, whose topic or role mark no read can tell (readRoleFrame's
@@ -38,7 +39,7 @@ const withheldFrameUnread = "frame_unread"
 // listener that is not an edge dropped from a session, by reason.
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: engine_feed, a notification for the project daemon; private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name")
 }
 
 // privateWithholds is the relay's verdict on msg for sessionID on a listener that is not an edge.
@@ -62,7 +63,7 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
 	// The engine feed is for the daemon, even when a session's stored wildcard reaches it.
 	if contracts.IsDispatchEngineTopic(msg.Subject) {
-		return frameDrops(withheldPrivateProject)
+		return frameDrops(withheldEngineFeed)
 	}
 	if m.private == nil {
 		return framePasses()

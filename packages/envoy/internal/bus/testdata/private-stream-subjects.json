@@ -1,6 +1,26 @@
 [
   {
     "sessionID": "ses_a",
+    "topic": "notifications.dispatch.engine.INFRA.INFRA-1.issue.status_changed",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.dispatch.engine.INFRA.project.rank.committed",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.dispatch.>",
+    "want": false
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.dispatch.issue.>",
+    "want": false
+  },
+  {
+    "sessionID": "ses_a",
     "topic": "notifications.agent.ses_a",
     "want": false
   },

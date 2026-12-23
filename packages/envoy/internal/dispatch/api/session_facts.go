@@ -24,7 +24,7 @@ func (s *server) postSessionFact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidJSON, "Name a request, an attempt, a role and a session state.")
 		return
 	}
-	req := engineRequest{ID: in.RequestID, Kind: "session_fact", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision}
+	req := engineRequest{ID: in.RequestID, Kind: "session_fact", RunEpoch: in.RunEpoch, ModeEpoch: in.ModeEpoch, ExpectedRevision: in.ExpectedRevision, PublishEngineAnswer: true}
 	if !s.requireWorkFactDaemon(w, r, req) {
 		return
 	}
@@ -82,13 +82,14 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	`, issue.Key, fact.FactID, now, issue.RunEpoch, in.AgentKey, bound, fact); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
-	var recorded engineevent.SessionFactRecordedArchitect
+	recorded := engineevent.SessionFactRecordedArchitect{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
 	recorded.Payload.SessionAttempt = fact.SessionAttempt
 	recorded.Payload.RequestID = fact.RequestID
 	recorded.Payload.Role = fact.Role
 	recorded.Payload.State = fact.State
 	recorded.Payload.Cause = fact.Cause
-	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded); err != nil {
+	projected := engineevent.SessionFactRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
+	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, projected); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
 	if bound {

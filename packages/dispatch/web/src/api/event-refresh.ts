@@ -2698,12 +2698,30 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
+export function isQuietWorkFact(type: string): boolean {
+  switch (type) {
+    case "issue.close_basis":
+    case "pull_request.finalized":
+    case "request.answered":
+    case "session.fact_recorded":
+    case "work.obligation_decided":
+    case "work.obligation_opened":
+    case "work.report_recorded":
+    case "work.session_requested":
+    case "work.task_terminal":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /**
  * The reads one event of the feed can change, each a query key (a prefix unless `exact`) and, where
  * only some of a family's reads can have moved, a test of the read's data. `signedInLogin` is the
  * viewer's: the per-viewer events and the Replies rule read it.
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
+  if (isQuietWorkFact(event.type)) return [];
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));

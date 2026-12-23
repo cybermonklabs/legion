@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch work commands read and update the issue's work record. A refused close returns every unmet condition. Routine engine work events do not produce notification cards for issue followers.
+time: 2026-12-23T12:08:10Z
+custom:
+  Issue: INFRA-3570
