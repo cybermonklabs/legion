@@ -445,9 +445,6 @@ func TestTheEdgeLoginHintGateRefusesWithoutVerifyingAndAuthenticatesNobody(t *te
 	burst := api.DefaultLauncherLimits.PerAddress.Burst
 	beforeWorkspace := snapshotBrokerTables(t, rig)
 
-	// More than the per-address burst of each Workspace row from one client, each with a fresh
-	// request object and jti: every one answers EDGE_WORKSPACE_LOGIN, never 429 RATE_LIMITED and
-	// never REQUEST_INVALID, and writes nothing to any table.
 	for _, row := range []struct {
 		name string
 		form func() url.Values
@@ -467,8 +464,6 @@ func TestTheEdgeLoginHintGateRefusesWithoutVerifyingAndAuthenticatesNobody(t *te
 	if changed := diffBrokerTables(beforeWorkspace, snapshotBrokerTables(t, rig)); len(changed) != 0 {
 		t.Fatalf("the refused Workspace edge requests changed tables %v, want none", changed)
 	}
-	// The same client's whole per-address burst is still available, proving neither Workspace
-	// row spent a bucket.
 	for i := range burst {
 		m := newEdgeMachine(t, rig, throughBalancer{client: workspaceClient})
 		if _, err := m.edgeLogin(t, fmt.Sprintf("after-refusal-%d@outside.example", i)); err != nil {
@@ -476,8 +471,6 @@ func TestTheEdgeLoginHintGateRefusesWithoutVerifyingAndAuthenticatesNobody(t *te
 		}
 	}
 
-	// A forged outside-Workspace hint passes the early gate, fails the handler's full
-	// verification, and leaves every table in the broker's schema unchanged.
 	const outsideClient = "203.0.113.22"
 	outsideHeader := map[string]string{"X-Forwarded-For": forwardedFor("", outsideClient)}
 	beforeForged := snapshotBrokerTables(t, rig)
@@ -491,8 +484,6 @@ func TestTheEdgeLoginHintGateRefusesWithoutVerifyingAndAuthenticatesNobody(t *te
 		t.Errorf("forged outside-Workspace hint = %d %v, want 400 invalid_request REQUEST_INVALID failing full signature verification", forgedStatus, forgedBody)
 	}
 
-	// A valid outside-Workspace request reaches the device-authorization flow and records one
-	// device authorization.
 	beforeValid := loginRows(t, rig)
 	validStatus, validBody := postEdge(t, rig.EdgeURL, "/v1/oauth/device_authorization", edgeDeviceForm(t, rig.EdgeURL, outsidePerson), outsideHeader)
 	userCode, _ := validBody["user_code"].(string)

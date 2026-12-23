@@ -34,14 +34,10 @@ type answerCache struct {
 	capacity int
 	entries  map[[sha256.Size]byte]*cacheEntry
 	expiries expiryIndex
-	// retained is how many entries hold their answer, at most capacity.
 	retained int
-	// peak is the most entries, distinct live tokens, held at once since the cache was made.
-	peak int
+	peak     int
 }
 
-// cacheEntry is one live token: its digest, its answer's deadline, its place in the expiry index,
-// and its answer where the cache retains it.
 type cacheEntry struct {
 	key      [sha256.Size]byte
 	deadline time.Duration
@@ -54,7 +50,6 @@ func newAnswerCache(capacity int) *answerCache {
 	return &answerCache{capacity: capacity, entries: map[[sha256.Size]byte]*cacheEntry{}}
 }
 
-// lookup is the answer retained for key, if one is and its deadline is after now.
 func (c *answerCache) lookup(key [sha256.Size]byte, now time.Duration) (timedAnswer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -66,11 +61,6 @@ func (c *answerCache) lookup(key [sha256.Size]byte, now time.Duration) (timedAns
 	return timedAnswer{answer: entry.answer, deadline: entry.deadline}, true
 }
 
-// remember keeps kept, a live answer, for key until its deadline, which replaces the deadline of
-// an earlier answer for the same token: the later introspection is the one that holds. An answer
-// whose deadline is not after now is not remembered at all and is no live token. The answer is
-// retained while the cache holds fewer than capacity answers; past that the entry keeps no
-// answer, and the token still counts among the live ones.
 func (c *answerCache) remember(key [sha256.Size]byte, kept timedAnswer, now time.Duration) {
 	if kept.deadline <= now {
 		return
@@ -97,8 +87,6 @@ func (c *answerCache) remember(key [sha256.Size]byte, kept timedAnswer, now time
 	}
 }
 
-// dropEndedLocked drops every entry whose deadline is not after now, earliest first, and stops at
-// the first that is. Callers hold c.mu.
 func (c *answerCache) dropEndedLocked(now time.Duration) {
 	for len(c.expiries) > 0 && c.expiries[0].deadline <= now {
 		entry := heap.Pop(&c.expiries).(*cacheEntry)
@@ -109,7 +97,6 @@ func (c *answerCache) dropEndedLocked(now time.Duration) {
 	}
 }
 
-// livePeak is the most distinct live tokens the cache has counted at once.
 func (c *answerCache) livePeak() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -138,7 +125,6 @@ func RegisterGauges(met *metrics.Registry, prefix, holder string, verifier func(
 		func() (int64, bool) { return CacheCapacity, verifier() != nil })
 }
 
-// expiryIndex is a min-heap of the cache's entries by deadline, earliest first (container/heap).
 type expiryIndex []*cacheEntry
 
 func (h expiryIndex) Len() int           { return len(h) }

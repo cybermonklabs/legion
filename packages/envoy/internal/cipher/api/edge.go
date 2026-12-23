@@ -327,10 +327,6 @@ func outsidePerson(login string, domains []string) bool {
 func edgeTokenHooks(hooks oauth.TokenHooks, domains []string) oauth.TokenHooks {
 	before := hooks.Before
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		// The login's operator (oauthwire.Claims.Operator), read through the one reader. A claim
-		// that does not read is named in a *oauthwire.ClaimsError, and every claim that does is
-		// read: an operator that does not read is none, which the check below refuses, and any
-		// other is before's to answer. An error of another kind is answered as it is.
 		login, err := oauthwire.ReadClaims(extra)
 		var malformed *oauthwire.ClaimsError
 		if err != nil && !errors.As(err, &malformed) {

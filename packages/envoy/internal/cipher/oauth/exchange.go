@@ -670,8 +670,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			return
 		}
 	}
-	// The typed claims decide built, carried through every exchange step and written to session
-	// Extra once before issuance.
 	decided := session.Decided
 	held := p.heldRefusal(ctx, decided.Person)
 	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
@@ -692,8 +690,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	proved := session.GetDPoPJWKThumbprint()
 	// The holder whose enrolled key admits this trade, decided here before the transaction, so that
 	// no Dispatch read holds a row lock. Where it is a person Dispatch serves, the token records
-	// that person (oauthwire.Claims.HeldFor), and introspection holds every use of it to their hold
-	// (introspectionAnswer).
 	keyHolder, heldFor, err := p.enrolledKeyHolder(ctx, subjectTokenType, session.Principal, decided, proved)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
@@ -1066,7 +1062,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		// the login that was issued it recorded the approver it acts for and the launcher
 		// credential it holds, and those are the identity. What Dispatch calls that approver
 		// decides the token's scope, so it is asked first, and a refusal to answer is the trade's.
-		// Its sub is the library's own field.
 		approver, _ := subjectToken["sub"].(string)
 		kind, refused := p.approverKind(ctx, approver)
 		if refused != nil {
@@ -1133,12 +1128,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	session.Subject, session.Username = claims.Principal, claims.Principal
 	session.Principal, session.Instance, session.Fleet = claims.Principal, claims.Instance, claims.Fleet
 	session.AccessLifetime = claims.Lifetime
-	// Start from the subject token's typed claims: empty for a JWT subject's trade, and for a
-	// machine access token's the login's own (its credential, operator, record, host and approved
-	// scopes), decoded once at the exchange boundary.
 	written := subjectClaims
-	// Every token carries its person and its service, even empty, and a machine only for the one
-	// kind of trade that has an actor at all (oauthwire.Claims).
 	written.Session, written.Person, written.Service, written.Machine = claims.Session, claims.Person, claims.Service, claims.Actor
 	written.PersonPod = claims.PersonPod
 	// A token records the accounts its own entry is bound to, or none: no binding carries over
@@ -1313,9 +1303,6 @@ func writeProjectScope(request oauth2.Requester, written *oauthwire.Claims, clai
 			return oauth2.ErrInvalidScope.WithHintf("A result entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", oauthwire.ScopeResults, oauthwire.ScopeRead)
 		}
 		word = oauthwire.ProjectScopeResults
-		// The run itself, which the store keeps as the JSON object its tags spell, by value
-		// (oauthwire.Claims.WriteExtra), and an introspection reads back through the same
-		// declaration (oauthwire.ReadClaims).
 		run = claims.CI
 		request.GrantScope(oauthwire.ScopeResults)
 	case exchange.ProjectScopePublic:
@@ -2075,8 +2062,6 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		}
 		return "", MachineCredential{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	// Recorded on the decided claims, not only in the answer, because the row the token is stored
-	// in is what a second exchange of that token reads its credential back out of.
 	decided.CredentialID = id
 	return id, cred, nil
 }
@@ -2309,8 +2294,6 @@ func proofKey(r *http.Request, thumbprint string) (json.RawMessage, error) {
 	var c struct {
 		JTI string `json:"jti"`
 	}
-	// Only the ends are trimmed: this reread takes no whitespace inside the compact proof, which
-	// the other readers strip before they call the shared verifier (jws.StripSpaces).
 	key, err := jws.Verify(strings.TrimSpace(header), "dpop+jwt", &c, &c.JTI)
 	if err != nil {
 		return nil, fmt.Errorf("oauth: re-read the request's DPoP proof: %s", err)

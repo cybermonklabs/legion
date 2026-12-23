@@ -1143,7 +1143,6 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Use the plain client so its transport cannot replace the serialization under test.
 		for name, serialized := range jwstest.JSONSerializations(t, compact) {
 			t.Run(name, func(t *testing.T) {
 				status, body := live.post(t, live.plain, "/v1/oauth/token", form, "", http.Header{"DPoP": {serialized}})

@@ -401,9 +401,6 @@ func TestAnEndedMintedGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the index takes the first grant's entry out as the clock reaches it, before any
-	// request; the broker answers its placeholder as no live grant from there on, and the next
-	// new grant's read keeps the live ones.
 	fake.Set(first.ends)
 	if holds(first) {
 		t.Errorf("the pod still holds the values of grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())

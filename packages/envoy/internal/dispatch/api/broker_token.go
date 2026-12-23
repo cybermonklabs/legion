@@ -70,9 +70,6 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // brokerSocketKeptKey carries a broker-token socket's *brokerSocketKept on the request's context,
-// shared between the upgrade (brokerTokenActor and seedBrokerSocketKept, inside
-// decideBrokerToken) and each check (brokerTokenStillLive, which runs on a copy detached from the
-// access-log line only, keeping every other context value).
 type brokerSocketKeptKey struct{}
 
 // brokerSocketKept is one broker-token socket's record of the verifier's kept answer for its
@@ -115,13 +112,6 @@ func (s *server) trackBrokerSocketKept(handler http.HandlerFunc) http.HandlerFun
 	}
 }
 
-// seedBrokerSocketKept records the end of the kept answer the upgrade's verification left in the
-// request's brokerSocketKept and closes its verified, on every path decideBrokerToken hands on,
-// admitted or refused. It runs once per upgrade. An admitted upgrade's end is the one its
-// verification admitted it on (brokerTokenActor, ciphertoken.Verifier.Recheck); for any other it
-// reads the verifier's kept answer (the zero time where none is kept). The socket's first check
-// waits for that close, so it counts from the answer the upgrade left and never joins the
-// introspection the upgrade waits on.
 func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
@@ -165,16 +155,6 @@ func (s *server) callerStillResolves(r *http.Request) error {
 //
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
 // kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
-// CredentialCheck from now when absent or zero, as on a direct call). whileCallerResolves asks
-// this only once the upgrade's own verification has returned, so the first check's kept end is
-// the one that verification admitted the upgrade on (seedBrokerSocketKept), and no check's
-// deadline ends the context the upgrade's verification waits on. A fresh live answer by then
-// updates the kept end and keeps the socket open. No usable answer by then
-// (ciphertoken.ErrBrokerUnreachable: a slow or unreachable broker, a deadline elapsed even when
-// joined to another caller's singleflight, or a live answer the verifier cannot hold for any time:
-// no valid_for, one that ran out, or ciphertoken.ErrStandingLapsed) returns
-// identity.ErrCredentialExpired, so whileCallerResolves closes the socket with
-// errCredentialExpired (reopen). LiveKeptUntil never
 // answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
 // refused asks the broker again, spending nothing, within the same deadline
 // (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
@@ -317,8 +297,6 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
-//     revoked or expired), or answered it live with a valid_for of 0 because the token names no
-//     expiry or expires within the broker's margin (ciphertoken.Exhausted).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
 //     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
@@ -345,18 +323,6 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     wait in Retry-After as well as in its prose, as the broker's own 429s do.
 //   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, so the token was never
 //     judged (ciphertoken.ErrBrokerUnreachable, which every failure of the introspection wraps).
-//     No usable answer is no answer at all; a live answer that names no valid_for (a broker
-//     built before it) or a count outside 0 to 8 (ciphertoken.ValidFor); one that ran out before
-//     the request was admitted, which Dispatch counts from its own introspection's send, the
-//     second answer it asks for when the first runs out while the proof's replay record or the
-//     session's tie (recordSessionToken) is written included, of which a request asks at most
-//     one (ciphertoken.Exhausted, ciphertoken.Verifier.Recheck); or a live answer with a
-//     valid_for of 0 because its person's not-held deadline has passed
-//     (ciphertoken.ErrStandingLapsed). Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry
-//     instead of discarding a possibly live token as refused. A broker-provided wait
-//     (ciphertoken.RetryAfter) is carried in Retry-After, rounded up to whole seconds. For
-//     example, the broker answers 503 with a wait when it cannot read the key set of Dispatch's
-//     own account token's issuer. Without a broker-provided wait, no Retry-After is supplied.
 //   - 503 PROOF_STORE_UNAVAILABLE — Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) did
 //     not record the proof: it failed, or did not answer within its 2-second bound (dpopreplay's
 //     proofSpendTimeout). It always follows the broker's live answer (Verify asks the broker
@@ -377,13 +343,10 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
-	// The tie can wait on its person's session-owner lock (access.TieSession), so the caller is held
-	// to its answer's deadline once more before it is admitted (ciphertoken.Verifier.Recheck).
 	caller, keptUntil, err := s.deps.BrokerTokens.Recheck(r.Context(), r, verified)
 	if err != nil {
 		return model.Actor{}, false, s.brokerTokenRefusal(err)
 	}
-	// A socket this request upgrades counts its first check from the answer that admitted it.
 	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
 		kept.set(keptUntil)
 	}
@@ -552,8 +515,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	return actor, false, nil
 }
 
-// brokerTokenRefusal is err, a failure of ciphertoken's VerifyHeld or Recheck, as the refusal
-// brokerTokenActor's doc lists for it.
 func (s *server) brokerTokenRefusal(err error) error {
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):

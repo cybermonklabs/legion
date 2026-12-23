@@ -1363,10 +1363,6 @@ func TestAnEndedStoredGrantsValuesAreDropped(t *testing.T) {
 	if !holds(first) || !holds(second) {
 		t.Fatalf("held: first %v, second %v; want both, since neither grant has ended", holds(first), holds(second))
 	}
-	// At its end the index takes the first grant's entry out as the clock reaches it, before any
-	// request: the broker answers the grant's placeholder as no live grant from there on, and the
-	// next new grant's read finds nothing of it and keeps the live ones, the older second grant's
-	// among them.
 	fake.Set(first.ends)
 	if holds(first) {
 		t.Errorf("the pod still holds the values of stored grant %s, which ended at %s, with the clock at %s and no request since", first.id, first.ends, fake.Now())
@@ -1456,8 +1452,6 @@ func TestDropNameDropsOneNameAndKeepsTheGrantsOthers(t *testing.T) {
 	if want := []string{alphaName, betaName}; !slices.Equal(cachedNames(r.proxy, testGrantID), want) {
 		t.Fatalf("the grant holds %v; want %v", cachedNames(r.proxy, testGrantID), want)
 	}
-	// That read replaced the values the entry held, so the entry is of the next generation the
-	// cache began.
 	if got := cachedGeneration(r.proxy, testGrantID); got != generation+1 {
 		t.Fatalf("the grant's entry is of generation %d after the read that followed the drop; want %d: that read replaced the entry's held values, which begins the entry's next generation", got, generation+1)
 	}

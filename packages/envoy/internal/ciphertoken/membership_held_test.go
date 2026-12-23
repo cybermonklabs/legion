@@ -75,7 +75,6 @@ func TestVerifierKeepsNoNotHeldAnswerPastNotHeldUntil(t *testing.T) {
 	deadline := rig.clock.now().Truncate(time.Second).Add(3 * time.Second)
 	served := liveToken(caller.jkt, time.Hour)
 	served.NotHeldUntil = deadline.Unix()
-	// The whole seconds left to the deadline, as the broker counts the answer's validity.
 	left := int64(deadline.Sub(rig.clock.now()) / time.Second)
 	served.ValidFor = new(left)
 	rig.broker.Says(token, served)

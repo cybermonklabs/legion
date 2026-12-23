@@ -92,8 +92,6 @@ func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	settledDocument(t, ctx, previous, database, specB)
 
 	// The person-scoped token's drop, with a proof of the caller's key signed for the origin the
-	// base release checks. The answer holds for the broker's whole eight seconds: a holder that
-	// reads valid_for refuses an answer that names none as a broker it could not reach.
 	const token = "a-broker-token-scoped-to-alice"
 	broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: personDropSession, Person: dispatchTestLogin, ProjectScope: ciphertoken.ProjectScopePerson,

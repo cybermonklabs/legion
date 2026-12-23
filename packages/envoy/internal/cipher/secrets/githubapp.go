@@ -909,7 +909,6 @@ func (m GitHubApp) installationMetadata(ctx context.Context, scope *GitHubScope,
 	installations, held := m.Listings.held(appID, read)
 	var listed *InstallationListing
 	if !held || missesAnAccount(scope, installations) {
-		// Retried as a mint's calls are, and counted in no mint attempt: a listing mints nothing.
 		mint := m.Retry.startUncounted()
 		jwt, err := sign(ctx, mint)
 		if err != nil {

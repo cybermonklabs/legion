@@ -463,7 +463,6 @@ func TestADecodeThatPanicsIsItsOwnPositionsError(t *testing.T) {
 	for i := range signatures {
 		signatures[i] = fmt.Sprintf("access-%d", i+1)
 	}
-	// newSession is called on the reading goroutine alone, once a row.
 	made := 0
 	newSession := func() oauth2.Session {
 		made++

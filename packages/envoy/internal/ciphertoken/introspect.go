@@ -172,11 +172,6 @@ func cutOf(answer Introspection) (time.Time, error) {
 // (cutOf). callerOf runs only on an answer sessionCaller accepted, and sessionCaller lets a
 // read-only, a results or an approve-only answer through only with its switch set, which only a
 // verifier that serves one sets, so a Caller marked any of those ways is one such a verifier
-// accepted. A held answer is still live and is kept in the cache until its deadline as every live
-// answer is; the Envoy listener refuses a held Caller after its own checks, while Dispatch does
-// not read Held yet. A not-held answer's not_held_until is carried as the answer wrote it and
-// times nothing here: the broker counts the answer's validity no later than it (Exhausted).
-// Consented is non-nil only for a consented token, carrying its reader-supported scopes,
 // including the empty list a person approved, and SignIn the sign-in it was traded from.
 // Approve is true for a confirmed box sign-in's token alone, the ordinary shape that holds the
 // word ScopeApprove.
@@ -247,10 +242,8 @@ func ValidFor(answer Introspection) (time.Duration, error) {
 	return time.Duration(seconds) * time.Second, nil
 }
 
-// errNoValidity is ValidFor's error for a live answer that names no validity.
 var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrokerUnreachable)
 
-// errRanOut is Exhausted's error for an answer that held for a while and ran out.
 var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
 
 // Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
@@ -280,12 +273,6 @@ func Exhausted(answer Introspection) error {
 	return ErrNotActive
 }
 
-// standingBound reports whether answer's not-held deadline bounded its validity: a not-held
-// answer the broker's hold gate judged past its deadline (oauthwire.NotHeldUntilPassed), or one
-// whose deadline comes before the token's expiry, which in whole seconds is a deadline no later
-// than the expiry less the broker's one-second margin, the bound the validity would otherwise
-// have. It compares two members of one answer and reads no clock. A held answer names no
-// deadline the broker counts by.
 func standingBound(answer Introspection) bool {
 	if answer.Held || answer.NotHeldUntil <= 0 {
 		return false
@@ -294,11 +281,6 @@ func standingBound(answer Introspection) bool {
 }
 
 // introspect asks the broker what token is, presenting Dispatch's own projected ServiceAccount
-// token as the bearer the broker resolves its caller from, and answers the elapsed reading taken
-// as the introspection was sent beside the answer: the moment the answer's validity counts from
-// (known). The reading is taken as the last thing before the request goes out, so the whole
-// round trip, a connection's dial and the broker's own work included, is spent from the
-// validity. Every failure to obtain an answer —
 // the account token Dispatch could not read, a transport failure, a status the broker does not
 // answer a sound request with, a body that does not decode — is ErrBrokerUnreachable, never a
 // refusal: a caller told its token was refused would discard a token that may be perfectly live,
@@ -341,7 +323,6 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 		return Introspection{}, 0, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
 	}
 	if response.StatusCode != http.StatusOK {
-		// A 429 is the broker's introspection bucket, a 401 or 403 Dispatch's own account
 		// token, a 5xx the broker failing: none of them says anything about the token presented,
 		// so none of them refuses it. The broker answers 503 ISSUER_UNAVAILABLE, asking for a wait,
 		// when it could not check Dispatch's own account token because the key set of that

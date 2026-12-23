@@ -172,7 +172,6 @@ func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 }
 
 // liveFor answers every token of tokens live for session ses_a, bound to jkt, for 15 minutes.
-// The answer holds for oauthwire.MaxValidFor from its send.
 func liveFor(jkt string, tokens func(string) bool) func(context.Context, string) (oauthwire.Introspection, error) {
 	return func(_ context.Context, token string) (oauthwire.Introspection, error) {
 		if !tokens(token) {

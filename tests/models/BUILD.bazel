@@ -114,7 +114,6 @@ with_tools_test(
         "delivery-promise-restore-streams-topic",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
-        # //packages/envoy/internal/ciphertoken:formal_model_revocation
         "revocation",
         # //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch
         "role-epoch",

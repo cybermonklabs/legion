@@ -358,9 +358,6 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 				}
 			}
 
-			// IAM and the exchange: the proxy's one mint, an identity token of the secret's own
-			// bound account for Anthropic, traded with the secret's own ids. The session's release
-			// reads the secret's metadata and mints nothing.
 			identities := k.iam.Requests()[askedBefore:]
 			exchanged := asked[len(exchangedBefore):]
 			if len(exchanged) != 1 || len(identities) != len(exchanged) {

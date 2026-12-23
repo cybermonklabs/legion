@@ -66,8 +66,6 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					held <- tx
 					return nil
 				}
-				// reached is whether the release reached the call the change runs inside: the
-				// session's metadata read, or the proxy's mint.
 				reached := false
 				during := func(ctx context.Context) error {
 					reached = true

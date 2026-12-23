@@ -608,8 +608,6 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	rig.broker.Says(token, answer)
 	presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
-	// The upgrade's introspection is sent at the fake's moment, opened, and its answer is
-	// remembered until its validity from then ends.
 	asked := rig.broker.Count()
 	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
@@ -734,8 +732,6 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	answer := liveNamedToken(caller.jkt)
 	rig.broker.Says(token, answer)
 	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
-	// The upgrade's introspection is sent at the fake's moment, opened, and its answer is
-	// remembered until its validity from then ends.
 	asked := rig.broker.Count()
 	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 

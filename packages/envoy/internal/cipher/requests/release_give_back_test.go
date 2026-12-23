@@ -184,15 +184,8 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 		live int
 	}{
 		{name: "a release that succeeds", live: 1},
-		// The session is handed APP_KEY's placeholders, read from the App's installations
-		// listing, and the proxy mints a value of its own when it first carries one
-		// (AirlockValues): the release mints nothing, so it has nothing to give back.
 		{name: "a release that succeeds with APP_KEY behind the airlock", rules: appBehind, nothingMinted: true},
 		{name: "the proxy's release that succeeds", rules: appBehind, airlockRelease: true, live: 1},
-		// The check's token goes to this pod's proxy as the grant's first value generation there,
-		// and a broker with no airlock proxy holds none, so it goes back. The installations form
-		// mints a token of the grant's own; a value-token profile's check is its scope's token,
-		// which no give-back takes.
 		{name: "a release whose check minted, with no proxy to hand the token to", rules: appBehind, profile: checkProfile(githubname.ValueInstallations)},
 		{name: "a release whose check minted and whose grant.used row cannot be written", rules: appBehind, profile: checkProfile(githubname.ValueInstallations), want: errAnyFailure,
 			breakIt: func(t *testing.T, f *giveBackFixture) { renameTable(t, f, "audit") }},
@@ -201,7 +194,6 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 		{name: "a later name the airlock cannot split", rules: zedForAWS, want: requests.ErrAirlockValueShape},
 		// The minted value names its one installation twice, as ada and ADA, which the airlock's
 		// split refuses, since one placeholder would stand for both: APP_KEY's own token, minted
-		// moments before by the proxy's read, goes to nobody.
 		{name: "the proxy's read of a minted value the airlock cannot split", rules: appBehind, airlockRelease: true, want: requests.ErrAirlockValueShape,
 			breakIt: func(t *testing.T, f *giveBackFixture) {
 				registration := f.Minters[policy.TypeGitHubApp]

@@ -361,7 +361,6 @@ func TestAResultGrantHoldsItsRun(t *testing.T) {
 	if grant.Claims.CI == nil || *grant.Claims.CI != want {
 		t.Fatalf("the grant holds the run %+v, want %+v", grant.Claims.CI, want)
 	}
-	// The run is stored as the JSON object CIRun's tags spell, as introspection reads it back.
 	raw, err := json.Marshal(grant.Claims)
 	if err != nil {
 		t.Fatal(err)

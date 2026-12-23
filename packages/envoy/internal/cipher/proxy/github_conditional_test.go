@@ -299,8 +299,6 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	r.grants.setConnection(otherPlaceholder, second)
 	r.grants.setValues(second.GrantID, storedValues(workerName, nextToken))
 	secondClient := r.client(otherPlaceholder)
-	// A third grant holds the first grant's own token bytes, so its key differs from the first
-	// grant's by the grant id alone.
 	third := testConnection()
 	third.GrantID = "same-token-grant"
 	third.Names = map[string]requests.AirlockGrantName{workerName: {Slots: map[string]string{requests.SlotValue: sameTokenPlaceholder}}}
@@ -339,8 +337,6 @@ func TestGitHubConditionalKeyTokensAndRemint(t *testing.T) {
 	r.answerWith(conditionalAnswer(http.StatusNotModified, nil, ""))
 	conditionalGet(t, r, firstClient, "/remint", nil)
 	conditionalValidator(t, r, `"token-entry"`, "")
-	// The reminted token's bytes are the second grant's too, whose entry of the same URL and Vary
-	// value stays the second grant's alone.
 	conditionalGet(t, r, firstClient, "/token?exact=1", header)
 	conditionalValidator(t, r, "", "")
 	conditionalAssertNoTokens(t, &r.proxy.githubCache, retained...)
@@ -452,7 +448,6 @@ func TestAnotherGrantsGetSendsNoIfNoneMatch(t *testing.T) {
 				t.Fatalf("the second grant's first GET = %d %q, cache %v; want GitHub's own 304 and nothing of the first grant's stored body", answer.StatusCode, body, cache)
 			}
 
-			// The control: the first grant's entry is there, and its own GET sends its validator.
 			answer, body = readA.get(t, r, a, repeatURL)
 			conditionalValidator(t, r, row.etag, row.modified)
 			if answer.StatusCode != http.StatusOK || body != "a's representation" {

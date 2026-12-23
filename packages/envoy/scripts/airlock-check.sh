@@ -529,12 +529,6 @@ check_k1() {
 		"S gets the minted installation token in the Authorization header" \
 		"the header is $(shape "$K1_HEADER") and the minted token is $(shape "$github_token"), compared by SHA-256 and length"
 	k1_judge_places "the minted token"
-	# The session's own releases of the name - the CLI's, and the one k1_case's last step made -
-	# read the App's installations listing for the slots they hand placeholders for and mint
-	# nothing. The proxy mints once, at the grant's first call on this broker's pod, the call to
-	# S, and nothing is revoked: the token the proxy sent S is the run's one token, and it stays
-	# live for the grant the session is still running. A release that minted to learn its slots
-	# and gave that token back would show two token requests and a revoke.
 	local proxy_token tokens_after revokes_after proxy_status
 	proxy_token="$(printf '%s' "${K1_HEADER#Bearer }" | jq -Rr '(fromjson? | .installations[]?.token) // empty' | head -n 1)"
 	tokens_after="$(github_tokens)"

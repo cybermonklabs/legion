@@ -87,7 +87,6 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	// The login's token is proved: the record names its normalized principal from here on.
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
 	giveBackAccount, refused := s.launcherLimiter.refuseAccount(w, account.Subject)
 	if refused {

@@ -443,9 +443,6 @@ func requireKept(t *testing.T, what string, got, n int, entry, check time.Durati
 	t.Logf("%s %d times, once at the end of each %s entry (%d to %d)", what, got, entry, least, most)
 }
 
-// brokerAnswerHolds is how long the verifier keeps a live answer this package's builders make
-// (liveNamedTokenAt): the validity it states (ciphertoken.ValidFor), counted from the send of its
-// introspection on the verifier's clock.
 func brokerAnswerHolds() time.Duration {
 	return time.Duration(*liveNamedTokenAt("", time.Time{}).ValidFor) * time.Second
 }
@@ -719,8 +716,6 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
 			presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil))).read()
 		rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-		// The verifier keeps the upgrade's answer for the validity it states from the upgrade's
-		// introspection, the token's own expiry being an hour on (liveNamedToken).
 		hold := brokerAnswerHolds()
 		next := opened.Add(hold)
 		socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), next, check)
@@ -919,9 +914,6 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 	}
 
 	keptEnd := opened.Add(brokerAnswerHolds())
-	// Each check returns before either clock moves again: the verifier reads its clock before and
-	// after its cache lookup, so a clock moved to keptEnd between the two would turn the check's hit
-	// into a miss, and the check, not the request, would open the token's flight.
 	for at := opened.Add(check); at.Before(keptEnd); at = at.Add(check) {
 		awaitArmedAt(t, fake, "the socket's check that reads the kept answer", at)
 		checked := rig.served.heartbeatChecks.Load()
@@ -1414,9 +1406,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd.Add(check))
 		// The check's deadline on the fake clock ends the socket here. The stand-in holds the
 		// introspection until release() or until the introspection's own context ends, which
-		// the rig's WaitArm (testwait.BoundArm) ends at the test's give-up; without the deadline
-		// the socket would end only there, with the introspection ended unanswered, and the wait
-		// for its answer after release() below would fail. The writer is released only after the
 		// cancel and the late frame's queue, so the frame cannot race the cancel.
 		testwait.Receive(t, "the socket's context to end at keptEnd + 1 s while the broker is held", socket.ctx.Done())
 		if got := rig.broker.Count() - askedAtOpen; got != 0 {
@@ -1431,8 +1420,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 
 		// The check gave up at its deadline and left the introspection it opened running. Once
 		// the broker stand-in answers, that answer is kept, so the next request on the token
-		// reads it and asks the broker nothing. The row holds while release() comes before the
-		// rig's WaitArm ends the introspection unanswered at the test's give-up.
 		release()
 		asked := askedAtOpen + 1
 		waitUntil(t, "the socket check's introspection to reach the broker once released", func() bool {
@@ -1466,8 +1453,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		askedBefore := rig.broker.Count()
 		keptEnd := opened.Add(brokerAnswerHolds())
 
-		// Each check returns before either clock moves again, as in
-		// TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer.
 		for at := opened.Add(check); at.Before(keptEnd); at = at.Add(check) {
 			awaitArmedAt(t, fake, "the socket's cache-hit check", at)
 			checked := rig.served.heartbeatChecks.Load()
@@ -1512,9 +1497,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			t.Fatalf("the other request returned early (%d) while the broker stand-in was still held", rec.Code)
 		default:
 		}
-		// The broker answers here, inside the introspection's own bound, the rig's WaitArm
-		// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
-		// other request is answered 503 BROKER_UNAVAILABLE.
 		release()
 		rec := testwait.Receive(t, "the other request to finish once the broker answers", whoamiDone)
 		if rec.Code != http.StatusOK {
@@ -1546,9 +1528,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the introspection to reach the broker stand-in", started)
 
-		// The broker answers inside the introspection's own bound, the rig's WaitArm
-		// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
-		// socket closes 4001.
 		fake.Set(keptEnd.Add(500 * time.Millisecond))
 		release()
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
@@ -1576,11 +1555,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the first renewal introspection to reach the broker stand-in", started)
 
-		// Answer live at keptEnd + 500 ms. The renewed answer's deadline counts from the check's
-		// own send at keptEnd, not from its arrival, so the new kept answer ends at keptEnd plus
-		// its validity. The broker answers inside the introspection's own bound, the rig's
-		// WaitArm (testwait.BoundArm): past the test's give-up the introspection ends unanswered
-		// and the socket closes 4001.
 		renewedAt := keptEnd.Add(500 * time.Millisecond)
 		nextKeptEnd := keptEnd.Add(brokerAnswerHolds())
 		fake.Set(renewedAt)
@@ -1591,10 +1565,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		client.refusal(t, "still-open", "INVALID_FRAME")
 
-		// The checks up to the one before nextKeptEnd hit the renewed cache. The renewed deadline
-		// counts from a check's send, so it falls on a check: drive those checks with
-		// socketChecksResolve, then the last one directly, and wait for the check at nextKeptEnd.
-		// That check fires the introspection before its deadline one check later.
 		lastHit := nextKeptEnd.Add(-check)
 		socketChecksResolve(t, rig.served, rig.verifierClock, keptEnd.Add(check), lastHit, check)
 		awaitArmedAt(t, fake, "the last cache-hit check before the renewed kept answer ends", lastHit)
@@ -1673,9 +1643,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		fake.Set(answeredAt)
 
-		// The broker answers inside the introspection's own bound, the rig's WaitArm
-		// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
-		// upgrade is answered 503 BROKER_UNAVAILABLE.
 		release()
 		testwait.Receive(t, "the server's answer to the upgrade once the broker answers", upgrade.answered)
 		if upgrade.err != nil {
@@ -1693,9 +1660,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		}
 		client.refusal(t, "admitted", "INVALID_FRAME")
 
-		// The upgrade's verification left the broker's answer kept until its introspection's
-		// send, at the open, plus its validity, and the socket's first check falls one check after
-		// that verification returned, where it reads that kept answer and asks the broker nothing.
 		keptEnd := opened.Add(brokerAnswerHolds())
 		awaitSocketKeptEnd(t, socket, keptEnd, "the kept answer the upgrade's verification left")
 		// The socket's age (liveSocketAge) runs on the same clock. It is armed as the upgrade
@@ -1717,13 +1681,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			t.Fatalf("the socket's first check brought the broker to %d introspections, want %d: it reads the answer the upgrade left", got, asked)
 		}
 
-		// That kept answer ends between two checks: its deadline counts from the open, and the
-		// checks count from the upgrade's answer two and a half seconds after it, so the end
-		// falls half a second before a check. The socket wakes at that end rather than at the
-		// check after it (whileCallerResolves' wakeAtKeptEnd), so the check that asks the broker
-		// again starts at the kept answer's end with its whole second. The check before that end
-		// is moved to directly: socketChecksResolve would then wait for the check one second
-		// after it, which the socket re-arms at the kept answer's end.
 		lastBefore := first
 		for lastBefore.Add(check).Before(keptEnd) {
 			lastBefore = lastBefore.Add(check)
@@ -1755,9 +1712,6 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	rig := newDocumentSocketTokenRig(t, check, fake, brokerTokenOptions(func(o *ciphertoken.Options) {
 		o.HTTP = &http.Client{Transport: transport}
 	}))
-	// Only the check's own deadline, one check after the kept answer's end, may close the socket:
-	// the real-clock bound on a check's wait is set past the row, which a loaded machine's real
-	// clock could otherwise pass first while the broker stand-in holds the flight.
 	rig.served.socketCheckBound = time.Hour
 	caller := newBrokerCaller(t)
 	const token = "a-token-whose-socket-check-opens-the-flight"
@@ -1810,9 +1764,6 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	default:
 	}
 
-	// The broker answers here, inside the introspection's own bound, the rig's WaitArm
-	// (testwait.BoundArm): past the test's give-up the introspection ends unanswered and the
-	// joined request is answered 503 BROKER_UNAVAILABLE.
 	release()
 	rec := testwait.Receive(t, "the joined request to be answered once the broker answers", whoamiDone)
 	if rec.Code != http.StatusOK {

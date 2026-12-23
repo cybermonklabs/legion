@@ -483,9 +483,6 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 	}
 }
 
-// openAPIResultsToken is the broker's answer for a workflow token narrowed to recording results,
-// holding for the broker's whole eight seconds: Dispatch's verifier refuses an answer that names no
-// validity as a broker it could not reach.
 func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 	const repository = "example-org/example-repo"
 	const workflow = repository + "/.github/workflows/ci-results.yaml"

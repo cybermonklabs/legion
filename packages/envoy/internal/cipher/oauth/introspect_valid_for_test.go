@@ -118,8 +118,6 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 		d.configure(c)
 		c.IntrospectionNow = func() time.Time { return moment }
 	})
-	// The deadline is set before ada's token is minted: her machine login's redemption asks the
-	// gate, and the client keeps that answer.
 	d.standIn.SetNotHeldUntil(person, moment.Add(2800*time.Millisecond))
 	ada := f.devBoxToken(t, newKey(t), person)
 	expiring := f.devBoxToken(t, newKey(t), servedBob)
@@ -152,7 +150,6 @@ func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
 	if err != nil || len(results) != len(rows) {
 		t.Fatalf("IntrospectBatch = %d results, %v; want %d", len(results), err, len(rows))
 	}
-	// count is an answer's valid_for as a line names it: the count, or none.
 	count := func(answer oauthwire.Introspection) string {
 		if answer.ValidFor == nil {
 			return "none"

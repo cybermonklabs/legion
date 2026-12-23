@@ -87,7 +87,6 @@ func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.Exchang
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	// The grant holds no projects: its token approves, and a person's approval names none.
 	claims.Projects = nil
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, now.Add(p.approveGrantLifetime()))

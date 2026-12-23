@@ -379,8 +379,6 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	// broker's route wiring test inspects it, so there is nothing there to give the decision, the
 	// token types or the fixed names to.
 	if store != nil {
-		// The library asks for the subject only of the JWT subject types, whose tokens carry no
-		// claims of the broker's own; exchangeGrant decides the machine access-token type itself.
 		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
 			return p.decide(ctx, request, subjectToken, oauthwire.Claims{})
 		}
@@ -490,7 +488,6 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 		return err
 	}
 	// The library answers an unknown code as it answers a decided one (invalid_grant); this
-	// lookup tells the two apart, answering a code no row holds oauth2.ErrNotFound.
 	signature, err := p.store.MatchUserCodeSignature(ctx, signatures)
 	if err != nil {
 		return err
@@ -578,11 +575,6 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	}
 	var held error
 	if grant == oauth2.GrantTypeDeviceCode {
-		// The login's operator (oauthwire.Claims.Operator), whom the device code grant asks the
-		// hold of. ReadClaims answers every claim that reads beside any *oauthwire.ClaimsError,
-		// so a malformed claim is left for hooks.Before to refuse on its own terms (the edge
-		// hook's EDGE_WORKSPACE_LOGIN for a malformed operator, and the machine hook's
-		// ErrLoginEnded for a malformed credential_id) rather than turned into server_error here.
 		login, err := oauthwire.ReadClaims(extra)
 		var malformed *oauthwire.ClaimsError
 		if err != nil && !errors.As(err, &malformed) {

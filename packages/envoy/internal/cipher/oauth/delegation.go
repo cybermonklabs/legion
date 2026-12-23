@@ -107,8 +107,6 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 	if !ok {
 		return oauth2.ErrServerError.WithDebug("The registered-session trade has no exchange session.")
 	}
-	// The library restored the actor token's row into prior, so prior's claims are the actor's, and
-	// built the actor token's claims map of it, of which only client_id and scope are read here.
 	actor := prior.GetActorToken()
 	token, read := restoredActorToken(prior, actor)
 	entry, account, ok := delegationDaemon(h.registry, token)
@@ -160,9 +158,6 @@ func (h *registeredSessionHandler) HandleTokenEndpointRequest(ctx context.Contex
 		service = verified
 	}
 	// The subject entry's binding goes with the token, so only the listed callers that entry is
-	// bound to read it back (IntrospectAs), as for a token the subject traded for itself. The
-	// claims are written now, where the library's act claim (SetClaimActor) finds them, and held
-	// as the decision (Decided) for the grant's checks.
 	session.Decided = oauthwire.Claims{
 		Session: name, Person: subject.Person, Service: service,
 		ProjectScope: oauthwire.ProjectScopeDelegated, Projects: []string{entry.Project},

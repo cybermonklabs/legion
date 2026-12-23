@@ -46,7 +46,6 @@ sh_binary(
     srcs = ["keeper-ready.sh"],
 )
 
-# Keeper keeps running while the test stops either replica.
 itest_service(
     name = "keeper",
     data = [

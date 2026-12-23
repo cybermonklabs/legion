@@ -345,11 +345,6 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
 	return verifier.Verify(r.Context(), r)
 }
 
-// registerGauges registers the broker-token verifier's two gauges on met
-// (ciphertoken.RegisterGauges): envoy_listener_broker_token_live_peak and
-// envoy_listener_broker_token_cache_capacity. Each writes no sample before the spent-proof bucket
-// opens and the verifier is built (open), and a listener that takes no broker token (b nil)
-// registers neither.
 func (b *brokerTokens) registerGauges(met *metrics.Registry) {
 	if b == nil {
 		return

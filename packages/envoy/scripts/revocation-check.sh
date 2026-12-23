@@ -1,170 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2329 # cleanup and stop_child are invoked by the traps
-# packages/envoy/scripts/revocation-check.sh
-#
-# Runtime scenarios against isolated cipherd processes on a test Postgres, and a client-only
-# production check:
-#
-#   bash scripts/revocation-check.sh tokens
-#   bash scripts/revocation-check.sh airlock
-#   bash scripts/revocation-check.sh tenfold
-#   bash scripts/revocation-check.sh production
-#   bash scripts/revocation-check.sh production-proof
-#
-# Run it from packages/envoy on CI or an authorized build machine, never in a shared issue pod: it
-# builds Go, and tenfold mode runs 2,712.5 validations a second for over two minutes.
-#
-# The scenarios are scripts/testdata/revocation-probe, a compiled probe this script builds from this
-# checkout; it lives under testdata so that no Go-package inventory lists it. The probe serves the
-# stand-ins: the module's test stand-ins for the cluster's and the sign-in's OIDC issuer, the GitHub
-# App and the airlock's upstream, and its own Dispatch for the hold gate. It drives the brokers over
-# HTTP with ciphertoken's Verifier, the module's production holder, and with its own renewer of
-# POST /v1/oauth/introspect/batch on oauthwire's types. It re-implements no token verification and
-# runs no package test. Tokens mode also runs two scalar holders, cmd/cipherd/testdata/
-# released-scalar-client built from this checkout and from the baseline's own source.
-#
-# Before it builds the probe, in every mode, the script runs the probe's own unit tests from
-# packages/envoy: go test -count=1 ./scripts/testdata/revocation-probe, which starts no broker and
-# opens no database. A failure ends the run with exit 1 and a line that names each failed test.
-#
-# A run: refuse any input that is wrong, before anything is created; run the probe's own tests;
-# build; create one database per broker role; start the probe, which writes each role's settings
-# (broker-<role>.env) and a ready mark into its directory; start each role's broker with those
-# settings, on loopback ports of the kernel's choice, and name them to the probe in brokers.json;
-# wait for the probe, bounded; then stop every process, drop every database and remove the builds.
-# The work directory is removed after a run that passed and kept, with every process's log, after
-# one that did not.
-#
-# Tokens mode also gives its candidate broker the broker's edge (BROKER_EDGE_LISTEN_ADDR on a
-# loopback port of the kernel's choice, BROKER_EDGE_URL http://edge.broker.example and
-# BROKER_EDGE_MACHINE_LOGIN_URL http://dispatch.edge.broker.example/credentials/machine), reads its
-# address from the broker's "broker edge listening" line and names it in brokers.json. The probe
-# drives the edge's POST /v1/oauth/device_authorization with compact request objects signed for
-# BROKER_EDGE_URL, each with a jti of its own, every request carrying X-Forwarded-For
-# "<client>, 10.0.0.1" as the edge's load balancer writes it: tokens.edge.workspace-corrupt (11
-# requests for a person of the Workspace, each signature corrupted, all 400 EDGE_WORKSPACE_LOGIN),
-# tokens.edge.workspace-valid (11 valid ones refused the same way, then 10 outside-Workspace logins
-# from the same client all served), tokens.edge.outside-forged (an outside-Workspace request with
-# its signature corrupted, 400 REQUEST_INVALID from full verification) and
-# tokens.edge.outside-valid (a valid one, 200 and one row more in each of credential_requests and
-# oauth_device_codes). Each refusal must change no table of the candidate's database, which the
-# probe reads in full right before and right after it (broker_serving, the serving clock's beat,
-# by its row count alone).
-#
-# Inputs, all variables:
-#   CIPHER_BINARY              the candidate cipherd: a Go build of cmd/cipherd that records its
-#                              commit (-ldflags "-X main.buildCommit=<sha>", else vcs.revision) and
-#                              was built from no changed tree. A stub, a file that is no such build,
-#                              or one that records no commit, is refused.
-#   CIPHER_COMMIT              the commit the caller says CIPHER_BINARY is. The binary's recorded
-#                              commit and this checkout's HEAD must both be it, and packages/envoy
-#                              must hold no change, since the probe and holders are built from here.
-#   CIPHER_BASELINE_BINARY     the baseline cipherd, and the commit the caller says it is, held to
-#   CIPHER_BASELINE_COMMIT     the same rules (tokens mode, and airlock's baseline control). It may
-#                              not be CIPHER_COMMIT; tokens mode builds its holder from that commit,
-#                              which this checkout's history must hold.
-#   BROKER_TEST_DATABASE_URL   a dedicated test Postgres server,
-#                              postgres://<user>[:<password>]@<host>:<port>/<database>, whose login
-#                              may create and drop databases. It is never passed as an argument.
-#   REVOCATION_CHECK_SUMMARY   the JSON-lines summary: a path that does not exist yet, or is empty.
-#   REVOCATION_CHECK_CONTROL   optional: the negative control to run instead of the check (below).
-#   REVOCATION_CHECK_RUN_SECONDS
-#                              optional: the bound on the probe's run; tokens 2400, airlock 1500,
-#                              tenfold 3600, production 900 and production-proof 1200 by default.
-#   TMPDIR                     where the work directory is made.
-#
-# Production requires CIPHER_CHECK_API_URL, CIPHER_CHECK_PROXY_URL (the proxy's http:// origin,
-# with its port), CIPHER_CHECK_SESSION_DIR (key.pem and enrollment of a dedicated, empty test
-# enrollment), CIPHER_CHECK_SECRET (an automatically permitted GitHub-read profile),
-# CIPHER_MONITORING_PROJECT and CIPHER_MONITORING_FILTER (the deployed resource selectors). Each
-# missing input, and a proxy URL that names no port, is refused with exit 2 and its name. It also
-# requires REVOCATION_CHECK_SUMMARY and TMPDIR, but no broker binary or database login. It starts
-# no server and opens no database.
-# CIPHER_CHECK_TARGET optionally narrows the profile to a GitHub account or repositories.
-# CIPHER_CHECK_GITHUB_HOST and CIPHER_CHECK_GITHUB_PATH default to api.github.com and /rate_limit.
-# Cloud Monitoring uses Google application default credentials. CIPHER_MONITORING_API_URL is an
-# explicit stand-in override, with no private default; it receives no Google credential.
-#
-# Before merge, run production-proof in an isolated build Job with the same inputs as airlock
-# mode. It starts that stack, then invokes this script's production mode with all inputs explicit
-# and a local paginated Monitoring stand-in that reads the isolated broker's actual numeric
-# samples. It also checks every missing-input refusal, and copies the production run's rows into
-# its own summary. Expected exit: 0. With the baseline control and its binary inputs, expected
-# exit: 1. See scripts/README.md for exact commands.
-#
-# The controls, each a run that must fail the rows named:
-#   tokens   receipt-validity  the probe built with controls/receipt-validity.patch over
-#                              internal/ciphertoken and -X main.renewerValidity=receipt: validity is
-#                              counted from the answer's arrival; tokens.validity.delay-3s,
-#                              tokens.validity.delay-4.9s and tokens.validity.exhausted.
-#            json-jws          the candidate's broker, and the cipherd the probe runs issuer-keys
-#                              with, built from this checkout with controls/json-jws.patch over
-#                              internal/cipher/jws: the shared routine takes either JSON
-#                              serialization (jose.ParseSigned); tokens.proof.json-refused, while
-#                              tokens.proof.compact-accepted still passes.
-#            edge-gate-verify  the candidate's broker and issuer-keys built as json-jws is, with
-#                              controls/edge-gate-verify.patch over internal/cipher/record: the
-#                              edge's gate reads the login hint only of a request object whose
-#                              signature verifies (ClaimedLoginHint through verifiedRequest), so a
-#                              corrupted Workspace request passes it and spends the address's
-#                              bucket; tokens.edge.workspace-corrupt (and the burst
-#                              tokens.edge.workspace-valid sends after it).
-#            edge-trust-hint   the same, with controls/edge-trust-hint.patch over
-#                              internal/cipher/api: the device handler opens a device authorization
-#                              for any hint the gate reads, without verifying the request object;
-#                              tokens.edge.outside-forged (and tokens.edge.outside-valid, whose
-#                              login then writes no credential request).
-#            bucket-moves-back  the candidate's broker and issuer-keys built as json-jws is, with
-#                              controls/bucket-moves-back.patch over internal/ratelimit: a take or
-#                              a change of rate stamped before a bucket's last update moves that
-#                              update back to its own stamp, so the next take refills the time
-#                              between the two a second time; tokens.bucket.bounded.
-#   airlock  baseline          CIPHER_BASELINE_BINARY in the candidate's place; the airlock.mint.*,
-#                              airlock.evict.* or airlock.etag.grant-isolation rows.
-#            header-shim       the probe adds Cipher-Proxy-Values-Removed to every 407 that carries
-#                              none, deleting nothing; airlock.evict.http1 and airlock.evict.http2
-#                              (a removal header the value-entries gauge did not fall by) and
-#                              airlock.evict.unknown-placeholder (a removal header on its 407).
-#            watch-16s         the candidate's broker built from this checkout with
-#                              controls/watch-16s.patch over internal/cipher/proxy, so its watch
-#                              reads a carried call's grant every 16 s: phased the same way, the
-#                              read after the revocation comes more than 15 s after its send;
-#                              airlock.ws.revoked-closes.
-#   tenfold  receipt-validity  as above; tenfold.*.revocation.scalar and tenfold.*.revocation.batch.
-#            shared-bucket     both brokers built from this checkout with controls/shared-bucket.patch
-#                              over internal/cipher/api, so token reads spend the shared 50/s
-#                              account bucket; tenfold.*.scalar.completed and tenfold.*.no-capacity-429.
-#            undercounted-peak  the probe built with controls/undercounted-peak.patch over
-#                              internal/ciphertoken: each verifier's LivePeak counts half the
-#                              tokens it holds live at once, below the probe's own floor;
-#                              tenfold.capacity.
-#            short-steady      the probe built with controls/short-steady.patch over its own
-#                              tenfold.go: each steady phase is scheduled for 56 s, not 64;
-#                              tenfold.report.
-#            introspect-503    after the warm-up the probe answers every hundredth unaffected
-#            introspect-timeout  introspection 503, or holds it past its deadline, with the offered
-#                              schedule kept; tenfold.*.scalar.completed.
-#
-# Airlock mode's WebSocket rows phase each revocation on the candidate role's watch interval: the
-# script reads watchInterval from internal/cipher/proxy/proxy.go in the source that role's broker
-# is built from (this checkout's, which is CIPHER_COMMIT's, or the watch-16s patch's copy) and
-# passes it to the probe as --watch-interval. The baseline control phases on this checkout's
-# interval. Two of those rows hold or cancel a watch read with a lock in the run's own database,
-# which the probe reaches through REVOCATION_PROBE_DATABASE_URL and checks by name first.
-#
-# Output: each row is one JSON object on a line of REVOCATION_CHECK_SUMMARY, {mode, row, pass,
-# expected, observed, control (when one runs), at, detail (when there is any)}, and one PASS or FAIL
-# line on standard output. In tokens, airlock, tenfold and production-proof mode this script writes
-# <mode>.probe-tests, <mode>.identity, <mode>.run-bound, <mode>.brokers-lived and <mode>.verdict,
-# and <mode>.stack when the stack cannot be set up; the probe writes the rest, and a FAIL for each of
-# its rows it never reached. Production-proof's summary also holds the rows of the production run
-# it starts, whose mode is production. In production mode this script writes no row: the probe
-# writes every one (its production.* rows, production.setup when it stops early, and a FAIL for
-# each row it never reached), and the work directory is removed after every run. It exits 0 when
-# every row passed, 1 when one did not or the probe's own tests failed, and 2 when an input is
-# refused; production mode exits 124 when its bound runs out. No line it or the probe writes holds
-# a credential: tokens, proofs and stand-in secrets stay in files under the work directory,
-# readable by their owner alone, and in the probe's memory.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -186,9 +21,6 @@ refuse() {
   exit 2
 }
 
-# probe_tests LOG runs the probe's own unit tests from packages/envoy, which start no broker and
-# open no database, with their output in LOG. When they fail it answers 1 and sets FAILED_TESTS to
-# the names of the tests that failed, or to why it names none.
 probe_tests() {
   local status=0
   FAILED_TESTS=""
@@ -199,7 +31,6 @@ probe_tests() {
   return 1
 }
 
-# Production is a client-only path, separate from local database and server setup.
 production() {
   local name work status=0 bound="${REVOCATION_CHECK_RUN_SECONDS:-900}"
   for name in CIPHER_CHECK_API_URL CIPHER_CHECK_PROXY_URL CIPHER_CHECK_SESSION_DIR CIPHER_CHECK_SECRET \
@@ -231,7 +62,6 @@ production() {
   exit "$status"
 }
 
-# --- The mode, its control and its broker roles. ---
 [ "$#" -eq 1 ] || usage
 MODE="$1"
 CONTROL="${REVOCATION_CHECK_CONTROL:-}"
@@ -265,11 +95,6 @@ production-proof)
   ;;
 *) usage ;;
 esac
-# The broker's edge, which tokens mode gives its candidate role alone for the edge rows, on a
-# loopback port of the kernel's choice: BROKER_EDGE_URL is the address the rows' request objects
-# name, on an origin other than BROKER_PUBLIC_URL's as config.Load requires, and
-# BROKER_EDGE_MACHINE_LOGIN_URL the page its device authorizations name. Neither host is ever
-# resolved: the probe sends to the edge listener's own address.
 EDGE_URL=http://edge.broker.example
 EDGE_MACHINE_LOGIN_URL=http://dispatch.edge.broker.example/credentials/machine
 if [ -n "$CONTROL" ] && [[ " $CONTROLS " != *" $CONTROL "* ]]; then
@@ -292,7 +117,6 @@ if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then
   refuse "set TMPDIR to a directory for the work directory"
 fi
 
-# --- Every input, checked before anything is created. ---
 for name in CIPHER_BINARY CIPHER_COMMIT BROKER_TEST_DATABASE_URL REVOCATION_CHECK_SUMMARY; do
   [ -n "${!name:-}" ] || refuse "set $name (see the header)"
 done
@@ -310,10 +134,6 @@ summary_dir="$(dirname -- "$SUMMARY")"
 SUMMARY="$(cd -- "$summary_dir" && pwd)/$(basename -- "$SUMMARY")"
 
 MODULE="$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]*\).*/\1/p' "$ENVOY_DIR/go.mod")"
-# identity_of BINARY sets RECORDED to the commit BINARY's build records and answers 0, or sets WHY to
-# why BINARY is refused and answers 1. The build must be MODULE's cmd/cipherd, from no changed tree,
-# and name one commit: main.buildCommit, which the image build and dev-broker.sh stamp, else the
-# vcs.revision Go records in a build from a checkout, and never two that differ.
 identity_of() {
   local info stamped revision
   RECORDED=""
@@ -376,7 +196,6 @@ if [ "$NEEDS_BASELINE" = true ]; then
 fi
 echo "revocation-check: $MODE mode${CONTROL:+, control $CONTROL}: candidate $CIPHER_COMMIT ($CANDIDATE_BINARY)${BASELINE_BINARY:+, baseline $CIPHER_BASELINE_COMMIT ($BASELINE_BINARY)}" >&2
 
-# --- The work directory, and the teardown every exit runs. ---
 WORK="$(mktemp -d "$TMPDIR/revocation-check.XXXXXX")"
 chmod 700 "$WORK"
 BIN="$WORK/bin"
@@ -392,13 +211,9 @@ PASSED=false
 server_psql() { pg_url_run "$1" psql "${@:2}"; }
 admin_psql() { server_psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q "$@"; }
 
-# stop_child NAME PID GRACE stops one process this script started: SIGTERM, up to GRACE seconds for
-# it to exit, then SIGKILL.
 stop_child() {
   local waited=0
   [ -n "$2" ] || return 0
-  # Each kill and the wait may fail (the process already gone, or its exit status nonzero); under
-  # set -e that would end the run before the rows after a timeout are written, so none may.
   if kill -0 "$2" 2>/dev/null; then
     kill -TERM "$2" 2>/dev/null || true
     while kill -0 "$2" 2>/dev/null && [ "$waited" -lt $(($3 * 10)) ]; do
@@ -414,8 +229,6 @@ stop_child() {
   return 0
 }
 
-# cleanup stops the probe first, so that it writes its rows, then each broker, drops each database
-# this run created, and exits with rc. A repeated signal does not cut it short.
 cleanup_running=false
 cleanup() {
   local rc="$1" role database
@@ -447,8 +260,6 @@ trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
-# row ID PASS EXPECTED OBSERVED [DETAIL] appends one row to the summary, in the probe's form, and
-# prints its line.
 row() {
   jq -nc --arg mode "$MODE" --arg row "$1" --argjson pass "$2" --arg expected "$3" --arg observed "$4" \
     --arg control "$CONTROL" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" --argjson detail "${5:-null}" \
@@ -460,15 +271,11 @@ row() {
     echo "FAIL $1: $4 (expected: $3)"
   fi
 }
-# stack_failed OBSERVED records that the stack could not be set up, and ends the run.
 stack_failed() {
   row "$MODE.stack" false "the builds, databases and brokers of the mode are in place" "$1"
   exit 1
 }
 
-# --- The probe's own tests, then the builds: the probe, the holders and a control's broker. ---
-# The probe's tests run on this checkout as it is, with no control's patch: they hold the probe's
-# own predicates, which a control's run relies on as much as the check does.
 echo "revocation-check: running the probe's own tests..." >&2
 probe_tests_expected="the probe's own unit tests pass: go test -count=1 ./scripts/testdata/revocation-probe, from packages/envoy"
 if probe_tests "$WORK/probe-tests.log"; then
@@ -478,21 +285,14 @@ else
   exit 1
 fi
 
-# control_overlay NAME writes controls/NAME.patch's overlay under SRC/NAME (patch_overlay, as
-# approve-check.sh builds its controls), so the checkout is never written, and answers non-zero
-# when the patch does not apply or names no file, which would leave the control's build unchanged.
 control_overlay() {
   patch_overlay "$REPO_ROOT" "$PROBE_SOURCE/controls/$1.patch" "$SRC/$1" &&
     jq -e '.Replace != {}' "$SRC/$1/overlay.json" >/dev/null
 }
 
 echo "revocation-check: building the probe from this checkout..." >&2
-# The probe records the commit it is built from, this checkout's HEAD, which tenfold.report holds
-# to the head and to each broker's own build.
 probe_flags=()
 probe_ldflags="-X main.buildCommit=$checkout"
-# A control built into the probe: receipt-validity and undercounted-peak patch internal/ciphertoken,
-# which the probe links, and short-steady the probe's own tenfold.go.
 case "$CONTROL" in
 receipt-validity | undercounted-peak | short-steady)
   control_overlay "$CONTROL" ||
@@ -511,10 +311,6 @@ if [ "$MODE" = tokens ]; then
   (cd "$ENVOY_DIR" && go build -trimpath -ldflags "-X main.releaseCommit=$CIPHER_COMMIT -X main.releaseVersion=candidate" \
     -o "$BIN/candidate-holder" ./cmd/cipherd/testdata/released-scalar-client) ||
     stack_failed "the candidate's holder did not build from this checkout"
-  # The baseline's holder is this checkout's driver of cmd/cipherd/testdata/released-scalar-client
-  # on the baseline's own module, as build-released-scalar-client.sh builds a release's: the
-  # Verifier it links is the baseline's. GOWORK=off keeps a workspace from substituting this
-  # checkout's packages.
   mkdir "$SRC/baseline"
   git -C "$REPO_ROOT" archive "$CIPHER_BASELINE_COMMIT" packages/envoy | tar -x -C "$SRC/baseline" ||
     stack_failed "the baseline's source did not extract from $CIPHER_BASELINE_COMMIT"
@@ -531,7 +327,6 @@ fi
 
 CANDIDATE_ROLE_BINARY="$CANDIDATE_BINARY"
 CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT"
-# The source of the candidate role's broker, whose watchInterval the airlock rows phase on.
 WATCH_SOURCE="$ENVOY_DIR/internal/cipher/proxy/proxy.go"
 case "$CONTROL" in
 shared-bucket)
@@ -556,10 +351,6 @@ watch-16s)
   WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/proxy.go"
   ;;
 json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back)
-  # The candidate role's broker runs this build in CIPHER_BINARY's place, and so does the probe's
-  # issuer-keys on its database (--cipher-binary below); the baseline broker and both holders are
-  # the check's own. json-jws patches internal/cipher/jws, edge-gate-verify internal/cipher/record,
-  # edge-trust-hint internal/cipher/api and bucket-moves-back internal/ratelimit.
   echo "revocation-check: building the $CONTROL control's broker from this checkout..." >&2
   control_overlay "$CONTROL" ||
     stack_failed "controls/$CONTROL.patch does not apply to this checkout"
@@ -581,8 +372,6 @@ if [ "$MODE" = airlock ]; then
     stack_failed "$WATCH_SOURCE states no 'const watchInterval = <n> * time.Second' for the airlock rows to phase on"
 fi
 
-# --- Each role's binary, database and clock. The candidate's introspection clock is the offset
-# file the probe moves (BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE); a baseline broker has none. ---
 CLOCK_FILE=""
 if [ "$MODE" != airlock ] && [ "$MODE" != production-proof ]; then
   CLOCK_FILE="$WORK/introspection-clock-offset"
@@ -599,16 +388,12 @@ for role in "${ROLES[@]}"; do
   *)
     ROLE_BINARY[$role]="$CANDIDATE_ROLE_BINARY"
     ROLE_IDENTITY[$role]="$CANDIDATE_ROLE_IDENTITY"
-    # Tenfold's two candidate processes share one database, as two replicas do.
     ROLE_DATABASE[$role]="revocation_${MODE//-/_}_${RUN_SUFFIX}_candidate"
     ROLE_CLOCK[$role]="$CLOCK_FILE"
     ;;
   esac
 done
 
-# create_database NAME creates NAME on the server, and sets DATABASE_URL_OF to its URL once a
-# connection through that URL reaches it: a dbname= in the server URL's query would point the
-# broker at a database this run neither created nor drops.
 create_database() {
   local connected
   admin_psql -c "create database $1;" >/dev/null || return 1
@@ -643,7 +428,6 @@ row "$MODE.identity" true \
   "$(jq -nc --arg head "$CIPHER_COMMIT" --arg baseline "$CIPHER_BASELINE_COMMIT" --arg control "$CONTROL" --argjson roles "$roles_json" \
     --arg go "$(go env GOVERSION)" '{head: $head, baseline: $baseline, control: $control, roles: $roles, go: $go}')"
 
-# --- The probe, then the brokers it wrote the settings of. ---
 echo "revocation-check: starting the probe..." >&2
 probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMMIT")
 [ -z "$CONTROL" ] || probe_args+=(--control "$CONTROL")
@@ -652,7 +436,6 @@ probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMM
 if [ "$MODE" = tokens ]; then
   probe_args+=(--cipher-binary "$CANDIDATE_ROLE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
 fi
-# The database settings reach the probe through its environment alone, never its arguments.
 REVOCATION_PROBE_DATABASE_URL="${ROLE_DATABASE_URL[$PROBE_ROLE]}" REVOCATION_PROBE_ADMIN_DATABASE_URL="$ADMIN_URL" \
   REVOCATION_PROBE_DATABASE="${ROLE_DATABASE[$PROBE_ROLE]}" REVOCATION_PROBE_SCRIPT="$SCRIPT_DIR/revocation-check.sh" \
   "$BIN/revocation-probe" "${probe_args[@]}" 2>"$WORK/probe.log" &
@@ -665,8 +448,6 @@ until [ -e "$PROBE_DIR/ready" ]; do
   waited=$((waited + 1))
 done
 
-# settings_of ROLE answers whether the probe wrote ROLE's settings, each line NAME=value of a
-# BROKER_ setting and nothing else.
 settings_of() {
   local line
   [ -f "$PROBE_DIR/broker-$1.env" ] || return 1
@@ -674,9 +455,6 @@ settings_of() {
     [ -z "$line" ] || [[ "$line" =~ ^BROKER_[A-Z0-9_]+= ]] || return 1
   done <"$PROBE_DIR/broker-$1.env"
 }
-# start_broker ROLE starts ROLE's broker on loopback ports of the kernel's choice, in an
-# environment of the probe's settings and this script's alone: no BROKER_, KUBERNETES_, CIPHER_ or
-# REVOCATION_ variable of the caller's reaches it, so it starts as the local process it is.
 start_broker() {
   local role="$1" dir="$WORK/broker-$1" name setting
   mkdir -m 700 "$dir" "$dir/home"
@@ -701,9 +479,6 @@ start_broker() {
   ) >"${BROKER_LOG[$role]}" 2>&1 &
   BROKER_PID[$role]=$!
 }
-# await_logged ROLE MESSAGE SECONDS sets LOGGED to the addr of ROLE's broker's first log line whose
-# message is MESSAGE: the broker logs one only once its bind succeeded. It answers 1, with WHY,
-# when the broker exits first or SECONDS pass.
 await_logged() {
   local log="${BROKER_LOG[$1]}" waited=0
   LOGGED=""
@@ -722,7 +497,6 @@ await_logged() {
     waited=$((waited + 1))
   done
 }
-# await_health ROLE URL waits, at most 30 s, for ROLE's broker to answer 200 on /healthz.
 await_health() {
   local waited=0
   until curl -sf --max-time 5 -o /dev/null "$2/healthz"; do
@@ -742,7 +516,6 @@ await_health() {
 [ "$(find "$PROBE_DIR" -maxdepth 1 -name 'broker-*.env' | wc -l)" -eq "${#ROLES[@]}" ] ||
   stack_failed "the probe wrote settings for other roles than ${ROLES[*]}"
 brokers_json="{}"
-# One broker at a time, so that two on one database never migrate it at once.
 for role in "${ROLES[@]}"; do
   settings_of "$role" || stack_failed "the probe wrote no settings for the $role broker, or a line of them is no BROKER_ setting"
   echo "revocation-check: starting the $role broker (${ROLE_IDENTITY[$role]})..." >&2
@@ -771,7 +544,6 @@ jq -n --argjson brokers "$brokers_json" --arg clock "$CLOCK_FILE" '{brokers: $br
 mv "$PROBE_DIR/brokers.json.next" "$PROBE_DIR/brokers.json"
 echo "revocation-check: the brokers are up; the probe runs the $MODE rows (at most $RUN_SECONDS s)..." >&2
 
-# --- The run, bounded, watching that no broker exits under it. ---
 started=$SECONDS
 timed_out=false
 note_exits() {
@@ -819,7 +591,6 @@ else
   row "$MODE.brokers-lived" false "every broker process runs from its start to the probe's end" "exited during the run: $exited"
 fi
 
-# --- The verdict. ---
 failed_rows="$(jq -r 'select(.pass != true) | .row' "$SUMMARY" | sort -u | paste -sd, -)"
 rows="$(jq -s 'length' "$SUMMARY")"
 failed="$(jq -s 'map(select(.pass != true)) | length' "$SUMMARY")"

@@ -164,10 +164,7 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	capture, m, enr, key, approver := newGrantLogFixture(t, "sess-drift")
 	ctx := context.Background()
 	since := time.Now().Add(-time.Hour)
-	// The four shapes a decision comes in: the policy granting a person's session at once, the
 	// policy granting a service's pod at once (where the verified service and the credential's
-	// own claim both have a value), a person's approval of a pending request, and the policy
-	// deciding a request of a person's pod the setting no longer maps, which acts for no person.
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-drift")
 	nameSession(t, m, pod, "sess-pod")
 	retag(t, m, policytest.Secret(personPodShared, policy.OwnerShared, policy.TierAgent, personPodSharedValue))

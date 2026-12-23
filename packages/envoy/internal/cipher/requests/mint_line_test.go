@@ -76,8 +76,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		policytest.TypeSecret("FEDERATION_KEY", fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)),
 		policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"),
 	)
-	// The fixture's metadata reader of the federation type stays: a session's release reads its
-	// metadata and mints nothing, and only the proxy's read mints it.
 	fixture := m.Minters
 	m.Minters = map[string]TypeMinter{
 		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
@@ -127,7 +125,6 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 	if lines := mintLines(t, capture); len(lines) != 1 || lines[0]["sha256"] != sha256Hex(bareToken) {
 		t.Fatalf("the sessions' releases wrote the mint lines %v; want the bare token's alone: a name behind the proxy is minted by the proxy", lines)
 	}
-	// The proxy's reads of the three grants, which mint each name behind it.
 	for _, grantID := range []string{apps, jwt, decided.GrantID} {
 		if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
 			t.Fatalf("AirlockValues(%s): %v", grantID, err)

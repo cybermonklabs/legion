@@ -156,9 +156,6 @@ func accountTokenFile(t *testing.T, token string) string {
 }
 
 // liveToken is the broker's answer for a token it issued to jkt for acting as a session,
-// expiring in life and holding for the broker's whole eight seconds (Introspection.ValidFor),
-// which every answer meant to admit states: an answer that names no validity is a row of its own
-// (deadline_test.go). Its client is the exchange every such token comes from, which the check
 // holds an answer to: a token issued to any other client is no session's credential.
 func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
@@ -1751,8 +1748,6 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
 		t.Fatalf("Verify long token: %v", err)
 	}
-	// Read the kept end a second after the introspection's send: an instant counted from the
-	// reading, or from the answer's arrival, lands a second late.
 	moved := time.Second
 	rig.clock.advance(moved)
 	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second

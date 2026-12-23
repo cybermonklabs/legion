@@ -100,9 +100,6 @@ func bucketIsolationServer(t *testing.T) (*testServer, *http.Client) {
 
 func drainBucket(t *testing.T, ts *testServer, introspection bool, address string) {
 	t.Helper()
-	// This observes exhaustion rather than assuming which limiter introspection spends.
-	// Mapping introspection back to the account bucket must drain that bucket and make the
-	// following approval-page assertion fail with 429.
 	for range 41 {
 		status, _, body := accountCall(t, ts, introspection, ts.uiToken, address)
 		if status == http.StatusTooManyRequests {
@@ -176,8 +173,6 @@ func TestADrainedIntrospectionBucketRefusesNoApprovalPage(t *testing.T) {
 	ts, client := bucketIsolationServer(t)
 	const address = "198.51.100.71"
 	drainBucket(t, ts, true, address)
-	// Keep the page first: the shared-account-bucket negative control must fail on 429,
-	// not on an unrelated authority check or a malformed record id.
 	page := bucketIsolationRow{method: "GET", pattern: "/approve/{record}", page: true}
 	if got := page.call(t, ts, client, address); got.status != http.StatusFound {
 		t.Fatalf("approval page after introspection exhaustion = %d %s, want 302 to sign in", got.status, got.body)
@@ -200,8 +195,6 @@ func TestADrainedIntrospectionBucketRefusesNoApprovalPage(t *testing.T) {
 		})
 	}
 
-	// Real sign-in, callback, page, decision and logout controls use the exhausted source too.
-	// Give their account bucket enough room after the inventory walk, but do not refill it.
 	id, key := ts.newSessionEnrollment(t, "bucket-isolation", testApprover)
 	pending := ts.requestAs(t, key, id, "DEEL_API_KEY")
 	if pending.RecordID == nil {
@@ -256,7 +249,6 @@ func TestTheIntrospectionBucketIs2800ASecondBurst22400(t *testing.T) {
 				}
 			}
 			take(t0, row.burst)
-			// A truncated nanosecond interval drifts. Repeated refills must remain exact.
 			for second := 1; second <= 500; second++ {
 				take(t0.Add(time.Duration(second)*time.Second), row.perSecond)
 			}
@@ -295,7 +287,6 @@ func TestIntrospectionSpendsItsBucketBeforeVerification(t *testing.T) {
 		req := request(t, http.MethodPost, ts.URL+"/v1/oauth/introspect", strings.NewReader("token=unknown"), map[string]string{
 			"Authorization": "Bearer " + forged, "Content-Type": "application/x-www-form-urlencoded",
 		})
-		// Neither an earlier header line nor an earlier entry of the final line chooses a key.
 		req.Header.Add("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", 100+i))
 		req.Header.Add("X-Forwarded-For", fmt.Sprintf("192.0.2.%d, %s", i+1, source))
 		got := send(t, client, req)

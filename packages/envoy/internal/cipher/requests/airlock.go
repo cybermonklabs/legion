@@ -466,9 +466,9 @@ func githubAppSplit(value string) (airlockSplit, error) {
 	if json.Unmarshal(doc["installations"], &installations) != nil {
 		return airlockSplit{}, errors.New("its minted value holds no installations object, which the airlock stands a placeholder in for")
 	}
-	slotOf := map[string]string{}                   // slot -> installation key
-	values := map[string]string{}                   // slot -> that installation's own token
-	identities := map[string]secrets.Installation{} // slot -> that installation
+	slotOf := map[string]string{} // slot -> installation key
+	values := map[string]string{} // slot -> that installation's own token
+	identities := map[string]secrets.Installation{}
 	for owner, installation := range installations {
 		token, ok := jsonString(installation["token"])
 		if !ok {

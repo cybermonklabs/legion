@@ -1126,10 +1126,6 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	withheld := testConnection()
 	withheld.Names = map[string]requests.AirlockGrantName{betaName: both.Names[betaName]}
 	r.grants.setConnection(workerPlaceholder, withheld)
-	// Both streams depend on the one grant, so one watch, armed one interval on as the first of
-	// them started, reads the grant once for both, and checks each stream against that read for
-	// its own name. The wait is for that one timer, one interval on: the value cache's timer is
-	// armed on the same clock too.
 	fake := r.fake(t)
 	due := fake.Now().Add(watchInterval)
 	watches := 0

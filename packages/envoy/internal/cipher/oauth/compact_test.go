@@ -28,8 +28,6 @@ func TestAJSONSerializedProofKeyIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	const target = "https://secrets.test/v1/oauth/token"
-	// SignAt is the real client signer. Its protected dpop+jwt, embedded P-256 key and
-	// jti/htm/htu/iat are the same shape as oauth_test's dpopProofAt fixture producer.
 	compact, err := dpopproof.SignAt(key, http.MethodPost, target, "", "", time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +46,6 @@ func TestAJSONSerializedProofKeyIsRefused(t *testing.T) {
 	for _, typ := range []string{"agent-secrets-proof+jwt", record.RequestTyp} {
 		refusals["cross-profile "+typ] = jwstest.Sign(t, key, typ, parsed.UnsafePayloadWithoutVerification())
 	}
-	// proofKey trims only the ends, so an internal space or tab is refused.
 	for _, name := range []string{"compact with payload space", "compact with signature tab"} {
 		refusals[name] = controls[name]
 		delete(controls, name)

@@ -653,13 +653,8 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 // tokens of 3,660 seconds are then admitted for their whole life, and their rows fail.
 func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	t.Parallel()
-	// limit is the user-lifetime bound, written out rather than read from userLife, so a change of that constant
-	// fails this test.
 	const limit = 900 * time.Second
-	// longest is the longest life the service admits a service's platform token with
-	// (longestServiceToken): a token login's hour, beside the proof clock skew.
 	const longest = 3660 * time.Second
-	// late is how far the decision's clock moves on as each decision returns.
 	const late = 10 * time.Minute
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
@@ -681,8 +676,6 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	long := func(account string) platformToken {
 		return platformToken{account: account, issued: issued, expiry: issued.Add(longest)}
 	}
-	// kinds are one connection of each kind of entry, each presenting its row's name as its raw
-	// platform token, which the stub verifier answers with the row's token.
 	type kindRow struct {
 		name  string
 		user  string
@@ -710,8 +703,6 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		tokens[row.name] = row.token
 	}
 
-	// The decision's clock, set before each client connects, so the test controls the moment
-	// every decision reads.
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices), edge...)

@@ -94,9 +94,7 @@ type Options struct {
 	ClickHouseImage, NATSImage, ReaderImage string
 	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
-	WithoutCI bool
-	// NotificationLanes adds subjects the event-store consumer already filters
-	// to this test's notification stream, not to the listener's declaration.
+	WithoutCI         bool
 	NotificationLanes []string
 	// Replicas 2 starts a store of two ClickHouse replicas and one Keeper, the deployment's shape;
 	// 0 or 1 starts one server, which embeds its Keeper. A two-replica store uses the
@@ -599,7 +597,6 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 	}
 	for d, before := range held {
 		config := before
-		// Subsequent deliveries get the original window even if the insert stalls.
 		config.BackOff = []time.Duration{wait, before.AckWait}
 		if _, err := s.JS.UpdateConsumer(d.stream, &config); err != nil {
 			t.Fatalf("shorten the first acknowledgement wait for %s: %v", d.name, err)

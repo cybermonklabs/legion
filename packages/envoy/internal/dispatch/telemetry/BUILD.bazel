@@ -40,8 +40,6 @@ go_library(
 # part 9 past its timeout (run 51155846925), and the timeline's figures by issue type part 1: each
 # has a named part too.
 # The GitHub use views' thirty days (github_use_test.go) write 482,146 messages and compare each
-# view with its view of before. It runs alone on the 2 GiB service: the 1 GiB
-# service rejected the writes and comparisons when they shared a part.
 # Dispatch's reads (dispatch_reads_test.go), each case of which stores the reads' fixture and reads
 # it as Dispatch's login, have a named part too.
 # keep
@@ -243,8 +241,6 @@ _TIMEOUT_FOR_SIZE = {
     "large": "long",
 }
 
-# ClickHouse rejected work at its 819.20 MiB server cap in these parts.
-# Give each the existing 2 GiB service and reserve memory for the reader and test as well.
 # keep
 _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 
@@ -270,8 +266,6 @@ _CLICKHOUSE_SERVICE = {
 
 # The tests on a store of two ClickHouse replicas and one Keeper (no_loss_test.go), which
 # packages/envoy/scripts/telemetry-rig.sh --replicas 2 runs, each list a part of its own below.
-# TestNoLoss holds both servers down for five minutes. TestNoLossControls keeps the
-# real 60-second cutoff so it can check that a late delivery does not count.
 # keep
 TWO_REPLICA_PARTS = {
     "telemetry_containers_no_loss_test": [

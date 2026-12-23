@@ -175,8 +175,6 @@ func newE2ERig(t *testing.T) *e2eRig {
 	return rig
 }
 
-// holds makes the broker answer token as a live broker token of service, bound to caller's key and
-// holding for the broker's whole eight seconds, as the broker's exchange mints a service's token.
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,

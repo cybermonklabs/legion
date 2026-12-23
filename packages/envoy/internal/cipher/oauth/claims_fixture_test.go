@@ -245,8 +245,6 @@ func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *
 		// sign-in through (rfc8693.CustomJWTTypeHandler).
 		session.SetActorToken(subject.actor)
 	}
-	// exchangeGrant reads the claims of a machine access token before it decides, and the library
-	// hands a JWT subject type's decision none.
 	var claims oauthwire.Claims
 	if subject.tokenType == tokenTypeAccessToken {
 		read, err := oauthwire.ReadClaims(subject.token)

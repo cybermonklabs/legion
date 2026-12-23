@@ -31,17 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// monotonic is a test's own clock for answers' deadlines (ciphertoken.SetElapsed): the time since
-// the rig began, which only advance moves. A step of the wall clock the address buckets read
-// (rig.clock) leaves it where it is, as a step of a machine's clock leaves the monotonic reading
-// Go subtracts time.Now readings by. What the test cannot show is that guarantee of Go's own:
-// that production's elapsed clock, two time.Now readings subtracted, is monotonic.
 type monotonic struct {
-	mu sync.Mutex
-	at time.Duration
-	// next runs once, after the next reading is taken (afterNextReading).
+	mu   sync.Mutex
+	at   time.Duration
 	next func()
-	// hook runs after every reading while set (setHook).
 	hook func()
 }
 
@@ -59,15 +52,12 @@ func (m *monotonic) elapsed() time.Duration {
 	return at
 }
 
-// afterNextReading has run run once the clock's next reading is taken, before that reading is
-// returned: what happens between a reading and the code's next step.
 func (m *monotonic) afterNextReading(run func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.next = run
 }
 
-// setHook installs run to execute after each reading until cleared with nil.
 func (m *monotonic) setHook(run func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -80,10 +70,6 @@ func (m *monotonic) advance(d time.Duration) {
 	m.at += d
 }
 
-// deadlineRig is newRig whose verifier measures deadlines on a monotonic clock of the test's own
-// (mono), and whose introspections reach the stub broker through a transport that runs what the
-// test set (whileInFlight) once the broker has answered and before the answer reaches the
-// verifier: what happens while an answer is on its way, such as the time it takes on mono.
 type deadlineRig struct {
 	*rig
 	mono *monotonic
@@ -103,20 +89,16 @@ func newDeadlineRig(t *testing.T, options ...func(*ciphertoken.Options)) *deadli
 	return r
 }
 
-// whileInFlight sets what runs while each later answer is on its way.
 func (r *deadlineRig) whileInFlight(run func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.inFlight = run
 }
 
-// arriveAfter has each later answer reach the verifier d after its introspection was sent, on mono.
 func (r *deadlineRig) arriveAfter(d time.Duration) {
 	r.whileInFlight(func() { r.mono.advance(d) })
 }
 
-// deadlineTransport is a deadlineRig's transport: the broker's answer, and what the rig runs while
-// it is on its way.
 type deadlineTransport struct{ rig *deadlineRig }
 
 func (d deadlineTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -130,15 +112,12 @@ func (d deadlineTransport) RoundTrip(request *http.Request) (*http.Response, err
 	return response, err
 }
 
-// answerFor is liveToken holding for seconds.
 func answerFor(jkt string, seconds int64) ciphertoken.Introspection {
 	answer := liveToken(jkt, time.Hour)
 	answer.ValidFor = new(seconds)
 	return answer
 }
 
-// presented is a request presenting token under the DPoP scheme with no proof: enough for
-// LiveUntil, which checks none.
 func presented(token string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, dispatchOrigin+resourcePath, nil)
 	request.Header.Set("Authorization", "DPoP "+token)
@@ -146,15 +125,11 @@ func presented(token string) *http.Request {
 	return request
 }
 
-// unavailable reports whether err is the broker answered as unreachable, and neither a refusal of
-// the token nor a passed not-held deadline.
 func unavailable(err error) bool {
 	return errors.Is(err, ciphertoken.ErrBrokerUnreachable) && !errors.Is(err, ciphertoken.ErrNotActive) &&
 		!errors.Is(err, ciphertoken.ErrStandingLapsed)
 }
 
-// slowReplay is a replay store whose every record waits, on the rig's mono, for what wait spends
-// before the store it wraps answers: a Postgres insert or a NATS create that waits out a reconnect.
 type slowReplay struct {
 	rfc9449.DPoPReplayStorage
 	wait func()
@@ -254,8 +229,6 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 			t.Fatalf("the request that introspects: %v", err)
 		}
-		// The next request takes its first reading a nanosecond before the answer's deadline,
-		// then waits on the cache's lock, which the test holds until that deadline has passed.
 		r.mono.advance(3*time.Second - time.Nanosecond)
 		unlock := ciphertoken.LockCache(r.verifier)
 		read := make(chan struct{})
@@ -303,8 +276,6 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 				_, errs[0] = r.verifier.Verify(context.Background(), opener)
 			}()
 			<-answered
-			// The waiter arrives two seconds after the send, while the answer is on its way, and
-			// is given ample time to join the flight before the answer reaches the verifier.
 			r.mono.advance(2 * time.Second)
 			go func() {
 				defer done.Done()
@@ -514,8 +485,6 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 			t.Fatalf("Verify of a not-held answer holding two seconds: %v", err)
 		}
-		// The wall clock passes the not_held_until by an hour while the monotonic clock stands
-		// still: the deadline the answer names describes it and times nothing here.
 		r.clock.advance(time.Hour)
 		if decided, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || r.broker.Count() != 1 {
 			t.Fatalf("Verify with the wall clock past not_held_until, before the answer's deadline = %+v, %v after %d introspections; want the kept answer and 1", decided, err, r.broker.Count())
@@ -549,8 +518,6 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		}
 	})
 
-	// The rows of a replay store that waits: each first answer holds three seconds, and what the
-	// broker says by the end of the wait (meanwhile) is its answer to a second introspection.
 	thief := newSigner(t)
 	fresh := func(jkt string) ciphertoken.Introspection {
 		answer := answerFor(jkt, 3)
@@ -558,10 +525,9 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		return answer
 	}
 	for _, row := range []struct {
-		name      string
-		wait      time.Duration
-		meanwhile func(r *deadlineRig, token, jkt string)
-		// want is Verify's error, nil where it admits the caller of session.
+		name           string
+		wait           time.Duration
+		meanwhile      func(r *deadlineRig, token, jkt string)
 		want           error
 		session        string
 		introspections int64
@@ -609,24 +575,16 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		})
 	}
 
-	// The rows of a holder's own step between VerifyHeld and Recheck, such as Dispatch's tie of the
-	// session the caller names: the first answer holds three seconds, and what the broker says by
-	// the end of the step (meanwhile) is its answer to a second introspection.
 	revoke := func(r *deadlineRig, token, _ string) { r.broker.Says(token, ciphertoken.Introspection{}) }
 	for _, row := range []struct {
-		name      string
-		step      time.Duration
-		meanwhile func(r *deadlineRig, token, jkt string)
-		// want is Recheck's error, nil where it admits the caller of session.
-		want    error
-		session string
-		// until is the reading on mono at which the answer that admitted the caller ends, which
-		// Recheck answers as an instant on the verifier's clock.
+		name           string
+		step           time.Duration
+		meanwhile      func(r *deadlineRig, token, jkt string)
+		want           error
+		session        string
 		until          time.Duration
 		introspections int64
-		// uncached leaves the verifier a cache that retains no answer, so only the answer
-		// VerifyHeld handed over can admit the caller without a second introspection.
-		uncached bool
+		uncached       bool
 	}{
 		{name: "a nanosecond short of the deadline, the token revoked meanwhile", step: 3*time.Second - time.Nanosecond,
 			meanwhile: revoke, session: "ses_a1b2c3", until: 3 * time.Second, introspections: 1},
@@ -780,9 +738,6 @@ func TestOneIntrospectionIsInFlightForEachToken(t *testing.T) {
 	}
 }
 
-// liveForEveryToken is a transport that answers every introspection with one live answer holding
-// for eight seconds, in process, counting each: how a test introspects tens of thousands of
-// distinct tokens without a round trip each.
 type liveForEveryToken struct {
 	body  []byte
 	asked *atomic.Int64
@@ -977,10 +932,6 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 	})
 }
 
-// assertFlightExpiredCacheHitIntrospects drives two callers past their outer cache lookups, lets a
-// predecessor populate the cache before their flight runs, and advances the clock past that
-// predecessor answer's deadline while the flight's own cache lookup runs. Both callers must be
-// answered from a fresh introspection, not ErrBrokerUnreachable.
 func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
 	t.Helper()
 	caller := newSigner(t)
@@ -989,8 +940,6 @@ func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
 	if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 		t.Fatalf("initial Verify: %v", err)
 	}
-	// Two callers hit the first cached answer at 3s-1ns, wait on the cache lock past its 3s
-	// deadline, and pause right before entering flight.Do.
 	r.mono.advance(3*time.Second - time.Nanosecond)
 	unlock := ciphertoken.LockCache(r.verifier)
 	outerEntered := make(chan struct{}, 2)
@@ -1022,7 +971,6 @@ func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
 	<-outerDone
 	r.mono.setHook(nil)
 
-	// A predecessor populates the cache after the two callers' outer lookups missed their deadline.
 	if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath+"/predecessor", token)); err != nil {
 		t.Fatalf("predecessor Verify: %v", err)
 	}
@@ -1030,8 +978,6 @@ func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {
 		t.Fatalf("after predecessor, broker count = %d, want 2", r.broker.Count())
 	}
 
-	// Advance to 6s-1ns, one nanosecond before the predecessor answer's deadline. Pause the
-	// flight's own lookup right after it reads 6s-1ns, advance to 6s, then release it.
 	r.mono.advance(3*time.Second - time.Nanosecond)
 	innerEntered := make(chan struct{})
 	releaseInner := make(chan struct{})

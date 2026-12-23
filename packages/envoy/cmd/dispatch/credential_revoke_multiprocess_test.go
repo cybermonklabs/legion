@@ -459,9 +459,6 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		}
 		token := brokerToken(t, rig, key)
 		row := &revokeRow{name: name, sockets: map[string]*revokeSocket{what: open(token, key)}}
-		// The verifier keeps the answer its upgrade's introspection read for the validity the
-		// broker stated, counted from that introspection's send (ciphertoken.ValidFor): eight
-		// seconds, or less where the token's own expiry comes sooner.
 		hold, err := ciphertoken.ValidFor(rig.Introspect(t, token))
 		if err != nil {
 			t.Fatalf("the broker's introspection of the token states no validity: %v", err)

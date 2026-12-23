@@ -47,8 +47,6 @@ func (rig *privateDocumentRig) sayToken(token, person string, projects ...string
 	return rig.sayTokenValidFor(0, token, person, projects...)
 }
 
-// sayTokenValidFor is sayToken whose answer states a validity of validFor, in whole seconds,
-// where validFor is not zero, so the verifier keeps it that long from its introspection's send.
 func (rig *privateDocumentRig) sayTokenValidFor(validFor time.Duration, token, person string, projects ...string) string {
 	answer := personScopedTokenAnswer(rig.caller.jkt)
 	if len(projects) > 0 {
@@ -416,8 +414,6 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 		t.Fatalf("the check %s after the upgrade started %d project reads, want one", read.Sub(opened), reads)
 	}
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
-	// Each answer holds from its introspection's send, at the upgrade and then at each end, so the
-	// answer the reading check held ends at the first multiple of its validity past that check.
 	holds := brokerAnswerHolds()
 	kept := opened.Add((read.Sub(opened)/holds + 1) * holds)
 	for next.Before(kept) {

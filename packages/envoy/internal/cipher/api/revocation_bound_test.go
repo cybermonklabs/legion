@@ -154,7 +154,6 @@ func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead(t *
 	// Not parallel: this measures the ten-second wall-clock bound with a 4.9 s response delay.
 	for _, delay := range []time.Duration{0, 3 * time.Second, 4900 * time.Millisecond} {
 		t.Run(fmt.Sprintf("answers arriving %s after the broker gave them", delay), func(t *testing.T) {
-			// Keep the delay rows serial for the same timing bound.
 			b := newHoldBroker(t)
 			access, gate := secondGate(b.testServer, b.dispatch.URL, &brokerAccount{bearer: b.dispatch.Token})
 			second := b.replica(t, func(c *oauth.Config) {
@@ -169,13 +168,11 @@ func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead(t *
 			allowAnswer := sync.OnceFunc(func() { close(release) })
 			transport := &delayedAnswers{base: base, delay: delay, answered: make(chan struct{}), release: release}
 			holder, err := ciphertoken.New(ciphertoken.Options{
-				BrokerURL: second,
-				Account:   projectaccesstest.StaticAccount(b.uiToken),
-				Origins:   []string{holderOrigin},
-				Replay:    &memoryProofs{spent: map[string]bool{}},
-				Address:   func(*http.Request) string { return "203.0.113.9" },
-				// Every check after the revocation introspects again: a bucket wide enough for all
-				// of them, so each refusal is the broker's answer and none the address's.
+				BrokerURL:    second,
+				Account:      projectaccesstest.StaticAccount(b.uiToken),
+				Origins:      []string{holderOrigin},
+				Replay:       &memoryProofs{spent: map[string]bool{}},
+				Address:      func(*http.Request) string { return "203.0.113.9" },
 				AddressLimit: ratelimit.Limit{Every: time.Millisecond, Burst: 1000},
 				HTTP:         &http.Client{Transport: transport},
 			})

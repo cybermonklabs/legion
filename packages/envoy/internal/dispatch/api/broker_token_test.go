@@ -75,19 +75,10 @@ const (
 // The hour each answer builder of this file stages from time.Now() (this one, serviceOnlyToken,
 // liveJobNamedToken, readOnlyToken, machineLoginToken, and the answers two tests build inline) is
 // state staged during the run, as the test builds the answer: no TestMain, package variable or
-// shared fixture builds one answer for several tests. Only the verifier reads it, and no verdict
-// does: the expiry describes the answer, and what the verifier's cache keeps the answer by is the
-// eight seconds of validity each builder states (ciphertoken.Introspection.ValidFor), counted from
-// its introspection's send on the verifier's clock. A test whose verifier runs on a fake
-// (ciphertoken.Options.Now) stages its expiry from that fake instead, as liveNamedTokenAt lets it.
 func liveNamedToken(jkt string) ciphertoken.Introspection {
 	return liveNamedTokenAt(jkt, time.Now())
 }
 
-// liveNamedTokenAt is liveNamedToken as the broker dates it at now: it expires an hour after now,
-// and holds for the broker's whole eight seconds. A test whose verifier reads a fake clock
-// (ciphertoken.Options.Now) passes that fake's moment, so the expiry it describes stands on the
-// clock the verifier reads, never on the wall clock.
 func liveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -1446,8 +1437,6 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-a-socket-open"
-	// The broker dates its answer on the verifier's clock, an hour past the moment it is sent, and
-	// the answer holds for its validity from that moment, which the expiry never shortens.
 	answer := liveNamedTokenAt(caller.jkt, cacheClock.Now())
 	validity := time.Duration(*answer.ValidFor) * time.Second
 	rig.broker.Says(token, answer)
@@ -1475,9 +1464,6 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	}
 
 	// Once the broker stops holding the token live, the re-resolution refuses and the connection
-	// closes. The live answer is remembered until its deadline, so the remembered answer still
-	// serves a nanosecond before that has passed on the verifier's clock, and the refusal comes
-	// once it has.
 	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
 	cacheClock.Set(sent.Add(validity - time.Nanosecond))
 	if err := served.callerStillResolves(admitted); err != nil {
@@ -2521,8 +2507,6 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 			if err := hold.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&holder); err != nil {
 				t.Fatalf("read the holding backend: %v", err)
 			}
-			// The person's lock as TieSession takes it shared: the verifier reads the person in its
-			// canonical form, which brokerTestPerson is.
 			if _, err := hold.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2::text))`,
 				accessrule.SessionOwnerLock, brokerTestPerson); err != nil {
 				t.Fatalf("take the person's session-owner lock: %v", err)

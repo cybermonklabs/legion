@@ -312,9 +312,6 @@ func (s *server) decideMachineLogin(w http.ResponseWriter, r *http.Request, reco
 		// decided, and the same deny runs once Dispatch answers.
 		return
 	case errors.As(err, &unreadableRing):
-		// The device code's decision pins the issuer key ring before it reads the code
-		// (oauth.Provider.ApproveDevice), and the ring could not be read, so nothing was
-		// decided: the same decision succeeds once the broker reads its ring again.
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "decide machine login", err)
 		return
 	case err != nil:

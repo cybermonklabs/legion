@@ -533,7 +533,6 @@ func TestSweeperRetiresIssuerKeysApartFromSpentOAuthState(t *testing.T) {
 		Log:           slog.New(capture),
 	}
 
-	// Case 1: deleting spent OAuth state fails, but Tick still retires the unused initial key.
 	secondKey := stageAndActivate()
 	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_dpop_proofs (jti, htu, expires_at) values ('expired-jti', 'https://broker.example/token', now() - interval '1 second')`); err != nil {
 		t.Fatalf("seed expired DPoP proof: %v", err)
@@ -554,7 +553,6 @@ func TestSweeperRetiresIssuerKeysApartFromSpentOAuthState(t *testing.T) {
 		t.Fatalf("drop dpop delete trigger: %v", err)
 	}
 
-	// Case 2: retiring issuer keys fails, but Tick still deletes spent OAuth state.
 	_ = stageAndActivate()
 	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at) values ('expired-access', 'r', '{}', now() - interval '1 second')`); err != nil {
 		t.Fatalf("seed expired access token: %v", err)
@@ -583,7 +581,6 @@ func TestSweeperRetiresIssuerKeysApartFromSpentOAuthState(t *testing.T) {
 		t.Fatalf("second key state while retirement failed = %q, want verifying", state)
 	}
 
-	// Once the retirement failure clears, the next Tick retires the second key and logs recovery.
 	if _, err := m.Store.Pool.Exec(ctx, `drop trigger fail_key_retire on oauth_issuer_keys`); err != nil {
 		t.Fatalf("drop key retire trigger: %v", err)
 	}

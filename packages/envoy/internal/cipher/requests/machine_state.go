@@ -851,10 +851,6 @@ func (m *Machine) requesterFor(ctx context.Context, q querier, principal Session
 	if m.rolePodRosterStale(e) {
 		return policy.Requester{}, rolePodRosterUnavailable()
 	}
-	// Create's principal was normalized at authentication (ProvedSession), from a reading taken
-	// before the one e carries. Where the two name different people the roster moved between
-	// them: the decision is refused as unavailable, which the caller retries, rather than rest on
-	// two readings.
 	if e.roster.taken && deref(m.operatorOf(e)) != principal.Person {
 		return policy.Requester{}, rosterMoved{}
 	}

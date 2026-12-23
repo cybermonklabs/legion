@@ -121,7 +121,6 @@ func TestIntrospectionAnswerMapsEveryMalformedClaim(t *testing.T) {
 func TestABindingClaimThatDoesNotReadIsNotLiveToAListedCaller(t *testing.T) {
 	t.Parallel()
 	reader := identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-dispatch"}
-	// The NATS auth service's reader, config.NATSAuthReader().
 	natsReader := identity.Account{Kind: "nats", Address: "auth"}
 	claims := func(introspectors any) map[string]any {
 		return map[string]any{

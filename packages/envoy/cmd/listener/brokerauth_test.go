@@ -108,8 +108,6 @@ func listenerBrokerTokensOver(t *testing.T, brokerURL string, replay rfc9449.DPo
 }
 
 // sessionAnswer is the broker's answer about a token issued to a session acting for a person:
-// what an agent's own access token is, holding for the broker's whole eight seconds
-// (ciphertoken.Introspection.ValidFor), as every answer meant to admit here states.
 func sessionAnswer(session, person, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,

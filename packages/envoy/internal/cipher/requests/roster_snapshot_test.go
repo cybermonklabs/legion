@@ -76,7 +76,6 @@ func newRolePod(t *testing.T, fresh []bool, listed bool) rolePod {
 	pod := personPod{person: fixtureOperator, service: podperson.LoginService, account: rolePodAccount}
 	enrollment, key := pod.enroll(t, m.Store, "pod-"+t.Name())
 	principal := fixturePrincipal(t, m, enrollment)
-	// Authentication is outside the decision whose roster reads this fixture counts.
 	roster.reads = 0
 	request, err := m.Create(t.Context(), principal, signRequest(t, m, key, "carried by the airlock", "AWS_KEY"), "")
 	if err != nil || request.GrantID == nil {
@@ -90,7 +89,6 @@ func newRolePod(t *testing.T, fresh []bool, listed bool) rolePod {
 	if roster.reads != 2 {
 		t.Fatalf("the request for AWS_KEY and its release read the roster %d times; want one reading each", roster.reads)
 	}
-	// Authentication needs a fresh roster; only the decision sees the requested freshness.
 	roster.listed = listed
 	principal = fixturePrincipal(t, m, enrollment)
 	roster.fresh, roster.reads = fresh, 0

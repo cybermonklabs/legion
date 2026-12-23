@@ -184,9 +184,6 @@ func TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest(t *testing.T)
 	})
 	enrollmentID, key := first.newPersonPodEnrollment(t, mappingPodAccount, mappingPodPerson, mappingPodSession)
 
-	// ask has the session ask broker for secret and fails t unless the broker's principal for the
-	// session acts for person and the request's request.created row names person under the
-	// enrollment's stored actor. It answers the request's id.
 	ask := func(t *testing.T, broker *testServer, secret, person string) string {
 		t.Helper()
 		principal := broker.provedSession(t, key, enrollmentID)
@@ -211,8 +208,6 @@ func TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest(t *testing.T)
 		return created.RequestID
 	}
 
-	// Two names, so that the second request is neither answered by the first's grant nor coalesced
-	// onto its pending request: each writes a request.created row of its own.
 	var before, after string
 	t.Run("on the broker that booted mapping the account to dana", func(t *testing.T) {
 		before = ask(t, first, "DEEL_API_KEY", mappingPodPerson)

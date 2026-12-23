@@ -241,9 +241,6 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		answer.ExpiresAt = expires.Unix()
 	}
 	if err != nil {
-		// Any stored claim that does not read in its typed form (*oauthwire.ClaimsError) is a
-		// permanent row error, not a database outage: ErrStoredClaimMalformed, naming the row
-		// (malformedClaimOwner) so an operator reads which row to look at rather than an outage.
 		if malformed != nil {
 			return oauthwire.Introspection{}, "", nil, fmt.Errorf("%w: %s: %w", ErrStoredClaimMalformed, malformedClaimOwner(claims), err)
 		}
@@ -259,8 +256,6 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		// The sign-in the token was traded from, which its own row names as every token of the
-		// login does (oauthstore.Store stores the credential its claims carry), so a verifier
-		// reads the principal the exchange bound its name under (oauthwire.ConsentedPrincipal).
 		answer.SignIn = claims.CredentialID
 	}
 	if answer.Person != "" {

@@ -680,13 +680,6 @@ func TestRefusals(t *testing.T) {
 	held.answer.Held = true
 	lapsed := newSession(t, "ses_lapsed", 15*time.Minute)
 	lapsed.answer.NotHeldUntil, lapsed.answer.ValidFor = now.Add(-time.Second).Unix(), new(int64(0))
-	// Every answer says how long it holds (valid_for), counted from the service's own ask of the
-	// introspection on its decision's clock: an answer that names no validity, or a count outside
-	// 0 to 8 seconds, holds for nothing the service can stand behind, and is answered as a broker
-	// that gave no answer; one whose token expires within the broker's margin holds for no time,
-	// and is answered as a token that is not live; and one whose introspection took as long as its
-	// validity ran out before the decision. The checks before it keep their place: a held person
-	// is refused as held, and a token naming no expiry as that, whatever validity they name.
 	noValidity := newSession(t, "ses_no_validity", 15*time.Minute)
 	noValidity.answer.ValidFor = nil
 	negative := newSession(t, "ses_negative_validity", 15*time.Minute)
@@ -704,7 +697,6 @@ func TestRefusals(t *testing.T) {
 	slowClock := clocktest.New(now)
 	answerSlow := introspector(slow)
 	slowDeps := Deps{Clock: slowClock, Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		// The answer arrives a whole second, its whole validity, after the service asked for it.
 		slowClock.Advance(time.Second)
 		return answerSlow(ctx, token)
 	}}

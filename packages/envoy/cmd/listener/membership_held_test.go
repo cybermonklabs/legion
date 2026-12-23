@@ -171,8 +171,6 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
-	// The clock stands on a whole second, so the whole seconds the broker counts to the deadline
-	// end at the deadline itself.
 	clock := &listenerClock{now: time.Now().Truncate(time.Second)}
 	tokens := heldTestTokens(t, broker, clock)
 	deadline := clock.Now().Add(3 * time.Second)
@@ -226,7 +224,6 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	if got := broker.Count(); got != 2 {
 		t.Fatalf("two presentations of each token before the deadline cost %d introspections, want 2: each answer is kept until its deadline", got)
 	}
-	// What the broker answers once its gate judges her deadline passed.
 	lapsed := served
 	lapsed.NotHeldUntil, lapsed.ValidFor = oauthwire.NotHeldUntilPassed, new(int64(0))
 	broker.Says(token, lapsed)

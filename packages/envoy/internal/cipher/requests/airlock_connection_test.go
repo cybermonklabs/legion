@@ -114,7 +114,6 @@ func TestAirlockConnectionRefusesWhatOpensNothing(t *testing.T) {
 // string a command made up must never choose which.
 func TestAirlockConnectionNamesAnEndedGrantOnlyOnceItsPlaceholderResolved(t *testing.T) {
 	t.Parallel()
-	// endedGrantRow is a row's grant: its machine, enrollment and id, and the placeholders read.
 	type endedGrantRow struct {
 		m                     *Machine
 		enrollmentID, grantID string
@@ -176,8 +175,6 @@ func TestAirlockConnectionNamesAnEndedGrantOnlyOnceItsPlaceholderResolved(t *tes
 			for i, presented := range g.placeholders {
 				words, is := c.words, c.is
 				if i > 0 {
-					// The first read ended the grant for good where the read itself ends it, so
-					// every read after it finds a revoked grant.
 					words, is = ErrGrantNotLive, ErrGrantNotLive
 				}
 				conn, err := g.m.AirlockConnection(t.Context(), presented)

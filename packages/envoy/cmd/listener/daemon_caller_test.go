@@ -18,9 +18,6 @@ import (
 // broker's Legion status (the scope word legion-status), which the broker grants that row alone,
 // and the person the row names, as the real broker answers it for the daemon's pod
 // (ciphertest.DaemonExchangeAccount; packages/daemon's TestTheDaemonsListenerTokenIsItsOwnDaemonToken
-// reads that answer back from the real broker). It holds for the broker's whole eight seconds
-// (ciphertoken.Introspection.ValidFor): the listener's verifier refuses an answer that names no
-// validity as a broker it could not reach, so every answer built from this one states it.
 func daemonAnswer(project, person, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,

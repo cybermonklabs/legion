@@ -18,8 +18,6 @@ package main
 //     the test changes, and take it from ciphertokentest's stand-in.
 //
 // The binary is built with its sockets' check every second (relaySocketCheckBuild), so a row waits
-// for one tick and the broker's live answer, which is kept for at most its validity from the send
-// of its introspection, oauthwire.MaxValidFor.
 
 import (
 	"crypto/ecdsa"
@@ -71,7 +69,6 @@ const (
 	// relayLiveCheck is the sockets' check interval the binary is built with.
 	relayLiveCheck = time.Second
 	// relayLiveCloseBound is how long after the broker's answer changes an open socket may take to
-	// close: one check, the broker's live answer kept for at most oauthwire.MaxValidFor, and a
 	// second for the close to reach the client.
 	relayLiveCloseBound = relayLiveCheck + oauthwire.MaxValidFor + time.Second
 )
@@ -187,8 +184,6 @@ func newRelayLiveSession(t *testing.T, id string) *relayLiveSession {
 }
 
 // stubAnswer is ciphertokentest's stand-in's live answer for a token of s acting for person: it
-// lists projects, is bound to s's key, names no hold, lives an hour and holds for the broker's
-// whole eight seconds (ciphertoken.Introspection.ValidFor).
 func stubAnswer(t *testing.T, s *relayLiveSession, person string, projects ...string) ciphertoken.Introspection {
 	t.Helper()
 	jkt, err := proof.Thumbprint(&s.key.PublicKey)
