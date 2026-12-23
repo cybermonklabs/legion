@@ -190,7 +190,7 @@ private theorem blockedDuringCrash (merge : OpaqueMerge.State) :
       (NativeTiming.acceptReady (buffered merge).fleet 8 ticket next) .original := permitted
   obtain ⟨_, _, active | fault, _⟩ := (captures.2.2 0 _ hit).1 frame effect
   · exact active.1 rfl
-  · cases fault
+  · cases fault.1
 
 private def drops : Rules := { dropsCrashedReady := true }
 
