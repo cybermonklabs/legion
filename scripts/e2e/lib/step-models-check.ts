@@ -320,11 +320,15 @@ function agentsOf(path: string): Map<string, Agent> {
       }
       responseWindows = agent.responseWindows.map((range) => {
         if (!Array.isArray(range) || range.length !== 2) {
-          throw new Unknown([`the agents file ${path} has an invalid response window for ${claim}`]);
+          throw new Unknown([
+            `the agents file ${path} has an invalid response window for ${claim}`,
+          ]);
         }
         const [start, end] = range.map(instant);
         if (start === null || end === null || start > end) {
-          throw new Unknown([`the agents file ${path} has an invalid response window for ${claim}`]);
+          throw new Unknown([
+            `the agents file ${path} has an invalid response window for ${claim}`,
+          ]);
         }
         return [start, end];
       });
