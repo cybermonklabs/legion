@@ -175,10 +175,10 @@ func TestAHandoverPassTellsAMessageToTheReplacedSessionByEitherFormOfItsTopic(t 
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			data := []byte(`{"event_id":"evt-handover","topic":"` + c.topic + `","message":"m"}`)
-			if _, kind := takenFrame(data, "some-role", "ses_gone", true); kind != c.want {
+			if _, kind := takenFrame(contracts.LegacyAgentSubject("ses_gone"), data, "some-role", "ses_gone", true); kind != c.want {
 				t.Errorf("a handover pass takes a message on %s as %v; want %v", c.topic, kind, c.want)
 			}
-			if _, kind := takenFrame(data, "some-role", "ses_gone", false); kind != takenNone {
+			if _, kind := takenFrame(contracts.LegacyAgentSubject("ses_gone"), data, "some-role", "ses_gone", false); kind != takenNone {
 				t.Errorf("a takeover pass of a record that names no successor takes a message on %s as %v; want it copied nowhere", c.topic, kind)
 			}
 		})
@@ -201,7 +201,7 @@ func TestAHandedOverMessageKeepsOneIdentityAcrossHops(t *testing.T) {
 	}
 	hop := func(t *testing.T, data []byte, previous, successor string, seq uint64) published {
 		t.Helper()
-		frame, kind := takenFrame(data, "some-role", previous, true)
+		frame, kind := takenFrame(contracts.LegacyAgentSubject(previous), data, "some-role", previous, true)
 		if kind != takenDirectCopy {
 			t.Fatalf("a handover pass of %s takes %s as %v; want a direct copy", previous, data, kind)
 		}

@@ -52,6 +52,10 @@ func TestARegistrationInTheOldFormIsToldTheNewFormAndReceivesEither(t *testing.T
 	want := []string{
 		"notifications.agent.*." + sessionID,
 		contracts.LegacyAgentSubject(sessionID),
+		"notifications.dispatch.agent.*." + sessionID,
+		"notifications.github._._.merge_state." + sessionID + ".>",
+		"notifications.envoy.brokerwake." + sessionID,
+		"notifications.envoy.notice.*." + sessionID,
 		legacy,
 		current,
 	}

@@ -547,7 +547,10 @@ const (
 // a session's consumer, read from the subject alone, and how many sessions of this machine take an acknowledged
 // message another way. A role lane's subject is always delivered. A session's agent subject is
 // decided by agentSubjectNeedsDelivery: held for the session's consumer, acknowledged as another
-// listener's, or delivered. Any other subject is delivered when it matches a topic of an
+// listener's, or delivered. A per-session form (formSession) is decided so for the session its
+// subject names, and a subject under a form's prefix that names no session is acknowledged with
+// nothing counted, so it reaches no delivery path, no wake and no hand-off; neither is matched
+// against an interest. Any other subject is delivered when it matches a topic of an
 // interest of this machine (the registry's subject index) whose session's consumer does not hold
 // it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in
 // no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none, the fan-out
@@ -571,6 +574,12 @@ const (
 func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
 		return durableDeliver, 0
+	}
+	if session, underForm := formSession(subject); underForm {
+		if session == "" {
+			return durableAcknowledge, 0
+		}
+		return agentSubjectNeedsDelivery(cfg, session, storedSeq, heldForConsumer)
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
@@ -607,9 +616,9 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. Every message
-// on it is the session's own consumer's to deliver, so this listener delivers none of them; what
-// it decides is whether that consumer took the copy.
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject, or one of its
+// per-session forms. Every message on it is the session's own consumer's to deliver, so this
+// listener delivers none of them; what it decides is whether that consumer took the copy.
 //
 // A copy whose session has a cached record that is not past the gone horizon, and whose consumer
 // that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
@@ -659,8 +668,12 @@ func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID stri
 // agentSubjectSession is the session an agent subject names, in either form: the session alone
 // (notifications.agent.<session>) or under a project (notifications.agent.<PROJECT or _>.<session>),
 // read through the new form's old twin (contracts.LegacyTwin). A reader that cut the prefix off the
-// new form would look up a session named <PROJECT>.<session>, which none is.
+// new form would look up a session named <PROJECT>.<session>, which none is. A per-session form
+// is its session's own subject too, and names its session (contracts.PerSessionFormOf).
 func agentSubjectSession(subject string) string {
+	if form, ok := contracts.PerSessionFormOf(subject); ok {
+		return form.Session
+	}
 	if twin, ok := contracts.LegacyTwin(subject); ok {
 		subject = twin
 	}

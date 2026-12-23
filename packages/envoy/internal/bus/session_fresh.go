@@ -361,10 +361,11 @@ type loweredStart struct {
 // freshFirst is the session family's first-create rule, create's own: the caller's start
 // lowered to the resume record's floor plus one; with no caller's start that floor plus one; with
 // no record the stream's first sequence when the session's stored interest row was stopped
-// (wasStopped, EnsureAfterStop), else the first sequence the stream holds on the session's own
-// agent subject, else the sequence after the stream's last. Names starts a key with no record no
-// later than the cutover boundary, and a current the server no longer holds at this rule's start
-// for the caller's start, as create starts a missing consumer, when the caller gives one.
+// (wasStopped, EnsureAfterStop), else the first sequence the stream holds on any of the session's
+// own subjects (SessionOwnSubjects, firstOwnMessage), else the sequence after the stream's last.
+// Names starts a key with no record no later than the cutover boundary, and a current the server
+// no longer holds at this rule's start for the caller's start, as create starts a missing
+// consumer, when the caller gives one.
 func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
 	return func(ctx context.Context) (consumernames.Start, error) {
 		state, err := s.streamState(ctx)

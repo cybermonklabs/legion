@@ -313,7 +313,11 @@ func TestSessionConsumerRegistrationAnswersConsumerModeAndFiltersOnStoredFollowe
 	if answer.Delivery.Gap == nil || *answer.Delivery.Gap {
 		t.Fatalf("answer %s, want gap false", answer.raw)
 	}
-	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.issue.A.>", "notifications.team.deploy"}
+	want := []string{
+		"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.agent.*." + sessionID,
+		"notifications.dispatch.issue.A.>", "notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID,
+		"notifications.github._._.merge_state." + sessionID + ".>", "notifications.team.deploy",
+	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v (the stream stores a team topic, so the session's consumer carries it)", got, want)
 	}
@@ -359,7 +363,7 @@ func TestSessionConsumerFiltersOnTheControllerNoticeLaneOfTheRoleItHolds(t *test
 		"topics":["notifications.legion.ACME.controller"],"delivery":{"consumer":true,"epoch":"e"}}`
 	rig.subscribe(t, registration)
 
-	want := []string{"notifications.agent.*." + sessionID, contracts.LegacyAgentSubject(sessionID), lane}
+	want := bus.SessionConsumerFilters(append(bus.SessionOwnSubjects(sessionID), lane))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v: the lane the controller registered must be in them", got, want)
 	}
@@ -585,7 +589,10 @@ func TestSessionConsumerOverlappingFollowsAreAccepted(t *testing.T) {
 	if answer.Delivery == nil || answer.Delivery.Mode != "consumer" {
 		t.Fatalf("answer %s, want delivery mode consumer", answer.raw)
 	}
-	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.>"}
+	want := []string{
+		"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.>",
+		"notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID, "notifications.github._._.merge_state." + sessionID + ".>",
+	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters %v, want %v", got, want)
 	}
@@ -917,7 +924,11 @@ func TestSessionConsumerUnsubscribeShrinksTheFilter(t *testing.T) {
 
 	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"ses_shrink","topics":["notifications.dispatch.issue.B.>"]}`)
 
-	want := []string{"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.issue.A.>"}
+	want := []string{
+		"notifications.agent.*." + sessionID, "notifications.agent." + sessionID, "notifications.dispatch.agent.*." + sessionID,
+		"notifications.dispatch.issue.A.>", "notifications.envoy.brokerwake." + sessionID, "notifications.envoy.notice.*." + sessionID,
+		"notifications.github._._.merge_state." + sessionID + ".>",
+	}
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("consumer filters after the unsubscribe %v, want %v", got, want)
 	}
@@ -1143,12 +1154,12 @@ func followWhileLocked(t *testing.T, rig *sessionConsumerRig, sessionID, topic s
 	}
 }
 
-// requireFilters fails the test unless sessionID's consumer filters on its agent subject and
-// topics, and nothing else, each in every form a reader takes it in (bus.SessionConsumerFilters):
-// the stored topics as they stood when that filter was last written.
+// requireFilters fails the test unless sessionID's consumer filters on its own subjects
+// (bus.SessionOwnSubjects) and topics, and nothing else, each in every form a reader takes it in
+// (bus.SessionConsumerFilters): the stored topics as they stood when that filter was last written.
 func requireFilters(t *testing.T, rig *sessionConsumerRig, sessionID string, topics ...string) {
 	t.Helper()
-	want := bus.SessionConsumerFilters(append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...))
+	want := bus.SessionConsumerFilters(append(bus.SessionOwnSubjects(sessionID), topics...))
 	if got := rig.filters(t, sessionID); !slices.Equal(got, want) {
 		t.Fatalf("the consumer of %s filters on %v, want %v: the stored topics as they stood when its filter was last written", sessionID, got, want)
 	}

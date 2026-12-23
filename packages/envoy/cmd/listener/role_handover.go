@@ -436,30 +436,36 @@ func sessionLiveNow(ctx context.Context, cfg listenerDeliveryHandlerConfig, sess
 	return true, nil
 }
 
-// messageToSession reports whether frame's envelope names session's own agent subject as its topic,
-// in either form (contracts.TopicForms): the old form (contracts.LegacyAgentSubject), which every
-// direct send and dead letter is stored under, or the new form under a project
-// (contracts.AgentSubject).
-func messageToSession(frame roleFrame, session string) bool {
+// messageToSession reports whether frame, stored on subject, is a message to session itself: a copy
+// on one of session's per-session forms (formSession), whoever wrote it and whatever its envelope's
+// topic, or one whose envelope names session's own agent subject as its topic, in either form
+// (contracts.TopicForms): the old form (contracts.LegacyAgentSubject), which every direct send and
+// dead letter is stored under, or the new form under a project (contracts.AgentSubject).
+func messageToSession(frame roleFrame, subject, session string) bool {
+	if named, underForm := formSession(subject); underForm {
+		return named == session
+	}
 	topic, err := fieldText("topic", frame.topic)
 	return err == nil && topic != "" && slices.Contains(contracts.TopicForms(topic), contracts.LegacyAgentSubject(session))
 }
 
-// handOverDirectFrame copies frame, a message to previous itself stored at seq on previous's own
-// agent subject (takenFrame), to successor's own agent subject, where successor's session consumer
-// delivers it as a message to successor: its envelope with successor's subject as its topic, which
-// the edge's frame rule (edgeFrameVerdict) and the plugins read a message to the session by, and a
-// dedupe key of its own (takenFrameDedupeKey), under handedOverMsgID. Everything else of the
-// envelope is the message's own: its event id, its sender and source session, so a reply goes to
-// whoever sent it. The copy names origin, the subject the stored frame was first published on
-// (bus.KeepOf), as its own. A message that names no event id is given one on its first copy
-// (handedOverEventID), which every later copy of that copy keeps, so it is one message across
-// hops as a message with an event id is. The stream drops a second copy of the message to
-// successor for its whole duplicate window - by a pass that stopped, by another listener's, by the
-// record of a second role successor claimed, or one that came back round two sessions that each
-// replaced the other - and its answer is no error. A clustered stream's refusal of an id still in
-// process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
-// names that publish's copy (publishPastInProcess).
+// handOverDirectFrame copies frame, a message to previous itself stored at seq on one of
+// previous's own subjects (takenFrame), its agent subject or a per-session form, to successor's
+// own agent subject, where successor's session consumer delivers it as a message to successor: a
+// listener user may publish no form's lane. The copy is its envelope with successor's subject as
+// its topic, which the edge's frame rule (edgeFrameVerdict) and the plugins read a message to the
+// session by, and a dedupe key of its own (takenFrameDedupeKey), under handedOverMsgID. Everything
+// else of the envelope is the message's own: its event id, its sender and source session, so a
+// reply goes to whoever sent it. The copy names origin, the subject the stored frame was first
+// published on (bus.KeepOf: a form's copy names the form's subject), as its own. A message that
+// names no event id is given one on its first copy (handedOverEventID), which every later copy of
+// that copy keeps, so it is one message across hops as a message with an event id is. The stream
+// drops a second copy of the message to successor for its whole duplicate window - by a pass that
+// stopped, by another listener's, by the record of a second role successor claimed, or one that
+// came back round two sessions that each replaced the other - and its answer is no error. A
+// clustered stream's refusal of an id still in process under another publish
+// (bus.ErrDuplicateInProcess) is published again until the answer names that publish's copy
+// (publishPastInProcess).
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64, origin string) error {
 	item := frame.envelope()
 	handed := item

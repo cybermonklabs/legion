@@ -633,7 +633,7 @@ func startStreamResponder(t *testing.T, uri string, holdBack ...int) *streamResp
 	answer, err := json.Marshal(struct {
 		Type string `json:"type"`
 		*nats.StreamInfo
-	}{"io.nats.jetstream.api.v1.stream_info_response", &nats.StreamInfo{Config: nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamSubjects()}}})
+	}{"io.nats.jetstream.api.v1.stream_info_response", &nats.StreamInfo{Config: nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects()}}})
 	if err != nil {
 		t.Fatal(err)
 	}

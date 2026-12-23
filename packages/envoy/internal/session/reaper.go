@@ -16,13 +16,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // reapStoredMessageCap bounds the reads one reaped session's stored-message count makes on each
-// form of its agent subject (so twice the cap per session while both forms are read), and
-// reapStoredReadBudget bounds the time a whole pass spends on those counts. A pass holds no
+// of its own subjects (bus.SessionOwnSubjects, so the cap once for each own subject per session),
+// and reapStoredReadBudget bounds the time a whole pass spends on those counts. A pass holds no
 // caller's deadline, but it shares one bus with every delivery this listener makes, and counts
 // that read a whole retention window per record would take that bus away from them. Each read is
 // held to the pass's own deadline as well, since a stored-message read waits 10 s of its own
@@ -352,10 +351,10 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 	return info.State
 }
 
-// storedAfterLastSeen counts the messages the notification stream holds on sessionID's own agent
-// subject that it stored after lastSeen. It seeks the first of them (storedWalk.firstAfter) and
-// reads forward from there (bus.Client.NextStoredMessage), stopping where the stream holds no
-// more (nats.ErrMsgNotFound).
+// storedAfterLastSeen counts the messages the notification stream holds on sessionID's own
+// subjects (bus.SessionOwnSubjects) that it stored after lastSeen. On each subject it seeks the
+// first of them (storedWalk.firstAfter) and reads forward from there (bus.Client.NextStoredMessage),
+// stopping where the stream holds no more (nats.ErrMsgNotFound).
 //
 // The seek is what spends the count's reads on the messages that answer the question. The stream
 // stores in sequence order, so the messages stored after the registration are the ones from one
@@ -377,9 +376,7 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
-	// The session's agent subject in either form, the session alone and under any project
-	// (contracts.TopicForms), each walked on its own: its consumer filters on both.
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
+	for _, subject := range bus.SessionOwnSubjects(sessionID) {
 		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, deadline)
 		count += stored
 		if partial {

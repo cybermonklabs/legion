@@ -88,7 +88,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
 			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: bus.StreamSubjects(), Storage: nats.FileStorage, Replicas: 3,
+				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
 			}, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)

@@ -109,7 +109,7 @@ func TestAnUnsubscribeWhoseSessionLockIsHeldPastTheBudgetAnswers200AndLeavesTheF
 			got = append(got, info.Config.FilterSubject)
 		}
 		slices.Sort(got)
-		want := bus.SessionConsumerFilters(append([]string{contracts.LegacyAgentSubject(sessionID)}, topics...))
+		want := bus.SessionConsumerFilters(append(bus.SessionOwnSubjects(sessionID), topics...))
 		if !slices.Equal(got, want) {
 			t.Fatalf("the consumer of %s filters on %v, want %v", sessionID, got, want)
 		}

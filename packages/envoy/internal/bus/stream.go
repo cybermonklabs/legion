@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -667,9 +668,11 @@ func ParseKeptRoleSubject(subject string) (role string, keepFor time.Duration, o
 // is generated.
 const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 
-// streamSubjects are the notification subjects the stream carries, and the list every consumer
-// filter over them takes (StreamSubjects). The stream carries two subjects more, the listener's
-// own kept and resume lanes (listenerOwnStreamLanes, streamCarriedSubjects).
+// streamSubjects are the notification subjects the stream carries. The stream also carries the
+// listener's own kept, resume and takeover lanes (listenerOwnStreamLanes, streamCarriedSubjects),
+// which no consumer filter takes, and every consumer filter over the notification subjects takes
+// the two envoy lanes beside them, which the stream does not carry (streamFilterLanes,
+// StreamSubjects).
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
@@ -704,6 +707,18 @@ var streamSubjects = []string{
 // is carried by the stream and kept out of every consumer's filter by that one list.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
+// streamFilterLanes are the two envoy lanes whose copies each address one session: the secrets
+// broker's wake (native.BrokerWakePrefix) and the notice lane (native.NoticePrefix). Every consumer
+// filter over the notification subjects names them, the listener's durable through StreamSubjects
+// and a session's consumer through its own subjects of them (SessionOwnSubjects), whether or not
+// the deployed stream captures them: nats-server takes a filter no stream subject captures
+// (CanFilterOn), and a lane taken into a filter only after its capture would lose the copies stored
+// between the two. No build carries them (streamCarriedSubjects), since a listener's start captures
+// what it carries with no read of the stream's consumers, and the capture is an operator's held
+// update, made after that read. Only each lane's writers store on it, so the publish route refuses a
+// caller's topic under either (StreamFilterLaneOf).
+var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
+
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
 // (`notifications.envoy.kept.`) rather than the `>` pattern the stream carries it as. That is the
@@ -713,11 +728,7 @@ var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjec
 // second time. A caller judging one topic asks ListenerOwnLaneOf instead, which reads the same
 // list.
 func ListenerOwnLanes() []string {
-	lanes := make([]string, len(listenerOwnStreamLanes))
-	for i, lane := range listenerOwnStreamLanes {
-		lanes[i] = listenerOwnLanePrefix(lane)
-	}
-	return lanes
+	return lanePrefixes(listenerOwnStreamLanes)
 }
 
 // ListenerOwnLaneOf is the lane of the listener's own that topic lies under, spelled as
@@ -727,7 +738,39 @@ func ListenerOwnLanes() []string {
 // another session's delivery (cmd/listener/api.go). So a lane added to listenerOwnStreamLanes
 // is covered wherever the question is asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
-	for _, lane := range listenerOwnStreamLanes {
+	return laneOf(listenerOwnStreamLanes, topic)
+}
+
+// StreamFilterLanes reports the envoy lanes every consumer filter names and the stream does not
+// carry (streamFilterLanes), each spelled as ListenerOwnLanes spells a lane: the prefix every
+// topic of it begins with (notifications.envoy.notice.).
+func StreamFilterLanes() []string {
+	return lanePrefixes(streamFilterLanes)
+}
+
+// StreamFilterLaneOf is the envoy lane topic lies under (streamFilterLanes), spelled as
+// StreamFilterLanes spells it, and "" for a topic under neither. The publish route refuses a topic
+// under one, whatever the deployed stream captures (cmd/listener/api.go): a copy there reaches the
+// session its subject names as the lane's writer's, so a caller that stored one under an id of its
+// choosing would speak as that writer, or keep the writer's own copy out of the stream under that
+// id.
+func StreamFilterLaneOf(topic string) string {
+	return laneOf(streamFilterLanes, topic)
+}
+
+// lanePrefixes is each of lanes, subject patterns ending in `>`, as listenerOwnLanePrefix spells it.
+func lanePrefixes(lanes []string) []string {
+	prefixes := make([]string, len(lanes))
+	for i, lane := range lanes {
+		prefixes[i] = listenerOwnLanePrefix(lane)
+	}
+	return prefixes
+}
+
+// laneOf is the lane of lanes topic lies under, as listenerOwnLanePrefix spells it, and "" for
+// none.
+func laneOf(lanes []string, topic string) string {
+	for _, lane := range lanes {
 		if SubjectContains(lane, topic) {
 			return listenerOwnLanePrefix(lane)
 		}
@@ -735,8 +778,8 @@ func ListenerOwnLaneOf(topic string) string {
 	return ""
 }
 
-// listenerOwnLanePrefix is lane, a subject pattern of listenerOwnStreamLanes, as the prefix every
-// topic of that lane begins with: the pattern without its trailing `>`.
+// listenerOwnLanePrefix is lane, a subject pattern of listenerOwnStreamLanes or streamFilterLanes,
+// as the prefix every topic of that lane begins with: the pattern without its trailing `>`.
 func listenerOwnLanePrefix(lane string) string {
 	return strings.TrimSuffix(lane, ">")
 }
@@ -753,7 +796,12 @@ var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes
 // interest is any topic a caller names and the stored topics drive both the listener's fan-out and
 // the session's own consumer filter. Every other stream subject is deliberately absent, which
 // TestEveryStreamSubjectIsClassifiedForInterestRegistration names one by one, so a new stream
-// subject carrying a session's payload cannot be added without listing it here.
+// subject carrying a session's payload cannot be added without listing it here. The four
+// per-session forms (contracts.PerSessionFormOf) carry one session's payload too and are absent on
+// purpose: they lie on lanes a session follows, Dispatch's and GitHub's among them, so refusing a
+// follow that reaches another session's form would refuse a follow of notifications.dispatch.> or
+// of a pull request's GitHub subjects whole. A follow keeps every event it covers, and the relay
+// withholds a form's copy from every session but the one its subject names.
 var privateStreamSubjects = []string{
 	// Each session's own inbox: Dispatch's routes, follower and author copies, and every
 	// message sent to one session (contracts.AgentSubject, and contracts.LegacyAgentSubject in
@@ -892,17 +940,18 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the notification subjects the stream carries, excluding the role lanes
-// and the listener's own lanes, the kept one and the resume one: the list every consumer filter
-// built over the notification subjects uses. The stream's own list, which carries both of those
-// lanes too, is StreamCarriedSubjects.
+// StreamSubjects reports the list every consumer filter over the notification subjects takes, the
+// listener's durable's among them: the notification subjects the stream carries (streamSubjects)
+// and the two envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept,
+// resume and takeover lanes are in no filter. The stream's own list is StreamCarriedSubjects.
 func StreamSubjects() []string {
-	return slices.Clone(streamSubjects)
+	return slices.Concat(streamSubjects, streamFilterLanes)
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects and the listener's own kept and resume lanes. A caller that builds or
-// checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// the notification subjects and the listener's own kept, resume and takeover lanes, and neither
+// envoy lane every consumer filter names (streamFilterLanes). A caller that builds or checks the
+// stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }

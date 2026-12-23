@@ -259,10 +259,11 @@ func envoyReceipt(item contracts.Envelope) bool {
 // one, a restart at its own ack floor plus one (RestartAtFloor, which writes no resume record),
 // the fresh mode's record start, and the client's own acknowledged floor plus one that a
 // registration states are each past only what was acknowledged; a session with none of those
-// starts at the first message the stream holds on its own agent subject, in either form, a role
-// forward's copy among them, or at the stream's first sequence (bus.SessionConsumers.Ensure). So
-// a consumer never starts past a copy its session was not handed. Reading such a successor as not
-// taken instead would wake a session that read its message at every relay restart during a hold.
+// starts at the first message the stream holds on any of its own subjects
+// (bus.SessionOwnSubjects), a role forward's copy among them, or at the stream's first sequence
+// (bus.SessionConsumers.Ensure). So a consumer never starts past a copy its session was not
+// handed. Reading such a successor as not taken instead would wake a session that read its
+// message at every relay restart during a hold.
 // A successor started at or below the copy will be given it and has not taken it yet, which this
 // reports as not taken: the wake that follows costs a mark on a live claim, or the resume of a
 // claim in its release, where reading it as taken costs the wake (listenerWake and

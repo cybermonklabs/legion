@@ -56,7 +56,7 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	t.Cleanup(client.Close)
 
 	after := streamConfig(t, js)
-	for _, subject := range append(slices.Clone(deployedSubjects), bus.StreamSubjects()...) {
+	for _, subject := range append(slices.Clone(deployedSubjects), bus.StreamCarriedSubjects()...) {
 		if !slices.Contains(after.Subjects, subject) {
 			t.Fatalf("stream subjects = %v, missing %q", after.Subjects, subject)
 		}
@@ -103,7 +103,7 @@ func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T
 	}
 	t.Cleanup(client.Close)
 	after := streamConfig(t, js)
-	for _, subject := range append(slices.Clone(deployedSubjects), bus.StreamSubjects()...) {
+	for _, subject := range append(slices.Clone(deployedSubjects), bus.StreamCarriedSubjects()...) {
 		if !slices.Contains(after.Subjects, subject) {
 			t.Fatalf("stream subjects = %v, missing %q", after.Subjects, subject)
 		}

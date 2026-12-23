@@ -63,7 +63,7 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 			}
 			for _, topics := range [][]string{row, requested} {
 				got := bus.SessionConsumerFilters(sessionConsumerFilter(parent, topics))
-				want := []string{agent + parent, agent + "*." + parent, legacy}
+				want := append(bus.SessionOwnSubjects(parent), legacy)
 				slices.Sort(got)
 				slices.Sort(want)
 				if !slices.Equal(got, want) {
@@ -204,6 +204,131 @@ func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testi
 			}
 			if !slices.Contains(filter, contracts.LegacyAgentSubject(session)) {
 				t.Errorf("the filter %v lacks the session's own agent subject", filter)
+			}
+		})
+	}
+}
+
+// A session's consumer filter takes each of its own per-session forms beside its agent subject in
+// either form, whether or not the deployed stream captures the form's lane, and the reduction the
+// consumer carries (bus.SessionConsumerFilters) keeps every follow exactly as it covers its events:
+// no filter is wider than a follow, as the filter expands it, or than an own subject, except a
+// merge inside a form's lane, where the relay withholds a copy that names another session. A follow
+// of all of Dispatch's lane contains the session's Dispatch form and takes it in. GitHub's follows
+// are expanded by kind (contracts.GithubSessionTopics), and the merge-state form's kind token,
+// merge_state, is no GitHub kind, so its own filter stays beside them. A Dispatch follow with a
+// wildcard family under one project overlaps the session's Dispatch form without containing it, and
+// the reduction would merge the two into a filter over all of Dispatch's lane, so it is followed as
+// the lane's other families under that project. Another session's form, literal or under a
+// wildcard project, is a follow like any other.
+func TestASessionsReducedFilterTakesItsOwnFormsAndKeepsEveryFollowExact(t *testing.T) {
+	t.Parallel()
+	const session = "ses_own_forms"
+	const dispatchOwn = "notifications.dispatch.agent.*.ses_own_forms"
+	own := []string{
+		"notifications.agent.*.ses_own_forms",
+		"notifications.agent.ses_own_forms",
+		dispatchOwn,
+		"notifications.envoy.brokerwake.ses_own_forms",
+		"notifications.envoy.notice.*.ses_own_forms",
+		"notifications.github._._.merge_state.ses_own_forms.>",
+	}
+	ownWith := func(filters ...string) []string { return append(slices.Clone(own), filters...) }
+	ownWithoutDispatchWith := func(filters ...string) []string {
+		return append(slices.DeleteFunc(slices.Clone(own), func(subject string) bool { return subject == dispatchOwn }), filters...)
+	}
+	// lanes are the forms' lanes, the one place a follow may merge with an own form.
+	lanes := []string{"notifications.dispatch.agent.>", "notifications.github._._.merge_state.>", "notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
+	const (
+		everyRepository = "notifications.github.>"
+		repository      = "notifications.github.acme.widgets.>"
+		pullRequest     = "notifications.github.acme.widgets.pr.7.>"
+		sessionKinds    = "notifications.github.*.*.*.ses_own_forms.>"
+		otherLiteral    = "notifications.dispatch.agent.INFRA.ses_other_forms"
+		otherWildcard   = "notifications.dispatch.agent.*.ses_other_forms"
+	)
+	for _, tc := range []struct {
+		name   string
+		topics []string
+		// followed is what the topics are followed as: each as it is, or its expansion.
+		followed []string
+		want     []string
+	}{
+		{name: "a session with no row", want: own},
+		{
+			name:     "a follow of all of Dispatch's lane",
+			topics:   []string{"notifications.dispatch.>"},
+			followed: []string{"notifications.dispatch.>"},
+			want:     ownWithoutDispatchWith("notifications.dispatch.>"),
+		},
+		{
+			name:     "a follow of all of GitHub's lane",
+			topics:   []string{everyRepository},
+			followed: contracts.GithubSessionTopics(everyRepository),
+			want:     ownWith(contracts.GithubSessionTopics(everyRepository)...),
+		},
+		{
+			name:     "a repository's follow",
+			topics:   []string{repository},
+			followed: contracts.GithubSessionTopics(repository),
+			want:     ownWith(contracts.GithubSessionTopics(repository)...),
+		},
+		{
+			name:     "a pull request's follow",
+			topics:   []string{pullRequest},
+			followed: []string{pullRequest},
+			want:     ownWith(pullRequest),
+		},
+		{
+			name:     "a follow of every kind of every repository under the session's id",
+			topics:   []string{sessionKinds},
+			followed: contracts.GithubSessionTopics(sessionKinds),
+			want:     ownWith(contracts.GithubSessionTopics(sessionKinds)...),
+		},
+		{
+			name:   "a Dispatch follow of every family of one project",
+			topics: []string{"notifications.dispatch.*.INFRA.>"},
+			followed: []string{
+				"notifications.dispatch.document.INFRA.>",
+				"notifications.dispatch.issue.INFRA.>",
+				"notifications.dispatch.project.INFRA.>",
+				"notifications.dispatch.record.INFRA.>",
+				"notifications.dispatch.server.INFRA.>",
+			},
+			want: ownWith(
+				"notifications.dispatch.document.INFRA.>",
+				"notifications.dispatch.issue.INFRA.>",
+				"notifications.dispatch.project.INFRA.>",
+				"notifications.dispatch.record.INFRA.>",
+				"notifications.dispatch.server.INFRA.>",
+			),
+		},
+		{
+			name:     "another session's literal form and Dispatch's form lane of one project",
+			topics:   []string{otherLiteral, "notifications.dispatch.agent.INFRA.>"},
+			followed: []string{otherLiteral, "notifications.dispatch.agent.INFRA.>"},
+			want:     ownWithoutDispatchWith("notifications.dispatch.agent.>"),
+		},
+		{
+			name:     "another session's form under every project",
+			topics:   []string{otherWildcard},
+			followed: []string{otherWildcard},
+			want:     ownWith(otherWildcard),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := bus.SessionConsumerFilters(sessionConsumerFilter(session, tc.topics))
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("the consumer of %s following %v filters on\n%q\nwant\n%q", session, tc.topics, got, want)
+			}
+			bounds := append(slices.Clone(own), tc.followed...)
+			for _, filter := range got {
+				within := func(bound string) bool { return bus.SubjectContains(bound, filter) }
+				if !slices.ContainsFunc(bounds, within) && !slices.ContainsFunc(lanes, within) {
+					t.Errorf("the filter %s is wider than every follow %v and every own subject, and lies in no form's lane", filter, tc.followed)
+				}
 			}
 		})
 	}

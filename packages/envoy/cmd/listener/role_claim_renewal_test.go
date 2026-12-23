@@ -338,8 +338,8 @@ func TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim(t *testin
 
 // largestShapeServerFilterCeiling is how many filter subjects a registration of topics may hand the
 // server, over all the configurations of its session consumer it sends: half as many again as its
-// topics. The registration of shapetest.Topics sends one configuration of 1,602 filters for its
-// 1,609 topics (five runs under the race detector), so the ceiling, 2,413, leaves it half again as
+// topics. The registration of shapetest.Topics sends one configuration of 1,606 filters for its
+// 1,609 topics (one run without the race detector), so the ceiling, 2,413, leaves it half again as
 // many. It refuses a doubling: a configuration sent twice, or every topic given a second filter,
 // hands the server about 3,200.
 func largestShapeServerFilterCeiling(topics int) int { return topics * 3 / 2 }
@@ -432,8 +432,8 @@ func (w *consumerConfigs) read(t *testing.T) (configs, filters int) {
 const reduceAllocsChildEnv = "ENVOY_TEST_LARGEST_SHAPE_REDUCE_ALLOCS_CHILD"
 
 // consumerFilterAllocsPerTopic is how many allocations sessionConsumerFilter may make for each
-// topic of shapetest.Planned: half again the 23.95 a topic it makes now (38,559 for 1,610 topics,
-// three runs under the race detector, alone). That is the filter rules read for each topic, the
+// topic of shapetest.Planned: half again the 24.00 a topic it makes now (38,641 for 1,610 topics,
+// one run without the race detector, alone). That is the filter rules read for each topic, the
 // forms and provenance of each, and one reduction with provenance (bus.SessionConsumerReduction).
 // It refuses that work done twice over. The reduction INFRA-1555 replaced made about 30,000 a topic
 // over this shape.
@@ -442,9 +442,9 @@ const consumerFilterAllocsPerTopic = 36
 // reduceAllocsPerTopic is how many allocations the consumer's own reduction of that filter
 // (bus.SessionConsumerFilters) may make for each topic of shapetest.Planned: half again the 2.01 a
 // topic it makes now, the forms of each subject and one split of each form into its tokens, a
-// ceiling of 4,830 against 3,229. It is set to refuse a split of the subjects of every pair
+// ceiling of 4,830 against 3,243. It is set to refuse a split of the subjects of every pair
 // weighed, which the reduction INFRA-1555 replaced made, about 30,300 a topic. A second split of
-// each form (1,612 allocations more, 4,841) is refused only by 11 allocations, so a saving of 12
+// each form (1,618 allocations more, 4,861) is refused only by 31 allocations, so a saving of 32
 // elsewhere would let it through: the ceiling is no guard against a change that small.
 const reduceAllocsPerTopic = 3
 
@@ -457,10 +457,11 @@ const reduceAllocsPerTopic = 3
 // registration makes them, over shapetest.Planned, the topics a registration of the largest shape
 // plans. So the list the second call reduces is the one the registration computes, and not a list
 // built to stand for it. sessionConsumerFilter leaves the role lane out by the same code that
-// leaves it out of a registration, and puts the session's agent subject first, so the agent subject
-// is in the list twice: 1,610 subjects in 1,612 forms, the agent subject's two forms counted twice,
-// which are 1,609 topics in 1,610 forms held once each. They reduce to the 1,602 filters
-// TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim counts on the server. A
+// leaves it out of a registration, and puts the session's own subjects first
+// (bus.SessionOwnSubjects: its agent subject in either form and its four per-session forms), so
+// the agent subject's two forms are in the list more than once: 1,615 subjects in 1,618 forms.
+// They reduce to the 1,606 filters TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim
+// counts on the server. A
 // registration makes this computation more than once (planWithoutLeftOut does it on the plan as
 // well), each time at this cost.
 //

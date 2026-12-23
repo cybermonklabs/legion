@@ -3135,6 +3135,11 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	if consumerInfo.Config.FilterSubject != "" || !slices.Equal(consumerInfo.Config.FilterSubjects, bus.StreamSubjects()) {
 		t.Fatalf("migrated consumer filters = %#v", consumerInfo.Config)
 	}
+	for _, lane := range []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"} {
+		if !slices.Contains(consumerInfo.Config.FilterSubjects, lane) {
+			t.Fatalf("migrated consumer filters = %q, want %s among them: the listener's durable names each envoy lane before the stream captures it", consumerInfo.Config.FilterSubjects, lane)
+		}
+	}
 	if consumerInfo.Config.InactiveThreshold != consumerInactiveThreshold {
 		t.Fatalf("migrated consumer inactive threshold = %v, want %v", consumerInfo.Config.InactiveThreshold, consumerInactiveThreshold)
 	}

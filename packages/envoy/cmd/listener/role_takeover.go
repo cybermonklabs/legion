@@ -563,7 +563,7 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 
 // takeoverRecordRefresh is how old a takeover record's last write may be before a pass that
 // changed nothing of it writes it again (runTakeoverPass): one that read nothing new on the
-// previous holder's subject, and one that copies nothing because the record's previous holder
+// previous holder's own subjects, and one that copies nothing because the record's previous holder
 // holds the role, which writes the time it found that holder (bus.TakeoverRecord.HolderSeenAt).
 // It is well inside the stream's age limit, so no record that is not finished ages out of the
 // stream for as long as some listener runs a pass of it at least every 72 hours less this, however
@@ -583,12 +583,15 @@ type takeoverPassResult struct {
 
 // runTakeoverPass returns the stored record after one pass, whether its passes are done for now,
 // and whether it may have stored a copy on the record's kept lane. A pass can finish for now
-// when it reaches the end of the previous holder's subject or finds that a later sweep must try again.
+// when it reaches the end of the previous holder's own subjects or finds that a later sweep must
+// try again. The previous holder's own subjects (bus.SessionOwnSubjects) are its agent subject in
+// either form and its per-session forms, which the pass reads as one subject, in stream order
+// (ownSubjectScan).
 //
-// After an ordinary record's hour, the pass reads the last stored sequence on the previous
-// holder's subject. It finishes without reading the claim if nothing remains at or after Next.
-// Otherwise it scans through that bound, including the last message, with the usual claim and
-// floor checks. The role forward fence ensures eligible forwards are already stored.
+// After an ordinary record's hour, the pass reads the highest last stored sequence over the
+// previous holder's own subjects. It finishes without reading the claim if nothing remains at or
+// after Next. Otherwise it scans through that bound, including the last message, with the usual
+// claim and floor checks. The role forward fence ensures eligible forwards are already stored.
 //
 // While the claim (readRoleClaimHolder) names the record's
 // previous holder - its claim did not land yet or at all, or the role went back to it - the pass
@@ -611,7 +614,7 @@ type takeoverPassResult struct {
 // deletes a consumer and creates it again within moments - the first message stored maxRoleKeepWindow
 // before the record's base time: the claim's time, or the last time a pass found the previous
 // holder holding the role again (HolderSeenAt) where that is later, since it read its messages
-// until then. It then reads the previous holder's agent subject from there, at most the
+// until then. It then reads the previous holder's own subjects from there, at most the
 // configuration's scan bound (keptScanBound) of messages, and copies each role message of the
 // record's role stored within its keep time before that base time or later. With no keep header
 // that window is roleKeepWindow (keepTakenRoleFrame, keptCopyWindow). Such a pass writes the
@@ -640,16 +643,17 @@ type takeoverPassResult struct {
 // registration that lands while the pass runs, through this listener or another one, ends it
 // before its next copy; such a pass sets the record back as the start does (setBack).
 //
-// Third, it copies more of the replaced session's subject (takenFrame): a role message of any role
-// goes to that role's kept lane, for the role's next live holder, a drain of each such lane
-// starting once the pass ends; and a message to the session itself goes to the successor's own
-// agent subject (handOverDirectFrame), however long before the claim it was stored past where the
-// pass starts, since a message to a session has no hour.
+// Third, it copies more of the replaced session's own subjects (takenFrame): a role message of
+// any role goes to that role's kept lane, for the role's next live holder, a drain of each such
+// lane starting once the pass ends; and a message to the session itself, a copy on one of its
+// per-session forms among them, goes to the successor's own agent subject (handOverDirectFrame),
+// however long before the claim it was stored past where the pass starts, since a message to a
+// session has no hour.
 //
 // Fourth, where the replaced session's floor is unknown its pass starts at the first message the
-// stream holds on that session's subject, not three hours before the claim: a message to the
-// session stored earlier and never read is handed over too, at the cost of handing over again
-// what the session read in the stream's retention.
+// stream holds on any of that session's own subjects, not three hours before the claim: a message
+// to the session stored earlier and never read is handed over too, at the cost of handing over
+// again what the session read in the stream's retention.
 //
 // Fifth, its life is handoverRecordLife, the stream's retention, and not the keep window: a
 // message sent to the replaced session after the claim's hour is handed over too, since nothing
@@ -723,14 +727,13 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return written(record, true, nil)
 	}
-	agent := contracts.LegacyAgentSubject(record.Previous)
 	bounded := lifeOver && !handover
 	var last uint64
 	if bounded {
 		var err error
-		last, err = cfg.client.LastStoredSequence(ctx, agent)
+		last, err = lastOwnSequence(ctx, cfg.client, record.Previous)
 		if err != nil {
-			return result, fmt.Errorf("read the end of %s: %w", agent, err)
+			return result, err
 		}
 		if last == 0 || last < record.Next {
 			record.Finished = true
@@ -760,7 +763,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	base := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt))
 	next := record.Next
 	if next == 0 {
-		start, missed, err := takeoverStart(ctx, cfg, record, agent, base.Add(-maxRoleKeepWindow), handover)
+		start, missed, err := takeoverStart(ctx, cfg, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
 			return result, err
 		}
@@ -798,16 +801,17 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return nil
 	}
+	scan := newOwnSubjectScan(cfg.client, record.Previous, last)
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
-		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
+		message, err := scan.next(ctx, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			reachedEnd = true
 			break
 		}
 		if err != nil {
-			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
+			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
 		}
-		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
+		frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
 		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 			kind = takenNone
 		}
@@ -892,15 +896,16 @@ const (
 	passRefused
 )
 
-// takeoverStart is where a record's first pass reads the previous holder's subject from: the
-// sequence after the floor of its session consumer, or after the floor the listener recorded when
-// it deleted that consumer (bus.Client.SessionReadFloor). With neither, missed is set on a record
-// whose earlier pass did not miss yet, so the pass ends and the next one reads the consumer again;
-// and on one that did, the start is the first message stored at or after since on the subject (a
-// stored-message read by start time), or for a handover the first message the stream holds on the
-// subject at all, or 0 for a subject that holds none: the floor is unknown, and eligible
-// messages the previous holder already read may be copied too.
-func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, agent string, since time.Time, handover bool) (uint64, bool, error) {
+// takeoverStart is where a record's first pass reads the previous holder's own subjects
+// (bus.SessionOwnSubjects) from: the sequence after the floor of its session consumer, or after
+// the floor the listener recorded when it deleted that consumer (bus.Client.SessionReadFloor).
+// With neither, missed is set on a record whose earlier pass did not miss yet, so the pass ends
+// and the next one reads the consumer again; and on one that did, the start is the lowest over
+// those subjects of the first message stored at or after since (a stored-message read by start
+// time), or for a handover of the first message the stream holds there at all, or 0 where they
+// hold none: the floor is unknown, and eligible messages the previous holder already read may be
+// copied too.
+func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
 			return 0, false, err
@@ -916,21 +921,23 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if !record.FloorMissed {
 		return 0, true, nil
 	}
-	var first bus.StoredMessage
 	from := since.UTC().Format(time.RFC3339)
 	if handover {
 		from = "its first message"
-		first, err = cfg.client.NextStoredMessage(ctx, agent, 1)
-	} else {
-		first, err = cfg.client.FirstStoredMessageSince(ctx, agent, since)
 	}
+	first, err := firstOwnStored(record.Previous, func(subject string) (bus.StoredMessage, error) {
+		if handover {
+			return cfg.client.NextStoredMessage(ctx, subject, 1)
+		}
+		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
+	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s from %s: %w", agent, from, err)
+		return 0, false, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
 	}
-	return first.Sequence, false, nil
+	return first, false, nil
 }
 
 // writeTakeoverRecord writes record on stored's subject while that subject's newest message is
@@ -963,7 +970,7 @@ func roleOfLaneTopic(topic string) (string, bool) {
 	return role, role != ""
 }
 
-// takenKind is what a takeover pass does with one message of the previous session's agent subject
+// takenKind is what a takeover pass does with one message of the previous session's own subjects
 // (takenFrame).
 type takenKind uint8
 
@@ -977,25 +984,30 @@ const (
 	takenDirectCopy
 )
 
-// takenFrame reads data, a message stored on previous's own agent subject, as a pass of a record
-// of role copies it, and returns the frame with what the pass does with it. A role message of role
-// (readRoleFrame) is copied to role's kept lane, read field by field (roleFrame.envelope): a
-// message the listener's wire rules or the envelope's own refuse is still copied for the role's
-// next holder, as the session relay and the kept lane's walk take it. On a handover record
-// (handover) a role message of any other role is copied too, to that role's lane, and a message
-// that is no role message and whose envelope names one of previous's own agent subjects as its
-// topic (messageToSession) - a direct message to the session, or a dead letter sent to it - is
-// copied to the session that replaced previous. A message whose role no read can tell is copied
-// nowhere, and so is any other message: a forward of a topic the session followed is that
-// topic's, which the session that replaced it registers for itself.
-func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, takenKind) {
+// takenFrame reads data, a message stored on subject, one of previous's own subjects
+// (bus.SessionOwnSubjects), as a pass of a record of role copies it, and returns the frame with
+// what the pass does with it. A subject under a per-session form's prefix that names no session
+// is no one's, and its message is copied nowhere. A role message of role (readRoleFrame) is copied
+// to role's kept lane, read field by field (roleFrame.envelope): a message the listener's wire
+// rules or the envelope's own refuse is still copied for the role's next holder, as the session
+// relay and the kept lane's walk take it. On a handover record (handover) a role message of any
+// other role is copied too, to that role's lane, and a message that is no role message and is one
+// to previous itself (messageToSession) - a direct message to the session, a dead letter sent to
+// it, or a copy on one of its per-session forms - is copied to the session that replaced
+// previous. A message whose role no read can tell is copied nowhere, and so is any other message:
+// a forward of a topic the session followed is that topic's, which the session that replaced it
+// registers for itself.
+func takenFrame(subject string, data []byte, role, previous string, handover bool) (roleFrame, takenKind) {
+	if session, underForm := formSession(subject); underForm && session == "" {
+		return roleFrame{}, takenNone
+	}
 	frame, err := readRoleFrame(data)
 	switch {
 	case err != nil:
 		return roleFrame{}, takenNone
 	case frame.role != "" && (frame.role == role || handover):
 		return frame, takenRoleCopy
-	case frame.role == "" && handover && messageToSession(frame, previous):
+	case frame.role == "" && handover && messageToSession(frame, subject, previous):
 		return frame, takenDirectCopy
 	}
 	return roleFrame{}, takenNone

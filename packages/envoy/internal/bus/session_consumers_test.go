@@ -132,13 +132,14 @@ func TestReduceFilterSubjects(t *testing.T) {
 // The list is shapetest.Planned, the topics a registration of the largest shape plans, in the
 // forms SessionConsumerFilters gives them: 1,610 topics, the role lane and the agent subject
 // among them, in 1,612 forms, which reduce to 1,604 filters. A registration reduces another list
-// (cmd/listener's sessionFilter): it leaves the role lane out, and puts the session's agent subject
-// first, so the agent subject is in its list twice. That list is 1,610 subjects in 1,612 forms, the
-// agent subject's two forms counted twice; held once each, 1,609 topics in 1,610 forms, which
-// reduce to the 1,602 filters that cmd/listener's
-// TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim counts on the server. The two
-// forms more here are the role lane's. They sort last and overlap nothing, so they add pairs that
-// are each weighed once and change neither the bound's meaning nor a drop.
+// (cmd/listener's sessionFilter): it leaves the role lane out, and puts the session's own subjects
+// first (SessionOwnSubjects: its agent subject in either form and its four per-session forms), so
+// the agent subject's two forms are in its list more than once. That list is 1,615 subjects in
+// 1,618 forms, which reduce to the 1,606 filters that cmd/listener's
+// TestARegistrationOfTheLargestShapeInProductionStillRenewsItsClaim counts on the server. The
+// forms that list has and this one lacks are the per-session forms; the two this one has and that
+// one lacks are the role lane's, which sort last and overlap nothing, so they add pairs that are
+// each weighed once and change neither the bound's meaning nor a drop.
 func TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce(t *testing.T) {
 	t.Parallel()
 	topics := shapetest.Planned("legion-controller", "ses_largest_holder")

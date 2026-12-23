@@ -2095,9 +2095,10 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 	}
 }
 
-// sessionConsumerFilter is the subjects sessionID's consumer filters on: its agent subject in the
-// old form (contracts.LegacyAgentSubject), and every one of topics, the topics of the session's
-// interest row, whatever the deployed stream captures. It reads no subjects of the deployed
+// sessionConsumerFilter is the subjects sessionID's consumer filters on: its own subjects
+// (bus.SessionOwnSubjects: its agent subject in either form and its per-session forms, the envoy
+// lanes among them), and every one of topics, the topics of the session's interest row, whatever
+// the deployed stream captures. It reads no subjects of the deployed
 // stream, so every build of the filter - a registration's (consumerFor), each rebuild from the
 // stored row (storedRowFilter: storedFilterStep, sessionRelays.storedFilter, registeredTarget)
 // and both passes of a fenced write - builds the same filter from the same row, and a narrowing of
@@ -2170,13 +2171,15 @@ func sessionConsumerFilter(sessionID string, topics []string) []string {
 // (contracts.GithubSessionTopics), after the rest is decided, so what is left out is named as the
 // row spells it: the CI kind's copies carry each CI delivery's body whole, the busiest subjects of
 // the lane, and the Event Streams events are ones a session would not read, so a session follows
-// either kind only by naming it (notifications.github.acme.widgets.ci.>, ….stream.>).
+// either kind only by naming it (notifications.github.acme.widgets.ci.>, ….stream.>). A topic of
+// Dispatch's lane whose family token is a wildcard is expanded there too, where it overlaps the
+// session's own Dispatch form (appendFollowFilters).
 func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			expanded = append(expanded, topic)
+			expanded = appendFollowFilters(expanded, sessionID, topic)
 			continue
 		}
 		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)
@@ -2184,18 +2187,19 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	return expanded, leftOut
 }
 
-// sessionFilterLeftOut is what sessionFilter leaves out of topics, read without its GitHub
-// expansion, which leaves nothing out.
+// sessionFilterLeftOut is what sessionFilter leaves out of topics, read without its expansions of
+// GitHub's and Dispatch's lanes, which leave nothing out.
 func sessionFilterLeftOut(sessionID string, topics []string) []filterLeftOut {
 	_, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	return leftOut
 }
 
-// sessionFilterUnexpanded is sessionFilter with its topics of GitHub's lane as the row spells
-// them, before contracts.GithubSessionTopics expands their wildcard kind.
+// sessionFilterUnexpanded is sessionFilter with its topics of GitHub's and Dispatch's lanes as
+// the row spells them, before contracts.GithubSessionTopics and appendFollowFilters expand them.
 func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []filterLeftOut) {
-	filter := make([]string, 0, len(topics)+1)
-	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
+	own := bus.SessionOwnSubjects(sessionID)
+	filter := make([]string, 0, len(topics)+len(own))
+	filter = append(filter, own...)
 	var leftOut []filterLeftOut
 	for _, topic := range topics {
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {

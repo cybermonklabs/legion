@@ -738,7 +738,8 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 // currently holds the role), a direct agent subject, or the general interest fanout. Before all
 // three, a copy left to a session's own consumer is decided by the hold alone
 // (deliveryMessage.consumerCopy, consumer_hold.go): this listener delivers it to nobody, and what
-// it owes is the session's wake where that consumer did not take it.
+// it owes is the session's wake where that consumer did not take it. A copy stored on a
+// per-session form is routed by its subject before its topic is read (formDelivery).
 //
 // cfg arrives by value, so every handler built from one config shares the set of agent messages
 // held back for the agent wait and for the sessions' consumers, the guards one role's drains
@@ -775,6 +776,10 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		if form, ok := contracts.PerSessionFormOf(message.subject); ok {
+			formDelivery(cfg, message, item, form.Session)
+			return
+		}
 		// The stream captures every agent subject, so it also stores each forward a sender made to
 		// a session's agent subject while keeping the envelope's own topic: a role message the
 		// lane or the publish route forwarded to its holder. The stored copy is the holder's own,

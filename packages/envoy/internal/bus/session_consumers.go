@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -55,8 +56,8 @@ const (
 	// floor, since the reaper's pass and the sweep's own period come on top of the horizon; one
 	// that derives nothing keeps the hour, under which the server may remove a consumer the
 	// sweep would have recorded, and such a session comes back at the first message the stream
-	// still holds on its own agent subject, or at the stream's first sequence if its interest row
-	// was stopped (create).
+	// still holds on any of its own subjects (SessionOwnSubjects), or at the stream's first
+	// sequence if its interest row was stopped (create).
 	SessionConsumerInactiveThreshold = 1 * time.Hour
 )
 
@@ -986,7 +987,7 @@ type judgedEnd struct {
 // call of its own.
 //
 // A seq past read's end is read against again, because read can trail it: in create, a message
-// stored after read can be the first one on the session's agent subject (firstOwnMessage), which a
+// stored after read can be the first one on the session's own subjects (firstOwnMessage), which a
 // start of 0 is then fixed to; in keepAtFloor, read was joined before the consumer's info was read
 // (RestartAtFloor); and on every path, read is the copy of the stream of the server that answered
 // it, while the position came from a consumer's leader's copy, which can be ahead (pastEndWait).
@@ -1880,10 +1881,10 @@ type consumerStart struct {
 // rather than a pending one a restart left (RestartAtFloor). A sequence of 0 starts it at the floor the
 // session's resume record holds (SessionResumeSubject) plus one; when the stream holds no record
 // of this stream's own identity, at the stream's first sequence if the session's stored interest
-// row was stopped, otherwise at the first sequence the stream holds on the session's own agent
-// subject in either form (firstOwnMessage); and when it holds none of those either, at the sequence
-// after the stream's last, which delivers what the stream stores from then on, as DeliverNew does
-// (Ensure).
+// row was stopped, otherwise at the first sequence the stream holds on any of the session's own
+// subjects (SessionOwnSubjects, firstOwnMessage); and when it holds none of those either, at the
+// sequence after the stream's last, which delivers what the stream stores from then on, as
+// DeliverNew does (Ensure).
 //
 // A stopped session starts at the stream's first sequence so it gets messages stored on its kept
 // topics while it was away. A resume record and a message expire at the same age, so when the
@@ -1943,13 +1944,12 @@ type consumerStart struct {
 // (jetstream.ErrConsumerExists, which Ensure then updates) - writes neither, so each line is one
 // create the server confirmed.
 //
-// An agent subject is one session's alone and no message can be stored there before the session id
+// Each own subject is one session's alone and no message can be stored there before the session id
 // exists, so that start reaches back no further than the session itself and hands it what was
-// stored for it before it could register - a message published while its NATS connection was down,
-// or one that raced its first registration - which is what sjawhar/legion#2720's sweep delivered
-// before this release removed the sweep (dispatch://INFRA-771). A session whose consumer was
-// deleted and whose resume record still matches the stream starts at that floor plus one and is
-// handed nothing it had acked.
+// stored for it before it could register: a message published while its NATS connection was down,
+// one that raced its first registration, or a copy on one of its per-session forms stored before
+// anything reached its agent subject. A session whose consumer was deleted and whose resume record
+// still matches the stream starts at that floor plus one and is handed nothing it had acked.
 func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, filters []string, start consumerStart) (SessionConsumerStart, error) {
 	planned, err := s.planCreate(ctx, sessionID, name, filters, start)
 	if err != nil {
@@ -2091,15 +2091,36 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	return start, nil
 }
 
-// firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in
-// either form (contracts.TopicForms of contracts.LegacyAgentSubject: the old form, and the new
-// one under any project), and none when it holds nothing there. It makes one stored-message read
-// per form, which creates nothing on the server: a read's nats.ErrMsgNotFound is the stream
-// holding nothing on that form, no failure, and a session nothing was ever sent to starts at none,
-// the stream's end. Any other error is returned.
+// SessionOwnSubjects is every filter subject that carries sessionID's own messages, in one order:
+// its agent subject in either form (contracts.TopicForms of contracts.LegacyAgentSubject), then
+// the four per-session forms under any project or repository - Dispatch's
+// (notifications.dispatch.agent.*.<session>), the merge-state form
+// (notifications.github._._.merge_state.<session>.>), the broker's wake
+// (notifications.envoy.brokerwake.<session>) and the notice lane
+// (notifications.envoy.notice.*.<session>) - each written from the form's prefix, since a form's
+// builder refuses the wildcards a filter holds. The two envoy lanes are among them whether or not
+// the deployed stream captures them (streamFilterLanes). It is the listener's one list of them:
+// a session's consumer filter (cmd/listener), the first message its consumer starts at
+// (firstOwnMessage), a takeover pass of the session and the session reaper's count read it.
+func SessionOwnSubjects(sessionID string) []string {
+	subjects := make([]string, 0, 6)
+	subjects = append(subjects, contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))...)
+	return append(subjects,
+		native.DispatchAgentPrefix+"*."+sessionID,
+		native.GithubMergeStatePrefix+sessionID+".>",
+		native.BrokerWakePrefix+sessionID,
+		native.NoticePrefix+"*."+sessionID,
+	)
+}
+
+// firstOwnMessage is the first sequence the stream holds on any of sessionID's own subjects
+// (SessionOwnSubjects), and none when it holds nothing on any. It makes one stored-message read
+// per subject, which creates nothing on the server: a read's nats.ErrMsgNotFound is the stream
+// holding nothing on that subject, one no stream subject captures among them, no failure, and a
+// session nothing was ever sent to starts at none, the stream's end. Any other error is returned.
 func (s *SessionConsumers) firstOwnMessage(ctx context.Context, sessionID string, none uint64) (uint64, error) {
 	first := none
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
+	for _, subject := range SessionOwnSubjects(sessionID) {
 		switch stored, err := s.client.NextStoredMessage(ctx, subject, 1); {
 		case err == nil:
 			first = min(first, stored.Sequence)

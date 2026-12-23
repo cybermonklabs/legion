@@ -78,3 +78,25 @@ func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 		t.Fatalf("the read subjects %q do not capture a topic under %s", subjects, added)
 	}
 }
+
+// The two envoy lanes, the broker's wake and the notice lane, are in the list every consumer
+// filter over the notification subjects takes (StreamSubjects), the listener's durable's among
+// them, and in nothing the stream carries: not in the stream's own subjects
+// (StreamCarriedSubjects), which a listener's start captures with no read of the consumers, nor in
+// a retention durable's filters, which come from them. So the stream stores nothing on either lane
+// until an operator's held update captures it, and every consumer already names it then.
+func TestTheEnvoyLanesAreFilteredAndNotCarried(t *testing.T) {
+	t.Parallel()
+	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}
+	for _, lane := range lanes {
+		if !slices.Contains(StreamSubjects(), lane) {
+			t.Errorf("StreamSubjects() = %q, want %s among them: every consumer filter names the lane before the stream captures it", StreamSubjects(), lane)
+		}
+		if slices.Contains(StreamCarriedSubjects(), lane) {
+			t.Errorf("StreamCarriedSubjects() = %q, want no %s among them: a listener's start would capture it with no read of the consumers", StreamCarriedSubjects(), lane)
+		}
+		if filters := RetentionDurableConfig().FilterSubjects; slices.ContainsFunc(filters, func(filter string) bool { return SubjectsOverlap(filter, lane) }) {
+			t.Errorf("the retention durable's filters %q reach %s, which the stream does not carry", filters, lane)
+		}
+	}
+}

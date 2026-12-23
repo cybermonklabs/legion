@@ -144,7 +144,7 @@ func TestARoleMarkIsReadAsTheClaimKeyOfTheRoleItNames(t *testing.T) {
 			if err != nil || frame.role != c.key {
 				t.Errorf("readRoleFrame of a message marked %q answers role %q and %v; want %q, the key roleOfLaneTopic gives its topic", c.mark, frame.role, err, c.key)
 			}
-			if frame, kind := takenFrame(data, c.key, "ses_marked", false); kind != takenRoleCopy || frame.envelope().EventID != "evt-mark" {
+			if frame, kind := takenFrame(contracts.LegacyAgentSubject("ses_marked"), data, c.key, "ses_marked", false); kind != takenRoleCopy || frame.envelope().EventID != "evt-mark" {
 				t.Errorf("a takeover pass of role %s takes the message marked %q: %v (event %q); want it taken to the role's lane", c.key, c.mark, kind, frame.envelope().EventID)
 			}
 		})
@@ -341,7 +341,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	if got := frame.envelope(); !reflect.DeepEqual(got, want) {
 		t.Errorf("the relay's copy reads\n%+v\nwant every field its sender wrote\n%+v", got, want)
 	}
-	if taken, kind := takenFrame(data, "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.envelope(), want) {
+	if taken, kind := takenFrame(contracts.LegacyAgentSubject("ses_after"), data, "reader", "ses_after", false); kind != takenRoleCopy || !reflect.DeepEqual(taken.envelope(), want) {
 		t.Errorf("a takeover pass takes it as %v and copies\n%+v\nwant every field its sender wrote\n%+v", kind, taken.envelope(), want)
 	}
 }
