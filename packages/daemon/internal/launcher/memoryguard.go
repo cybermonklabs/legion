@@ -232,22 +232,8 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 // only at the place in the tree its process holds (podClassifier.classify,
 // controllerClassifier.classify), never on its own, but in the words of a task's working copy's
 // detached CodeGraph build, which tell it wherever it runs (codegraphBuild).
-const (
-	// shimArgument is a role's shim, `legion worker-shim`.
-	shimArgument = "worker-shim"
-	// ompHelperPrefix starts the first argument of each helper Oh My Pi starts from its own
-	// executable. ompEvalKernel is the one such helper the guard may end: the kernel of Oh My
-	// Pi's JavaScript eval tool runs the code the agent writes, as a Python kernel does, so its
-	// memory is the agent's work and not Oh My Pi's own.
-	ompHelperPrefix = "__omp_worker_"
-	ompEvalKernel   = "__omp_worker_js_eval_process"
-	// claudeBridgeArgument is a Claude Code role's agent, `legion claude-bridge -- claude …`
-	// (claudelaunch.Argv), whose child is `claude`; claudeMCPServerSuffix ends the first
-	// argument of Claude Code's MCP server, `bun <plugin dir>/dist/envoy-channel.js`
-	// (claudelaunch.MCPConfig).
-	claudeBridgeArgument  = "claude-bridge"
-	claudeMCPServerSuffix = "/claude-envoy/dist/envoy-channel.js"
-)
+// shimArgument is a role's shim, `legion worker-shim`.
+const shimArgument = "worker-shim"
 
 // podClassifier is the issue pod's memoryguard.Classifier: which processes the guard must spare,
 // and whose role each process is. A process is known by its place in the process tree first and by
@@ -642,41 +628,10 @@ func flagValue(options []string, name string) string {
 	return ""
 }
 
-// protectAgent spares agent, a direct child of the shim (a role's in an issue pod, the one
-// generation in the controller's), and what runs under it that is the agent's own rather than its
-// work: under a Claude Code bridge, `claude` and its MCP server; under Oh My Pi, every helper
-// reached from the agent through a chain of helpers, since a helper starts helpers of its own (the
-// daemon broker starts the LSP multiplexer). What a helper runs that is no helper (the
-// multiplexer's gopls), the eval kernel wherever it runs with all it starts, and a helper's name
-// under the agent's command, which no chain of helpers reaches, stay the agent's work.
 func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected map[int]bool) {
-	protected[agent.PID] = true
-	if argument(agent, 1) == claudeBridgeArgument {
-		for _, p := range t.Children(agent.PID) {
-			protected[p.PID] = true
-			for _, server := range t.Children(p.PID) {
-				if strings.HasSuffix(argument(server, 1), claudeMCPServerSuffix) {
-					protected[server.PID] = true
-				}
-			}
-		}
-		return
-	}
-	// The walk goes down from the agent through helpers alone and takes each pid once: the scan
-	// reads one process at a time, so a pid reused between two reads can make the parent links a
-	// loop.
-	parents := []int{agent.PID}
-	for seen := map[int]bool{agent.PID: true}; len(parents) > 0; {
-		parent := parents[0]
-		parents = parents[1:]
-		for _, p := range t.Children(parent) {
-			if !seen[p.PID] && ompHelper(agent, p) {
-				seen[p.PID] = true
-				protected[p.PID] = true
-				parents = append(parents, p.PID)
-			}
-		}
-	}
+	t.VisitHarnessProcesses(agent, func(p *memoryguard.Process) {
+		protected[p.PID] = true
+	})
 }
 
 // codegraphWarmUp is whether p, a direct child of a role's shim, is the CodeGraph warm-up rather
@@ -754,14 +709,6 @@ func roleAgent(t *memoryguard.Table, shim *memoryguard.Process, exe string) *mem
 // run as `worker-shim`.
 func isShim(exe string, p *memoryguard.Process) bool {
 	return exe != "" && p.Exe == exe && argument(p, 1) == shimArgument
-}
-
-// ompHelper is whether p, a child of agent (a direct child of the shim) or of one of agent's
-// helpers, is one of Oh My Pi's own helpers: the agent's executable run with a helper's first
-// argument other than the eval kernel's.
-func ompHelper(agent, p *memoryguard.Process) bool {
-	first := argument(p, 1)
-	return p.Exe != "" && p.Exe == agent.Exe && strings.HasPrefix(first, ompHelperPrefix) && first != ompEvalKernel
 }
 
 // argument is p's argument i, "" where it has none.

@@ -188,6 +188,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Each role's processes start in their own control group, so changing process groups or starting a new session does not escape a freeze.
   The launcher stays outside these groups, handles freeze requests on its owner connection, and keeps the owner's nonce in memory so a cold boot cannot answer with an old value.
   A drain signal from outside the actor reports to the owner without ending the launcher.
+  Actor mode does not start Kubernetes workspace helpers outside the role groups or serve owner workspace reads.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.
   The cache checks that history in a repository of exactly the files its `/tar` streams, once for each snapshot, and names the snapshot's digest on each `/tar` of it; a pod skips its own `git fsck` only where its clone holds that digest's refs, packs and indexes and no other ref.

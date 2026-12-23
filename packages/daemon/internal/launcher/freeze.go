@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -19,10 +20,10 @@ const actorCommandBudget = 10 * time.Second
 type ActorRefresh func(ctx context.Context, role string, generation uint64) error
 
 type actorControl struct {
-	root  string
-	drain atomic.Bool
-	mu    sync.Mutex
-	nonce string
+	root   string
+	drains atomic.Uint64
+	mu     sync.Mutex
+	nonce  string
 }
 
 func (a *actorControl) nonceCommand(cmd shimwire.LauncherNonce) shimwire.LauncherNonceResult {
@@ -59,38 +60,79 @@ func (m *manager) actorCommand(ctx context.Context, frame shimwire.Frame) shimwi
 
 type admissionLink struct {
 	net.Conn
-	reader   *shimwire.Reader
-	writer   *shimwire.Writer
+	writer   *json.Encoder
+	replies  chan shimwire.WorkerAdmissionResult
+	closing  chan struct{}
+	ended    chan struct{}
+	stop     sync.Once
+	readErr  error // Read after ended closes.
 	sequence uint64
 }
 
-func (a *admissionLink) exchange(ctx context.Context, cmd shimwire.LauncherAdmission) (shimwire.LauncherAdmissionResult, error) {
-	a.sequence++
-	cmd.Sequence = a.sequence
-	deadline, _ := ctx.Deadline()
-	if err := a.SetDeadline(deadline); err != nil {
-		return shimwire.LauncherAdmissionResult{}, err
+func newAdmissionLink(conn net.Conn) *admissionLink {
+	a := &admissionLink{Conn: conn, writer: json.NewEncoder(conn), replies: make(chan shimwire.WorkerAdmissionResult),
+		closing: make(chan struct{}), ended: make(chan struct{})}
+	go a.read()
+	return a
+}
+
+func (a *admissionLink) read() {
+	defer close(a.ended)
+	reader := shimwire.NewReader(a.Conn)
+	for {
+		line, err := reader.ReadLine()
+		var reply shimwire.WorkerAdmissionResult
+		if err == nil {
+			err = json.Unmarshal(line, &reply)
+		}
+		if err != nil {
+			a.readErr = err
+			return
+		}
+		select {
+		case a.replies <- reply:
+		case <-a.closing:
+			a.readErr = net.ErrClosed
+			return
+		}
 	}
-	if err := a.writer.WriteFrame(cmd); err != nil {
-		return shimwire.LauncherAdmissionResult{}, err
+}
+
+func (a *admissionLink) Close() error {
+	a.stop.Do(func() { close(a.closing) })
+	return a.Conn.Close()
+}
+
+func (a *admissionLink) exchange(ctx context.Context, cmd shimwire.LauncherAdmission) (shimwire.WorkerAdmissionResult, error) {
+	if err := ctx.Err(); err != nil {
+		return shimwire.WorkerAdmissionResult{}, err
+	}
+	a.sequence++
+	deadline, _ := ctx.Deadline()
+	if err := a.SetWriteDeadline(deadline); err != nil {
+		return shimwire.WorkerAdmissionResult{}, err
+	}
+	if err := a.writer.Encode(shimwire.WorkerAdmission{Sequence: a.sequence, Request: cmd}); err != nil {
+		// A partial frame cannot be retried on this socket.
+		_ = a.Close()
+		return shimwire.WorkerAdmissionResult{}, err
 	}
 	for {
-		frame, err := readFrame(a.reader)
-		if err != nil {
-			return shimwire.LauncherAdmissionResult{}, err
+		select {
+		case <-ctx.Done():
+			return shimwire.WorkerAdmissionResult{}, ctx.Err()
+		case <-a.ended:
+			return shimwire.WorkerAdmissionResult{}, a.readErr
+		case reply := <-a.replies:
+			if reply.Sequence < a.sequence {
+				continue // A reply to a timed-out request may still arrive.
+			}
+			if reply.Sequence != a.sequence || reply.Result.TransitionID != cmd.TransitionID ||
+				(reply.Result.Error == "" && reply.Result.Closed != cmd.Closed) {
+				return shimwire.WorkerAdmissionResult{}, errors.New("admission reply does not match the request")
+			}
+			return reply, nil
 		}
-		result, ok := frame.(shimwire.LauncherAdmissionResult)
-		if !ok {
-			return result, fmt.Errorf("unexpected admission reply %T", frame)
-		}
-		if result.Sequence != cmd.Sequence {
-			continue // A reply to a timed-out request may still arrive.
-		}
-		if result.TransitionID != cmd.TransitionID || (result.Error == "" && result.Closed != cmd.Closed) {
-			return result, errors.New("admission reply does not match the request")
-		}
-		result.Sequence = 0
-		return result, nil
 	}
 }
 
@@ -100,6 +142,11 @@ func (m *manager) setAdmission(parent context.Context, cmd shimwire.LauncherAdmi
 	if cmd.TransitionID == "" || (m.transitionID != "" && m.transitionID != cmd.TransitionID) {
 		m.mu.Unlock()
 		result.Error = "admission transition does not match"
+		return result
+	}
+	if m.freezerErr != nil {
+		result.Error = m.freezerErr.Error()
+		m.mu.Unlock()
 		return result
 	}
 	if m.freezeRequested {
@@ -116,18 +163,18 @@ func (m *manager) setAdmission(parent context.Context, cmd shimwire.LauncherAdmi
 	if active != nil {
 		ctx, cancel := context.WithTimeout(parent, actorCommandBudget)
 		defer cancel()
-		var err error
-		result, err = active.admission.exchange(ctx, cmd)
+		reply, err := active.admission.exchange(ctx, cmd)
 		if err != nil {
-			result = shimwire.LauncherAdmissionResult{TransitionID: cmd.TransitionID, Closed: cmd.Closed, Error: err.Error()}
-		}
-		if result.Error == "" && cmd.Closed && result.IdleProcs != nil {
-			result.Background, err = active.group.sample(time.Now(), result.IdleProcs)
-			if err != nil {
-				result.Error = err.Error()
+			result.Error = err.Error()
+		} else {
+			result = reply.Result
+			if result.Error == "" && cmd.Closed && reply.IdleProcs != nil {
+				result.Background, err = active.group.sample(time.Now(), reply.IdleProcs)
+				if err != nil {
+					result.Error = err.Error()
+				}
 			}
 		}
-		result.IdleProcs = nil
 	}
 	if result.Error == "" {
 		m.mu.Lock()
@@ -158,6 +205,12 @@ func (m *manager) changeFreeze(ctx context.Context, command, id string) error {
 		m.mu.Unlock()
 		return errors.New("freeze transition does not match")
 	}
+	stale := m.staleGroup
+	if stale != nil && command != shimwire.TypeLauncherRestart {
+		err := m.freezerErr
+		m.mu.Unlock()
+		return err
+	}
 	if command == shimwire.TypeLauncherFreeze {
 		if !closed {
 			m.mu.Unlock()
@@ -179,10 +232,12 @@ func (m *manager) changeFreeze(ctx context.Context, command, id string) error {
 		m.mu.Unlock()
 	case shimwire.TypeLauncherThaw:
 		if requested && active != nil {
-			if refresh := m.cfg.RefreshActorRole; refresh != nil {
-				if err := refresh(ctx, m.role, active.generation); err != nil {
-					return fmt.Errorf("refresh frozen role %s: %w", m.role, err)
-				}
+			refresh := m.cfg.RefreshActorRole
+			if refresh == nil {
+				return errors.New("actor role credential refresh is not configured")
+			}
+			if err := refresh(ctx, m.role, active.generation); err != nil {
+				return fmt.Errorf("refresh frozen role %s: %w", m.role, err)
 			}
 			if err := active.group.setFrozen(ctx, false); err != nil {
 				return err
@@ -204,8 +259,19 @@ func (m *manager) changeFreeze(ctx context.Context, command, id string) error {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
+		} else if stale != nil {
+			if err := stale.kill(); err != nil {
+				return err
+			}
+			if err := stale.waitEvent(ctx, "populated", "0"); err != nil {
+				return err
+			}
+			if err := stale.remove(); err != nil {
+				m.logf("launcher: remove the cgroup of role %s: %v", m.role, err)
+			}
 		}
 		m.mu.Lock()
+		m.staleGroup, m.freezerErr = nil, nil
 		m.transitionID, m.admissionClosed, m.frozen, m.freezeRequested = "", false, false, false
 		m.mu.Unlock()
 	}

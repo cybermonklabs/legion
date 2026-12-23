@@ -182,15 +182,31 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
-	managers, err := newManagers(cfg, pids)
-	if err != nil {
-		return err
-	}
+	var managers []*manager
+	var actor *actorControl
+	ready := make(chan struct{})
 	if cfg.Actor {
+		actor = &actorControl{}
+		stop, err := watchActorDrain(func(count uint64) {
+			actor.drains.Add(count)
+			select {
+			case <-ready:
+				for _, m := range managers {
+					go func() { _ = m.state() }()
+				}
+			default:
+				// The first health report carries the count even before dial.
+			}
+		})
+		if err != nil {
+			return err
+		}
+		defer stop()
 		root, err := ownCgroup()
 		if err != nil {
 			return fmt.Errorf("launcher: actor cgroup: %w", err)
 		}
+		actor.root = root
 		group, err := newRoleCgroup(root)
 		if err != nil {
 			return err
@@ -201,20 +217,16 @@ func Run(ctx context.Context, cfg Config) error {
 		if err := errors.Join(err, group.remove()); err != nil {
 			return fmt.Errorf("launcher: actor freezer unavailable: %w", err)
 		}
-		actor := &actorControl{root: root}
+	}
+	managers, err = newManagers(cfg, pids)
+	if err != nil {
+		return err
+	}
+	if actor != nil {
 		for _, m := range managers {
 			m.actor = actor
 		}
-		stop, err := watchActorDrain(func() {
-			actor.drain.Store(true)
-			for _, m := range managers {
-				go func() { _ = m.state() }()
-			}
-		})
-		if err != nil {
-			return err
-		}
-		defer stop()
+		close(ready)
 	}
 	// PID 1 adopts every orphan of its PID namespace and must reap it. The single-role form, the
 	// controller's pod without a writer audience, runs its one role's processes in this
@@ -257,7 +269,10 @@ func Run(ctx context.Context, cfg Config) error {
 	// container holds a lock yet. Only a launcher that is the container's first process sweeps,
 	// as only that one runs the memory guard below, since only it sees every process that may
 	// hold a lock; any other logs a line instead (serveGitLockSweep).
-	locks := serveGitLockSweep(ctx, managers)
+	var locks <-chan struct{}
+	if !cfg.Actor {
+		locks = serveGitLockSweep(ctx, managers)
+	}
 	// The pod's one memory guard, before the test database and any role start, so it watches
 	// both from their first process; only a launcher that is the container's first process runs
 	// one, as only that one runs the reaper above, and any other logs a line instead
@@ -294,7 +309,10 @@ func Run(ctx context.Context, cfg Config) error {
 	// still running. Only a launcher that is the container's first process builds one, as only
 	// that one runs the memory guard, or in a microVM pod the guest watch in its place, and the
 	// lock sweep above, and any other logs a line instead.
-	trim := serveVolumeTrim(ctx, managers[0], pids)
+	var trim <-chan struct{}
+	if !cfg.Actor {
+		trim = serveVolumeTrim(ctx, managers[0], pids)
+	}
 	var running sync.WaitGroup
 	for _, m := range managers {
 		running.Add(1)
@@ -314,8 +332,12 @@ func Run(ctx context.Context, cfg Config) error {
 	// The trimmer watches the same context as the roles and is stopped beside them rather than
 	// after them: worker_stop_timeout_seconds is the pod's termination grace as well as each
 	// role's own --stop-grace, and the roles are given it whole.
-	<-trim
-	<-locks
+	if trim != nil {
+		<-trim
+	}
+	if locks != nil {
+		<-locks
+	}
 	<-watching
 	return ctx.Err()
 }
@@ -545,7 +567,7 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
+		ResumesBySession: true, ReadsWorkspace: !m.cfg.Actor, ActsAfterGiveUp: true,
 		Freezes: m.actor != nil,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
@@ -801,6 +823,8 @@ func (c Config) validate() error {
 		return errors.New("launcher: no pod UID")
 	case c.Actor && (c.RolesDir == "" || c.MicroVM):
 		return errors.New("launcher: --actor needs --roles-dir and is not an Agent Sandbox --microvm")
+	case c.Actor && (c.TestPostgres || c.TestPostgresDisk):
+		return errors.New("launcher: test database not yet available in actor mode")
 	}
 	if err := c.validateMetadata(); err != nil {
 		return err
@@ -1052,6 +1076,7 @@ type manager struct {
 	freezeRequested bool
 	frozen          bool
 	freezerErr      error
+	staleGroup      *roleCgroup
 	// credentialRead, where a test sets it, is called after each read of the role's gh files that
 	// a start's wait makes (awaitGitHubCredential), with whether the read found the start's token,
 	// once the wait has asked its mark for the last time: a case waits on it for a read it must
@@ -1225,7 +1250,7 @@ func (m *manager) state() error {
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
 	if m.actor != nil {
-		state.Health = &shimwire.LauncherHealth{TransitionID: m.transitionID, Frozen: m.frozen, Drain: m.actor.drain.Load()}
+		state.Health = &shimwire.LauncherHealth{TransitionID: m.transitionID, Frozen: m.frozen, Drains: m.actor.drains.Load()}
 	}
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid}
@@ -1738,6 +1763,9 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.child = nil
 		m.lastExit = &exit
 		m.freezerErr = active.freezerErr
+		if active.freezerErr != nil {
+			m.staleGroup = active.group
+		}
 	}
 	// The generation's credentials end with it. Its agent wrote under the directory, so nothing
 	// there is followed (rolefile.RemoveTree).

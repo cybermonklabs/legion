@@ -275,6 +275,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	defer s.drainCommands()
 	defer s.stop()
 	if cfg.Admission != nil {
+		s.dedupe.EnableAdmissionTracking()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -526,12 +527,13 @@ func (s *shim) fromDaemon(line []byte) {
 		s.toChild(line)
 		return
 	}
-	switch f := frame.(type) {
-	case shimwire.Prompt:
-		if s.cfg.Admission != nil && s.admission.closed != "" {
+	if s.cfg.Admission != nil && s.admission.closed != "" {
+		if shimwire.StartsTurn(frame) {
 			s.admission.held = append(s.admission.held, bytes.Clone(line))
 			return
 		}
+	}
+	switch f := frame.(type) {
 	case shimwire.Shutdown:
 		s.terminate("the daemon's shutdown")
 		return
@@ -557,12 +559,6 @@ func (s *shim) fromDaemon(line []byte) {
 func (s *shim) forwardDaemon(frame shimwire.Frame, line []byte) {
 	s.order.Lock()
 	forward, replies := s.dedupe.DaemonFrame(frame)
-	if prompt, ok := frame.(shimwire.Prompt); ok && forward && s.cfg.Admission != nil {
-		if s.admission.pending == nil {
-			s.admission.pending = make(map[string]struct{})
-		}
-		s.admission.pending[prompt.ID] = struct{}{}
-	}
 	for _, reply := range replies {
 		s.toDaemon(reply)
 	}
@@ -927,9 +923,6 @@ func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, si
 		}
 	}
 	s.order.Lock()
-	if s.cfg.Admission != nil {
-		s.admission.observe(frame)
-	}
 	owed := s.dedupe.AgentFrame(frame)
 	written := make([][][]byte, 0, 1+len(owed))
 	written = append(written, lines)

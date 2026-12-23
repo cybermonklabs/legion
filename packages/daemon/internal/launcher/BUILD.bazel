@@ -160,6 +160,10 @@ go_test(
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(["TestRoleFreezerHoldsDetachedWriter"]),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep
@@ -169,7 +173,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":launcher"],
     env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
-    env_inherit = ["LEGION_TEST_FREEZER_CGROUP"],  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     tags = [
@@ -260,6 +263,26 @@ go_test_part(
     tools = [
         "go",
         "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "launcher_freezer_test",
+    size = "medium",
+    of = "launcher_test",
+    args = [
+        "-test.run",
+        anchored(["TestRoleFreezerHoldsDetachedWriter"]),
+    ],
+    data = [],
+    deadline = 120,
+    env_inherit = ["LEGION_TEST_FREEZER_CGROUP"],
+    services = [],
+    tags = [
+        "no-test-services",
+        "requires-userns",
+        "x86_64",
     ],
 )
 

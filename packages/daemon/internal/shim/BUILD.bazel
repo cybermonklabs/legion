@@ -21,6 +21,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -37,6 +38,7 @@ go_test(
     name = "shim_test",
     size = "medium",  # keep
     srcs = [
+        "admission_internal_test.go",
         "admission_test.go",
         "agentpreload_test.go",
         "agentsecrets_test.go",

@@ -240,6 +240,9 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 		close(done)
 		return "", done
 	}
+	if cfg.Actor {
+		return off("watchman not yet available in actor mode")
+	}
 	if !containerInit() {
 		return off("the launcher is pid %d, not the container's first process, so it does not hold the pod's life", os.Getpid())
 	}

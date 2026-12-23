@@ -51,6 +51,34 @@ type Dedupe struct {
 	mu             sync.Mutex
 	delivery       *delivery
 	turnInProgress bool
+	pending        map[turnRequest]struct{}
+}
+
+type turnRequest struct {
+	command string
+	id      string
+}
+
+func turnRequestOf(frame Frame) turnRequest {
+	switch f := frame.(type) {
+	case Prompt:
+		return turnRequest{TypePrompt, f.ID}
+	case Handoff:
+		return turnRequest{TypeHandoff, f.ID}
+	default:
+		return turnRequest{}
+	}
+}
+
+func StartsTurn(frame Frame) bool { return turnRequestOf(frame).command != "" }
+
+// EnableAdmissionTracking is called before the shim's pumps start.
+func (d *Dedupe) EnableAdmissionTracking() { d.pending = make(map[turnRequest]struct{}) }
+
+func (d *Dedupe) TurnOrRequestRunning() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.turnInProgress || len(d.pending) != 0
 }
 
 // DaemonFrame takes a frame the daemon sent and answers two questions: whether OMP should see it,
@@ -61,13 +89,23 @@ type Dedupe struct {
 // answers itself — shutdown, workspace-work, agent-secrets-enrollment, agent-secrets-token and
 // model_totals — are handled before this and never reach it.
 func (d *Dedupe) DaemonFrame(frame Frame) (forward bool, replies []Frame) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pending != nil {
+		request := turnRequestOf(frame)
+		if request.command != "" {
+			defer func() {
+				if forward {
+					d.pending[request] = struct{}{}
+				}
+			}()
+		}
+	}
 	prompt, ok := frame.(Prompt)
 	if !ok || prompt.ID == "" || prompt.DeliveryID == "" {
 		return true, nil
 	}
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.delivery == nil || d.delivery.id != prompt.DeliveryID {
 		// A delivery the shim has not seen: record it and let OMP have it. The shim carries one
 		// delivery, so a new one supersedes whatever it was carrying (worker-shim.ts:372-377).
@@ -125,8 +163,13 @@ func (d *Dedupe) AgentFrame(frame Frame) []Frame {
 	defer d.mu.Unlock()
 	switch f := frame.(type) {
 	case Response:
-		return d.observeResponse(f)
+		local := f.Command == TypePrompt && (d.pending != nil || d.delivery != nil) && finishedLocally(f)
+		if f.Command == TypeHandoff || (f.Command == TypePrompt && (!f.Success || local)) {
+			delete(d.pending, turnRequest{f.Command, f.ID})
+		}
+		return d.observeResponse(f, local)
 	case PromptResult:
+		delete(d.pending, turnRequest{TypePrompt, f.ID})
 		d.observeResult(f)
 	case AgentStart:
 		if !d.turnInProgress && d.delivery != nil && d.delivery.turnWasIdle &&
@@ -148,7 +191,7 @@ func (d *Dedupe) AgentFrame(frame Frame) []Frame {
 // under the answered request's id, with no turn run, after the fanned-out answers, so the daemon
 // reads a prompt that ran no turn on the one path every other such prompt takes (its
 // prompt_result) and drops what it knew of this record, which the answer has just ended here.
-func (d *Dedupe) observeResponse(response Response) []Frame {
+func (d *Dedupe) observeResponse(response Response, local bool) []Frame {
 	if response.Command != TypePrompt || d.delivery == nil ||
 		!slices.Contains(d.delivery.requestIDs, response.ID) {
 		return nil
@@ -156,7 +199,6 @@ func (d *Dedupe) observeResponse(response Response) []Frame {
 	// Read before the refusal clears the record: the requests still waiting are owed the answer
 	// either way.
 	requestIDs := d.delivery.requestIDs
-	local := finishedLocally(response)
 	if !response.Success || local {
 		// A refused prompt is not a delivery, and nor is one OMP finished without a turn: nothing
 		// will ever start for either, so the daemon's next send of the id must reach OMP.

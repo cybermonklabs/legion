@@ -6,6 +6,8 @@ A source language alone is no reason to choose x86_64.
 Playwright preparation is .github/scripts/dispatch-e2e-prepare.sh, which reads the leg's manifest facts and no label: `playwright` (a test reaches `//packages/dispatch:e2e_data`) builds the contracts bundle; `dispatch_host`, from the tag `leg-prepare:dispatch-host` on a Dispatch Playwright target that runs on the host, installs packages/dispatch's Chromium and pulls the pinned Postgres image; `docs_chromium`, from the tag `leg-prepare:docs-chromium` on `//docs/site:build`, installs docs/site's Chromium.
 A new target gets a preparation by declaring its tag; no list of names in a script decides it.
 
+The role freezer's test declares `LEGION_TEST_FREEZER_CGROUP` on `launcher_freezer_test`. Its leg delegates one child cgroup of the hosted job and makes only that subtree writable in Bazel's sandbox. The test joins the subtree before starting the detached writer. Preparation fails if the runner cannot delegate it; a run without a cgroup must not report a pass in CI.
+
 ## Earlier Dispatch builds
 
 Each leg, as every leg of the three test jobs, fetches HEAD's and main's history and the release tags without their files right after its checkout ([the comparison base](ci-job-targets.md#the-comparison-base)).

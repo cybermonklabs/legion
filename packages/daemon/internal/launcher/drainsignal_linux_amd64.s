@@ -11,12 +11,14 @@ TEXT ·drainRestorerPC(SB),NOSPLIT,$0-8
 	RET
 
 // Linux calls with siginfo_t in SI. A user-space sender cannot send
-// SI_USER or SI_KERNEL with a fabricated PID to another process.
+// these kernel signal codes with a fabricated PID to another process.
 TEXT drainHandler<>(SB),NOSPLIT|NOFRAME,$0
 	CMPL 16(SI), $0                // si_pid
 	JNE done
 	MOVL 8(SI), AX                 // si_code
 	CMPL AX, $0                    // SI_USER
+	JEQ notify
+	CMPL AX, $-6                   // SI_TKILL
 	JEQ notify
 	CMPL AX, $0x80                 // SI_KERNEL
 	JNE done

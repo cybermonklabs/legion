@@ -741,7 +741,7 @@ func (p *roleProcess) contain(root string) error {
 	if err != nil {
 		return err
 	}
-	p.admission = &admissionLink{Conn: conn, reader: shimwire.NewReader(conn), writer: shimwire.NewWriter(conn)}
+	p.admission = newAdmissionLink(conn)
 	p.cmd.ExtraFiles = append(p.cmd.ExtraFiles, child)
 	return nil
 }

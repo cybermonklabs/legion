@@ -699,23 +699,33 @@ type LauncherState struct {
 type LauncherHealth struct {
 	TransitionID string `json:"transitionId,omitempty"`
 	Frozen       bool   `json:"frozen,omitempty"`
-	Drain        bool   `json:"drain,omitempty"`
+	Drains       uint64 `json:"drains,omitempty"`
 }
 
 type LauncherAdmission struct {
 	TransitionID string `json:"transitionId"`
 	Closed       bool   `json:"closed"`
-	Sequence     uint64 `json:"sequence,omitempty"`
 }
 
 type LauncherAdmissionResult struct {
-	TransitionID string         `json:"transitionId"`
-	Sequence     uint64         `json:"sequence,omitempty"`
-	Closed       bool           `json:"closed"`
-	Turn         bool           `json:"turn"`
-	Background   bool           `json:"background"`
-	IdleProcs    map[int]uint64 `json:"idleProcs,omitempty"`
-	Error        string         `json:"error,omitempty"`
+	TransitionID string `json:"transitionId"`
+	Closed       bool   `json:"closed"`
+	Turn         bool   `json:"turn"`
+	Background   bool   `json:"background"`
+	Error        string `json:"error,omitempty"`
+}
+
+// WorkerAdmission and WorkerAdmissionResult are only exchanged on the
+// inherited launcher–worker socket, never on the daemon connection.
+type WorkerAdmission struct {
+	Sequence uint64            `json:"sequence"`
+	Request  LauncherAdmission `json:"request"`
+}
+
+type WorkerAdmissionResult struct {
+	Sequence  uint64                  `json:"sequence"`
+	Result    LauncherAdmissionResult `json:"result"`
+	IdleProcs map[int]uint64          `json:"idleProcs,omitempty"`
 }
 
 type LauncherFreeze struct {

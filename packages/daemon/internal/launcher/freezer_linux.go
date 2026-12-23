@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -119,51 +120,71 @@ func (g *roleCgroup) watch(done <-chan struct{}) {
 func (g *roleCgroup) sample(now time.Time, idle map[int]uint64) (busy bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	file, err := os.Open(filepath.Join(g.path, "cgroup.procs"))
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
 	seen := make(map[int]sampledProcess, len(g.cpu))
-	scan := bufio.NewScanner(file)
-	for scan.Scan() {
-		pid, err := strconv.Atoi(scan.Text())
-		if err != nil {
-			return false, err
+	if err := g.visitPIDs(func(pid int) error {
+		if _, duplicate := seen[pid]; duplicate {
+			return nil
 		}
 		stat, err := shimwire.ReadProcessStat(pid)
 		if errors.Is(err, os.ErrNotExist) {
-			continue
+			return nil
 		}
 		if err != nil {
-			return false, err
+			return err
 		}
 		prior := g.cpu[pid]
 		used := prior.used
-		if prior.Start != stat.Start {
-			used = time.Time{}
-		}
-		if (prior.Start != stat.Start && stat.CPU != 0) || (prior.Start == stat.Start && prior.CPU != stat.CPU) {
+		if prior.Start != stat.Start || prior.CPU != stat.CPU {
 			used = now
 		}
 		seen[pid] = sampledProcess{ProcessStat: stat, used: used}
 		if idle == nil || busy || stat.State == 'Z' || stat.State == 'X' {
-			continue
+			return nil
 		}
 		inside, err := roleLocalPID(pid)
 		if errors.Is(err, os.ErrNotExist) {
-			continue
+			return nil
 		}
 		if err != nil {
-			return false, err
+			return err
 		}
 		busy = idle[inside] != stat.Start && ((stat.State != 'S' && stat.State != 'I') || now.Sub(used) <= time.Minute)
-	}
-	if err := scan.Err(); err != nil {
+		return nil
+	}); err != nil {
 		return false, err
 	}
 	g.cpu = seen
 	return busy, nil
+}
+
+func (g *roleCgroup) visitPIDs(visit func(int) error) error {
+	return filepath.WalkDir(g.path, func(path string, entry fs.DirEntry, err error) error {
+		if path != g.path && errors.Is(err, os.ErrNotExist) {
+			return nil // The role can remove a child group during enumeration.
+		}
+		if err != nil || !entry.IsDir() {
+			return err
+		}
+		file, err := os.Open(filepath.Join(path, "cgroup.procs"))
+		if path != g.path && errors.Is(err, os.ErrNotExist) {
+			return filepath.SkipDir
+		}
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		scan := bufio.NewScanner(file)
+		for scan.Scan() {
+			pid, err := strconv.Atoi(scan.Text())
+			if err != nil {
+				return err
+			}
+			if err := visit(pid); err != nil {
+				return err
+			}
+		}
+		return scan.Err()
+	})
 }
 
 // NSpid is ordered from the proc mount's PID namespace to the process's own.

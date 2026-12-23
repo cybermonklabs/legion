@@ -15,6 +15,8 @@ TEXT drainHandler<>(SB),NOSPLIT|NOFRAME,$0
 	CBNZW R3, done
 	MOVWU 8(R1), R3                // si_code
 	CBZW R3, notify                // SI_USER
+	CMPW $-6, R3                   // SI_TKILL
+	BEQ notify
 	CMPW $0x80, R3                 // SI_KERNEL
 	BNE done
 notify:

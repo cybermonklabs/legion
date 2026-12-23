@@ -4,6 +4,6 @@ package launcher
 
 import "errors"
 
-func watchActorDrain(func()) (func(), error) {
+func watchActorDrain(func(uint64)) (func(), error) {
 	return nil, errors.New("actor drain handling needs Linux amd64 or arm64")
 }

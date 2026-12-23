@@ -169,6 +169,17 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	t.Cleanup(func() { watchmanRestartDelay = previousDelay })
 	useContainerInit(t, true)
 
+	actorCtx, stopActor := context.WithCancel(context.Background())
+	defer stopActor()
+	actorLog := &lockedBuffer{}
+	actorSocket, actorDone := serveWatchman(actorCtx,
+		Config{Actor: true, RolesDir: rolesDir, Workspace: f.ws, WatchmanDir: stateDir},
+		&roleLog{stdout: actorLog, stderr: actorLog}, &pidGuard{})
+	if actorSocket != "" || !strings.Contains(actorLog.String(), "watchman not yet available in actor mode") {
+		t.Fatalf("actor watchman served a socket or omitted its refusal: socket=%q log=%q", actorSocket, actorLog.String())
+	}
+	awaitClosed(t, actorDone, "actor watchman not to start")
+
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
 	sock, done := serveWatchman(ctx, Config{RolesDir: rolesDir, Workspace: f.ws, WatchmanDir: stateDir}, &roleLog{stdout: log, stderr: log}, &pidGuard{})

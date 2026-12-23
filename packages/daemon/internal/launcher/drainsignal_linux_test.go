@@ -5,6 +5,7 @@ package launcher
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -43,7 +46,7 @@ func TestActorDrainIgnoresSIGTERMFromInside(t *testing.T) {
 			}
 			if err := cmd.Start(); err != nil {
 				if errors.Is(err, syscall.EPERM) && os.Getenv("LEGION_TEST_FREEZER_CGROUP") == "" {
-					t.Skipf("test runner does not permit a private PID namespace: %v", err)
+					skipOutsideCI(t, "test runner does not permit a private PID namespace: %v", err)
 				}
 				t.Fatal(err)
 			}
@@ -72,12 +75,27 @@ func TestActorDrainIgnoresSIGTERMFromInside(t *testing.T) {
 				_ = cmd.Wait()
 				t.Fatalf("actor did not ignore internal SIGTERM: %q", inside)
 			}
-			sent := cmd.Process.Signal(syscall.SIGTERM)
-			outside := got()
-			if err := cmd.Wait(); sent != nil || err != nil || outside != "outside acted" {
-				t.Fatalf("host SIGTERM not reported: send=%v line=%q exit=%v", sent, outside, err)
+			for n := 1; n <= 2; n++ {
+				sent := cmd.Process.Signal(syscall.SIGTERM)
+				if outside := got(); sent != nil || outside != "outside acted" {
+					cancel()
+					_ = cmd.Wait()
+					t.Fatalf("host SIGTERM %d not reported: send=%v line=%q", n, sent, outside)
+				}
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestActorDrainWatchConsumesEveryEvent(t *testing.T) {
+	t.Parallel()
+	cmd := exec.CommandContext(testwait.Context(t), os.Args[0], reentry(t, "TestDrainSignalHelper")...)
+	cmd.Env = append(os.Environ(), drainSignalHelperEnv+"=eventfd")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("drain watcher: %v\n%s", err, output)
 	}
 }
 
@@ -87,17 +105,35 @@ func TestDrainSignalHelper(t *testing.T) {
 		return
 	}
 	signals := make(chan os.Signal, 1)
-	notice := make(chan struct{}, 1)
+	notice := make(chan uint64, 1)
 	if mode == "unfiltered" {
 		signal.Notify(signals, syscall.SIGTERM)
 		defer signal.Stop(signals)
-		go func() { <-signals; notice <- struct{}{} }()
+		go func() { <-signals; notice <- 1 }()
 	} else {
-		stop, err := watchActorDrain(func() { notice <- struct{}{} })
+		stop, err := watchActorDrain(func(count uint64) { notice <- count })
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stop()
+	}
+	if mode == "eventfd" {
+		var word [8]byte
+		binary.NativeEndian.PutUint64(word[:], 1)
+		for n := 1; n <= 2; n++ {
+			if _, err := unix.Write(int(drainEventFD), word[:]); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case count := <-notice:
+				if count != 1 {
+					t.Fatalf("drain notification %d counted %d events, want 1", n, count)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatalf("drain notification %d was not reported", n)
+			}
+		}
+		return
 	}
 	fmt.Println("ready")
 	if err := exec.Command("sh", "-c", "kill -TERM 1").Run(); err != nil {
@@ -110,6 +146,8 @@ func TestDrainSignalHelper(t *testing.T) {
 	case <-time.After(250 * time.Millisecond):
 		fmt.Println("inside ignored")
 	}
-	<-notice
-	fmt.Println("outside acted")
+	for range 2 {
+		<-notice
+		fmt.Println("outside acted")
+	}
 }

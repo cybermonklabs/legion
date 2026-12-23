@@ -5,10 +5,14 @@ package launcher
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -26,7 +30,10 @@ func TestRoleFreezerHoldsDetachedWriter(t *testing.T) {
 	t.Parallel()
 	root := os.Getenv("LEGION_TEST_FREEZER_CGROUP")
 	if root == "" {
-		t.Skip("set LEGION_TEST_FREEZER_CGROUP to a delegated cgroup v2 subtree")
+		skipOutsideCI(t, "set LEGION_TEST_FREEZER_CGROUP to a delegated cgroup v2 subtree")
+	}
+	if err := os.WriteFile(filepath.Join(root, "cgroup.procs"), []byte(strconv.Itoa(os.Getpid())), 0); err != nil {
+		t.Fatalf("join the delegated freezer cgroup %s: %v", root, err)
 	}
 	group, err := newRoleCgroup(root)
 	if err != nil {
@@ -72,6 +79,7 @@ func TestRoleFreezerHoldsDetachedWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	grows(read()) // A process-group stop misses the same writer the freezer must hold.
+	t.Log("control: stopping the process group did not stop the detached writer")
 	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +95,10 @@ func TestRoleFreezerHoldsDetachedWriter(t *testing.T) {
 	}
 	if got := m.actorCommand(ctx, shimwire.LauncherThaw{TransitionID: "save"}).(shimwire.LauncherTransitionResult); !strings.Contains(got.Error, "credential renewal unavailable") {
 		t.Fatalf("thaw after failed credential refresh = %+v", got)
+	}
+	m.cfg.RefreshActorRole = nil
+	if got := m.actorCommand(ctx, shimwire.LauncherThaw{TransitionID: "save"}).(shimwire.LauncherTransitionResult); !strings.Contains(got.Error, "refresh is not configured") {
+		t.Fatalf("thaw without a credential refresh hook = %+v", got)
 	}
 	timer := time.NewTimer(30 * time.Second)
 	defer timer.Stop()
@@ -136,4 +148,118 @@ func TestActorNonceSurvivesAReconnectButNotAColdBoot(t *testing.T) {
 	request(&oldRole, shimwire.LauncherNonce{ID: "write", Value: &nonce}, nonce)
 	request(&newRole, shimwire.LauncherNonce{ID: "read"}, nonce)
 	request(&coldLauncher, shimwire.LauncherNonce{ID: "after-cold-boot"}, "")
+}
+
+func TestRestartWaitsForThePreviousRoleCgroupToEmpty(t *testing.T) {
+	t.Parallel()
+	group := &roleCgroup{path: t.TempDir()}
+	eventPath := filepath.Join(group.path, "cgroup.events")
+	if err := os.WriteFile(filepath.Join(group.path, "cgroup.kill"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePopulation := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(eventPath, []byte("populated "+value+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePopulation("1")
+	launcher, shim := net.Pipe()
+	t.Cleanup(func() { _ = shim.Close() })
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	active := &child{
+		generation: 1, group: group, admission: newAdmissionLink(launcher),
+		done: make(chan struct{}), dir: t.TempDir(),
+	}
+	m := &manager{
+		actor: &actorControl{}, namespaced: true, child: active, transitionID: "recover",
+		private: filepath.Join(t.TempDir(), "absent"), requests: make(map[string]request),
+	}
+	go m.wait(cmd, active)
+	awaitClosed(t, active.done, "the failed generation's wait to report")
+	if active.freezerErr == nil {
+		t.Fatal("the populated cgroup was not recorded as a failed end")
+	}
+
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 50*time.Millisecond)
+	defer cancel()
+	if err := m.changeFreeze(ctx, shimwire.TypeLauncherRestart, "recover"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("restart before the old cgroup emptied: %v, want it to refuse", err)
+	}
+	start := shimwire.LauncherStart{ID: "replacement", Generation: 2, Argv: []string{"sh"}}
+	if got := m.start(testwait.Context(t), start, startMark{}); got.Error != "the actor role is fenced" {
+		t.Fatalf("start before the old cgroup emptied = %+v, want it fenced", got)
+	}
+
+	writePopulation("0")
+	if err := m.changeFreeze(testwait.Context(t), shimwire.TypeLauncherRestart, "recover"); err != nil {
+		t.Fatalf("restart after the old cgroup emptied: %v", err)
+	}
+	if got := m.start(testwait.Context(t), start, startMark{}); !strings.HasPrefix(got.Error, "read the private directory:") {
+		t.Fatalf("start after cgroup cleanup = %+v, want it to reach private directory setup", got)
+	}
+}
+
+func TestAdmissionLinkCanRetryAfterALateReply(t *testing.T) {
+	t.Parallel()
+	launcher, shim := net.Pipe()
+	t.Cleanup(func() { _ = shim.Close() })
+	link := newAdmissionLink(launcher)
+	t.Cleanup(func() { _ = link.Close() })
+	release := make(chan struct{})
+	go func() {
+		enc, dec := json.NewEncoder(shim), json.NewDecoder(shim)
+		for n := range 2 {
+			var req shimwire.WorkerAdmission
+			if dec.Decode(&req) != nil {
+				return
+			}
+			if n == 0 {
+				<-release
+			}
+			if enc.Encode(shimwire.WorkerAdmissionResult{
+				Sequence: req.Sequence,
+				Result:   shimwire.LauncherAdmissionResult{TransitionID: req.Request.TransitionID, Closed: req.Request.Closed},
+			}) != nil {
+				return
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 300*time.Millisecond)
+	defer cancel()
+	cmd := shimwire.LauncherAdmission{TransitionID: "save", Closed: true}
+	_, err := link.exchange(ctx, cmd)
+	close(release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first admission: %v, want the deadline", err)
+	}
+	cmd.Closed = false
+	if reply, err := link.exchange(testwait.Context(t), cmd); err != nil || reply.Result.Error != "" || reply.Result.Closed {
+		t.Fatalf("retry after the delayed close: %+v (%v)", reply, err)
+	}
+}
+
+func TestCgroupIncludesProcessesInChildGroups(t *testing.T) {
+	t.Parallel()
+	group := &roleCgroup{path: t.TempDir()}
+	nested := filepath.Join(group.path, "nest")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, pids := range map[string]string{group.path: "1\n", nested: "2\n"} {
+		if err := os.WriteFile(filepath.Join(path, "cgroup.procs"), []byte(pids), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pids []int
+	if err := group.visitPIDs(func(pid int) error { pids = append(pids, pid); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pids, []int{1, 2}) {
+		t.Fatalf("role cgroup processes = %v, want [1 2]", pids)
+	}
 }

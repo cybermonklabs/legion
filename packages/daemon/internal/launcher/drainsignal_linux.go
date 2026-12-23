@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -24,7 +25,7 @@ func drainRestorerPC() uintptr
 // SA_SIGINFO handler and wake Go through one nonblocking eventfd write.
 // The descriptor belongs to PID 1 until exit, even after its reader stops:
 // a signal already entering the handler must never write a reused descriptor.
-func watchActorDrain(report func()) (func(), error) {
+func watchActorDrain(report func(uint64)) (func(), error) {
 	if !drainInstalled.CompareAndSwap(false, true) {
 		return nil, fmt.Errorf("actor drain signal is already installed")
 	}
@@ -57,8 +58,11 @@ func watchActorDrain(report func()) (func(), error) {
 	go func() {
 		defer close(done)
 		var word [8]byte
-		if _, err := reader.Read(word[:]); err == nil {
-			report()
+		for {
+			if _, err := reader.Read(word[:]); err != nil {
+				return
+			}
+			report(binary.NativeEndian.Uint64(word[:]))
 		}
 	}()
 	return func() { _ = reader.Close(); <-done }, nil

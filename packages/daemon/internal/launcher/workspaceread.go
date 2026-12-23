@@ -178,6 +178,9 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 // command started through its pid guard, so PID 1's reaper leaves its exit to the command's own
 // wait (pidGuard.starter), in a home made for the one read and removed after it.
 func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
+	if m.cfg.Actor {
+		return "", false, nil, errors.New("workspace-work not yet available in actor mode")
+	}
 	dir := m.cfg.Workspace
 	if dir == "" {
 		if dir, err = os.Getwd(); err != nil {
