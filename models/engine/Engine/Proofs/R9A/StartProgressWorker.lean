@@ -79,15 +79,15 @@ private theorem occupiedClaimHasWorkerStart (r : Runner Original) (input : Input
 /-- Same worker and same durable committed request, not merely some work
 on the issue. The exact worker ID remains available until it is either
 used by that worker, or the clause's authorized clearance occurs. -/
-theorem workerStartProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
+theorem workerOwedProgressOrPause (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (service : Temporal r) {limits : Limits} (cfg : (r.state 0).native.limits = some limits) :
-    ∀ n key id, WorkerOwed (r.state n) key id → (fleet (r.state n)).startsOpen →
+    ∀ n key id, WorkerOwed (r.state n) key id →
       JointLaunchAvailability r (project r input) (.worker key id) → ∃ m ≥ n,
       (∃ ticket, ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r (project r input) m id ticket) ∨
       IssueReplaced r m key ∨ (project r input).cancelledStart m id ∨ PausedFrom r m (WorkerOwed · key id) ∨
       (∃ x y, (world (r.state n)).dispatch.issues key.issue = some x ∧
         (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch) := by
-  intro n key id owed _ joint
+  intro n key id owed joint
   apply Classical.byContradiction
   intro no
   obtain ⟨current, admitted, vacant, authority, stamped⟩ := owed
@@ -130,6 +130,17 @@ theorem workerStartProgress (r : Runner Original) (input : InputTrace) (boot : B
     exact ⟨currentAt m later, slots m later, vacancy m later, authorityAt m later, stamped⟩)
   exact no ⟨m, later, Or.inl submitted⟩
 
+theorem workerStartProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (service : Temporal r) {limits : Limits} (cfg : (r.state 0).native.limits = some limits) :
+    ∀ n key id, WorkerOwed (r.state n) key id → (fleet (r.state n)).startsOpen →
+      JointLaunchAvailability r (project r input) (.worker key id) → ∃ m ≥ n,
+      (∃ ticket, ticket.key = key ∧ ticket.role = .worker ∧ SubmittedStart r (project r input) m id ticket) ∨
+      IssueReplaced r m key ∨ (project r input).cancelledStart m id ∨ PausedFrom r m (WorkerOwed · key id) ∨
+      (∃ x y, (world (r.state n)).dispatch.issues key.issue = some x ∧
+        (world (r.state m)).dispatch.issues key.issue = some y ∧ x.modeEpoch ≠ y.modeEpoch) :=
+  fun n key id owed _ joint => workerOwedProgressOrPause r input boot service cfg n key id owed joint
+
+#print axioms workerOwedProgressOrPause
 #print axioms workerStartProgress
 
 end Engine.V7.Contracts.Proofs.R9A

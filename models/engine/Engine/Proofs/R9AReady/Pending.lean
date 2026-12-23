@@ -7,7 +7,7 @@ namespace Engine.V7.Contracts.Proofs.R9AReady
 
 open Engine.V6 TimedFleet R9A
 
-private theorem settlementWritesResult (r : Runner Original) (input : InputTrace) {limits : Limits}
+theorem settlementWritesResult (r : Runner Original) (input : InputTrace) {limits : Limits}
     (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
     (pending : (timed (r.state n)).pending id ticket) (sent : (timed (r.state n)).sent id = some ())
     (settled : StartSettled r (project r input) n id ticket) :
@@ -59,6 +59,7 @@ theorem sentUnansweredIsPending (r : Runner Original) (input : InputTrace) (boot
         have settled := exactSentExit r input boot causal cfg (send + d) id ticket pending sentBit exit
         exact (settlementWritesResult r input cfg (send + d) id ticket pending sentBit settled unanswered).elim
 
+#print axioms settlementWritesResult
 #print axioms sentUnansweredIsPending
 
 end Engine.V7.Contracts.Proofs.R9AReady
