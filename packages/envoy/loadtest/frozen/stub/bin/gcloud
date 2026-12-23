@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# A stand-in for gcloud storage in stub-test.sh: gs://<path> is $STUB_STATE/gcs/<path>, where the
+# out/legion/<run>/ prefix is kept as gcs/<run>.
+set -uo pipefail
+S=${STUB_STATE:?}
+local_of() {
+  local p=${1#gs://}
+  p=${p#theorem-build-io/out/legion/}
+  echo "$S/gcs/$p"
+}
+echo "$(date -u +%T) gcloud $*" >> "$S/calls.log"
+[ "$1" = storage ] || { echo "stub gcloud: no $*" >&2; exit 2; }
+case $2 in
+  cp)
+    src=$(local_of "$3")
+    [ -f "$src" ] || { echo "ERROR: $3 not found" >&2; exit 1; }
+    cp "$src" "$4"
+    ;;
+  rsync)
+    src=$(local_of "$4")
+    [ -d "$src" ] || exit 1
+    mkdir -p "$5" && cp -r "$src"/. "$5"/
+    ;;
+  *) echo "stub gcloud: no $*" >&2; exit 2 ;;
+esac

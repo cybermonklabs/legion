@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# new-run.sh <run dir> <params file> [--smoke]: a run directory for submitter.sh and poller.sh:
+# run.conf is the params file (LABEL, CAP, UNTIMED_CAP, HEAD, BASE and every parameter a render line
+# reads), manifest.jsonl the frozen set's parts with the machine type and CPU platform the params
+# name for c-shaped. With --smoke, the smoke before the frozen set: make-smoke.sh's parts, each named
+# and labelled not-a-reading, under the label <LABEL>-smoke, so neither run's processes take the
+# other's Jobs. It refuses a directory that already holds a run.
+set -euo pipefail
+dir=${1:?usage: new-run.sh <run dir> <params file> [--smoke]} params=${2:?usage: new-run.sh <run dir> <params file> [--smoke]}
+case ${3:-} in
+  '') smoke=0 ;;
+  --smoke) smoke=1 ;;
+  *) echo "new-run.sh: the third word is --smoke, not $3" >&2; exit 1 ;;
+esac
+here=$(cd "$(dirname "$0")" && pwd)
+[ ! -e "$dir/run.conf" ] || { echo "new-run.sh: $dir holds a run already" >&2; exit 1; }
+mkdir -p "$dir"
+cp "$params" "$dir/run.conf"
+[ "$smoke" = 0 ] || (. "$dir/run.conf" && echo "LABEL=$LABEL-smoke" >> "$dir/run.conf")
+(
+  set -a
+  # shellcheck disable=SC1090
+  . "$dir/run.conf"
+  for v in LABEL CAP HEAD BASE CPAGE_HEAD CPAGE_CONTROLS STEP1_CONTROLS CLAG_CONTROLS LIMITS_MEASURE CSHAPED_HARNESS CSHAPED_SEED CSHAPED_MACHINE_TYPE CSHAPED_CPU_PLATFORM; do
+    [ -n "${!v:-}" ] || { echo "new-run.sh: $params names no $v" >&2; exit 1; }
+  done
+  [[ $LABEL =~ ^[a-z0-9]([a-z0-9-]{0,14}[a-z0-9])?$ ]] || { echo "new-run.sh: LABEL $LABEL is no short label value" >&2; exit 1; }
+  if [ "$smoke" = 1 ]; then
+    bash "$here/make-manifest.sh" | bash "$here/make-smoke.sh" > "$dir/manifest.jsonl"
+  else
+    bash "$here/make-manifest.sh" > "$dir/manifest.jsonl"
+  fi
+)
+echo "run $dir: $(wc -l < "$dir/manifest.jsonl") parts, $(jq -s 'map(select(.timed)) | length' "$dir/manifest.jsonl") timed$([ "$smoke" = 0 ] || echo ", a smoke: not a reading")"

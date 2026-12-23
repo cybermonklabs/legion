@@ -1,0 +1,31 @@
+--- a/cshaped.go
++++ b/cshaped.go
+@@ -292,8 +292,9 @@
+ 			return cshapedPlan{}, err
+ 		}
+ 	}
++	shared := cshapedStream(seed, 1)
+ 	if slices.Contains(kinds, cshapedFirst) {
+-		order, cuts := cshapedStream(seed, 1), cshapedStream(seed, 5)
++		order, cuts := shared, cshapedStream(seed, 5)
+ 		for i := range sizes.FirstPairsPerForm * len(forms) {
+ 			pair := cshapedStartPair{Pair: i, Form: forms[i%len(forms)], HeadFirst: cshapedCoin(order)}
+ 			if role == "calibration" {
+@@ -304,7 +305,7 @@
+ 		}
+ 	}
+ 	if slices.Contains(kinds, cshapedComment) {
+-		order := cshapedStream(seed, 2)
++		order := shared
+ 		if commentPerStart == cshapedCommentOne {
+ 			// Each issue's starts in each form, drawn into one order that both sides follow.
+ 			var draws []cshapedStartPair
+@@ -328,7 +329,7 @@
+ 		}
+ 	}
+ 	if slices.Contains(kinds, cshapedWarm) {
+-		order := cshapedStream(seed, 3)
++		order := shared
+ 		for p := range sizes.WarmPairs {
+ 			for _, issue := range issues {
+ 				for _, form := range forms {

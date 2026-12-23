@@ -1,0 +1,10 @@
+--- a/cshaped/cshaped-v26.sh
++++ b/cshaped/cshaped-v26.sh
+@@ -32,7 +32,6 @@
+   printf '%s\n' "${SPLIT:?SPLIT_PART needs SPLIT, the split of the check}" > "$SPLIT_FILE"
+   LIVE_KINDS=$(jq -er --arg p "$SPLIT_PART" '[.parts[] | select(.name == $p)] | if length == 1 then .[0].kinds | join(" ") else error("no one part") end' "$SPLIT_FILE") ||
+     fail "SPLIT holds no one part named $SPLIT_PART"
+-  [ "$ROLE" != record ] || RECORD_STORED=$(jq -r --arg p "$SPLIT_PART" '.parts[] | select(.name == $p) | if .stored then 1 else 0 end' "$SPLIT_FILE")
+   say "SPLIT part=$SPLIT_PART kinds=$LIVE_KINDS record_stored=$RECORD_STORED split=$(jq -c . "$SPLIT_FILE") sha256=$(sha256sum "$SPLIT_FILE" | cut -d' ' -f1)"
+ }
+ [ -z "${SPLIT_PART:-}" ] || split_part

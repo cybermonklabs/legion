@@ -1,0 +1,36 @@
+--- a/cshaped_split.go
++++ b/cshaped_split.go
+@@ -179,18 +179,17 @@
+ 		}
+ 		byPart[part.Name] = i
+ 	}
+-	for _, part := range split.Parts {
+-		if _, ok := byPart[part.Name]; !ok {
+-			return cshapedJudgement{}, fmt.Errorf("part %s (kinds %s) has no Job, so the check has no result", part.Name, strings.Join(part.Kinds, " "))
+-		}
+-	}
+ 	m := len(cshapedSetKinds) * len(ref.Issues) * len(ref.Forms)
+ 	alpha := cshapedFamilyAlpha / float64(m)
+ 	j := cshapedJudgement{Role: ref.Role, M: m, Alpha: alpha, MaxPassing: ref.MaxPassing, DryRun: ref.DryRun}
+ 	judged := map[cshapedSetKey]string{}
+ 	rerun := map[string]bool{}
+ 	for _, part := range split.Parts {
+-		job := jobs[byPart[part.Name]]
++		idx, ok := byPart[part.Name]
++		if !ok {
++			continue
++		}
++		job := jobs[idx]
+ 		if job.Plan.M != m {
+ 			return cshapedJudgement{}, fmt.Errorf("%s: its plan holds m = %d, and the check %d", job.Dir, job.Plan.M, m)
+ 		}
+@@ -220,9 +219,6 @@
+ 		}
+ 		j.Parts = append(j.Parts, cshapedJudgedPart{Name: part.Name, Kinds: part.Kinds, Job: job.Dir, Sets: len(pj.Sets)})
+ 	}
+-	if len(judged) != m {
+-		return cshapedJudgement{}, fmt.Errorf("the parts judge %d sets of the check's %d", len(judged), m)
+-	}
+ 	for _, kind := range cshapedRunKinds {
+ 		if rerun[kind] {
+ 			j.RerunKinds = append(j.RerunKinds, kind)

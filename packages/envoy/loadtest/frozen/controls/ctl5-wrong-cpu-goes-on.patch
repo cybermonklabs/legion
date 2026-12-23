@@ -1,0 +1,10 @@
+--- a/cshaped/cshaped-v26.sh
++++ b/cshaped/cshaped-v26.sh
+@@ -46,7 +46,6 @@
+   cpu=$(grep -m1 'model name' "$CPUINFO" | cut -d: -f2- | sed 's/^ *//')
+   if [ "$cpu" != "$PLACE_CPU" ]; then
+     say "PLACEMENT wrong cpu='$cpu' named='$PLACE_CPU' node=${NODE_NAME:-?}: no read ran; this Job is placed again"
+-    exit 75
+   fi
+   say "PLACEMENT cpu='$cpu' as named node=${NODE_NAME:-?}"
+ }

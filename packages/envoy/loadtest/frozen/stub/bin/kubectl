@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# A stand-in for kubectl in stub-test.sh: the manager (KUBECONFIG set) and the worker (unset) over
+# the files of $STUB_STATE. A created Job runs for its annotation stub/seconds (default 5) and ends
+# with stub/outcome (Complete or Failed); at its end it leaves its pod's log where its Job asks:
+# gcs/<run>/pod.log for a Job with a legion-remote-test/run label, else cloudlog/<job>.log. With
+# stub/vanish=true the manager forgets it as soon as it ends, as after its 3,600 s. Every delete is
+# checked against $STUB_RUN/ends: a delete of a Job with no end file is written to violations.
+set -uo pipefail
+S=${STUB_STATE:?}
+mkdir -p "$S/jobs" "$S/gcs" "$S/cloudlog"
+now=$(date +%s)
+args=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -n) shift 2 ;;
+    --ignore-not-found | --wait=false) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+side=worker
+[ -n "${KUBECONFIG:-}" ] && side=manager
+echo "$(date -u +%T) $side $*" >> "$S/calls.log"
+
+# The node a Job's pod lands on, the node's machine type and the CPU its JOB line names: stub-node-0
+# is c4d-highmem-96 with AMD EPYC 9B45, stub-node-1 the same type with AMD EPYC 9B14, stub-node-2 an
+# n2d-standard-32.
+node_of() { echo "stub-node-$(($(cksum <<< "$1" | cut -d' ' -f1) % 3))"; }
+type_of() { if [ "$1" = stub-node-2 ]; then echo n2d-standard-32; else echo c4d-highmem-96; fi; }
+cpu_of() { if [ "$1" = stub-node-1 ]; then echo 'AMD EPYC 9B14'; else echo 'AMD EPYC 9B45'; fi; }
+
+# status <job file>: the Job with its status as of now, or nothing where the manager forgot it. A Job
+# with stub/guard=true stands for the run script's own CPU guard: off stub-node-0 it ends Failed with
+# a PLACEMENT line.
+status() {
+  local f=$1 created secs outcome end run name vanish guard line=""
+  IFS='|' read -r name created secs outcome run vanish guard < <(jq -r '[.metadata.name, .stub_created, (.metadata.annotations["stub/seconds"] // "5"), (.metadata.annotations["stub/outcome"] // "Complete"), (.metadata.labels["legion-remote-test/run"] // ""), (.metadata.annotations["stub/vanish"] // "false"), (.metadata.annotations["stub/guard"] // "false")] | map(tostring) | join("|")' "$f")
+  if [ "$guard" = true ] && [ "$(node_of "$name")" != stub-node-0 ]; then
+    outcome=Failed secs=2
+    line="STUB-PLACEMENT wrong cpu='$(cpu_of "$(node_of "$name")")' named='AMD EPYC 9B45' node=$(node_of "$name"): no read ran; this Job is placed again"
+  fi
+  end=$((created + secs))
+  if [ "$now" -ge "$end" ]; then
+    if [ ! -f "$S/ended-$name" ]; then
+      touch "$S/ended-$name"
+      if [ -n "$run" ]; then
+        mkdir -p "$S/gcs/$run"
+        printf 'stub log of %s\n%s\nLEGION_REMOTE_TEST_EXIT=0\n' "$name" "$line" > "$S/gcs/$run/pod.log"
+        echo evidence > "$S/gcs/$run/artifacts.tar.gz"
+      else
+        printf 'stub log of %s\n%s\nEVIDENCE gs://stub-bucket/ev/%s/evidence.tar.gz script_exit=0\n' "$name" "$line" "$name" > "$S/cloudlog/$name.log"
+        mkdir -p "$S/gcs/stub-bucket/ev/$name" && echo ev > "$S/gcs/stub-bucket/ev/$name/evidence.tar.gz"
+      fi
+    fi
+    if [ "$vanish" = true ]; then
+      rm -f "$f"
+      return
+    fi
+    jq --arg t "$outcome" --arg at "$(date -u -d "@$end" +%FT%TZ)" --arg s "$(date -u -d "@$created" +%FT%TZ)" \
+      '.status = {startTime: $s, conditions: [{type: $t, status: "True", lastTransitionTime: $at}]} | del(.stub_created)' "$f"
+  else
+    jq --arg s "$(date -u -d "@$created" +%FT%TZ)" '.status = {startTime: $s, active: 1} | del(.stub_created)' "$f"
+  fi
+}
+
+label_of() { sed -n 's/^infra-7290-frozen-run=//p' <<< "$1"; }
+
+if [ "$side" = manager ]; then
+  case "$1 ${2:-}" in
+    "create --dry-run=server")
+      file=$4
+      jq -e '.kind == "Job"' "$file" > /dev/null || { echo "error: not a Job" >&2; exit 1; }
+      echo -n kueue.x-k8s.io/multikueue
+      ;;
+    "create -f")
+      file=$3
+      name=$(jq -r .metadata.generateName "$file")$(tr -dc a-z0-9 < /dev/urandom | head -c5)
+      label=$(jq -r '.metadata.labels["infra-7290-frozen-run"]' "$file")
+      jq --arg n "$name" --argjson c "$now" '.metadata.name = $n | .stub_created = $c' "$file" > "$S/jobs/$name.json"
+      if [ "$(jq -r '.spec.template.metadata.labels["infra-7290-freeze"] // ""' "$file")" = timed ]; then
+        live=0
+        for j in "$S"/jobs/*.json; do
+          n=$(basename "$j" .json)
+          [ "$(jq -r '.spec.template.metadata.labels["infra-7290-freeze"] // ""' "$j")" = timed ] && [ ! -f "$STUB_RUN/ends/$n.json" ] && live=$((live + 1))
+        done
+        echo "$(date -u +%T) create $name timed live=$live" >> "$S/creates.log"
+        [ "$live" -le "${STUB_CAP:-99}" ] || echo "over the cap: $live timed Jobs alive at the create of $name" >> "$S/violations"
+      else
+        echo "$(date -u +%T) create $name untimed" >> "$S/creates.log"
+      fi
+      echo "job.batch/$name"
+      ;;
+    "get jobs")
+      sel=$(label_of "$4")
+      {
+        for f in "$S"/jobs/*.json; do
+          [ -e "$f" ] || continue
+          [ "$(jq -r '.metadata.labels["infra-7290-frozen-run"]' "$f")" = "$sel" ] || continue
+          status "$f"
+        done
+      } | jq -s '{items: .}'
+      ;;
+    "get job")
+      name=$3
+      [ -f "$S/jobs/$name.json" ] || { echo "Error from server (NotFound): jobs.batch \"$name\" not found" >&2; exit 1; }
+      jq -r '.spec.template.spec.containers[] | "\(.name) \(.resources.requests.cpu) \(.resources.limits.cpu)"' "$S/jobs/$name.json"
+      ;;
+    "delete job")
+      name=$3
+      [ -f "$STUB_RUN/ends/$name.json" ] || echo "deleted before its end file: $name" >> "$S/violations"
+      rm -f "$S/jobs/$name.json"
+      echo "$(date -u +%T) deleted $name" >> "$S/deletes.log"
+      ;;
+    *) echo "stub kubectl (manager): no $*" >&2; exit 2 ;;
+  esac
+  exit 0
+fi
+
+case "$1 ${2:-}" in
+  "get pods")
+    sel=""
+    [ "${3:-}" = -l ] && sel=$(label_of "$4")
+    {
+      for f in "$S"/jobs/*.json; do
+        [ -e "$f" ] || continue
+        name=$(basename "$f" .json)
+        [ -f "$S/ended-$name" ] && continue
+        [ -z "$sel" ] || [ "$(jq -r '.metadata.labels["infra-7290-frozen-run"]' "$f")" = "$sel" ] || continue
+        node=$(node_of "$name")
+        jq --arg n "$name" --arg node "$node" '{metadata: {name: ($n + "-pod00"), labels: (.spec.template.metadata.labels + {"batch.kubernetes.io/job-name": $n})},
+          spec: {nodeName: $node, containers: .spec.template.spec.containers}, status: {phase: "Running"}}' "$f"
+      done
+      if [ -z "$sel" ]; then
+        for node in 0 1 2; do
+          jq -n --arg node "stub-node-$node" '{metadata: {name: "other-timed-\($node)", labels: {"batch.kubernetes.io/job-name": "other-\($node)", "theorem.dev/kind": "legion-remote-test-timed"}},
+            spec: {nodeName: $node, containers: [{resources: {requests: {cpu: "8"}}}]}, status: {phase: "Running"}}'
+        done
+      fi
+    } | jq -s '{items: .}'
+    ;;
+  "get node")
+    jq -n --arg n "$3" --arg t "$(type_of "$3")" '{metadata: {name: $n, labels: {"node.kubernetes.io/instance-type": $t, "topology.kubernetes.io/zone": "us-west1-c", "cloud.google.com/gke-nodepool": "nap-stub"}}}'
+    ;;
+  "logs "*)
+    name=${2%-pod00}
+    [ -f "$S/jobs/$name.json" ] || { echo "error: pod $2 not found" >&2; exit 1; }
+    [ "$(jq -r '.metadata.annotations["stub/guard"] // "false"' "$S/jobs/$name.json")" = true ] && exit 0
+    node=$(node_of "$name")
+    echo "STUB-JOB pod=$2 node=$node nproc=96 cpu='$(cpu_of "$node")'"
+    ;;
+  *) echo "stub kubectl (worker): no $*" >&2; exit 2 ;;
+esac
