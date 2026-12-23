@@ -1291,12 +1291,25 @@ describe("live arm launch", () => {
 
   /** A resumed session's branch: replies, and two journal entries of other trials whose data the
    *  pinned Oh My Pi keeps behind an accessor that parses the stored record again on each read,
-   *  each read counted in `reads` under the entry's id. Neither entry is a prepared policy or a
-   *  record any pane here journals, so a reader that checks the branch reads both. */
-  const storedBranch = (reads: Map<string, number>): readonly unknown[] => {
+   *  each read counted in `reads` under the entry's id. Each entry's `type` read is counted in
+   *  `walks`, so a reader that walks the whole branch again shows there. Neither journal entry is a
+   *  prepared policy or a record any pane here journals, so a reader that checks the branch reads
+   *  both. */
+  const storedBranch = (
+    reads: Map<string, number>,
+    walks = new Map<string, number>()
+  ): readonly unknown[] => {
+    const typed = (id: string, type: string, fields: Record<string, unknown>) =>
+      Object.defineProperty({ ...fields, id }, "type", {
+        enumerable: true,
+        get: () => {
+          walks.set(id, (walks.get(id) ?? 0) + 1);
+          return type;
+        },
+      });
     const journal = (id: string, data: unknown) => {
       const record = JSON.stringify(data);
-      return Object.defineProperty({ type: "custom", customType: "experiments", id }, "data", {
+      return Object.defineProperty(typed(id, "custom", { customType: "experiments" }), "data", {
         enumerable: true,
         get: () => {
           reads.set(id, (reads.get(id) ?? 0) + 1);
@@ -1304,11 +1317,10 @@ describe("live arm launch", () => {
         },
       });
     };
-    const reply = (id: string) => ({
-      type: "message",
-      id,
-      message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
-    });
+    const reply = (id: string) =>
+      typed(id, "message", {
+        message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+      });
     return [
       reply("m0"),
       journal("j1", { v: 1, live: { issueKey: null, ancestry: "unverified" } }),
@@ -1622,9 +1634,10 @@ describe("live arm launch", () => {
   // Oh My Pi parses an older entry's stored record again on each read of its data, and these
   // checks run on every model request of a Task child in a trial, and every turn start of a root:
   // each reads a journal entry's data once per process, and walks only what the branch gained.
-  test("a Task child's model requests read each journal entry's data once", async () => {
+  test("a Task child's model requests read each journal entry's data once and walk only what the branch gained", async () => {
     const reads = new Map<string, number>();
-    const stored = storedBranch(reads);
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
     const { child, childContext } = await taskChildTrial({
       arm: "rewrite",
       passage: "Read the rewritten passage.",
@@ -1638,8 +1651,10 @@ describe("live arm launch", () => {
     );
     const providerRequest = hook(child.handlers, "before_provider_request");
     await providerRequest(request, childContext);
+    const walked = new Map(walks);
     await providerRequest(request, childContext);
 
+    expect(walks).toEqual(walked);
     expect(experimentEntries(child)).toHaveLength(1);
     expect(reads).toEqual(
       new Map([
@@ -1649,9 +1664,10 @@ describe("live arm launch", () => {
     );
   });
 
-  test("an authenticated root's turn starts read each journal entry's data once", async () => {
+  test("an authenticated root's turn starts read each journal entry's data once and walk only what the branch gained", async () => {
     const reads = new Map<string, number>();
-    const stored = storedBranch(reads);
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
     const pane = await authenticatedRoot();
     const context = {
       ...pane.context,
@@ -1662,8 +1678,10 @@ describe("live arm launch", () => {
     };
     const beforeAgentStart = hook(pane.handlers, "before_agent_start");
     await beforeAgentStart(preparation(), context);
+    const walked = new Map(walks);
     await beforeAgentStart(preparation(), context);
 
+    expect(walks).toEqual(walked);
     expect(experimentEntries(pane)).toHaveLength(1);
     expect(reads).toEqual(
       new Map([
@@ -1673,9 +1691,10 @@ describe("live arm launch", () => {
     );
   });
 
-  test("a session with no trial reads each journal entry's data once across its turn starts", async () => {
+  test("a session with no trial reads each journal entry's data once across its turn starts, and walks only what the branch gained", async () => {
     const reads = new Map<string, number>();
-    const stored = storedBranch(reads);
+    const walks = new Map<string, number>();
+    const stored = storedBranch(reads, walks);
     const fixture = await createPi({ bindEnvoy: false });
     legionExtension(fixture.pi);
     const base = sessionContext("ses_no_trial_turns");
@@ -1685,8 +1704,10 @@ describe("live arm launch", () => {
     };
     const beforeAgentStart = hook(fixture.handlers, "before_agent_start");
     expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
+    const walked = new Map(walks);
     expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
 
+    expect(walks).toEqual(walked);
     expect(reads).toEqual(
       new Map([
         ["j1", 1],

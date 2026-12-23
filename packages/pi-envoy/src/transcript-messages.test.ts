@@ -248,7 +248,7 @@ test("a branch that moves at its tip, or starts again after a reset, is projecte
   const branch = [reply(100), reply(101), reply(102)];
   const first = projection.messages(branch, 0, noOrigin);
 
-  const moved = [reply(100), reply(101), reply(202)];
+  const moved = [branch[0], branch[1], reply(202)];
   const second = projection.messages(moved, 0, noOrigin);
   expect(second).not.toBe(first);
   expect(shown(second)).toEqual([100, 101, 202]);
