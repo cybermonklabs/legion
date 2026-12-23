@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,7 @@ func mainHelperProbe() { fmt.Print(mainHelperProbeLine) }
 var guardKeep []string
 
 // runWithSandboxScratch re-enters the Bazel test with a short alias for its own fixture directory
-// on Linux. Other runs (including launcher_norace_test) start the tests directly.
+// on Linux. Other runs, and a run that only lists the tests, start the tests directly.
 var runWithSandboxScratch func() error
 
 // TestMain takes out of the process every variable that could lead git or jj to a workspace,
@@ -106,7 +107,7 @@ func TestMain(m *testing.M) {
 			os.Exit(testwait.Run(m))
 		}
 	}
-	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" {
+	if runWithSandboxScratch != nil && os.Getenv("LEGION_TEST_LAUNCHER_SHORT_SCRATCH") == "1" && !listsOnly() {
 		if err := runWithSandboxScratch(); err != nil {
 			if status, ok := err.(*exec.ExitError); ok {
 				os.Exit(status.ExitCode())
@@ -124,6 +125,12 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(testwait.Run(m))
+}
+
+func listsOnly() bool {
+	return slices.ContainsFunc(os.Args[1:], func(arg string) bool {
+		return strings.HasPrefix(strings.TrimLeft(arg, "-"), "test.list")
+	})
 }
 
 // childRaceOptions is the GORACE every child this test binary starts runs under: options, the
