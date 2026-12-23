@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -72,9 +73,21 @@ func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReach
 		proofs[issue.name], firsts[issue.name] = p, p.firstPublish(envoyRelaunchTask(t, ctx, rig, token))
 	}
 	ends := map[string]envoyRelaunchEnd{}
-	ends[envoyRelaunchUnwritten] = proofs[envoyRelaunchUnwritten].suspend(firsts[envoyRelaunchUnwritten])
-	time.Sleep(liveSettle)
-	ends[envoyRelaunchWritten] = proofs[envoyRelaunchWritten].suspend(firsts[envoyRelaunchWritten])
+	unwritten := proofs[envoyRelaunchUnwritten]
+	unwrittenFirst := firsts[envoyRelaunchUnwritten]
+	unwrittenConsumer := unwritten.relayConsumer(unwrittenFirst.session)
+	if info, err := unwrittenConsumer.Info(ctx); err != nil || info.AckFloor.Stream >= unwrittenFirst.sequence {
+		t.Fatalf("consumer of the unwritten card at sequence %d: info %+v, error %v; want it delivered but not acknowledged", unwrittenFirst.sequence, info, err)
+	}
+	ends[envoyRelaunchUnwritten] = unwritten.suspend(unwrittenFirst)
+	written := proofs[envoyRelaunchWritten]
+	writtenFirst := firsts[envoyRelaunchWritten]
+	writtenConsumer := written.relayConsumer(writtenFirst.session)
+	testwait.WithinPolling(t, envoyRelaunchTakeBound/2, 50*time.Millisecond, "the session consumer to acknowledge the written card", func() bool {
+		info, err := writtenConsumer.Info(ctx)
+		return err == nil && info.AckFloor.Stream >= writtenFirst.sequence
+	})
+	ends[envoyRelaunchWritten] = written.suspend(writtenFirst)
 	for _, issue := range rig.issues {
 		p, first, end := proofs[issue.name], firsts[issue.name], ends[issue.name]
 		t.Run(issue.name, func(t *testing.T) {
@@ -149,6 +162,7 @@ type envoyRelaunchProof struct {
 
 type envoyRelaunchCopy struct {
 	envelope listenerwire.Envelope
+	sequence uint64
 	payload  struct {
 		DeliveryID string `json:"delivery_id"`
 		Claim      string `json:"claim"`
@@ -163,6 +177,7 @@ type envoyRelaunchFirst struct {
 	session    string
 	eventID    string
 	generation string
+	sequence   uint64
 }
 
 type envoyRelaunchEnd struct {
@@ -204,13 +219,41 @@ func (p *envoyRelaunchProof) firstPublish(delivery string) envoyRelaunchFirst {
 	}
 	first := envoyRelaunchFirst{line: published, delivery: delivery, session: session, eventID: eventID,
 		generation: envoyRelaunchField(lines[launched], "generation")}
-	p.copyHeld(first, session, delivery, eventID, first.generation)
+	first.sequence = p.copyHeld(first, session, delivery, eventID, first.generation).sequence
 	idleRigEventually(p.t, "the process of session "+session+" to be relayed copy "+eventID+" of task "+delivery, func() bool {
 		return len(p.relayed(eventID, delivery, session)) > 0
 	})
 	p.t.Logf("task %s was published to %s, stored for session %s as event %s and relayed to its process (generation %s)",
 		delivery, topic, session, eventID, first.generation)
 	return first
+}
+
+func (p *envoyRelaunchProof) relayConsumer(session string) jetstream.Consumer {
+	p.t.Helper()
+	stream, err := p.rig.js.Stream(p.ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		p.t.Fatalf("open the listener's stream: %v", err)
+	}
+	fixed := consumernames.SessionNaming().Fixed(session)
+	listed := stream.ListConsumers(p.ctx)
+	var name string
+	for info := range listed.Info() {
+		if info.Name != fixed && info.Config.Metadata[consumernames.SessionIDMetadataKey] != session {
+			continue
+		}
+		if name != "" {
+			p.t.Fatalf("consumers %s and %s both belong to session %s", name, info.Name, session)
+		}
+		name = info.Name
+	}
+	if err := listed.Err(); err != nil || name == "" {
+		p.t.Fatalf("find the consumer of session %s: name %q, error %v", session, name, err)
+	}
+	consumer, err := stream.Consumer(p.ctx, name)
+	if err != nil {
+		p.t.Fatalf("open the consumer %s of session %s: %v", name, session, err)
+	}
+	return consumer
 }
 
 func (p *envoyRelaunchProof) suspend(first envoyRelaunchFirst) envoyRelaunchEnd {
@@ -552,6 +595,11 @@ func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchC
 			if err := json.Unmarshal([]byte(stored.envelope.Payload), &stored.payload); err != nil {
 				p.t.Fatalf("decode the payload of copy %s on %s: %v", stored.envelope.EventID, msg.Subject(), err)
 			}
+			meta, err := msg.Metadata()
+			if err != nil || meta.Sequence.Stream == 0 {
+				p.t.Fatalf("read the stream sequence of event %s: %+v, %v", stored.envelope.EventID, meta, err)
+			}
+			stored.sequence = meta.Sequence.Stream
 			copies = append(copies, stored)
 		}
 		if err := batch.Error(); err != nil && got == 0 {

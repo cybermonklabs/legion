@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -314,6 +315,7 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	marker := "LATE-" + randomSuffix(r.t)
 	task := "Say the word " + marker + " and nothing else."
 	late := pane.stand.hold(promptCarrying(marker))
+	defer late.let()
 	from := r.daemon.count()
 	sent := time.Now()
 	r.deliver(pane.token, task)
@@ -321,7 +323,11 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	view := r.awaitListedConfirmed(pane.token, marker)
 	r.note("the task went at +0s; its turn's model request came at +%s, and while it was held `legion claims list --json` read the task %s",
 		arrived.Sub(sent).Round(100*time.Millisecond), describePending(view.Pending, marker))
-	time.Sleep(time.Until(arrived.Add(busyLateHold)))
+	if testwait.Holds(time.Until(arrived.Add(busyLateHold)), 50*time.Millisecond, func() bool {
+		return r.daemon.firstAfter(from, promptCharged(pane.token)) != nil
+	}) {
+		r.fails("no-charge", "the late turn's task was charged while its model request was held")
+	}
 	ended := r.daemon.count()
 	late.let()
 	turnEnd := r.awaitLogFrom("the late turn's end", ended, 2*time.Minute, streamTurnEnded(pane.token))
@@ -407,6 +413,7 @@ func (r *busyRelaunchLive) newerTask() {
 	suffix := randomSuffix(r.t)
 	marker, newer := "LATER-"+suffix, "NEWER-"+suffix
 	late := pane.stand.hold(promptCarrying(marker))
+	defer late.let()
 	sent := time.Now()
 	r.deliver(pane.token, "Say the word "+marker+" and nothing else.")
 	arrived := late.await(r, "the late turn's model request", 2*time.Minute)
@@ -414,7 +421,12 @@ func (r *busyRelaunchLive) newerTask() {
 	out, err := r.legionClaimsTry("deliver", "--claim", string(pane.token), "--task", "Say the word "+newer+" and nothing else.")
 	r.note("the late turn's model request came at +%s with its task %s; `legion claims deliver` of a newer task while it was held answered %v:\n%s",
 		arrived.Sub(sent).Round(100*time.Millisecond), describePending(taken.Pending, marker), err, indentOutput(out))
-	time.Sleep(time.Until(arrived.Add(busyLateHold)))
+	if err == nil && !strings.Contains(out, "already pending") {
+		r.await("the newer task's stored Envoy publication while the late turn runs", busyLateHold, func() bool {
+			_, stored := r.publishesOf(pane.token, newer, sent)
+			return len(stored) > 0
+		})
+	}
 	released := time.Now()
 	late.let()
 
