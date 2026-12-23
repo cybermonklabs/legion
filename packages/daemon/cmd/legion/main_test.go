@@ -694,7 +694,7 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 // the window has passed since the SIGTERM until then: the kill is stamped as the SIGTERM arrives
 // (killAfterSIGTERM), and the Log's write ends half a second before it (eventline.StopBefore). A
 // SIGINT, which no runtime's kill follows, exits as eventline.Stop's five seconds after the stop.
-// The window is six seconds more than the stand-in's stop, so a write of five seconds after the
+// The window is seven seconds more than the stand-in's stop, so a write of five seconds after the
 // stop, or a kill stamped as the stop ends, exits outside it.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
