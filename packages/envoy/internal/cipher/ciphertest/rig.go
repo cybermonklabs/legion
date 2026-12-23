@@ -229,7 +229,8 @@ type rigConfig struct {
 	projectAccess        *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
-	projectAccessNow func() time.Time
+	projectAccessNow   func() time.Time
+	projectAccessClock clock.Clock
 	// projects is WithProjectAccess: the token exchange's own check of projects and member kinds,
 	// for a test that gives it a reader of its own.
 	projects     projectaccess.Access
@@ -418,6 +419,11 @@ func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() 
 		}
 		c.projectAccessNow = now
 	}
+}
+
+// WithHoldAskClock sets the clock that bounds the hold gate's asks to Dispatch.
+func WithHoldAskClock(c clock.Clock) Option {
+	return func(config *rigConfig) { config.projectAccessClock = c }
 }
 
 // WithProjectAccess gives the broker's token exchange access as its check of what Dispatch says
@@ -734,7 +740,8 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// there is none, and every field that takes one is nil, which holds nobody.
 	var gate *hold.Gate
 	if config.projectAccess != nil {
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow})
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry,
+			Now: config.projectAccessNow, Clock: config.projectAccessClock})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate

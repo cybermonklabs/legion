@@ -1314,7 +1314,7 @@ func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil
 	}
-	switch v := s.hold.DecideCarried(ctx, operator); v.Kind {
+	switch v := s.hold.DecideWaitingForAsk(ctx, operator); v.Kind {
 	case hold.Served:
 		return nil
 	case hold.Held, hold.HeldUnkept:

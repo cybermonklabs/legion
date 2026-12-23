@@ -191,10 +191,10 @@ type personFlightBudget struct {
 	age   time.Duration
 }
 
-// PersonForWatch lets a carried call join the person's current question until
-// it reaches maxAge, or until ctx ends, whichever is earlier. It starts no
-// second question and leaves the ordinary failure window in place for other readers.
-func (c *Client) PersonForWatch(ctx context.Context, person string, cclock clock.Clock, maxAge time.Duration) (PersonAnswer, error) {
+// PersonWaitingForAsk can join the person's current question until it reaches
+// maxAge or ctx ends, whichever is earlier. It starts no second question and
+// leaves the ordinary failure window in place for other readers.
+func (c *Client) PersonWaitingForAsk(ctx context.Context, person string, cclock clock.Clock, maxAge time.Duration) (PersonAnswer, error) {
 	return c.person(ctx, person, &personFlightBudget{clock: cclock, age: maxAge})
 }
 
@@ -233,8 +233,8 @@ func (c *Client) person(ctx context.Context, person string, budget *personFlight
 // older than failureTTL does not wait: a Dispatch that hangs holds its call open requestTimeout, so
 // without this every check in those ten seconds would wait its own bound; instead, once a call has
 // run failureTTL with no answer, later reads of that person, MemberKind's and the hold gate's
-// alike, answer errStillAsking at once, as a kept failure would, until the call settles. A
-// carried call can instead wait out the original ask's budget (PersonForWatch).
+// alike, answer errStillAsking at once, as a kept failure would, until the call settles.
+// PersonWaitingForAsk can instead wait out the original question's budget.
 func (c *Client) personAnswer(ctx context.Context, person string, keep func(cachedPerson) time.Duration, budget *personFlightBudget) (cachedPerson, error) {
 	if isAskedNow(ctx) {
 		return c.personAnswerNow(ctx, person, keep)

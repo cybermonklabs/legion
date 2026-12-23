@@ -5,12 +5,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -168,6 +176,148 @@ func TestAPIAuthRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
 			}
 		})
 	}
+}
+
+type introspectionHoldClock struct {
+	*clocktest.Fake
+	joins chan time.Time
+}
+
+func (c introspectionHoldClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	ctx, cancel := c.Fake.WithDeadline(ctx, at)
+	c.joins <- at
+	return ctx, cancel
+}
+
+func TestAPIAuthDoesNotKeepAFallbackWhileDispatchIsAnswering(t *testing.T) {
+	const person = ciphertest.DelegationPerson
+	refresh := time.Now()
+	clock := introspectionHoldClock{Fake: clocktest.New(refresh.Add(15*time.Second - time.Millisecond)), joins: make(chan time.Time, 1)}
+	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+		ciphertest.DelegationProject: {Visibility: "public", Owner: ciphertest.DelegationDaemonPerson},
+	}, map[string]string{person: projectaccess.MemberFull})
+	dispatchURL, err := url.Parse(dispatch.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httputil.NewSingleHostReverseProxy(dispatchURL)
+	askStarted, answerDispatch := make(chan struct{}), make(chan struct{})
+	releaseDispatch := sync.OnceFunc(func() { close(answerDispatch) })
+	var askedWhileHeld atomic.Int32
+	var armed atomic.Bool
+	dispatchFront := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && r.URL.Path == "/api/v1/access/person" {
+			if askedWhileHeld.Add(1) == 1 {
+				close(askStarted)
+			}
+			<-answerDispatch
+		}
+		upstream.ServeHTTP(w, r)
+	}))
+	defer dispatchFront.Close()
+	defer releaseDispatch()
+	f := ciphertest.NewDelegationRig(t,
+		ciphertest.WithDispatchAccess(dispatchFront.URL, dispatch.Account, clock.Now), ciphertest.WithHoldAskClock(clock))
+	form := ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, f.Subject.Account, f.Subject.PodUID), f.Subject.Session)
+	issued := ciphertest.TokenForm(t, f.Broker.URL, f.Subject.Key, form)
+	if issued.Status != http.StatusOK || issued.AccessToken == "" {
+		t.Fatalf("the person's session token trade returned %d; want 200 and a token", issued.Status)
+	}
+	token := issued.AccessToken
+	if live := f.Broker.Introspect(t, token); !live.Active || live.Held || live.Person != person {
+		t.Fatalf("the ordinary session token before the hold was %+v; want active and not held for %s", live, person)
+	}
+
+	// The broker last asked before R+15, so its not-held cache expires just before R+45.
+	clock.Set(refresh.Add(15 * time.Second))
+	dispatch.SetHeld(person, true)
+	armed.Store(true)
+	clock.Set(refresh.Add(45*time.Second + 10*time.Millisecond))
+	older, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.Broker.URL+"/v1/oauth/introspect",
+		strings.NewReader(url.Values{"token": {token}}.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	older.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	older.Header.Set("Authorization", "Bearer "+f.Broker.ListenerToken)
+	type introspection struct {
+		answer ciphertoken.Introspection
+		err    error
+	}
+	olderDone := make(chan introspection, 1)
+	go func() {
+		var result introspection
+		r, err := http.DefaultClient.Do(older)
+		if err != nil {
+			result.err = err
+		} else {
+			defer r.Body.Close()
+			result.err = json.NewDecoder(r.Body).Decode(&result.answer)
+		}
+		olderDone <- result
+	}()
+	testwait.Receive(t, "Dispatch to receive the older question at R+45.01s", (<-chan struct{})(askStarted))
+
+	brokerAnswer, answerListener := make(chan struct{}), make(chan struct{})
+	releaseListener := sync.OnceFunc(func() { close(answerListener) })
+	defer releaseListener()
+	var first atomic.Bool
+	tokens := listenerBrokerTokensOver(t, f.Broker.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
+		o.Now, o.WaitArm = clock.Now, clock.WithTimeout
+		o.Account = listenerBrokerAccount(f.Broker.ListenerToken)
+		o.HTTP = &http.Client{Transport: edgeBrokerTransport(func(r *http.Request) (*http.Response, error) {
+			resp, err := http.DefaultTransport.RoundTrip(r)
+			if err == nil && first.CompareAndSwap(false, true) {
+				close(brokerAnswer)
+				<-answerListener
+			}
+			return resp, err
+		})}
+	})
+	key := ciphertokentest.NewCallerWith(t, f.Subject.Key)
+	handler := apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})},
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	clock.Set(refresh.Add(47*time.Second + 100*time.Millisecond))
+	req := brokerTokenRequest(t, key, http.MethodPost, "/v1/messages/publish", token, `{}`)
+	firstResponse := httptest.NewRecorder()
+	firstDone := make(chan struct{})
+	go func() {
+		handler.ServeHTTP(firstResponse, req)
+		close(firstDone)
+	}()
+	select {
+	case <-brokerAnswer:
+		// The baseline has already obtained a not-held fallback.
+	case deadline := <-clock.joins:
+		if want := refresh.Add(48*time.Second + 10*time.Millisecond); !deadline.Equal(want) {
+			t.Fatalf("the joined hold check waits until R+%s, want R+%s", deadline.Sub(refresh), want.Sub(refresh))
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatal("introspection neither joined the old question nor answered from the saved answer")
+	}
+	clock.Set(refresh.Add(47*time.Second + 400*time.Millisecond))
+	releaseDispatch()
+	if got := testwait.Receive(t, "the real broker's held answer to the older question", (<-chan introspection)(olderDone)); got.err != nil || !got.answer.Active || !got.answer.Held {
+		t.Fatalf("the older introspection = %+v, want active and held", got)
+	}
+	testwait.Receive(t, "the first introspection response to arrive at the listener's transport", (<-chan struct{})(brokerAnswer))
+	clock.Set(refresh.Add(51*time.Second + 900*time.Millisecond))
+	releaseListener()
+	testwait.Receive(t, "the listener's first admission at R+51.9s", (<-chan struct{})(firstDone))
+	if firstResponse.Code != http.StatusOK && (firstResponse.Code != http.StatusUnauthorized || !strings.Contains(firstResponse.Body.String(), "MEMBERSHIP_HELD")) {
+		t.Fatalf("the first listener admission at R+51.9s answered %d %s", firstResponse.Code, firstResponse.Body)
+	}
+	clock.Set(refresh.Add(56 * time.Second))
+	afterBound := httptest.NewRecorder()
+	handler.ServeHTTP(afterBound, brokerTokenRequest(t, key, http.MethodPost, "/v1/messages/publish", token, `{}`))
+	if afterBound.Code != http.StatusUnauthorized || !strings.Contains(afterBound.Body.String(), "MEMBERSHIP_HELD") {
+		t.Fatalf("a new request at R+56s answered %d %s after the first answer was %d; want 401 MEMBERSHIP_HELD",
+			afterBound.Code, afterBound.Body, firstResponse.Code)
+	}
+	if askedWhileHeld.Load() != 1 {
+		t.Fatalf("the checks asked Dispatch %d times while held, want the original question alone", askedWhileHeld.Load())
+	}
+	t.Logf("the ordinary listener request at R+56s answered 401 MEMBERSHIP_HELD after only one current question to Dispatch")
 }
 
 // TestAPIAuthRefusesAHeldBoxTokenNamingNoName: an agent box's broker token, traded under its
