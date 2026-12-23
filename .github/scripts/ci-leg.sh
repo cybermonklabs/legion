@@ -620,19 +620,23 @@ inheritors() {
 }
 
 # go_tests lists the part's Go tests and public shell or service wrappers that directly hold a
-# ci-inner Go test. Their test.log contains that inner test's output. The query loads the part's
-# tests and their direct Go inputs; a failed query fails the leg.
+# ci-inner Go test. Their test.log contains that inner test's output, but for a model's leg (a step
+# whose command is tests/models/matrix-leg.sh, which step_test writes shell-quoted): it holds its
+# inner as an input and its models command runs the inner's package with go test itself, so its
+# test.log is the models command's report, and it is left out. The query loads the part's tests
+# and their direct Go inputs; a failed query fails the leg.
 go_tests() {
   local file="$RUNNER_TEMP/ci-leg-part.query" rules
   printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
   rules=$(bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
-    --noproto:locations --proto:output_rule_attrs=data,tags) || fail "the query of the part's Go tests failed"
+    --noproto:locations --proto:output_rule_attrs=data,tags,args) || fail "the query of the part's Go tests failed"
   jq -rn '
     def listed($name): [.attribute[]? | select(.name == $name) | .stringListValue[]?];
     def inner: listed("tags") | any(.[]; . == "ci-inner");
+    def models_leg: listed("args") | any(.[]; ltrimstr("\u0027") | rtrimstr("\u0027") == "tests/models/matrix-leg.sh");
     [inputs | select(.type == "RULE") | .rule] as $rules
     | [$rules[] | select(.ruleClass == "go_test" and inner) | .name] as $inners
-    | $rules[] | select(inner | not)
+    | $rules[] | select((inner | not) and (models_leg | not))
     | select(.ruleClass == "go_test" or any(listed("data")[]; . as $item | any($inners[]; . == $item)))
     | .name' <<<"$rules"
 }

@@ -86,6 +86,15 @@ func TestWhatAPathToAnInterfaceStatementReads(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/queries")
 }
 
+// What the fence's walk reads of where a function goes: the functions a return gives and what a
+// returned call returns in turn, a call whose result a field holds, and a constructor's parameter
+// stored in a field, filled by the calls that name the constructor, through the one that hands
+// its own parameter on, and not by a call of an interface method its implementation stores.
+func TestAReturnedOrFilledFunctionIsHeld(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), program.Analyzer, "github.com/sjawhar/envoy/internal/flows")
+}
+
 // roots reports each root pass (program.IsRoot) and the packages its merged program holds, at
 // the package clause of its first _test.go file, or of its first file where it has none.
 var roots = &analysis.Analyzer{

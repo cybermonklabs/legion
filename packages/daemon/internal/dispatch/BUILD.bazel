@@ -1,4 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags e2e
@@ -122,6 +123,22 @@ filegroup(
     name = "reads_contracts",
     srcs = ["keyed_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# Every non-test Go file of this package and of each below it, which holds the files of the client
+# that the analyzer fencewrite reads from disk (fencewrite.ReadClient): the data of the code-rule
+# vet and of the Legion fence's raise test, so an edit to another file of this tree, or to a
+# package of packages/daemon that the client imports, reruns neither.
+# keep
+tree_files(
+    name = "client_go_files",
+    srcs = [":tree"],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+    visibility = [
+        "//packages/envoy:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
 )
 
 # Job test-arm64: the control patch of composed-workflows.sh that mutates this package, applied to

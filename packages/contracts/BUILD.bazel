@@ -59,7 +59,8 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
+# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/ and scripts/,
+# whose tests it leaves out).
 bun_script_test(
     name = "typecheck",
     data = [":typecheck_files"],

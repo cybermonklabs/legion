@@ -62,3 +62,14 @@ func unusedPattern(p string) string { return p }
 
 // pageLimits is what a routeRow's function computes before it returns the row.
 func pageLimits() (least, most int) { return 1, 100 }
+
+// The Replays a row names: a method, and a call that builds one.
+func (s *server) replayFence(w http.ResponseWriter, r *http.Request, stored []byte)     {}
+func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, stored []byte) {}
+func replayRecovered(s *server, replay keyedReplay) keyedReplay                         { return replay }
+
+// The values of the write forms the reader does not know.
+var (
+	classVar  = scopeProject
+	replayVar keyedReplay
+)

@@ -80,7 +80,7 @@ var Analyzer = &analysis.Analyzer{
 
 // SharedPool is the shared pool's type: its transactions take the commit step a keyed request's
 // context carries (store.WithBeforeCommit), and its bare statements do not.
-const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
+const SharedPool = program.SharedPool
 
 // PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
@@ -104,12 +104,25 @@ type Exception struct {
 	Reason string
 }
 
-// pool is the reason of each statement method of the shared pool in Stops.
+// PoolStops are the shared pool's own statement methods, which the rule does not follow: its
+// statement methods are what it judges, at their call sites. fencewrite stops at them too.
+var PoolStops = []Exception{
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+}
+
+// pool is the reason of each statement method of the shared pool in PoolStops.
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
-// of the request's.
-var Stops = []Exception{
+// of the request's, PoolStops among them.
+var Stops = append([]Exception{
 	// Resolving the caller writes the credential's and the person's own bookkeeping (a personal
 	// token's last use, a sign-in's person and session rows). keyedWrites resolves a keyed
 	// request's caller before its key is claimed and hands the handler that resolution
@@ -127,22 +140,11 @@ var Stops = []Exception{
 	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
 	// which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
-}
+}, PoolStops...)
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
 // needs no mark from it.
 var Allowed = []Exception{
-	// The suggestions a write offered, recorded after that write's own transaction committed and
-	// marked the key; a failure is only logged, and the write is never undone for it.
-	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees), and the trees a read made for itself, written after
 	// its answer (api's displayTreeReader). Both end in the one
@@ -340,6 +342,11 @@ const apiPackage = routes.APIPackage
 // handler from.
 var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey}
 
+// refusal is the message of each write the rule refuses: the function it is made in, and the
+// write.
+const refusal = "a keyed route's handler reaches, in %s, %s. Make the write inside a transaction of the shared pool (s.begin, store.Pool.Begin): " +
+	"its commit step marks the request's Idempotency-Key committed with the write, which is what answers a repeat after a crash KEY_COMMITTED rather than making the write a second time"
+
 func run(pass *analysis.Pass) (any, error) {
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	if !result.Root || result.Routes == nil {
@@ -350,15 +357,7 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	program.ReportUnread(pass, result.Routes, "whether the route is keyed or what serves it", unreadFields...)
-	g := &guard{
-		program:   p,
-		stops:     resolve(p, Stops),
-		allowed:   resolve(p, Allowed),
-		reached:   map[*program.Func]bool{},
-		carriers:  map[*program.Func]int{},
-		pool:      map[*program.Func]int{},
-		judgments: map[*program.Func][]int{},
-	}
+	g := NewGuard(p, Stops, Allowed, false)
 	for _, route := range result.Routes.Routes() {
 		declaration := route.Declaration
 		if !route.Keyed() || declaration.Unknown(routes.FieldHandler) {
@@ -369,11 +368,9 @@ func run(pass *analysis.Pass) (any, error) {
 			program.Report(pass, declaration.Site, "the rule finds no handler %s for %s, a keyed route", declaration.Handler, route.Name())
 			continue
 		}
-		g.walk(handler)
+		g.Walk(handler)
 	}
-	reached := g.reachedInOrder()
-	g.sites = g.callSites(reached)
-	g.report(pass, reached)
+	reached := g.Judge(pass, refusal)
 	g.reportCensus(pass, reached)
 	return nil, nil
 }
@@ -389,41 +386,97 @@ func resolve(p *program.Program, entries []Exception) map[*program.Func]bool {
 	return found
 }
 
-// guard is what the rule reads off the program: every function the keyed handlers run while
-// their commit step may be live.
-type guard struct {
+// Guard is the rule's walk of the program and its judgments of what the walk reaches: every
+// function the walked functions run, and each bare write among them. For this rule they are the
+// keyed handlers, and the walk follows what runs while their commit step may be live; fencewrite
+// walks a Legion daemon's write routes with it too, and follows besides the work they hand the
+// server's background tracker, which runs after that step has ended (followDetached).
+type Guard struct {
 	program        *program.Program
 	stops, allowed map[*program.Func]bool
+	// followDetached has the walk follow the work a call hands the server's background tracker
+	// (detached); stopped is each stop the walk met.
+	followDetached bool
 	reached        map[*program.Func]bool
+	stopped        map[*program.Func]bool
 	// carriers is each reached function that runs a bare statement whose SQL is one of its own
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*program.Func]int
 	// pool counts each reached function's bare pool statements, write or not; judgments, for each
 	// statement a reached function sends through an interface that may hold a pool, how many
-	// keyed paths hand it a pool or a value the rule cannot place.
+	// walked paths hand it a pool or a value the rule cannot place.
 	pool      map[*program.Func]int
 	judgments map[*program.Func][]int
 	// sites is each reached call of each function (callSites).
 	sites map[*program.Func][]site
 }
 
-// walk marks fn and everything it runs while its request's commit step is live reached.
-func (g *guard) walk(fn *program.Func) {
-	if g.reached[fn] || g.stops[fn] {
+// NewGuard is a walk of p that follows nothing past a function stops names and refuses no
+// statement of a function allowed names. With followDetached it follows the work a call hands the
+// server's background tracker as well, which a keyed route's commit step has ended before.
+func NewGuard(p *program.Program, stops, allowed []Exception, followDetached bool) *Guard {
+	return &Guard{
+		program:        p,
+		stops:          resolve(p, stops),
+		allowed:        resolve(p, allowed),
+		followDetached: followDetached,
+		reached:        map[*program.Func]bool{},
+		stopped:        map[*program.Func]bool{},
+		carriers:       map[*program.Func]int{},
+		pool:           map[*program.Func]int{},
+		judgments:      map[*program.Func][]int{},
+	}
+}
+
+// Walk marks fn and everything it runs reached: its own calls, a go statement's and a deferred
+// one's, and every function it hands any call, written in place or stored in a variable it is
+// handed; with followDetached, the work it hands the server's background tracker too.
+func (g *Guard) Walk(fn *program.Func) {
+	if g.reached[fn] {
+		return
+	}
+	if g.stops[fn] {
+		g.stopped[fn] = true
 		return
 	}
 	g.reached[fn] = true
 	for _, call := range fn.Calls {
-		if detached(call) {
+		if detached(call) && !g.followDetached {
 			continue
 		}
 		for callee := range call.Targets() {
-			g.walk(callee)
+			g.Walk(callee)
 		}
 		for _, callee := range call.Handed {
-			g.walk(callee)
+			g.Walk(callee)
 		}
 	}
+}
+
+// Reaches reports whether the walk reached fn, Stopped whether it met fn among its stops, and
+// Allowed whether fn is one of the functions whose statements it refuses none of.
+func (g *Guard) Reaches(fn *program.Func) bool { return g.reached[fn] }
+func (g *Guard) Stopped(fn *program.Func) bool { return g.stopped[fn] }
+func (g *Guard) Allowed(fn *program.Func) bool { return g.allowed[fn] }
+
+// Judge reports, in pass, each statement of a reached function the rule refuses, with refusal,
+// whose two verbs are the function it is made in and what it is, and answers the reached
+// functions in the program's order.
+func (g *Guard) Judge(pass *analysis.Pass, refusal string) []*program.Func {
+	reached := g.reachedInOrder()
+	g.sites = g.callSites(reached)
+	g.report(pass, reached, refusal)
+	return reached
+}
+
+// PoolStatements is how many bare pool statements, write or not, the reached functions make, as
+// Judge counts them.
+func (g *Guard) PoolStatements() int {
+	count := 0
+	for _, statements := range g.pool {
+		count += statements
+	}
+	return count
 }
 
 // detached reports whether call hands its work to the server's background tracker, the Go of
@@ -436,11 +489,11 @@ func detached(call *program.CallSite) bool {
 }
 
 // report reports every reached function's own bare pool statements and the statements it sends
-// through an interface that may hold a pool, judged on each keyed path that hands it one, then
+// through an interface that may hold a pool, judged on each walked path that hands it one, then
 // the SQL each caller of a carrier names; functions are the reached functions, in the program's
 // order.
-func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
-	// A statement two keyed paths hand a pool is one offence.
+func (g *Guard) report(pass *analysis.Pass, functions []*program.Func, refusal string) {
+	// A statement two walked paths hand a pool is one offence.
 	type offence struct {
 		fn  *program.Func
 		at  program.Pos
@@ -453,9 +506,7 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 			return
 		}
 		reported[offence{fn, at, why}] = true
-		program.Report(pass, fn.Package.Site(at), "a keyed route's handler reaches, in %s, %s. Make the write inside a transaction of the shared pool (s.begin, store.Pool.Begin): "+
-			"its commit step marks the request's Idempotency-Key committed with the write, which is what answers a repeat after a crash KEY_COMMITTED rather than making the write a second time",
-			fn.Name, why)
+		program.Report(pass, fn.Package.Site(at), refusal, fn.Name, why)
 	}
 	judge := func(fn *program.Func, at program.Pos, text string, known bool, what string) {
 		switch {
@@ -540,7 +591,7 @@ type site struct {
 // call is handed as a value runs where the parameter it is handed through is called
 // (parameterCalls); where the rule cannot follow that parameter to every call of it, the function
 // has a passed site there.
-func (g *guard) callSites(reached []*program.Func) map[*program.Func][]site {
+func (g *Guard) callSites(reached []*program.Func) map[*program.Func][]site {
 	sites := map[*program.Func][]site{}
 	for _, fn := range reached {
 		for _, call := range fn.Calls {
@@ -573,7 +624,7 @@ type parameterOf struct {
 // parameter only where every use of it is one of those two (program.ParameterUse): a callee the
 // rule reads no body of, a function literal, a variadic parameter or one of no function type, or
 // a use of any other kind answers false.
-func (g *guard) parameterCalls(callees []*program.Func, index int, seen map[parameterOf]bool) ([]site, bool) {
+func (g *Guard) parameterCalls(callees []*program.Func, index int, seen map[parameterOf]bool) ([]site, bool) {
 	if len(callees) == 0 {
 		return nil, false
 	}
@@ -636,7 +687,7 @@ type judgment struct {
 // bare there, as it is on a passed site and where fn has no reached call. SQL that is one of fn's
 // parameters is read, as a carrier's is, from the argument the caller on that path names, and
 // from that caller's callers where it is such a parameter in turn.
-func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceStatement) []judgment {
+func (g *Guard) throughInterface(fn *program.Func, statement program.InterfaceStatement) []judgment {
 	// sent is the statement as one path names it so far, and carried the parameter of its
 	// function that holds its SQL, -1 where the SQL is read where it is written.
 	type sent struct {
@@ -720,7 +771,7 @@ func (g *guard) throughInterface(fn *program.Func, statement program.InterfaceSt
 }
 
 // reachedInOrder is each reached function, in the program's order.
-func (g *guard) reachedInOrder() []*program.Func {
+func (g *Guard) reachedInOrder() []*program.Func {
 	var functions []*program.Func
 	for _, fn := range g.program.Functions {
 		if g.reached[fn] {
@@ -733,7 +784,7 @@ func (g *guard) reachedInOrder() []*program.Func {
 // reportCensus reports each census entry the rule no longer sees as the entry says, in a root
 // whose closure holds the entry's package; reached are the reached functions, in the program's
 // order.
-func (g *guard) reportCensus(pass *analysis.Pass, reached []*program.Func) {
+func (g *Guard) reportCensus(pass *analysis.Pass, reached []*program.Func) {
 	each := func(entries []Function, judge func(fn *program.Func, pkg *program.Package, entry Function)) {
 		for _, entry := range entries {
 			fn, pkg := g.program.Declaration(entry.File, entry.Name)
