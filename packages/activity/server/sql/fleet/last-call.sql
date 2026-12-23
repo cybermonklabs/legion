@@ -20,7 +20,14 @@ SELECT l.id AS id, coalesce(l.item.1, 'Tool call') AS tool, toString(l.item.5) A
     toUnixTimestamp64Milli(assumeNotNull(l.item.4)) AS at,
     toUnixTimestamp64Milli(minIf(m.started_at, notEmpty(l.item.2))) AS firstAt,
     uniqExactIf(m.call_id, notEmpty(m.call_id) AND notEmpty(l.item.2)) AS count,
-    if(l.item.1 = 'wait' AND l.item.2 = '{}', '{}', NULL) AS command,
+    multiIf(
+        empty(coalesce(l.item.2, '')), NULL,
+        JSONType(coalesce(l.item.2, '')) = 'Object',
+            if(empty(JSONExtractKeys(coalesce(l.item.2, ''))), 'No arguments',
+                concat(toString(length(JSONExtractKeys(coalesce(l.item.2, '')))), ' argument fields; values not shown')),
+        trimBoth(coalesce(l.item.2, '')) = '[]', 'No arguments',
+        'Stored command text; not shown here'
+    ) AS argumentSummary,
     substringUTF8(l.item.3, 1, 240) AS intent
 FROM matching AS m RIGHT JOIN latest AS l
     ON m.session_id = l.id AND m.tool = l.item.1 AND m.command = l.item.2

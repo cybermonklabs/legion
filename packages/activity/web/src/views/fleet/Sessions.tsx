@@ -9,7 +9,7 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { useState } from "react";
-import type { FleetCall, FleetReading, FleetRow } from "../../../../shared/fleet";
+import type { FleetCall, FleetRow } from "../../../../shared/fleet";
 
 const notRecorded = <span className="text-text-muted">Not recorded</span>;
 const date = new Intl.DateTimeFormat(undefined, {
@@ -34,7 +34,7 @@ const sortKeys = ["title", "host", "starter", "issues", "activity"];
 function starterName(row: FleetRow) {
   switch (row.starter.kind) {
     case "typed":
-      return "Typed first message, no parent recorded";
+      return "Typed, no parent";
     case "parent":
       return row.starter.title || `Session ${row.starter.id.slice(0, 6)}`;
     case "unknown":
@@ -51,39 +51,39 @@ function IssueLink({ tie, hours }: { tie: FleetRow["ties"][number]; hours: numbe
       title={tie.source}
     >
       {tie.issueKey}
-      <span className="text-text-muted"> · {tie.level}</span>
+      {tie.level !== "claim" && <span className="text-text-muted"> · {tie.level}</span>}
     </a>
   );
 }
 
-function CallEvidence({ call, frontier }: { call: FleetCall | null; frontier?: number | null }) {
-  if (!call) return <span className="text-xs text-text-muted">Last tool call not recorded</span>;
+function CallEvidence({ call, links }: { call: FleetCall | null; links: FleetRow["links"] }) {
+  if (!call) return <span className="text-xs text-text-muted">Tool call not recorded</span>;
   const label = toolLabels[call.tool] ?? call.tool;
   const repeating = call.count > 1 && call.firstAt !== null;
-  const freshness = frontier
-    ? `Records imported up to ${date.format(frontier)}`
-    : "Host import time not recorded";
   return (
     <details className="mt-1 text-xs text-text-muted">
       <summary className="cursor-pointer rounded">
         {repeating
-          ? `${call.count} identical ${call.tool === "wait" ? "waits" : `calls to ${label}`} since ${date.format(call.firstAt ?? call.at)}`
+          ? `${call.count.toLocaleString()} identical ${call.tool === "wait" ? "waits" : `calls to ${label}`}`
           : `Last tool call: ${label}`}
-        {repeating && call.detail === "{}" && (
-          <>
-            : <code>{call.detail}</code>
-          </>
-        )}
-        {repeating && <span className="block">{freshness}</span>}
       </summary>
       <div className="space-y-1 border-l border-border pl-2 pt-1">
-        <p>Last call · {date.format(call.at)}</p>
-        {call.detail ? (
-          <p className="wrap-anywhere">{call.detail}</p>
-        ) : (
-          <p>No displayable call description</p>
-        )}
-        {!repeating && <p>{freshness}</p>}
+        <p>
+          {label} · {call.firstAt !== null && repeating ? `${date.format(call.firstAt)} to ` : ""}
+          {date.format(call.at)}
+        </p>
+        <p>{call.argumentSummary ?? "Arguments not recorded"}</p>
+        {call.detail && <p className="wrap-anywhere">Recorded description: {call.detail}</p>}
+        <div className="flex flex-wrap gap-x-2">
+          <a className="text-accent hover:underline" href={links.live}>
+            Live session
+          </a>
+          {links.timeline && (
+            <a className="text-accent hover:underline" href={links.timeline}>
+              Timeline
+            </a>
+          )}
+        </div>
       </div>
     </details>
   );
@@ -93,16 +93,13 @@ export function Sessions({
   rows,
   quietOnly,
   hours,
-  frontiers,
 }: {
   rows: FleetRow[];
   quietOnly: boolean;
   hours: number;
-  frontiers: FleetReading["frontiers"];
 }) {
   const [filter, setFilter] = useState("");
   const [repeatingOnly, setRepeatingOnly] = useState(false);
-  const frontierByHost = new Map(frontiers.map(({ host, at }) => [host, at]));
   const [sorting, setSorting] = useState<SortingState>([{ id: "activity", desc: true }]);
   const columns: ColumnDef<FleetRow>[] = [
     {
@@ -110,9 +107,13 @@ export function Sessions({
       header: titles[0],
       accessorKey: "title",
       cell: ({ row: { original: row } }) => (
-        <span title={`${row.title} (${row.id})`} className="line-clamp-2 break-words font-medium">
+        <a
+          href={row.links.live}
+          title={`${row.title} (${row.id})`}
+          className="line-clamp-2 break-words font-medium hover:underline"
+        >
           {row.title}
-        </span>
+        </a>
       ),
     },
     {
@@ -128,7 +129,7 @@ export function Sessions({
             {row.host}
           </span>
           <span className="text-xs text-text-muted">
-            {row.kind === "box" ? "Box" : "Pod"}
+            {row.kind === "pod" ? "Pod" : /box/i.test(row.host) ? "" : "Box"}
             {row.reservation && ` · ${row.reservation.cpu} CPU · ${row.reservation.memory}`}
           </span>
         </div>
@@ -198,9 +199,6 @@ export function Sessions({
               >
                 {date.format(row.lastActivity.at)}
               </time>
-              {row.activityCoverage === "current" && (
-                <span className="block text-xs">Up to date to the last import</span>
-              )}
               {row.activityCoverage === "unimported" && (
                 <span className="block text-xs">Newer local transcript not yet imported</span>
               )}
@@ -208,10 +206,7 @@ export function Sessions({
           ) : (
             notRecorded
           )}
-          <CallEvidence
-            call={row.lastCall}
-            frontier={row.lastCall ? frontierByHost.get(row.lastCall.host) : undefined}
-          />
+          <CallEvidence call={row.lastCall} links={row.links} />
         </>
       ),
     },

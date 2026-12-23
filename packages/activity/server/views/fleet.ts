@@ -63,18 +63,22 @@ async function readTyped(signal: AbortSignal) {
 interface LineageRow extends FleetSession {
   titleKey: string;
   folderKey: string;
+  recordedAt: number | null;
+  recordedHost: string;
 }
 
 interface ImportRow {
-  host: string;
-  at: number;
-  loadedAt: number;
+  placementHost: string;
+  at: number | null;
+  source: "records" | "load";
+  loadedAt: number | null;
   id: string;
   path: string;
   covered: boolean | number;
 }
 
 async function newerLocalFile(row: ImportRow, root: string) {
+  if (row.loadedAt === null) return false;
   if (!row.path.startsWith(`${root}${sep}`) || !basename(row.path).endsWith(`_${row.id}.jsonl`))
     return false;
   const path = await realpath(row.path).catch(() => null);
@@ -101,7 +105,7 @@ export const fleetRoute: Route = {
     const cutoff = query.data.at ? Date.parse(query.data.at) : null;
     if (cutoff !== null && cutoff > now)
       throw new RequestError(400, "Choose a moment that has already passed.");
-    const { roster, coverage } = await readRoster(cutoff, request.signal);
+    const { roster, coverage, podStarts } = await readRoster(cutoff, request.signal);
     const readAt = Date.now();
     const to = cutoff ?? readAt;
     const from = to - query.data.hours * 60 * minute;
@@ -114,6 +118,10 @@ export const fleetRoute: Route = {
     const usage = new Map<string, FleetUsage>();
     const hosts = new Map(roster.map(({ host, kind }) => [host, kind]));
     const imports = new Map<string, { at: number; covered: Set<string> }>();
+    const frontierEvidence = new Map<
+      string,
+      { at: number; source: "records" | "load" | "session" }
+    >();
     const newerLocalFiles = new Set<string>();
     const read = <Row>(name: string, statement: string, params: QueryParams) => {
       request.signal.throwIfAborted();
@@ -218,14 +226,16 @@ export const fleetRoute: Route = {
         const localHost = hostname();
         const nativeChecks: Promise<void>[] = [];
         for (const row of readouts) {
-          let host = imports.get(row.host);
-          if (!host) {
+          if (row.at === null) continue;
+          frontierEvidence.set(row.placementHost, { at: Number(row.at), source: row.source });
+          let host = imports.get(row.placementHost);
+          if (!host && row.source === "records") {
             host = { at: Number(row.at), covered: new Set() };
-            imports.set(row.host, host);
+            imports.set(row.placementHost, host);
           }
           if (!row.id) continue;
-          if (row.covered) host.covered.add(row.id);
-          if (cutoff === null && row.host === localHost)
+          if (row.covered) host?.covered.add(row.id);
+          if (cutoff === null && row.placementHost === localHost)
             nativeChecks.push(
               newerLocalFile(row, localRoot).then((newer) => {
                 if (newer) newerLocalFiles.add(row.id);
@@ -286,6 +296,25 @@ export const fleetRoute: Route = {
         }
       }
     }
+    const podRecords = new Map<string, { at: number; startedAt: number; sourceHost: string }>();
+    for (const { id, host, kind } of roster) {
+      const startedAt = podStarts.get(id);
+      const record = sessions.get(id);
+      const recordedAt = record?.recordedAt;
+      if (
+        kind !== "pod" ||
+        startedAt === undefined ||
+        recordedAt == null ||
+        Number(recordedAt) < startedAt
+      )
+        continue;
+      const known = frontierEvidence.get(host);
+      // A session record can date the pod's visible evidence, but cannot prove its import covered other files.
+      if (!known || (known.source === "session" && known.at < Number(recordedAt)))
+        frontierEvidence.set(host, { at: Number(recordedAt), source: "session" });
+      if ((!known || known.source === "session") && record?.recordedHost)
+        podRecords.set(id, { at: Number(recordedAt), startedAt, sourceHost: record.recordedHost });
+    }
     const response: FleetReading = {
       readAt,
       from,
@@ -295,10 +324,15 @@ export const fleetRoute: Route = {
       frontiers: [...hosts].map(([host, kind]) => ({
         host,
         kind,
-        at: imports.get(host)?.at ?? null,
+        at: frontierEvidence.get(host)?.at ?? null,
+        source: frontierEvidence.get(host)?.source ?? null,
       })),
       ...buildFleet({
+        to,
+        hours: query.data.hours,
+        dispatchOrigin: process.env.ACTIVITY_DISPATCH_URL,
         imports,
+        podRecords,
         newerLocalFiles,
         quietMs: query.data.quiet * minute,
         roster,

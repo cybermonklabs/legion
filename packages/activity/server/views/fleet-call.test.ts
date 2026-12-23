@@ -8,7 +8,7 @@ const wait = {
   at: 5000,
   firstAt: 1000,
   count: 52,
-  command: "{}",
+  argumentSummary: "No arguments",
   intent: null,
 };
 
@@ -19,7 +19,8 @@ test("keeps the full count and first matching time, without claiming a consecuti
     at: 5000,
     firstAt: 1000,
     count: 52,
-    detail: "{}",
+    detail: null,
+    argumentSummary: "No arguments",
   });
 });
 
@@ -28,9 +29,9 @@ test("does not disclose raw commands that could contain credentials", () => {
     readCallEvidence({
       ...wait,
       tool: "bash",
-      command: "curl -H 'Authorization: Bearer example'",
+      argumentSummary: "Stored command text; not shown here",
       intent: "Check the job",
     }).detail
   ).toBe("Check the job");
-  expect(readCallEvidence({ ...wait, command: '{"content":"private"}' }).detail).toBeNull();
+  expect(readCallEvidence({ ...wait, argumentSummary: null }).detail).toBeNull();
 });
