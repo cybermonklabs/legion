@@ -67,13 +67,16 @@ func withoutEarlierDelete(lines []string) []string {
 // daemon logs it at warn and starts. In the rows that apply messages, on fixed names and on fresh
 // ones, each of the four durables has one message published to it, a stored notice of the
 // producer-written fixture on the fourth: each waits, Lag reads each one's one message, and each
-// is naked once, delivered again and acknowledged. Each row opens a database of its own
-// (grantWorkflow's isolatedOutboxPool) on the Postgres server daemon_nats_grant_servers_test
-// starts, and under Bazel fails without it rather than skip (testdb.RequireUnderBazel).
+// is naked once, delivered again and acknowledged. Each row opens a server and a database of its
+// own (grantWorkflow's isolatedOutboxPool) on the Postgres server daemon_nats_grant_servers_test
+// starts, and under Bazel fails without it rather than skip (testdb.RequireUnderBazel). The rows
+// run beside each other, so a row whose message never comes waits to the binary's deadline beside
+// the other rows' waits rather than before them, and each fails on its own count.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
 	t.Run("the daemon restarts, reads its consumers' lag, acknowledges Dispatch, GitHub, the listener's wake and a stored notice, and receives exceptions", func(t *testing.T) {
+		t.Parallel()
 		grant := natsgrant.Daemon()
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		defer admin.Close()
@@ -171,6 +174,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 
 	t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
+		t.Parallel()
 		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
 		grant := natsgrant.Daemon()
 		held := len(grant.Publish)
@@ -213,6 +217,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 
 	t.Run("on fresh names the same grant creates, makes again, reads and acknowledges the daemon's fresh consumers, and the daemon deletes none of them", func(t *testing.T) {
+		t.Parallel()
 		grant := natsgrant.Daemon()
 		daemonSeed, admin, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		defer admin.Close()
@@ -297,6 +302,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	})
 
 	t.Run("on fresh names without the consumer-create permission, the daemon and server report the generation's create", func(t *testing.T) {
+		t.Parallel()
 		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>"
 		grant := natsgrant.Daemon()
 		held := len(grant.Publish)
