@@ -3506,6 +3506,8 @@ st_stage_legion_rows() {
   st_head_facts "$copy" "$scope" "$prefix"
   st_psql "$copy_admin" -c 'select project_key, computed_at, computed_rows, computed_build from issue_facts_computed order by 1' ||
     st_die "could not read the consumer's whole-read records"
+  st_admin_psql -c "alter database \"$target\" with allow_connections true" ||
+    st_die "could not open $target"
   # The rows come into the fixture as the consumer stored them, column for column, with no trigger
   # run: production's change log has drained the changes they logged, as the staged inputs' have.
   for table in issue_facts issue_facts_computed issue_filings; do
@@ -3519,8 +3521,6 @@ st_stage_legion_rows() {
       st_die "could not read $table out of $copy"
     copies+=(-c "\\copy $table ($columns) from '$st_work/$table.csv' with (format csv)")
   done
-  st_admin_psql -c "alter database \"$target\" with allow_connections true" ||
-    st_die "could not open $target"
   st_psql "$target_admin" -1 -c 'set local session_replication_role = replica' "${copies[@]}" ||
     st_die "could not copy the consumer's rows into $target"
   st_admin_psql -v db="$target" -v scope="$scope" <<'SQL' ||
