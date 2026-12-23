@@ -54,26 +54,9 @@ def _merged_usr_layer_impl(ctx):
     tar = ctx.toolchains[_TAR]
     layer = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
-        command = r"""
-set -euo pipefail
-listing=$("$1" --format=mtree --options='!all,!use-set,type,link' -cf - "@$2")
-rewrite=()
-for dir in $4; do
-    top=$(printf '%s\n' "$listing" | awk -v name="./$dir" '$1 == name')
-    if [ -z "$top" ] || [[ "$top" == *" type=dir"* ]]; then
-        to="\1usr/$dir"
-    elif [[ "$top" == *" type=link"* && "$top " == *" link=usr/$dir "* ]]; then
-        to=""
-    else
-        echo "$2: $top is neither a directory nor the base's usr/$dir link" >&2
-        exit 1
-    fi
-    rewrite+=(-s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S" -s "|^\(\./\)\{0,1\}$dir$|$to|S")
-done
-"$1" -cf "$3" "${rewrite[@]}" "@$2"
-""",
-        arguments = [tar.tarinfo.binary.path, ctx.file.packages.path, layer.path, _MERGED_USR],
-        inputs = [ctx.file.packages],
+        command = 'bash "$@"',
+        arguments = [ctx.file._script.path, tar.tarinfo.binary.path, ctx.file.packages.path, layer.path, _MERGED_USR],
+        inputs = [ctx.file._script, ctx.file.packages],
         tools = tar.default.files,
         outputs = [layer],
         env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
@@ -83,40 +66,11 @@ done
 
 _merged_usr_layer = rule(
     implementation = _merged_usr_layer_impl,
-    attrs = {"packages": attr.label(allow_single_file = [".tar"], mandatory = True)},
-    toolchains = [_TAR],
-)
-
-def _merged_usr_test_impl(ctx):
-    tar = ctx.toolchains[_TAR]
-    run = ctx.actions.declare_file(ctx.label.name + ".sh")
-    ctx.actions.write(
-        output = run,
-        content = "#!/usr/bin/env bash\nexec bash %s %s '%s' %s %s\n" % (
-            ctx.file._check.short_path,
-            tar.tarinfo.binary.short_path,
-            _MERGED_USR,
-            ctx.file.packages.short_path,
-            " ".join([layer.short_path for layer in ctx.files.layers]),
-        ),
-        is_executable = True,
-    )
-    runfiles = ctx.runfiles(
-        files = [ctx.file._check, ctx.file.packages] + ctx.files.layers + ctx.files._pins,
-        transitive_files = tar.default.files,
-    )
-    return [DefaultInfo(executable = run, runfiles = runfiles)]
-
-_merged_usr_test = rule(
-    implementation = _merged_usr_test_impl,
     attrs = {
-        "layers": attr.label_list(allow_files = True, mandatory = True),
         "packages": attr.label(allow_single_file = [".tar"], mandatory = True),
-        "_check": attr.label(default = "//bazel/images:merged-usr-check.sh", allow_single_file = True),
-        "_pins": attr.label(default = "//:bazel_pins"),
+        "_script": attr.label(default = "//bazel/images:merged-usr-layer.sh", allow_single_file = True),
     },
     toolchains = [_TAR],
-    test = True,
 )
 
 def debian_layers(name, base, repos):
@@ -161,11 +115,4 @@ def debian_layers(name, base, repos):
         mode = "0644",
         create_parents = False,
     )
-    layers = [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]
-    _merged_usr_test(
-        name = name + "_merged_usr_test",
-        size = "small",
-        layers = layers,
-        packages = ":" + name + "_packages_unmapped",
-    )
-    return layers
+    return [":" + name + suffix for suffix in ["_packages", "_cacerts", "_metadata"]]

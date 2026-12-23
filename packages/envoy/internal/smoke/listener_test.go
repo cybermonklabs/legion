@@ -57,7 +57,9 @@ func failInContainer(t *testing.T, ctx context.Context, c testcontainers.Contain
 		t.Logf("read the container's output: %v", err)
 	} else {
 		printed, err := io.ReadAll(logs)
-		logs.Close()
+		if closeErr := logs.Close(); closeErr != nil {
+			t.Logf("close the container's output: %v", closeErr)
+		}
 		t.Logf("the container's output (read error %v):\n%s", err, printed)
 	}
 	t.Fatalf(format, args...)
