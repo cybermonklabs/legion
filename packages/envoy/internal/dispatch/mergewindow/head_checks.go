@@ -32,6 +32,10 @@ func IsMergeOutputCheck(name string) bool {
 	return name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck || name == checknames.MergeBotCheck
 }
 
+// MergeBotApp is the GitHub App Dispatch posts merge-bot from, legion-implementer: the cutover's
+// ruleset takes merge-bot from this App alone (its integration_id).
+const MergeBotApp int64 = 5341240
+
 // FirstUnsuccessfulCheck is the first of required, in its order, with no strict success at pr's
 // head. Each App named in BranchRules.CheckApps must have a run of the check that concluded
 // success and that the view does not group failed. An unpinned check succeeds

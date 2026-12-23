@@ -23,7 +23,7 @@ import (
 func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	t.Parallel()
 	actions := strconv.FormatInt(actionsApp, 10)
-	other := strconv.FormatInt(mergebot.MergeBotApp, 10)
+	other := strconv.FormatInt(mergewindow.MergeBotApp, 10)
 	run := func(name, app, conclusion string) cistore.Check {
 		return cistore.Check{Name: name, AppID: app, Status: "completed", Conclusion: conclusion}
 	}
@@ -150,7 +150,7 @@ func TestMergeBotReadyTakesThePinnedRunBesideANewerRunOfAnotherApp(t *testing.T)
 	requireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 	actions := strconv.FormatInt(actionsApp, 10)
-	other := strconv.FormatInt(mergebot.MergeBotApp, 10)
+	other := strconv.FormatInt(mergewindow.MergeBotApp, 10)
 	w.h.Exec(`update merge_window_repositories set required_checks = $1, required_check_apps = $2::jsonb, merge_queue = false where repo = $3`,
 		[]string{"lint"}, `{"lint": [`+actions+`]}`, mergewindowtest.Repo)
 	state, present, err := w.h.CI.Head(t.Context(), "o", "r", "1", w.head)

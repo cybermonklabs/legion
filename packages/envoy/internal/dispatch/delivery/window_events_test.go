@@ -31,10 +31,12 @@ import (
 // the default branch as number 0 under its sha at the payload's pushed_at; and a checks
 // settlement's run of a required check at the open pull request's current head under its run id at
 // the run's completed_at, which the listener's CI record holds, or at the time recorded where the
-// bucket holds no record of the head. An edit that keeps the base, a review that only comments, a
-// push of another branch, a run of a check the repository does not require, a run with no
-// conclusion, the bot's and the window's own check by either name, a run at an older head and a
-// run of a closed pull request write none.
+// bucket holds no record of the head. A run of merge-bot counts only from an App other than the
+// bot's own (mergewindow.MergeBotApp) that the rules take it from. An edit that keeps the base, a
+// review that only comments, a push of another branch, a run of a check the repository does not
+// require, a run with no conclusion, the bot's own merge-bot, merge-bot from an App the rules do
+// not take it from, the window's own check by either name, a run at an older head and a run of a
+// closed pull request write none.
 // Each event delivered again writes no second row, and the same event of a repository outside the
 // window writes none. It fails at the intake before the journal, which writes no row at all, where
 // a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
@@ -43,8 +45,8 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	if _, err := pool.Exec(ctx, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{ci-ok,lint,e2e,merge-bot,merge-window,"Legion merge order"}', now())`); err != nil {
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps)
+		values ('acme/widgets', 'main', 'base', '{ci-ok,lint,e2e,merge-bot,merge-window,"Legion merge order"}', now(), '{"merge-bot": [15368, 5341240]}')`); err != nil {
 		t.Fatal(err)
 	}
 	natsClient := intakeTestClient(t)
@@ -111,7 +113,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 			CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id), Status: status, Conclusion: conclusion,
 			ObservedAt: completedAt}
 	}
-	headC, headD, headE, headF, headG := sha("c"), sha("d"), sha("e"), sha("f"), sha("9")
+	headC, headD, headE, headF, headG, headH, headI := sha("c"), sha("d"), sha("e"), sha("f"), sha("9"), sha("a"), sha("b")
 	for _, tc := range []struct {
 		name  string
 		setup []map[string]any
@@ -214,6 +216,19 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				"acme/widgets #23 push head=" + headG + " github:" + headG + " at=2026-01-01T00:50:00Z",
 				"acme/widgets #23 check_run head=" + headG + " github:931 at=recorded",
 			}},
+		{name: "a settlement of merge-bot from another App the rules take it from",
+			setup: []map[string]any{pr(25, "opened", headH, "main", "open", "2026-01-01T01:00:00Z")},
+			runs:  []contracts.CIObservation{run(25, headH, "merge-bot", 941, "completed", "failure", "2026-01-01T01:01:00Z")},
+			event: settlement(25, headH, cistore.CheckRunRef{Name: "merge-bot", ID: 941, Conclusion: "failure", AppID: 15368}),
+			want: []string{
+				"acme/widgets #25 push head=" + headH + " github:" + headH + " at=2026-01-01T01:00:00Z",
+				"acme/widgets #25 check_run head=" + headH + " github:941 at=2026-01-01T01:01:00Z",
+			}},
+		{name: "a settlement of the bot's own merge-bot",
+			setup: []map[string]any{pr(26, "opened", headI, "main", "open", "2026-01-01T01:10:00Z")},
+			runs:  []contracts.CIObservation{run(26, headI, "merge-bot", 951, "completed", "failure", "2026-01-01T01:11:00Z")},
+			event: settlement(26, headI, cistore.CheckRunRef{Name: "merge-bot", ID: 951, Conclusion: "failure", AppID: 5341240}),
+			want:  []string{"acme/widgets #26 push head=" + headI + " github:" + headI + " at=2026-01-01T01:10:00Z"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			since := journalLastID(t, ctx, pool)

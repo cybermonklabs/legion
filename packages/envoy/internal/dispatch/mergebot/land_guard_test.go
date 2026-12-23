@@ -17,7 +17,7 @@ const actionsApp int64 = 15368
 // from the bot's App alone beside CI's checks, and no merge_queue rule.
 func cutOverRules() mergewindow.BranchRules {
 	return mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{
-		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergebot.MergeBotApp}}}
+		mergebot.CIOKCheck: {actionsApp}, "pr-title": {actionsApp}, checknames.MergeBotCheck: {mergewindow.MergeBotApp}}}
 }
 
 // recordedWaits is what the group the bot records from its latest window read says it waits for.
@@ -71,6 +71,14 @@ func TestMergeBotLandMergesNothingBeforeTheRulesetRequiresMergeBot(t *testing.T)
 			r, g := newLandingRig(t)
 			g.checks["head-3"] = "success"
 			r.readiness.Snapshot.Rules = row.rules
+			if slices.Contains(row.rules.CheckApps[checknames.MergeBotCheck], actionsApp) {
+				// R1 needs merge-bot from that App, which the bot does not post: each head carries its
+				// passing run, so the rules alone hold the landing.
+				for i := range r.readiness.Snapshot.PullRequests {
+					pr := &r.readiness.Snapshot.PullRequests[i]
+					pr.CheckRuns = append(pr.CheckRuns, mergewindow.CheckRun{Name: checknames.MergeBotCheck, Conclusion: "success", App: actionsApp})
+				}
+			}
 			r.step(t)
 			r.step(t)
 			if posts, merges := g.posts(), g.merges(); len(posts) != 0 || len(merges) != 0 {
