@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 34b181839f3df0df07ca2384dc8cefcfe7235cf1
+          ref: 73fe6e2f65ae58b5a03e6495488841d44b7b9cb8
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
         with:
@@ -32,7 +32,7 @@ jobs:
       - name: Confirm the reader-only broker still issues long OAuth credentials
         run: |
           git rev-parse HEAD
-          git fetch --no-tags --depth=1 origin 895daedbac2cddba6e77aa369c4ce44e45f71f74
+          git fetch --no-tags --depth=1 origin 839b3610c74f02f4604b1c6dd966fa6f244aa492
           git rev-parse FETCH_HEAD
           for file in approve_grant_test.go result_grant_test.go; do
             path=packages/envoy/internal/cipher/oauth/$file
@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 895daedbac2cddba6e77aa369c4ce44e45f71f74
+          ref: 839b3610c74f02f4604b1c6dd966fa6f244aa492
           persist-credentials: false
       - run: git rev-parse HEAD
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
@@ -64,7 +64,7 @@ jobs:
           cache: false
       - run: >-
           go test -v -parallel=2 -count=1 -timeout=18m
-          -run 'Test(AirlockBasicCredentialDoesNotWrap|CompactResultPasswordOpensOnlyItsExactGrant|TheReleasedShapeOfEachKind|ProxyPasswordOpensEveryName|AReleaseTakesEachNamesHostsAndPlaceholderPrefix|ASecondReleaseHandsBackTheSamePlaceholders|TheSweeperDeletesThePlaceholders|AnEndedMintedPlaceholder|APlaceholderOfNoMintedKind|TheReleaseOfANameBehindAKind|TheBootServesTheApproveCapability|AResultWriteLeavesTheProxy|TwoBrokersMintTheirOwnTokens|AResultGrantOutlivesTheBroker|AnExpiredResultGrant|ABrokerOfAnotherResultsEntry|AResultEntrysRun|AResultGrantRecords|ASignInIsTradedForAnApprovePlaceholder|AnApproveGrantEnds)'
+          -run 'Test(AirlockBasicCredentialDoesNotWrap|CompactResultPasswordOpensOnlyItsExactGrant|TheReleasedShapeOfEachKind|ProxyPasswordOpensEveryName|ProxyPlaceholderGrantNames|AReleaseTakesEachNamesHostsAndPlaceholderPrefix|ASecondReleaseHandsBackTheSamePlaceholders|TheSweeperDeletesThePlaceholders|AnEndedMintedPlaceholder|APlaceholderOfNoMintedKind|TheReleaseOfANameBehindAKind|TheBootServesTheApproveCapability|AResultWriteLeavesTheProxy|TwoBrokersMintTheirOwnTokens|AResultGrantOutlivesTheBroker|AnExpiredResultGrant|ABrokerOfAnotherResultsEntry|AResultEntrysRun|AResultGrantRecords|ASignInIsTradedForAnApprovePlaceholder|AnApproveGrantEnds)'
           ./packages/envoy/internal/cipher/proxy
           ./packages/envoy/internal/cipher/requests
           ./packages/envoy/internal/cipher/oauth
@@ -77,7 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 895daedbac2cddba6e77aa369c4ce44e45f71f74
+          ref: 839b3610c74f02f4604b1c6dd966fa6f244aa492
           persist-credentials: false
       - run: git rev-parse HEAD
       - uses: ./.github/actions/setup-bazel
