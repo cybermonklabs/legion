@@ -559,25 +559,6 @@ sh_binary(
     ]
 ]
 
-[
-    dispatch_release_source(
-        name = "dispatch_newest_release_source",
-        commit = PINS["NEWEST_RELEASE_COMMIT"],
-        floor = PINS["FLOOR_COMMIT"],
-        remote = "https://github.com/cybermonklabs/legion.git",
-    ),
-    dispatch_release_build(
-        name = "dispatch_newest_release_build",
-        source = ":dispatch_newest_release_source",
-    ),
-] if PINS["NEWEST_RELEASE_COMMIT"] != PINS["PREVIOUS_RELEASE_COMMIT"] else []
-
-alias(
-    name = "dispatch_newest_release",
-    actual = ":dispatch_previous_release" if PINS["NEWEST_RELEASE_COMMIT"] == PINS["PREVIOUS_RELEASE_COMMIT"] else ":dispatch_newest_release_build",
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
 dispatch_release_source(
     name = "issue_create_producer_source",
     commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",

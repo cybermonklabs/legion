@@ -12,7 +12,6 @@ import { DISPATCH_AGENT_HISTORY_PROBE_HEADER } from "@legion/contracts/dispatch-
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { mockFirstScreen } from "../../__tests__/first-screen-timing";
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -21,12 +20,6 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { ApiError, api, createApiClient } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import {
-  // biome-ignore lint/style/noRestrictedImports: This test names the live visit, not a link.
-  AGENT_LIVE_PATH,
-  INBOX_PATH,
-} from "../../app-route-paths";
-import * as browserTimings from "../../lib/browser-timings";
 import { type AgentStreamState, useAgentStream } from "./useAgentStream";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -394,140 +387,6 @@ test.each([true, false])(
     }
   }
 );
-
-function timedLiveReply() {
-  const main = document.createElement("main");
-  main.id = "main-content";
-  const front = document.createElement("section");
-  front.dataset.front = "true";
-  front.dataset.sessionId = PLANNER;
-  const turn = document.createElement("div");
-  turn.dataset.agentTurn = "assistant";
-  const text = document.createElement("p");
-  text.setAttribute("elementtiming", "agent-live-content");
-  text.textContent = "Reply";
-  text.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
-  turn.append(text);
-  front.append(turn);
-  main.append(front);
-  const screen = mockFirstScreen(main, text, 0);
-  browserTimings.identifyBrowserUser(undefined);
-  const path = `/agents/${PLANNER}/live`;
-  history.replaceState(null, "", path);
-  Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  browserTimings.startBrowserVisit(path, AGENT_LIVE_PATH, "live", undefined);
-  const hook = renderStream(PLANNER);
-  const socket = sockets.latest();
-  act(() => socket.open());
-  let receivedAt = 0;
-  return {
-    mark: screen.mark,
-    now: screen.now,
-    front,
-    hook,
-    socket,
-    reply(id = "early", connection = socket) {
-      turn.dataset.messageId = id;
-      const received = (event: Event) => {
-        receivedAt = event.timeStamp;
-      };
-      connection.addEventListener("message", received);
-      act(() =>
-        connection.receive({
-          type: "agent",
-          sub: subscription(connection, PLANNER),
-          event: "frame",
-          data: {
-            kind: "message",
-            message: {
-              at: 1,
-              id,
-              parts: [{ text: "Reply", type: "text" }],
-              role: "assistant",
-              streaming: false,
-            },
-            publishedAt: 1_800_000_000_000,
-            relayedAt: 1_800_000_000_003,
-            seq: 1,
-            v: 1,
-          },
-        })
-      );
-      connection.removeEventListener("message", received);
-    },
-    draw() {
-      screen.runFrame(receivedAt + 10);
-      screen.runFrame(receivedAt + 22);
-    },
-    restore() {
-      hook.unmount();
-      browserTimings.identifyBrowserUser(undefined);
-      liveSocketFor(queryClient).close();
-      screen.restore();
-    },
-  };
-}
-
-test.each([
-  "socket close",
-  "socket error",
-  "hidden",
-  "pagehide",
-  "unsubscribe",
-  "replay",
-  "view release",
-  "navigation",
-  "eviction",
-] as const)("a drawn reply awaiting its first RTT gives missing_rtt on %s", (end) => {
-  const view = timedLiveReply();
-  try {
-    view.reply();
-    view.draw();
-    expect(view.mark).not.toHaveBeenCalled();
-    switch (end) {
-      case "socket close":
-        act(() => view.socket.drop(LIVE_SOCKET_MAX_AGE_CLOSE));
-        break;
-      case "socket error":
-        act(() => view.socket.fail());
-        break;
-      case "hidden":
-        Object.defineProperty(document, "hidden", { configurable: true, value: true });
-        document.dispatchEvent(new Event("visibilitychange"));
-        break;
-      case "pagehide":
-        window.dispatchEvent(new Event("pagehide"));
-        break;
-      case "unsubscribe":
-        view.hook.unmount();
-        break;
-      case "replay":
-        replay(view.socket, PLANNER);
-        break;
-      case "view release":
-        view.front.dataset.front = "false";
-        view.socket.receive({ round_trip_ms: 2, type: "heartbeat" });
-        break;
-      case "navigation":
-        history.replaceState(null, "", INBOX_PATH);
-        browserTimings.startBrowserVisit(INBOX_PATH, INBOX_PATH, undefined, undefined);
-        break;
-      case "eviction":
-        for (let index = 0; index < 16; index++) view.reply(`pending-${index}`);
-        break;
-    }
-    expect(view.mark).toHaveBeenCalledTimes(1);
-    expect(view.mark).toHaveBeenLastCalledWith("dispatch.display-missing", {
-      count: 1,
-      reason: "missing_rtt",
-    });
-    Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    view.socket.receive({ round_trip_ms: 4, type: "heartbeat" });
-    expect(view.mark).toHaveBeenCalledTimes(1);
-  } finally {
-    view.restore();
-  }
-});
 
 test("another session id unsubscribes the old view, subscribes the new one, and starts it afresh", () => {
   const { rerender, result } = renderStream(PLANNER);

@@ -2118,6 +2118,8 @@ as a failure rather than as a flake.
 A baseline is an input a person reads in a review, not an output of a row, so these files
 live beside the suite at `e2e/__screenshots__/<project>/<route>-<scheme>.png` and are
 committed - the one place in this suite a spec's file is not under `testInfo.outputPath()`.
+The phone priority row scrolls at the original viewport height because the work table sizes itself to that height.
+Each screen has its own baseline, `<route>-<scheme>-<n>.png`.
 The template carries no `{platform}` segment, which the
 default template adds: both supported runners use the same Linux baselines. The name of each
 file shows the route and the color scheme.

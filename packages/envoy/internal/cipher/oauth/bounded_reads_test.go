@@ -23,9 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// boundedTokenEndpoint serves provider's token endpoint as the broker's API port serves POST
-// /v1/oauth/token: each request's context ends wire.OAuthDeadline after its handler starts, the
-// route's bound (api's server.handle), and the fixture it answers posts to it.
 func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider) *fixture {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -39,12 +36,6 @@ func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider) *fixture {
 	return &fixture{url: server.URL, provider: provider}
 }
 
-// silentDispatch is the broker's Dispatch client and hold gate as cmd/cipherd builds them where
-// BROKER_PROJECT_ACCESS_URL is set, over a Dispatch that takes every call and answers none until
-// the test ends (projectaccesstest.NewSilent). The client keeps its answers in a broker database of
-// its own, which holds person as Dispatch last answered them, a minute ago: a full member, not
-// held. It is an outage that hangs, with the person's kept answers younger than
-// projectaccess.KeptAnswerTTL.
 type silentDispatch struct {
 	access *projectaccess.Client
 	gate   *hold.Gate
@@ -65,13 +56,10 @@ func newSilentDispatch(t *testing.T) *silentDispatch {
 	return &silentDispatch{access: access, gate: hold.New(hold.Config{Access: access})}
 }
 
-// configure gives the exchange the client and the gate.
 func (d *silentDispatch) configure(c *oauth.Config) {
 	c.Exchange.Projects, c.Exchange.Hold = d.access, d.gate
 }
 
-// expectMintedInBound fails t unless the trade what, which took took, was answered 200 with an
-// access token within the token route's bound, and wrote no "broker: OAuth request failed" line.
 func expectMintedInBound(t *testing.T, what string, status int, body map[string]any, took time.Duration, capture *logtest.Recorder) {
 	t.Helper()
 	if status != http.StatusOK || body["access_token"] == nil {
@@ -148,9 +136,6 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	}
 }
 
-// hangingKeySet serves an issuer's key set at a URL of its own until hang is set, and from then on
-// takes every read and answers none until the test ends, counting them in hung: an issuer whose
-// key endpoint hangs while its discovery document and its tokens are as they were.
 type hangingKeySet struct {
 	url  string
 	hang atomic.Bool

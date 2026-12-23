@@ -18,7 +18,6 @@ common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testd
 test --test_env=PATH
 test:ci --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 build:ci --incompatible_strict_action_env
-common:ci --repo_env=DISPATCH_NEWEST_RELEASE_COMMIT
 test --test_env=LEGION_GH_PATH
 test --test_env=HOME=
 test --run_under=//bazel/sh:test_path
