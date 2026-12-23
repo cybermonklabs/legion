@@ -14,8 +14,6 @@ import { readEnvoyConfig } from "../envoy-config";
 import { envoySettings } from "../envoy-settings";
 import { resolveCallTiming } from "../transport";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const listener = {
@@ -28,7 +26,6 @@ const listener = {
 
 const makeDirectory = temporaryDirectories("session-timing");
 
-/** A configuration naming that listener, read from a file with no checkout file beside it. */
 async function listenerConfig() {
   const dir = makeDirectory();
   const file = path.join(dir, "envoy.json");
@@ -36,10 +33,6 @@ async function listenerConfig() {
   return readEnvoyConfig(file, { HOME: dir }, { cwd: dir });
 }
 
-/** The declarations the renewal window is weighed over, as the client resolves them with nothing
- * of its own: the interval a pane refreshes its listener registration at, and what one whole
- * listener call costs. Three intervals plus one call fall strictly inside the live window,
- * which holds only while the client reads these numbers rather than numbers of its own. */
 test("CLIENTTEST the client resolves the declared refresh interval and call budget", async () => {
   const settings = await envoySettings({}, await listenerConfig());
   if (!settings.enabled) {

@@ -1,13 +1,3 @@
-// packages/envoy-client/test/stack-commands-bundle.ts
-//
-// The drift check of //packages/envoy:envoy_stack_binaries, the directory a CI leg exports as
-// LEGION_ENVOY_STACK_BIN: it must hold each command STACK_COMMANDS (test/envoy-stack.ts) names, as
-// an executable file, and nothing else, since the TypeScript stack helpers start no other command
-// from it. Its control takes one listed command out of a copy of the bundle and shows both this
-// check and checkoutBinaries refusing it by name. //packages/envoy-client:stack_commands_bundle runs
-// it with the bundle's runfile in STACK_COMMANDS_BUNDLE; its name holds no .test, so bun_test's glob
-// leaves it out and the target runs it by path.
-
 import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -18,18 +8,8 @@ import { STACK_COMMANDS } from "./envoy-stack";
 
 const makeDirectory = temporaryDirectories("stack-commands-bundle", { root: bunModuleRoot() });
 
-/**
- * The child's bound: bun's start, envoy-stack.ts's load and one refused call. The target's
- * `--timeout 60000` (package.json's "//") is twice it, so the bound, not Bun's default, ends a slow
- * child.
- */
 const CHILD_BOUND_MS = 30_000;
 
-/**
- * The bundle: under Bazel its runfile, which STACK_COMMANDS_BUNDLE names as an rlocationpath (the
- * runner copies it nowhere: its BUN_RUNNER_RUNFILE_ONLY_ twin), else the directory
- * LEGION_ENVOY_STACK_BIN names.
- */
 function bundleDirectory(): string {
   const { TEST_SRCDIR, STACK_COMMANDS_BUNDLE, LEGION_ENVOY_STACK_BIN } = process.env;
   if (TEST_SRCDIR && STACK_COMMANDS_BUNDLE) return join(TEST_SRCDIR, STACK_COMMANDS_BUNDLE);
@@ -39,10 +19,6 @@ function bundleDirectory(): string {
   );
 }
 
-/**
- * How `directory` and STACK_COMMANDS differ: each listed name it does not hold as an executable
- * regular file, and each entry it holds that the list does not name.
- */
 function drift(directory: string): { lacking: string[]; unlisted: string[] } {
   const lacking = Object.keys(STACK_COMMANDS).filter((name) => {
     const entry = statSync(join(directory, name), { throwIfNoEntry: false });
@@ -59,7 +35,6 @@ test("the bundle holds each command STACK_COMMANDS names, as an executable file,
 
 test("control: a bundle without one listed command and with an entry the list lacks fails this check both ways, and checkoutBinaries refuses the missing command by name", () => {
   const bundle = bundleDirectory();
-  // A command checkoutBinaries asks for by its package: one whose name is its package's directory.
   const removed = Object.entries(STACK_COMMANDS).find(([name, pkg]) => basename(pkg) === name);
   if (removed === undefined) throw new Error("STACK_COMMANDS names no command by its package");
   const [name, pkg] = removed;
