@@ -6,17 +6,20 @@ body: |-
   before. A conditional role claim, which `setRole` makes as separate requests, throws it only
   when none of them reached the listener.
   `registrationRetry` (`@legion/envoy-client/registration-retry`) is the retry a session owes after
-  a registration failed, whichever path sent it: `registerWithRelay` takes it as `retry` and tells
-  it of each registration sent and how it ended, and the host gives it what a retry runs and the
-  timer. A registration that reached no listener is sent again after half to all of 1 s, and each
-  retry that fails so waits up to twice as long, to 15 s (`unreachedRetryDelayMs`), until one is
+  a registration failed, whichever path sent it: `registerWithRelay`, which now requires it as
+  `retry`, tells it of each registration as it is sent, under the session's own agent subject, and
+  of how that registration ended, and the host gives it what a retry runs and the timer. A
+  registration that reached no listener is sent again after half to all of 1 s, and each retry
+  that fails so waits up to twice as long, to 15 s (`unreachedRetryDelayMs`), until one is
   accepted. A failure that may have reached the listener keeps the heartbeat's one extra call, 20
-  to 40 s later, which takes the place of a short retry. A short retry stays owed until a
-  registration is sent, from any path, and the extra call until its own is, so one whose tick
-  sends none comes again; a registration another path sends that fails otherwise than by reaching
-  no listener leaves the extra call owed. An accepted registration drops what is owed, but an
-  extra call owed for a step of the heartbeat after its accepted registration, and the session's
-  stop drops it all. `owedRetryText` words when the session registers again.
+  to 40 s later, which takes the place of a short retry. Each outcome counts only for its own
+  registration and session: one of a session the host has left, or one older than a registration
+  accepted since, changes nothing and tells the outage report nothing. A short retry stays owed
+  until a registration is sent, from any path, and its tick reads just before it sends whether it
+  is still owed; the extra call stays owed until its own registration is sent. An accepted
+  registration drops what is owed, but an extra call owed for a step of the heartbeat after its
+  accepted registration, and the session's stop drops it all. `retryingText` words when the
+  session registers again.
   The outage report sorts a registration that reached no listener into a kind of its own,
   `unreached` (`InboundOutageKind`), whose notice says the session registers again within 15 s
   until one is accepted; a host that words its lines by kind words this one too.

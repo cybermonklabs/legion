@@ -10,10 +10,11 @@ body: |-
   reporting no inbound for up to 70 s after it answered again, and a `/clear` whose registration
   failed so left the session reachable under neither id. The session owes one such retry at a
   time; it stays owed until a registration is sent, so one that comes while a heartbeat is under
-  way runs again; an accepted registration, from any path, and the server's stop end it. The
-  stderr line and the session's notice say the session registers again within 15 s, as the
-  heartbeat's line does, rather than at every heartbeat. A registration that may have reached the
-  listener (a timeout, a 5xx) is still sent again once, 20 to 40 s later, in place of a short retry.
+  way runs again, and one whose turn comes after another registration took its place sends
+  nothing; an accepted registration, from any path, and the server's stop end it. The stderr line
+  and the session's notice say the session registers again within 15 s, as the heartbeat's line
+  does, rather than at every heartbeat. A registration that may have reached the listener (a
+  timeout, a 5xx) is still sent again once, 20 to 40 s later, in place of a short retry.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

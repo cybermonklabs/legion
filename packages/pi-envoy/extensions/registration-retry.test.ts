@@ -219,15 +219,35 @@ describe("envoy OMP extension", () => {
       "registrations that reach no listener share one retry, whichever path sent them",
       inRow(async () => {
         // The tick fails at 0 and the session owes the retry; the reconnect's registration at 2 s
-        // is sent while that retry waits, so it stands for it, and its own failure owes the next.
-        // The waits double from 0.5 s to 7.5 s.
+        // is sent while that retry waits. A second retry beside the first would show as two
+        // registrations closer together than the one before them.
         const { sent } = await registrationsThroughOutage("unreached-one-retry", 0, [
           { atMs: 2_000, run: () => pushNatsStatus("reconnect") },
         ]);
-        expect(sent.map(({ atMs }) => atMs)).toEqual([
-          0, 500, 1_500, 2_000, 4_000, 8_000, 15_500, 23_000, 30_500, 38_000, 90_000,
-        ]);
-        expect(sent.map(({ accepted }) => accepted).indexOf(true)).toBe(9);
+        const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY;
+        expect(restored).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+        const retries = sent
+          .filter((each) => each.atMs !== 2_000 && each.atMs <= restored)
+          .map(({ atMs }) => atMs);
+        const gaps = retries.slice(1).map((atMs, index) => atMs - (retries[index] ?? 0));
+        expect(gaps.every((gap, index) => gap > 0 && gap >= (gaps[index - 1] ?? 0))).toBe(true);
+        expect(Math.max(...gaps)).toBeLessThanOrEqual(WITHIN_MS);
+        expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS]);
+      })
+    );
+
+    test(
+      "a session whose first registration at its start reaches no listener keeps one retry schedule, which ends once a registration is accepted",
+      inRow(async () => {
+        // The session starts at 0, inside the outage, so its start's pass fails as well.
+        const { sent } = await registrationsThroughOutage(
+          "unreached-at-start",
+          SESSION_HEARTBEAT_MS
+        );
+        expect(sent[0]).toMatchObject({ atMs: 0, accepted: false });
+        expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+        // Nothing but the heartbeat after that: the start's own loop registers nothing more.
+        expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS]);
       })
     );
 
@@ -298,6 +318,238 @@ describe("envoy OMP extension", () => {
           "the extra call's registration",
           rowProbe(() => accepted > beforeCall)
         );
+      })
+    );
+
+    /**
+     * One session on a listener the row answers registration by registration: `answer` says how
+     * each attempt that arrives is answered, by the session it registers, and "hold" keeps it
+     * until the row answers it (`held`). Answers the host's one-shot timers, its pane notes, the
+     * sessions of the registrations accepted, the attempts made, and the host's move to another
+     * session, which answers once that move's pass has ended.
+     */
+    async function answeredListener(query: string, firstID: string) {
+      type Answer = "accept" | "unreached" | "unavailable";
+      const listener = {
+        answer: (_sessionID: string): Answer | "hold" => "accept",
+        held: [] as ((answer: Answer) => void)[],
+        accepted: [] as string[],
+        attempts: 0,
+      };
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") {
+          return responseWithRegistration(input, init, {});
+        }
+        listener.attempts += 1;
+        const sessionID = String(JSON.parse(String(init?.body)).session_id);
+        let answer = listener.answer(sessionID);
+        if (answer === "hold") {
+          const answered = Promise.withResolvers<Answer>();
+          listener.held.push(answered.resolve);
+          answer = await answered.promise;
+        }
+        if (answer === "unreached") throw unresolved();
+        if (answer === "unavailable") {
+          return Response.json({ error: "listener overloaded" }, { status: 503 });
+        }
+        listener.accepted.push(sessionID);
+        return responseWithRegistration(input, init, {});
+      });
+      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
+      const fixture = createPi();
+      let hostID = firstID;
+      const timers: (() => void)[] = [];
+      const notes: string[] = [];
+      const base = sessionContext(firstID);
+      const context: SessionContext = {
+        ...base,
+        sessionManager: { ...base.sessionManager, getSessionId: () => hostID },
+        setInterval: () => undefined,
+        setTimeout: (run) => {
+          timers.push(() => void run());
+        },
+        ui: { ...base.ui, notify: (message) => notes.push(message) },
+      };
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      return {
+        listener,
+        timers,
+        notes,
+        fixture,
+        switchTo: (id: string) => {
+          hostID = id;
+          return Promise.resolve(fixture.handlers.get("session_switch")?.({}, context));
+        },
+      };
+    }
+
+    test(
+      "a registration of the session the host left, accepted after the new session's reached no listener, neither drops the new session's retry nor tells it inbound is back",
+      inRow(async () => {
+        const session = await answeredListener("switch-race", "ses_race_a");
+        const { listener } = session;
+        // A's tool registration is held by the listener when it stops taking connections and the
+        // host moves to B.
+        listener.answer = (id) => (id === "ses_race_a" ? "hold" : "unreached");
+        const subscribing = session.fixture.tools
+          .find((tool) => tool.name === "envoy_subscribe")
+          ?.execute("", { topics: ["notifications.team.deploys"] });
+        await until(
+          "A's registration held",
+          rowProbe(() => listener.held.length === 1)
+        );
+        const owedBefore = session.timers.length;
+        const switching = session.switchTo("ses_race_b");
+        await until(
+          "the retry B's registration owes",
+          rowProbe(() => session.timers.length > owedBefore)
+        );
+        // A is answered now, while no registration of B is under way.
+        listener.held[0]?.("accept");
+        await subscribing;
+        await switching;
+        await settle();
+        expect(listener.accepted).not.toContain("ses_race_b");
+        expect(session.notes.filter((note) => note.includes("inbound messages are back"))).toEqual(
+          []
+        );
+
+        // B's retry is still owed, and registers B once the listener answers.
+        listener.answer = () => "accept";
+        session.timers.at(-1)?.();
+        await until(
+          "B's retry to register B",
+          rowProbe(() => listener.accepted.includes("ses_race_b"))
+        );
+      })
+    );
+
+    test(
+      "a retry queued behind a pass whose registration's 503 took its place sends nothing",
+      inRow(async () => {
+        const session = await answeredListener("queued-retry", "ses_queued_a");
+        const { listener } = session;
+        // B's switch pass registers, and the listener holds that registration.
+        listener.answer = () => "hold";
+        const switching = session.switchTo("ses_queued_b");
+        await until(
+          "B's registration held",
+          rowProbe(() => listener.held.length === 1)
+        );
+        // NATS reconnects as the listener stops taking connections: the new epoch's registration
+        // reaches no listener and owes the short retry, whose tick queues behind B's pass.
+        listener.answer = () => "unreached";
+        const owedBefore = session.timers.length;
+        pushNatsStatus("reconnect");
+        await until(
+          "the retry the reconnect's registration owes",
+          rowProbe(() => session.timers.length > owedBefore)
+        );
+        session.timers.at(-1)?.();
+        await settle();
+
+        // The listener comes back under load: B's held registration is answered 503.
+        listener.answer = () => "unavailable";
+        const attemptsBefore = listener.attempts;
+        const timersBefore = session.timers.length;
+        listener.held[0]?.("unavailable");
+        await switching;
+        for (let turn = 0; turn < 4; turn += 1) await settle();
+        // B's registration made its second attempt, and nothing else was sent: the extra call
+        // took the retry's place.
+        expect(listener.attempts - attemptsBefore).toBe(LISTENER_CALL_ATTEMPTS - 1);
+        expect(session.timers.length).toBe(timersBefore + 1);
+      })
+    );
+
+    test(
+      "a role move's registration of the role's topics that reaches no listener inside a heartbeat pass is retried once that pass has settled",
+      inRow(async () => {
+        const alerts = "notifications.slack.*.C0ALERTS.message";
+        const role = "legion-controller";
+        const sessionID = "ses_role_topics_retry";
+        const previous = process.env.ENVOY_ROLE_TOPICS;
+        process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
+        try {
+          let claims = 0;
+          let failTopics = true;
+          const carried: boolean[] = [];
+          globalThis.fetch = standInFetch(async (input, init) => {
+            const url = new URL(input.toString());
+            const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+            if (url.pathname === `/v1/roles/${role}`) {
+              return response({ role, holder: "ses_other_holder", last_seen: Date.now() });
+            }
+            if (url.pathname === "/v1/roles/set") {
+              claims += 1;
+              // The first claim meets this session's own id under another process; the next lands.
+              if (claims === 1) {
+                return Response.json(
+                  { error: `role ${role} is held by ${sessionID}`, role, holder: sessionID },
+                  { status: 409 }
+                );
+              }
+              return response({
+                session_id: sessionID,
+                machine_id: "test",
+                dir: "/tmp",
+                topics: [`notifications.role.${role}`],
+              });
+            }
+            if (url.pathname === "/v1/interests/subscribe") {
+              const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
+              if (topics.includes(alerts) && failTopics) throw unresolved();
+              carried.push(topics.includes(alerts));
+            }
+            return responseWithRegistration(input, init, {});
+          });
+          const { default: envoyExtension }: EnvoyModule = await import(
+            "./envoy.ts?role-topics-retry"
+          );
+          const fixture = createPi();
+          const intervals: (() => void)[] = [];
+          const timers: (() => void)[] = [];
+          const base = sessionContext(sessionID);
+          const context: SessionContext = {
+            ...base,
+            sessionManager: {
+              ...base.sessionManager,
+              getBranch: () => [{ type: "custom", customType: "envoy-role-claim", data: { role } }],
+            },
+            setInterval: (run) => intervals.push(run),
+            setTimeout: (run) => {
+              timers.push(() => void run());
+            },
+          };
+          await envoyExtension(fixture.pi);
+          await fixture.handlers.get("session_start")?.({}, context);
+          expect(claims).toBe(1);
+
+          // The heartbeat's pass registers, claims the role, and registers its topics again:
+          // that second registration reaches no listener, and the pass settles.
+          intervals[0]?.();
+          await until(
+            "the pass's claim",
+            rowProbe(() => claims === 2)
+          );
+          await until(
+            "the retry the topics' registration owes",
+            rowProbe(() => timers.length > 0)
+          );
+          for (let turn = 0; turn < 4; turn += 1) await settle();
+
+          failTopics = false;
+          for (const run of timers.splice(0)) run();
+          await until(
+            "the retry's registration carrying the role's topics",
+            rowProbe(() => carried.includes(true))
+          );
+          await fixture.handlers.get("session_shutdown")?.({}, context);
+        } finally {
+          if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+          else process.env.ENVOY_ROLE_TOPICS = previous;
+        }
       })
     );
 

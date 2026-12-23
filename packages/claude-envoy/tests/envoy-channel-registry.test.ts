@@ -730,15 +730,20 @@ test("a /clear whose registration of the new id reached no listener is retried w
 
 test("registrations that reach no listener share one retry, whichever path sent them", async () => {
   // The tick fails at 0 and the session owes the retry; the reconnect's registration at 2 s is
-  // sent while that retry waits, so it stands for it, and its own failure owes the next. The
-  // waits double from 0.5 s to 7.5 s.
+  // sent while that retry waits. A second retry beside the first would show as two registrations
+  // closer together than the one before them.
   const { sent } = await registrationsThroughOutage(0, [
     { atMs: 2_000, run: ({ nats }) => nats.emitStatus("reconnect") },
   ])
-  expect(sent.map(({ atMs }) => atMs)).toEqual([
-    0, 500, 1_500, 2_000, 4_000, 8_000, 15_500, 23_000, 30_500, 38_000, 90_000,
-  ])
-  expect(sent.map(({ accepted }) => accepted).indexOf(true)).toBe(9)
+  const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY
+  expect(restored).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS)
+  const retries = sent
+    .filter((each) => each.atMs !== 2_000 && each.atMs <= restored)
+    .map(({ atMs }) => atMs)
+  const gaps = retries.slice(1).map((atMs, index) => atMs - (retries[index] ?? 0))
+  expect(gaps.every((gap, index) => gap > 0 && gap >= (gaps[index - 1] ?? 0))).toBe(true)
+  expect(Math.max(...gaps)).toBeLessThanOrEqual(WITHIN_MS)
+  expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS])
 })
 
 test("a registration a reconnect has accepted drops the retry the session owed, and the heartbeat alone follows", async () => {
@@ -813,7 +818,10 @@ test("a short retry that comes while a heartbeat is under way stays owed, and is
       async () => stderr.some((line) => line.includes("registry heartbeat failed")),
       "the handoff's heartbeat to fail",
     )
-    expect(scheduled.map(({ delayMs }) => delayMs)).toEqual([500, 500])
+    // A second timer, while the first retry's tick found the heartbeat under way: still the
+    // short retry, not the 20 s extra call a heartbeat's failure owes.
+    expect(scheduled).toHaveLength(2)
+    expect(scheduled[1]?.delayMs).toBeLessThanOrEqual(WITHIN_MS)
 
     resolving = true
     scheduled[1]?.run()

@@ -55,7 +55,7 @@ import {
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { machineID } from "@legion/envoy-client/machine"
-import { owedRetryText, registrationRetry } from "@legion/envoy-client/registration-retry"
+import { registrationRetry } from "@legion/envoy-client/registration-retry"
 import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
 import {
   type SessionConfigFile,
@@ -2127,7 +2127,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // A registration that fails once the stop has begun is retried by no heartbeat.
       if (shuttingDown) return
       sessionStderr(
-        `envoy-channel: could not register again after a reconnect (${messageFor(error)}); ${retryingText("the next heartbeat retries")}\n`,
+        `envoy-channel: could not register again after a reconnect (${messageFor(error)}); ${registrationRetries.retryingText("the next heartbeat retries")}\n`,
       )
     })
   }
@@ -2280,7 +2280,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * stays owed and comes again.
    */
   const registrationRetries = registrationRetry({
-    run: () => heartbeat(true),
+    run: (stillOwed) => heartbeat(true, stillOwed),
     schedule:
       options.scheduleRetry ??
       ((run, delayMs) => {
@@ -2290,12 +2290,6 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         }
       }),
   })
-  /** When the session registers again after a registration that failed: the retry it owes
-   *  (`registrationRetries`), or `otherwise` when it owes none. */
-  const retryingText = (otherwise: string): string => {
-    const owed = registrationRetries.owed()
-    return owed === undefined ? otherwise : owedRetryText(owed)
-  }
 
   let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
   /** Whether a failure to stamp the title has been reported since the last success. */
@@ -2856,25 +2850,33 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // "no holder" for a session whose registry entry lapsed, and only that warrants a
   // `"reregistered"` regain. Cleared once a whole tick has succeeded.
   let registrationFailed = false
-  const heartbeat = async (fromRetry = false): Promise<void> => {
+  const heartbeat = async (fromRetry = false, stillOwed?: () => boolean): Promise<void> => {
     if (shuttingDown) return
     reopenConnection()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
+    // Whether the tick failed at its registration, which a registration accepted from any path
+    // then makes good, or at a later step, which only the extra call's own tick redoes.
+    let atRegistration = false
     try {
-      await serialized(async () => {
+      const made = await serialized(async (): Promise<boolean> => {
         // A tick the chain held until the stop began does nothing: the DELETE follows it, so it
         // has no registration to refresh and no role to assert or take back for a session that is
         // going.
-        if (shuttingDown) return
+        if (shuttingDown) return true
         await adoptHandoff()
         // A relay subscription that ended with an error of its own is taken again first, so this
         // registration asks for it.
         await resubscribeRelay()
+        // A retry's tick whose retry a registration from another path took the place of while it
+        // waited its turn sends nothing: that registration carried what this one would, and its
+        // outcome decided what the session owes next.
+        if (stillOwed?.() === false) return false
         try {
           await register()
         } catch (error) {
           registrationFailed = true
+          atRegistration = true
           throw error
         }
         // A body the chain held while shutdown began writes no role: `register` returned without
@@ -2882,12 +2884,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         // would land after the DELETE. A shutdown that begins later, while a role step waits on
         // the listener, is read after each wait (`reassertRole`, `restoreRole`) and between the
         // steps, so no role write follows it.
-        if (shuttingDown) return
+        if (shuttingDown) return true
         await reassertRole(registrationFailed)
-        if (shuttingDown) return
+        if (shuttingDown) return true
         await transferRole()
         await syncRegisteredInterests()
+        return true
       })
+      // A tick that sent no registration has no news of the session, so it clears nothing.
+      if (!made) return
       registrationFailed = false
       outageReported = false
     } catch (error) {
@@ -2895,17 +2900,18 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // DELETE does, so the line would promise a retry that never comes.
       if (shuttingDown) return
       // The extra call this failure buys, owed only from an interval tick and only where no retry
-      // is owed already, such as the one the registration's own failure left: a retry that fails
-      // is followed by the next tick, not by a second retry, so a listener that keeps refusing
-      // sees one extra call per interval and no more. A handoff that unregistered the old id and
-      // then failed to register the new one leaves the session unreachable under both until that
-      // retry, which is why it does not wait the whole interval out; the delay is drawn per
-      // session, so a listener that failed many of them is not met by all of them at once.
-      if (!fromRetry) registrationRetries.heartbeatFailed()
+      // is owed already, such as the short retry the registration's own failure left. A retry's
+      // tick that fails buys none of its own: a listener that keeps timing out or answering 5xx
+      // sees one extra call per interval, and only a registration that reached no listener is
+      // sent again sooner. A handoff that unregistered the old id and then failed to register the
+      // new one leaves the session unreachable under both until that retry, which is why it does
+      // not wait the whole interval out; the delay is drawn per session, so a listener that failed
+      // many of them is not met by all of them at once.
+      if (!fromRetry) registrationRetries.heartbeatFailed(atRegistration)
       if (outageReported) return
       outageReported = true
       sessionStderr(
-        `envoy-channel: registry heartbeat failed (${messageFor(error)}); ${retryingText("retrying at the next heartbeat")}\n`,
+        `envoy-channel: registry heartbeat failed (${messageFor(error)}); ${registrationRetries.retryingText("retrying at the next heartbeat")}\n`,
       )
     } finally {
       heartbeatInFlight = false
@@ -2971,7 +2977,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     await register().catch((error: unknown) => {
       registrationFailed = true
       sessionStderr(
-        `envoy-channel: the first registration failed (${messageFor(error)}); ${retryingText("the next heartbeat retries")}\n`,
+        `envoy-channel: the first registration failed (${messageFor(error)}); ${registrationRetries.retryingText("the next heartbeat retries")}\n`,
       )
     })
     // Best-effort, as the interests read above is, and for a sharper reason: registration has
@@ -3134,7 +3140,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }).catch((error: unknown) => {
       registrationFailed = true
       sessionStderr(
-        `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); ${retryingText("the next heartbeat retries")}\n`,
+        `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); ${registrationRetries.retryingText("the next heartbeat retries")}\n`,
       )
     })
   }
@@ -3255,7 +3261,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         // A registration that fails once the stop has begun is retried by no heartbeat.
         if (shuttingDown) return
         sessionStderr(
-          `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); ${retryingText("the next heartbeat retries")}\n`,
+          `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); ${registrationRetries.retryingText("the next heartbeat retries")}\n`,
         )
       })
     },

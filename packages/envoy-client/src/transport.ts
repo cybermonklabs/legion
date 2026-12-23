@@ -1298,11 +1298,12 @@ type RequestOptions = {
   /** An earlier attempt of the same logical call may have taken effect. */
   readonly afterUnanswered?: boolean;
   /**
-   * An earlier request of the same logical call failed otherwise than by reaching no listener
-   * (`setRole`'s rounds): the listener may have seen it, so this request's failure is no
-   * `EnvoyUnreachedError` either, even where each of its own attempts reached nothing.
+   * Called for each attempt that met anything but a name that did not resolve or a connection
+   * nothing took (`reachedNothing`), by a caller that makes one logical call of several requests
+   * (`setRole`'s rounds) and so decides its error's class itself, once, as that call ends: a
+   * request given it never throws `EnvoyUnreachedError`.
    */
-  readonly afterReached?: boolean;
+  readonly onReached?: () => void;
   /** Called for each attempt that got no answer, or a 5xx or a 408 (`mayHaveReachedServer`) other
    *  than the listener's word that it sent nothing (`EnvoyApiError.notSent`): one the listener may
    *  have acted on. */
@@ -1561,10 +1562,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // What the call throws where no attempt follows the last failed one: the error that attempt
     // ends the call with, as each branch below says.
     let lastEnd: (() => unknown) | undefined;
-    // Whether every attempt so far, and every earlier request of the call (`afterReached`), met a
-    // name that did not resolve or a connection nothing took: only such a call's error is an
-    // `EnvoyUnreachedError`, decided as the call ends.
-    let reachedNothingOnly = options.afterReached !== true;
+    // Whether every attempt so far met a name that did not resolve or a connection nothing took:
+    // only such a call's error is an `EnvoyUnreachedError`, decided as the call ends, unless its
+    // caller decides it (`onReached`).
+    let reachedNothingOnly = options.onReached === undefined;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
@@ -1583,7 +1584,10 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (sent && lastEnd !== undefined) throw lastEnd();
         throw new EnvoyStoppingError(call, init.method ?? "GET", shown(url));
       }
-      reachedNothingOnly &&= "reachedNothing" in outcome;
+      if (!("reachedNothing" in outcome)) {
+        reachedNothingOnly = false;
+        options.onReached?.();
+      }
       let end: () => unknown;
       if ("unanswered" in outcome) {
         unanswered = true;
@@ -1968,66 +1972,82 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const ROUND_WAIT_MAX_MS = 2_000;
           const deadline = performance.now() + 30_000;
           let wait = 250;
-          // Whether an earlier round failed otherwise than by reaching no listener: the claim is
-          // one call, so a later round's failure is then no `EnvoyUnreachedError` either.
-          let afterReached = false;
-          for (;;) {
-            let unanswered = false;
-            let notSent = false;
-            const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
-            try {
-              raw = await post(
-                "setRole",
-                conditioned ? "/v1/roles/set-if-holder" : "/v1/roles/set",
-                conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
-                {
-                  actingSession: input.sessionID,
-                  retry: false,
-                  afterUnanswered: conditioned,
-                  afterReached,
-                  timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
-                  // A round held for a trade still unanswered is not sent and is made again, so
-                  // it is held while the budget fits two more rounds and their longest wait.
-                  lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
-                  onUnanswered: () => {
-                    unanswered = true;
-                  },
-                  onNotSent: () => {
-                    notSent = true;
-                  },
-                }
-              );
-              break;
-            } catch (error) {
-              afterReached ||= !(error instanceof EnvoyUnreachedError);
-              if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
-                // An older listener knows no conditional route: retain its original retry rules.
-                retryState.legacy = true;
-                retryState.conditioned = false;
-                conditioned = false;
-                raw = await post("setRole", "/v1/roles/set", body, {
-                  actingSession: input.sessionID,
-                  afterReached,
-                });
+          // The claim is one call made of several requests: its error is an `EnvoyUnreachedError`
+          // only where every attempt of every round reached nothing, decided once as the call
+          // ends, so each round leaves the class to it (`onReached`).
+          let reachedNothingOnly = true;
+          const onReached = (): void => {
+            reachedNothingOnly = false;
+          };
+          try {
+            for (;;) {
+              let unanswered = false;
+              let notSent = false;
+              const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+              try {
+                raw = await post(
+                  "setRole",
+                  conditioned ? "/v1/roles/set-if-holder" : "/v1/roles/set",
+                  conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
+                  {
+                    actingSession: input.sessionID,
+                    retry: false,
+                    afterUnanswered: conditioned,
+                    onReached,
+                    timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
+                    // A round held for a trade still unanswered is not sent and is made again, so
+                    // it is held while the budget fits two more rounds and their longest wait.
+                    lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
+                    onUnanswered: () => {
+                      unanswered = true;
+                    },
+                    onNotSent: () => {
+                      notSent = true;
+                    },
+                  }
+                );
                 break;
+              } catch (error) {
+                if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
+                  // An older listener knows no conditional route: retain its original retry rules.
+                  retryState.legacy = true;
+                  retryState.conditioned = false;
+                  conditioned = false;
+                  raw = await post("setRole", "/v1/roles/set", body, {
+                    actingSession: input.sessionID,
+                    onReached,
+                  });
+                  break;
+                }
+                if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
+                  throw error;
+                }
+                if (!conditioned && unanswered) {
+                  conditioned = true;
+                  retryState.conditioned = true;
+                }
+                const notWritten = error instanceof EnvoyApiError && error.notSent;
+                if (
+                  (!unanswered && !notSent && !notWritten) ||
+                  error instanceof EnvoyStoppingError
+                ) {
+                  throw error;
+                }
+                const left = deadline - performance.now();
+                if (left <= 0) throw error;
+                await waitForRetry(Math.min(wait, left));
+                if (performance.now() >= deadline) throw error;
+                wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
               }
-              if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
-                throw error;
-              }
-              if (!conditioned && unanswered) {
-                conditioned = true;
-                retryState.conditioned = true;
-              }
-              const notWritten = error instanceof EnvoyApiError && error.notSent;
-              if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
-                throw error;
-              }
-              const left = deadline - performance.now();
-              if (left <= 0) throw error;
-              await waitForRetry(Math.min(wait, left));
-              if (performance.now() >= deadline) throw error;
-              wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
             }
+          } catch (error) {
+            // Once every attempt reached nothing, what is left is the last round's own no-answer
+            // error, whose message the call keeps; a round the stop gate refused stays the stop's.
+            throw reachedNothingOnly &&
+              error instanceof Error &&
+              !(error instanceof EnvoyStoppingError)
+              ? new EnvoyUnreachedError(error.message)
+              : error;
           }
         }
       } catch (error) {

@@ -148,7 +148,7 @@ import {
   natsDialBudget,
 } from "@legion/envoy-client/nats-connection";
 import { followNatsCredential, keepNatsCredential } from "@legion/envoy-client/nats-credential";
-import { owedRetryText, registrationRetry } from "@legion/envoy-client/registration-retry";
+import { registrationRetry } from "@legion/envoy-client/registration-retry";
 import {
   NoRelaySubjectError,
   RegistrationStoppingError,
@@ -1204,9 +1204,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const recordOwner = {};
   let heartbeatRegistered = false;
   // The heartbeat's retry tick, once the heartbeat has started (`ensureHeartbeat`): what the retry
-  // a failed registration leaves owed runs (`registrationRetries`), answering the pass it started,
-  // or nothing where it started none.
-  let heartbeatRetry: (() => Promise<void> | undefined) | undefined;
+  // a failed registration leaves owed runs (`registrationRetries`), handed what its pass reads
+  // before it registers, and answering the pass it started, or nothing where it started none.
+  let heartbeatRetry: ((stillOwed: () => boolean) => Promise<void> | undefined) | undefined;
   // The session the host last announced it was leaving (`session_before_switch`,
   // `session_before_branch`) and why: read until the next pass sees where the host went, to learn
   // whether the session it went to continues the one it left, and by the frame drop meanwhile. A
@@ -6044,7 +6044,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                       () => undefined,
                       (error: unknown) =>
                         logger.warn(
-                          `envoy: a followed subject was not registered again; ${retryingText("the next heartbeat does it")}`,
+                          `envoy: a followed subject was not registered again; ${registrationRetries.retryingText("the next heartbeat does it")}`,
                           { sessionID: id, error: messageFor(error) }
                         )
                     )
@@ -6160,18 +6160,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // no registration, because the heartbeat has not started, a pass still runs, or the pass failed
   // before it registered, stays owed and comes again.
   const registrationRetries = registrationRetry({
-    run: () => heartbeatRetry?.(),
+    run: (stillOwed) => heartbeatRetry?.(stillOwed),
     schedule: (run, delayMs) => {
       activeSessionContext?.setTimeout(run, delayMs);
       return undefined;
     },
   });
-  /** When the session registers again after a registration that failed: the retry it owes
-   *  (`registrationRetries`), or `otherwise` when it owes none. */
-  const retryingText = (otherwise: string): string => {
-    const owed = registrationRetries.owed();
-    return owed === undefined ? otherwise : owedRetryText(owed);
-  };
 
   // Where this session's pane sits in tmux, so Dispatch can draw the machine's layout from what
   // the sessions themselves report. The reading runs between registrations, never inside one: a
@@ -6437,7 +6431,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         "warning"
       );
     };
-    const tick = (fromRetry: boolean): Promise<void> | undefined => {
+    const tick = (fromRetry: boolean, stillOwed?: () => boolean): Promise<void> | undefined => {
       // A shutting-down session is about to be deregistered: a tick past that point would put a
       // registration back on the wire behind the DELETE and leave the record standing.
       if (shuttingDown) return;
@@ -6493,7 +6487,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         heartbeatOutageNotified = false;
         stallNotified = false;
       };
-      return reconcile(context, { heartbeat: true, afterOutage })
+      // Whether the pass failed at its registration, which a registration accepted from any path
+      // then makes good, or at a later step, which only the extra call's own tick redoes.
+      let atRegistration = false;
+      return reconcile(context, { heartbeat: true, afterOutage, stillOwed })
         .then(
           async (decided) => {
             settled(decided);
@@ -6525,7 +6522,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               noteStall(messageFor(error));
               return;
             }
-            if (error instanceof RegistrationError) registrationFailed = true;
+            if (error instanceof RegistrationError) {
+              registrationFailed = true;
+              atRegistration = true;
+            }
             throw error instanceof RegistrationError ? error.cause : error;
           }
         )
@@ -6535,15 +6535,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           // armed, and the tell gate drops what would be said.
           if (shuttingDown) return;
           // The extra call this failure buys, owed only from an interval tick and only where no
-          // retry is owed already, such as the one the registration's own failure left: a retry
-          // that fails is followed by the next tick, not by a second retry, so a listener that
-          // keeps refusing sees one extra call per interval and no more.
-          if (!fromRetry) registrationRetries.heartbeatFailed();
+          // retry is owed already, such as the short retry the registration's own failure left. A
+          // retry's tick that fails buys none of its own: a listener that keeps timing out or
+          // answering 5xx sees one extra call per interval, and only a registration that reached
+          // no listener is sent again sooner.
+          if (!fromRetry) registrationRetries.heartbeatFailed(atRegistration);
           if (heartbeatOutageNotified) return;
           heartbeatOutageNotified = true;
           notify(
             context,
-            `envoy: registry heartbeat failed (${messageFor(error)}); ${retryingText("retrying at the next heartbeat")}`,
+            `envoy: registry heartbeat failed (${messageFor(error)}); ${registrationRetries.retryingText("retrying at the next heartbeat")}`,
             "warning"
           );
         })
@@ -6553,7 +6554,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
     // A retry that comes while a pass runs starts none, so it stays owed and comes again: the pass
     // may have registered before the failure the retry is for.
-    heartbeatRetry = () => (healing ? undefined : tick(true));
+    heartbeatRetry = (stillOwed) => (healing ? undefined : tick(true, stillOwed));
     context.setInterval(() => void tick(false), requireEnvoy().settings.heartbeatMs);
     heartbeatRegistered = true;
   };
@@ -7021,6 +7022,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // A heartbeat tick, which also checks the listener still resolves a held role.
     readonly heartbeat?: boolean;
     readonly afterOutage?: boolean;
+    // A retry's tick: whether its retry is still owed (`registrationRetry`), read just before the
+    // pass registers.
+    readonly stillOwed?: () => boolean;
   }
 
   // Converges this process to the host's session as it is now: that session's agent subject open
@@ -7145,6 +7149,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     passFailure = failureText === undefined ? undefined : { sessionID: host, text: failureText };
+    // A retry's pass whose retry a registration from another path took the place of while it
+    // waited its turn ends here: that registration carried what this one would, and its outcome
+    // decided what the session owes next.
+    if (cause.stillOwed?.() === false) return false;
     // Every session subscribes to its own agent subject, so every session is registered;
     // envoy_send treats an unregistered id as dead. The listener rejects a claim from a session it
     // does not currently know, so this comes before the role. A registration refused for want of
@@ -7263,7 +7271,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       handle.check();
       logger.warn(
-        `envoy: ${what} were not registered; ${retryingText("the next heartbeat does it")}`,
+        `envoy: ${what} were not registered; ${registrationRetries.retryingText("the next heartbeat does it")}`,
         {
           role: registrationState.heldRole(),
           sessionID: host,
@@ -7999,10 +8007,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         `envoy: this session is not registered (${messageFor(error)}); retrying in the background`,
         "warning"
       );
+      // A start that failed at its registration is registered once one is accepted, from any
+      // path; one that failed at a later step, its role move, is ended only by a pass of its own.
+      const failedAtRegistration = error instanceof RegistrationError;
       let attempting = false;
       context.setInterval(() => {
         // A tick once the stop has begun starts no pass: the stop deletes the record next.
         if (established || attempting || shuttingDown) return;
+        // One retry schedule: a registration the short retry or another path got accepted ends
+        // this loop, and a tick while a retry is owed leaves the registration to it.
+        if (
+          failedAtRegistration &&
+          registrationState.registrationFresherThan(
+            context.sessionManager.getSessionId(),
+            Number.POSITIVE_INFINITY
+          )
+        ) {
+          established = true;
+          notify(context, "envoy: this session is registered", "warning");
+          return;
+        }
+        if (registrationRetries.owed() !== undefined) return;
         attempting = true;
         void establish()
           // A pass that ends once the stop began says nothing (the tell gate): it registered
@@ -8082,7 +8107,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // NATS client's own reconnect converges, and the notice names that retry where one is owed.
       notify(
         context,
-        `envoy: rebind failed (${messageFor(error)}); ${retryingText("will recover on reconnect")}`,
+        `envoy: rebind failed (${messageFor(error)}); ${registrationRetries.retryingText("will recover on reconnect")}`,
         "warning"
       );
     }

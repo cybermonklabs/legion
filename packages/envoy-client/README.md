@@ -770,6 +770,35 @@ cannot tell which. So `inboundUnavailable` sorts it once into the kind `github_w
 `inboundUnavailableNoticeText` words it as "Envoy GitHub topics withheld", which says both cases,
 not as a session that receives nothing. Each host looks up the words of its own lines by the kind.
 
+A call each attempt of which met a name that did not resolve or a connection nothing took throws
+`EnvoyUnreachedError`, with the message such a call has always had: the listener saw none of it.
+A call that may have reached the listener, a timeout or a 5xx, throws as before. A conditional
+`setRole` decides the class once across its rounds: it throws `EnvoyUnreachedError` only when no
+attempt of any round reached the listener. `inboundUnavailable` sorts a registration that failed so
+into the kind `unreached`, told as a refused one is, that the session receives nothing until a
+registration is accepted, except that it registers again within 15 s rather than at every
+heartbeat.
+
+`registrationRetry` (`@legion/envoy-client/registration-retry`) is the retry a session owes after a
+registration failed, whichever path sent it. `registerWithRelay` requires it as `retry` and tells
+it of each registration as it is sent, under the session's own agent subject, and of how that
+registration ended. The host gives it what a retry runs, its heartbeat's tick, and the timer, and
+reports an interval tick that failed (`heartbeatFailed`), saying whether the tick failed at its
+registration. A registration that reached no listener cost the listener nothing, so it is sent
+again after half to all of 1 s, and each retry that fails so waits up to twice as long, to 15 s
+(`unreachedRetryDelayMs`), until one is accepted. A failure that may have reached the listener may
+have met one under load: it keeps the heartbeat's one extra call 20 to 40 s later
+(`heartbeatRetryDelayMs`), which takes the place of a short retry. One retry is owed at a time.
+Each outcome counts only for its own registration and session: one of a session the host has
+left, or one older than a registration accepted since, changes nothing and tells the outage
+report nothing. A short retry is spent by a registration sent from any path, and a retry's tick
+reads just before it sends whether its retry is still owed; the extra call is spent only once its
+own tick runs. A tick that sends no registration, because the host's own registration work was
+under way or the tick failed before it registered, leaves the retry owed on the same wait. An
+accepted registration drops what is owed, except an extra call owed for a step of the heartbeat
+after its own accepted registration, and the session's stop drops everything. `retryingText`
+words when the session registers again, for a host's failure lines.
+
 ## envoy.json
 
 Every client and command reads one envoy.json holding a `dispatch` section and an `envoy` section:

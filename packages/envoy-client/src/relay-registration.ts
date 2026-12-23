@@ -45,10 +45,10 @@ export interface RelayRegistration<Result> {
   readonly outage: InboundUnavailable;
   /**
    * This session's retry tracker (`registrationRetry`, `./registration-retry`), told of each
-   * registration as it is sent and of how it ended, so whichever path registered, the retry it
-   * leaves owed is the one policy's. A host with no heartbeat to retry on gives none.
+   * registration as it is sent, under the session's own agent subject, and of how it ended, so
+   * whichever path registered, the retry it leaves owed is the one policy's.
    */
-  readonly retry?: RegistrationRetry;
+  readonly retry: RegistrationRetry;
   /** Sends the registration carrying these topics and this delivery request. */
   readonly send: (topics: readonly string[], delivery: DeliveryRequest) => Promise<Result>;
   /**
@@ -145,7 +145,11 @@ export class RegistrationStoppingError extends Error {
  * store (`registrationTopics`), stamped on the relay before the registration carries them, then
  * sent, with the outage told once whichever way it ends, and the host's retry tracker (`retry`)
  * told that it was sent and how it ended: the retry it leaves owed is the same whichever path
- * sent it. One refused for want of a relay subject sends nothing, so a retry owed stays owed.
+ * sent it. One refused for want of a relay subject sends nothing, so a retry owed stays owed. An
+ * outcome a later registration has made moot (`RegistrationOutcome.superseded`: one of a session
+ * the host has since left, or one older than a registration accepted since) tells the outage
+ * report nothing, so a session is never told it receives again by a registration of a session it
+ * has left.
  *
  * A registration whose host began stopping (`stopping`) before it is sent is refused first, with
  * `RegistrationStoppingError`, whether or not the session holds a relay subject: it sends nothing
@@ -204,14 +208,14 @@ export async function registerWithRelay<Result>({
   relay.setFollowed(topics);
   for (;;) {
     let result: Result;
+    const sent = retry.sending(ownAgentSubject);
     try {
-      retry?.sending();
       result = await send(topics, relay.registration());
     } catch (error) {
       const refused = projectRefusedTopics(error, topics, ownAgentSubject);
       if (refused === undefined || stopping()) {
-        outage.refused(error);
-        retry?.refused(error);
+        if (!sent.superseded()) outage.refused(error);
+        sent.refused(error);
         throw error;
       }
       drop(refused.topics, refused.reason);
@@ -230,8 +234,8 @@ export async function registerWithRelay<Result>({
       topics = topics.filter((topic) => !refused.topics.includes(topic) && still.has(topic));
       continue;
     }
-    outage.accepted();
-    retry?.accepted();
+    if (!sent.superseded()) outage.accepted();
+    sent.accepted();
     answered(result);
     return result;
   }

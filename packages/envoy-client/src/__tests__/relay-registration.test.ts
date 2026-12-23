@@ -17,6 +17,7 @@ import {
 } from "../../test/relay-socket-fixtures";
 import { startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
 import { consumerDelivery, projectRefusal } from "../../test/subscribe-answer";
+import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { brokerCredential } from "../broker-credential";
 import { createConsumerDelivery } from "../consumer-delivery";
 import {
@@ -90,6 +91,7 @@ describe("one registration", () => {
     const refusedNow = () => refusal(403, projectRefusal([denied]));
     const registration = (answer: (topics: readonly string[]) => Promise<string>) =>
       registerWithRelay({
+        retry: unscheduledRetry(),
         relay,
         ownAgentSubject: AGENT,
         followed: () => followed,
@@ -127,6 +129,7 @@ describe("one registration", () => {
     const sent: { topics: readonly string[]; epoch: string }[] = [];
 
     const result = await registerWithRelay({
+      retry: unscheduledRetry(),
       relay,
       ownAgentSubject: AGENT,
       // The bare base a stored row or a transcript brings back goes too: no stream subject this
@@ -151,6 +154,7 @@ describe("one registration", () => {
   test("a session whose relay could not be opened says why in the refusal and in the one outage notice", async () => {
     const told: string[] = [];
     const refusal = await registerWithRelay({
+      retry: unscheduledRetry(),
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -180,6 +184,7 @@ describe("one registration", () => {
 
     await expect(
       registerWithRelay({
+        retry: unscheduledRetry(),
         relay,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -204,6 +209,7 @@ describe("one registration", () => {
     let refuse = true;
     const register = () =>
       registerWithRelay({
+        retry: unscheduledRetry(),
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -295,6 +301,7 @@ describe("one registration", () => {
       const refused = refusal(status, body);
 
       const outcome = await registerWithRelay({
+        retry: unscheduledRetry(),
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -334,6 +341,7 @@ describe("one registration", () => {
     );
 
     const outcome = await registerWithRelay({
+      retry: unscheduledRetry(),
       relay: fakeRelay(),
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -366,6 +374,7 @@ describe("one registration", () => {
     const relay = fakeRelay();
 
     const result = await registerWithRelay({
+      retry: unscheduledRetry(),
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -488,6 +497,7 @@ describe("one registration", () => {
     const refused = refusal(403, projectRefusal([SLACK], "topic_not_in_project"));
     const firstAnswer = Promise.withResolvers<string>();
     const registering = registerWithRelay({
+      retry: unscheduledRetry(),
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -556,6 +566,7 @@ describe("one registration", () => {
     const logs: string[] = [];
 
     const outcome = await registerWithRelay({
+      retry: unscheduledRetry(),
       relay,
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -593,6 +604,7 @@ describe("one registration", () => {
     const reported: unknown[][] = [];
     const sent: (readonly string[])[] = [];
     const outcome = await registerWithRelay({
+      retry: unscheduledRetry(),
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -772,6 +784,7 @@ describe("a relay socket", () => {
     });
     const heartbeat = () =>
       registerWithRelay({
+        retry: unscheduledRetry(),
         relay: delivery,
         ownAgentSubject: "notifications.agent.ses_a",
         followed: () => followed,

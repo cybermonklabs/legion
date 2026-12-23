@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
+import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { envoyNoticeText } from "../delivery-ledger";
 import {
   type InboundOutage,
@@ -76,6 +77,7 @@ describe("one registration", () => {
       },
       withoutRelay: (relayMissing?: string) =>
         registerWithRelay({
+          retry: unscheduledRetry(),
           relay: undefined,
           relayMissing,
           ownAgentSubject: AGENT,
@@ -90,6 +92,7 @@ describe("one registration", () => {
         }),
       withRelay: (answer: Promise<string>) =>
         registerWithRelay({
+          retry: unscheduledRetry(),
           relay: fakeRelay(),
           ownAgentSubject: AGENT,
           followed: () => [TEAM],
@@ -168,6 +171,7 @@ describe("one registration", () => {
     const told: string[] = [];
     await expect(
       registerWithRelay({
+        retry: unscheduledRetry(),
         relay: undefined,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -612,6 +616,7 @@ describe("one registration", () => {
       },
       register: (answer: () => Promise<string>) =>
         registerWithRelay({
+          retry: unscheduledRetry(),
           relay: fakeRelay(),
           ownAgentSubject: AGENT,
           followed: () => [TEAM],

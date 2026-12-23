@@ -17,6 +17,7 @@ import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-ro
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
+import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
@@ -2306,6 +2307,7 @@ describe("EnvoyClient", () => {
         },
         register: () =>
           registerWithRelay({
+            retry: unscheduledRetry(),
             relay: {
               setFollowed: () => undefined,
               unfollow: () => undefined,
