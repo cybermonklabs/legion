@@ -79,7 +79,6 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { AskBlockCard } from "./AskBlockCard";
 import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
@@ -91,6 +90,7 @@ import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import type { Highlight } from "./highlight";
+import { AskBlockCard } from "./LazyAskBlockCard";
 import {
   blockOffsets,
   blockPlacements as collectBlockPlacements,
@@ -274,6 +274,8 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  /** A block whose question and answer are already drawn by the enclosing card. */
+  hostedBlockId?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
   insertMenus?: boolean;
   isClosed: boolean;
@@ -397,6 +399,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -1778,6 +1781,7 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}

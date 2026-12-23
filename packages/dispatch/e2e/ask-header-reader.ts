@@ -171,6 +171,7 @@ async function readAll(sweeps: readonly HeaderSweep[]): Promise<Reading[][]> {
     drawn: Drawn;
     header: ElementHandle<HTMLElement | SVGElement>;
     widths: number[] | null;
+    waitsForLayout: boolean;
   }[] = [];
   try {
     for (const { drawn, header, widths } of sweeps) {
@@ -192,6 +193,7 @@ async function readAll(sweeps: readonly HeaderSweep[]): Promise<Reading[][]> {
         drawn,
         header: await header.elementHandle(),
         widths: swept,
+        waitsForLayout: drawn.row === "[data-ask-card-end]" || drawn.sized === "[data-ask-card]",
       });
     }
     const readings = await first.header.page().evaluate(readHeader, reads);

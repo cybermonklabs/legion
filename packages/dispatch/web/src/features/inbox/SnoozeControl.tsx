@@ -1,9 +1,17 @@
 import { createContext, type ReactNode, useContext, useState } from "react";
+import {
+  ChevronDownIcon,
+  ClockIcon,
+  dsGhostControl,
+  dsGhostTrigger,
+  dsGhostTriggerFace,
+} from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { badgeLow, textMutedOnCanvas } from "../../theme/classes";
+import { useTooltips } from "../../components/tooltips";
+import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
@@ -50,6 +58,7 @@ export function SnoozePick({
   badge,
   held,
   label,
+  look = "badge",
   marks,
   onPick,
   onTriggerFocus,
@@ -57,6 +66,7 @@ export function SnoozePick({
   badge: string;
   held: boolean;
   label: string;
+  look?: "badge" | "design";
   /** The marks the host's keys find the trigger by. */
   marks: ListMarks;
   onPick: (until: string) => void;
@@ -64,8 +74,12 @@ export function SnoozePick({
   onTriggerFocus?: (from: Element | null) => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const tooltips = useTooltips();
   return (
-    <span className={badgeSelectWrapper}>
+    <span
+      className={look === "design" ? "inline-flex min-w-0" : badgeSelectWrapper}
+      title={look === "design" && tooltips ? label : undefined}
+    >
       <MultiSelect
         ariaDisabled={held}
         chevron={false}
@@ -84,11 +98,25 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerClassName={badgeSelectTrigger}
+        triggerClassName={look === "design" ? dsGhostTrigger : badgeSelectTrigger}
+        triggerTextClassName={look === "design" ? dsGhostTriggerFace : undefined}
       >
-        <span aria-hidden="true" className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}>
-          {badge}
-        </span>
+        {look === "design" ? (
+          <span className="inline-flex items-center gap-1">
+            <ClockIcon />
+            <span aria-hidden="true" className="max-md:sr-only @max-[26rem]/askhead:sr-only">
+              {badge}
+            </span>
+            <ChevronDownIcon className="max-md:hidden @max-[26rem]/askhead:hidden" />
+          </span>
+        ) : (
+          <span
+            aria-hidden="true"
+            className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}
+          >
+            {badge}
+          </span>
+        )}
       </MultiSelect>
     </span>
   );
@@ -153,10 +181,13 @@ export function SnoozePick({
 export function SnoozeControl({
   askId,
   label,
+  look = "badge",
   snoozedUntil,
 }: {
   askId: string;
   label: string;
+  /** The card head uses the design language's clock control. */
+  look?: "badge" | "design";
   /** The row's own snooze while its moment is still ahead; null on an ordinary row. */
   snoozedUntil: string | null;
 }): ReactNode {
@@ -171,12 +202,16 @@ export function SnoozeControl({
   const unsnoozeHeld = useHeldThroughAnswer(write.pendingUntil === null);
   // A row the Inbox draws after it left the view is no row of the view's to defer.
   if (left) return null;
+  const failureClass =
+    look === "design"
+      ? `absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`
+      : "basis-full";
   // `basis-full` inside the header's wrapping row: a refusal is wider than the badge it
   // replaces, so it takes a line of its own rather than drawing over the issue key. Its Retry is
   // held while either write is out, the bar's included, so a Retry cannot race the bar's snooze.
   // A snooze of this ask a reload kept says so in the same place, with Retry and Discard.
   const failure = write.failed ? (
-    <div className="basis-full">
+    <div className={failureClass}>
       <QueryError
         message={write.error ?? `Could not snooze ${label}.`}
         onRetry={write.retry}
@@ -184,7 +219,7 @@ export function SnoozeControl({
       />
     </div>
   ) : write.kept === undefined ? null : (
-    <KeptNoteNotice className="basis-full" kept={write.kept} />
+    <KeptNoteNotice className={failureClass} kept={write.kept} />
   );
   // Outside the Blocked on you narrowing the row stays in the band the reader saw it in while
   // the write is out, and a snooze in flight already shows the return time it is saving. What
@@ -208,7 +243,10 @@ export function SnoozeControl({
   // The row's return time, which a snooze in flight already shows: it is the moment being saved.
   const returnTime =
     snoozedUntil === null ? null : (
-      <span className={`text-xs ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
+      <span
+        className={`${look === "design" ? "max-md:hidden" : ""} text-xs ${textMutedOnCanvas}`}
+        data-inbox-snoozed-until={snoozedUntil}
+      >
         {isIndefinite(snoozedUntil) ? (
           "Snoozed until you clear it"
         ) : (
@@ -226,11 +264,20 @@ export function SnoozeControl({
         {returnTime}
         <button
           aria-label={`Un-snooze ${label}`}
-          className={secondaryButtonCompact}
+          className={look === "design" ? dsGhostControl : secondaryButtonCompact}
           {...heldPress(held, () => write.submit(null))}
           type="button"
         >
-          {pendingLabel ?? "Un-snooze"}
+          {look === "design" ? (
+            <ClockIcon paused={snoozedUntil !== null && isIndefinite(snoozedUntil)} />
+          ) : null}
+          <span
+            className={
+              look === "design" ? "max-md:sr-only @max-[26rem]/askhead:sr-only" : undefined
+            }
+          >
+            {pendingLabel ?? "Un-snooze"}
+          </span>
         </button>
         {failure}
       </>
@@ -245,6 +292,7 @@ export function SnoozeControl({
         badge={pendingLabel ?? "Snooze"}
         held={held}
         label={`Snooze ${label}`}
+        look={look}
         marks={ROW_SNOOZE_MARKS}
         onPick={(until) => write.submit(until)}
       />

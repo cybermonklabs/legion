@@ -61,7 +61,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[1],
   }),
   ...answers(
-    "IssueDetail | ConversationTab | address prop | issueKey={issueKey}",
+    "IssueDetail | ConversationTab | address prop | issue={conversationIssue}",
     cells("docked composer · issue left, then back"),
     cells("phone thread · issue left, then back")
   ),

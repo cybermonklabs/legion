@@ -95,9 +95,7 @@ export type ReviewRoute =
  *  A row that is shot on a phone too spreads this and adds `"shoot-phone"`. */
 const bothLayers: readonly ReviewLayer[] = ["scan", "shoot"];
 
-/** The width from which the shell draws its wide layout - the Inbox's reading pane beside the
- *  list, the document margin as a column rather than a bottom sheet. Two rows below branch on
- *  it, so the number lives here and a change to the breakpoint is one edit. */
+/** The width from which the shell draws the document margin as a column rather than a sheet. */
 export const WIDE_LAYOUT_MIN_PX = 1280;
 
 /** Whether `page`'s viewport is wide enough for that layout, which decides what a row has to
@@ -151,13 +149,9 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "inbox",
     path: () => "/",
     pattern: "/",
-    // The page's own heading, and - where the reader's column is drawn at all - the control
-    // the column's head offers only once its document is drawn and placed at the block the row
-    // is about ("Skip to the answer", `web/src/features/inbox/PaneDocument.tsx`). The column
-    // waits `DOCUMENT_SETTLE_MS` before it reads its document, so a page read on the heading
-    // alone caught the head without that control in one run of the drift probe and with it in
-    // the next. The column shows from the Inbox's split width and nowhere narrower
-    // (`INBOX_PHONE_VIEWPORT_QUERY`, `web/src/features/shell/useDialog.ts`): below it the Inbox lists
+    // When the Inbox is split, wait for the shared head that offers Skip to the answer
+    // once its document is drawn and placed. The button itself is inside a closed menu.
+    // Below the Inbox's split width (`INBOX_PHONE_VIEWPORT_QUERY`), the Inbox lists
     // short rows and opens none by itself, so the phone row has nothing there to wait for. A
     // phone's heading is its one bar's name, with the Inbox count after it, and a phone draws no
     // heading over a row the reader opened, where the view's Back stands. An approval request the
@@ -165,11 +159,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     // (`inboxApprovalDrawn`).
     ready: (page) => {
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
-      const wideEnoughForPane = wideLayout(page);
+      const wideEnoughForPane = (page.viewportSize()?.width ?? 0) >= 1024;
       return wideEnoughForPane
         ? [
             heading,
-            page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
+            page
+              .getByTestId("inbox-pane")
+              .locator("[data-ask-card-head]")
+              .filter({
+                has: page.locator("[data-ask-more-menu] button", { hasText: "Skip to the answer" }),
+              })
+              .or(inboxApprovalDrawn(page)),
           ]
         : [
             heading

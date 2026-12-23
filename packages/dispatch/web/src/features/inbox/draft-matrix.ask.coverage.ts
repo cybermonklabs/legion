@@ -17,14 +17,16 @@ const TYPED = ["typed"];
 const REASONS = {
   1: "1. Which side of the ask's thread the answer field sits on, and which end of the thread the reply composer sits at (`answerFirst`, `composerFirst`), is the reader's thread order (`useThreadOrder`), which the card never sets: a pick in the Inbox's display menu changes it for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). The card hands its body the thread with the order's side (`AskBodyProps.thread`, `AskBodyProps.answerFirst`), and the body draws, under the question, the form that holds its answer field and the thread as one list of two blocks, each keyed by a literal of its own (`answer`, `thread`), so a pick moves the answer field past the thread on screen with both still mounted. Inside a thread a pick moves the reply composer to the thread's other end, which ends its mount at one end and starts it at the other, for the same ask, and the composer drawn there holds the ask's one draft (`useReplyDraft(ask.id)`), as the composer of a card ended and drawn again does; the shell draws no card before it knows who is signed in, and another person's sign-in forgets every ask draft (`DraftStore.signedIn`).",
   2: '2. Each host draws its cards with one thread, a literal of its own (`thread="collapsed"` in the Conversation and a decision block, `thread="inline"` or the default elsewhere), so no card moves its reply composer between its inline thread and its collapsed one (the card draws `AskThreadDisclosure` or `AskThread` by its `thread` alone); both composers hold the ask\'s one draft (`useReplyDraft(ask.id)`).',
-  3: "3. Each host draws its card in one frame, a literal of its own (`frame=\"block\"` in a decision block, the default `card` everywhere else), so no card moves its answer field, or the thread its body draws beside the field, between the decision block, which draws the question, and the row its bullet starts (`inBlock`); the field holds the ask's one draft (`useAnswerDraft(ask.id)`) in either, as the upload behind it is the form's rather than the field's (`useAskAnswerForm`, `AskAnswerArea`), and a reply composer in that thread holds the ask's one reply draft (`useReplyDraft(ask.id)`).",
+  3: "3. Each host chooses its frame. `AskCard` supplies its own frame (`framed`), including where a decision block supplies its head placement (`inBlock`); an unframed dashboard body draws its own bullet. These placements do not change the ask's answer or reply draft keys (`useAnswerDraft(ask.id)`, `useReplyDraft(ask.id)`). The upload belongs to the answer form, not its wrapper.",
   4: "4. The card draws the ask's record in place of its form once the ask is settled (`completed`). An answer the server records for the reader ends the draft with the form, since it is no longer unsent (`answer-drafts.ts`); a question settled otherwise draws the reader's text under the record, read-only (`unsentAnswer`; `AskCard.test.tsx`, \"a question closed under the reader keeps their unsent answer, out of the form\"), and the draft stays the ask's, so a form drawn for the ask again holds it. A change of the reader's recorded answer (`changing`) draws the form over that answer's own text, which is the form's and no draft (`changeAnswer` in `useAskAnswerForm.ts`); while the change is open the form says only that a change is under way (`answer-changes.ts`), and the Inbox keeps the row it is drawn in until the change is sent or cancelled or the reader's own Dismiss takes the row (`changeUnderWay` in `pane-selection.ts`, `Inbox.reply-kept.test.tsx`, `Inbox.done.test.tsx`).",
   5: '5. An open ask takes no reply composer (`takesReply`): its card\'s one composer answers it. A reply the reader had not sent under a settled ask that opens again is drawn read-only in the composer\'s place, in either thread (`useUnsentReply`; `AskCard.test.tsx`, "a reply typed under a retracted ask that opens again stays on screen in the inline thread" and "… in the collapsed thread"), and the draft stays the ask\'s, so the composer drawn once the ask is settled again holds it. The collapsed thread draws nothing only for an open ask with no replies and no such reply (`replyCount === 0 && !takesReply(ask) && unsentReply === ""`), where there is no composer and no draft to show.',
   6: "6. The thread is its host's own read of its ask's thread (`useAskThreadRead`: the card's `threadQuery`, the approval request's `thread` in `ApprovalExchange`), of the same ask as the host. It decides which replies the thread shows and folds (`threadLayout`), and, in the collapsed thread, whether the disclosure draws a retry control in place of the replies and the composer while the read fails (`thread.isError`): that takes the composer off the screen as closing Write a reply does, and the composer drawn when the read lands again holds the ask's draft, as the composer Write a reply opens again does.",
-  7: "7. A card draws its thread under its record while the ask is settled, and hands it to its body while the ask is open or the reader is changing their recorded answer (`completed === null`, `AskBodyProps.thread`), which draws it beside its form (1) for as long as it draws the form, and draws the record in place of both once the ask settles (`if (completed !== null) return`). An open ask's thread holds no composer (5), so a thread holding one moves between the two only at the reader's own Change answer and its end, which draws the thread afresh, its composer with it, for the same ask: the composer holds the ask's draft, as the composer of a card ended and drawn again does.",
+  7: "7. A card draws its thread under its record while the ask is settled, and hands it to its body while the ask is open or the reader is changing their recorded answer (`completed`). An open ask's thread holds no reply composer (5). The reader's Change answer and its end can move a thread with a composer between those placements. The composer remounts for the same ask and reads that ask's draft, as it does when the card ends and is drawn again.",
   8: "8. Which replies the reader has not read (`unread`) decides only which replies the thread folds away (`threadLayout`): it never draws, ends, moves or keys a composer, whose place is the order's alone (`composerFirst(order)`, (1)).",
   9: "9. `AskThread` draws no composer where it is passed `showComposer={false}`, which only the collapsed thread passes, drawing `AskThread` for its replies alone: the collapsed thread's composer is the disclosure's own, the `Ask reply, collapsed` rows', and every other `AskThread` takes the default, `true`. So nothing that draws, ends or moves the collapsed thread's `AskThread` (its replies being there, its read, its order, its ask) draws, ends or moves a composer.",
   10: "10. The Inbox reading pane's approval request draws its ask's inline thread alone (`AskThread`), with no card (`ApprovalExchange` in `ReadingPane.tsx`): its reply composer standing under the open ask too (`repliesWhileOpen`, a literal of its own, which no card passes), from its own read of the ask's thread (6), in the reader's order (1). Its column keys it by its request's ask (`<ApprovalExchange key={ask.id}>` in `ApprovalBody`), so it is never drawn for another ask, and the ask the thread stands under (`current`) is that ask, as the read reads it once settled: its composer holds the ask's one draft (`useReplyDraft(ask.id)`), as every other composer of the ask does, and the census follows it no further up (`APPROVAL_EXCHANGE` in `__tests__/composer-census/trees.ts`), as it follows a card no further.",
+  11: "11. A card showing a loading document draws no answer or thread. When the document hosts the decision, the outer card draws the document instead of either composer (`documentReading`); the decision block draws them using the same ask's draft keys. When the document cannot host the decision, the thread pane shows the thread alone.",
+  12: "12. The card's `replyIds` selects replies to display for the same ask, including when the collapsed disclosure passes it to the inline thread. It does not change the composer key or its draft.",
 } as const;
 
 /** The answer field's mount, which the ask body draws, with the ask body's own items about it;
@@ -44,11 +46,15 @@ export const coverage: readonly CoverageEntry[] = [
     `${ANSWER_FIELD} | address prop | {...props}`,
     cells(`${ANSWER} · the card drawn for another ask, then back`, TYPED)
   ),
-  ...answers(`${ANSWER_FIELD} | conditional | (inBlock) ? …`, { reason: REASONS[3] }),
-  ...answers(`${ANSWER_FIELD} | conditional | !(inBlock) ? …`, { reason: REASONS[3] }),
+  ...answers(`${ANSWER_FIELD} | conditional | (inBlock || framed) ? …`, { reason: REASONS[3] }),
+  ...answers(`${ANSWER_FIELD} | conditional | !(inBlock || framed) ? …`, { reason: REASONS[3] }),
+  ...answers(`${ANSWER_FIELD} | early return | if (documentReading !== undefined) return …`, {
+    reason: REASONS[11],
+  }),
   ...answers(`${ANSWER_FIELD} | conditional | (answerFirst) ? …`, { reason: REASONS[1] }),
   ...answers(`${ANSWER_FIELD} | conditional | !(answerFirst) ? …`, { reason: REASONS[1] }),
   ...answers(`${ANSWER_FIELD} | key | <form key="answer">`, { reason: REASONS[1] }),
+  ...answers(`${ANSWER_FIELD} | key | <Fragment key="answer">`, { reason: REASONS[1] }),
   ...answers(`${ANSWER_FIELD} | early return | if (completed !== null) return …`, {
     reason: REASONS[4],
   }),
@@ -113,12 +119,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThread | conditional | if (completed !== null)",
-    { reason: REASONS[7] },
-    cells(`${REPLY} · the card ended, then drawn again`, TYPED)
-  ),
-  ...answers(
-    "AskCard | AskThread | early return | if (completed !== null) return …",
+    "AskCard | AskThread | conditional | (completed !== null) ? …",
     { reason: REASONS[7] },
     cells(`${REPLY} · the card ended, then drawn again`, TYPED)
   ),
@@ -145,12 +146,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[2],
   }),
   ...answers(
-    "AskCard | AskThreadDisclosure | conditional | if (completed !== null)",
-    { reason: REASONS[7] },
-    cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
-  ),
-  ...answers(
-    "AskCard | AskThreadDisclosure | early return | if (completed !== null) return …",
+    "AskCard | AskThreadDisclosure | conditional | (completed !== null) ? …",
     { reason: REASONS[7] },
     cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
   ),
@@ -174,8 +170,10 @@ export const coverage: readonly CoverageEntry[] = [
   }),
 
   // Where the body draws the thread the card hands it: under the question, beside its form.
-  ...answers("AskBody | AskThread | conditional | (inBlock) ? …", { reason: REASONS[3] }),
-  ...answers("AskBody | AskThread | conditional | !(inBlock) ? …", { reason: REASONS[3] }),
+  ...answers("AskBody | AskThread | conditional | (inBlock || framed) ? …", { reason: REASONS[3] }),
+  ...answers("AskBody | AskThread | conditional | !(inBlock || framed) ? …", {
+    reason: REASONS[3],
+  }),
   ...answers("AskBody | AskThread | conditional | !(thread === undefined) ? …", {
     reason: REASONS[7],
   }),
@@ -187,10 +185,10 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[7] },
     cells(`${REPLY} · the card ended, then drawn again`, TYPED)
   ),
-  ...answers("AskBody | AskThreadDisclosure | conditional | (inBlock) ? …", {
+  ...answers("AskBody | AskThreadDisclosure | conditional | (inBlock || framed) ? …", {
     reason: REASONS[3],
   }),
-  ...answers("AskBody | AskThreadDisclosure | conditional | !(inBlock) ? …", {
+  ...answers("AskBody | AskThreadDisclosure | conditional | !(inBlock || framed) ? …", {
     reason: REASONS[3],
   }),
   ...answers("AskBody | AskThreadDisclosure | conditional | !(thread === undefined) ? …", {
@@ -208,6 +206,24 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[7] },
     cells(`${COLLAPSED} · the card ended, then drawn again`, TYPED)
   ),
+  // The card uses the same layout and document gates for either thread placement.
+  ...["AskThread", "AskThreadDisclosure"].flatMap((thread) => [
+    ...answers(`AskBody | ${thread} | early return | if (documentReading !== undefined) return …`, {
+      reason: REASONS[11],
+    }),
+    ...answers(`AskCard | ${thread} | conditional | (documentReading !== undefined) ? …`, {
+      reason: REASONS[11],
+    }),
+    ...answers(`AskCard | ${thread} | conditional | !(documentReading !== undefined) ? …`, {
+      reason: REASONS[11],
+    }),
+    ...answers(`AskCard | ${thread} | conditional | !(documentLoading) ? …`, {
+      reason: REASONS[11],
+    }),
+    ...answers(`AskCard | ${thread} | conditional | (inBlock) ? …`, { reason: REASONS[3] }),
+    ...answers(`AskCard | ${thread} | conditional | !(inBlock) ? …`, { reason: REASONS[3] }),
+    ...answers(`AskCard | ${thread} | address prop | replyIds={replyIds}`, { reason: REASONS[12] }),
+  ]),
 
   // Where the reading pane's approval request draws the inline thread, with no card.
   ...answers("ApprovalExchange | AskThread | address prop | ask={current}", {
@@ -249,6 +265,9 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("AskThreadDisclosure | AskThread | address prop | ask={ask}", { reason: REASONS[9] }),
   ...answers("AskThreadDisclosure | AskThread | address prop | order={order}", {
+    reason: REASONS[9],
+  }),
+  ...answers("AskThreadDisclosure | AskThread | address prop | replyIds={replyIds}", {
     reason: REASONS[9],
   }),
   ...answers("AskThreadDisclosure | AskThread | address prop | showComposer={false}", {

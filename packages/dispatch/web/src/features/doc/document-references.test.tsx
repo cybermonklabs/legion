@@ -20,8 +20,10 @@ import {
 } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type { Agent, Ask, AskRead, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/list/status-glyph";
+import { cardIssue } from "../inbox/inbox-fixture";
 import { framesByHand, type HeldFrames, waitInAct } from "../issue-page/outline-fixtures";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";
@@ -894,6 +896,7 @@ test("a margin ask shares the document's reads and draws its question and option
     questions: [{ ask: optionId, block_id: "q2", reference: `dispatch://CORE-1/ask/${optionId}` }],
   };
   const queryClient = seededQueryClient();
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, cardIssue("CORE-1"));
   // The page does not know the document's map yet, as on a freshly opened issue page, so the
   // options' `#q2` reads it through the page's loader. The version's own text writes no `#id`.
   queryClient.removeQueries({

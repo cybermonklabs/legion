@@ -33,6 +33,10 @@ type myAnswerRowRead struct {
 		ID   string `json:"id"`
 		Body string `json:"body"`
 	} `json:"reply"`
+	IssueStatus      *string `json:"issue_status"`
+	Priority         *int    `json:"priority"`
+	ResolvedPriority *int    `json:"resolved_priority"`
+	PriorityFrom     *string `json:"priority_from"`
 }
 
 type myAnswersRead struct {
@@ -85,6 +89,12 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	firstAsk := createAnswerListAsk(t, handler, firstIssue.Key, "First question")
 	secondAsk := createAnswerListAsk(t, handler, secondIssue.Key, "Second question")
 	thirdAsk := createAnswerListAsk(t, handler, thirdIssue.Key, "Reply question")
+	setIssuePriority(t, handler, firstIssue.Key, 1)
+	if _, err := database.Pool.Exec(context.Background(),
+		`update issues set status = 'in_progress', parent_key = $1 where key = $2`,
+		firstIssue.Key, secondIssue.Key); err != nil {
+		t.Fatalf("set second issue's status and parent: %v", err)
+	}
 
 	for _, answer := range []struct {
 		ask   model.Ask
@@ -139,6 +149,12 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	page := getMyAnswers(t, handler, "alice", "?limit=1&offset=1")
 	if page.Total != 3 || page.Limit != 1 || page.Offset != 1 || len(page.Rows) != 1 || page.Rows[0].AskID != secondAsk.ID {
 		t.Fatalf("answer page at offset one = %#v", page)
+	}
+	row := page.Rows[0]
+	if row.IssueStatus == nil || *row.IssueStatus != "in_progress" ||
+		row.Priority != nil || row.ResolvedPriority == nil || *row.ResolvedPriority != 1 ||
+		row.PriorityFrom == nil || *row.PriorityFrom != firstIssue.Key {
+		t.Fatalf("answer issue marks = %#v, want in_progress and P1 inherited from %s", row, firstIssue.Key)
 	}
 	if invalid := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers?limit=0", nil, "alice"); invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("invalid answer page: status=%d body=%s", invalid.Code, invalid.Body.String())

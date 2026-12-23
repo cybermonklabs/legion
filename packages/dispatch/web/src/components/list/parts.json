@@ -265,7 +265,7 @@
       "file": "features/inbox/Inbox.tsx",
       "parts": ["priority", "urgency", "age", "controls", "list-frame", "inbox-row-frame"]
     },
-    { "file": "features/inbox/ReadingPaneHead.tsx", "parts": ["priority"] },
+    { "file": "features/inbox/AskFrameHead.tsx", "parts": ["priority", "urgency"] },
     { "file": "features/inbox/ThreadRowCard.tsx", "parts": ["priority", "age"] },
     { "file": "features/ask-body/AskHeader.tsx", "parts": ["urgency", "age"] },
     { "file": "features/inbox/AskCard.tsx", "parts": ["urgency"] },
@@ -472,18 +472,6 @@
         {
           "kind": "JsxAttribute",
           "text": "className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}"
-        }
-      ]
-    },
-    {
-      "file": "features/inbox/PhoneReadingView.tsx",
-      "part": "list-frame",
-      "rule": "view-draws-frame",
-      "reason": "The phone's More menu.",
-      "elements": [
-        {
-          "kind": "JsxAttribute",
-          "text": "className={`absolute inset-x-0 ${selectionShown ? \"top-0\" : \"top-11\"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}"
         }
       ]
     },
