@@ -32,15 +32,14 @@ const (
 
 // continuationFilter is one filter of the filtered groups: its name in each group's form, its
 // query, and the value the run chose from the database, which the report names. windowed marks a
-// filter that holds a time window (updated_from or closed_from), whose groups also read their
-// total without continuation=true (plainTotal), and windowAlone one that holds nothing else, whose
-// largest list in sort=status gets a dirty group too (windowDirtyGroups).
+// filter that holds a time window (updated_from or closed_from), alone or with the label, whose
+// groups also read their total without continuation=true (readPlainTotal) and, where the largest
+// list's sort=status group holds at least half of the list, get a dirty group (windowDirtyGroups).
 type continuationFilter struct {
-	Name        string `json:"name"`
-	Query       string `json:"query"`
-	Value       string `json:"value,omitempty"`
-	windowed    bool
-	windowAlone bool
+	Name     string `json:"name"`
+	Query    string `json:"query"`
+	Value    string `json:"value,omitempty"`
+	windowed bool
 }
 
 // continuationFilteredGroup is one filtered group as the run sent it: its form (the User-Agent its
@@ -138,7 +137,7 @@ func (r *continuationCost) chooseFilters(ctx context.Context) ([]continuationFil
 			at := w.times[i].UTC().Format(time.RFC3339Nano)
 			query := w.key + "_from=" + url.QueryEscape(at)
 			filters = append(filters,
-				continuationFilter{Name: w.key + suffix, Query: query, Value: at, windowed: true, windowAlone: true},
+				continuationFilter{Name: w.key + suffix, Query: query, Value: at, windowed: true},
 				continuationFilter{Name: w.key + suffix + "-label", Query: query + "&" + labelQuery, Value: at + ", " + values.Label, windowed: true})
 		}
 	}
@@ -257,19 +256,20 @@ func (r *continuationCost) sendFilteredGroup(ctx context.Context, p filteredPlan
 	return r.writeSummary("filtered-" + p.form)
 }
 
-// windowDirtyGroups runs, for each time window alone whose group on the largest list in
-// sort=status read at least half of the list's issues, one more filtered group of that window,
-// form <its group's form>-dirty10, once a tenth of the pages of issues' heap are dirtied and with
-// no vacuum (dirtyIssues): a window that keeps most of the list reads most of the heap, whose pages
-// production's writes leave not all-visible between two autovacuums. Autovacuum goes back on
-// issues after each group as the migration set it, also where the group failed, on a context that
-// stays uncancelled.
+// windowDirtyGroups runs, for each time-window filter, alone or with the label, whose group on the
+// largest list in sort=status read at least half of the list's issues, one more filtered group of
+// that window, form <its group's form>-dirty10, once a tenth of the pages of issues' heap are
+// dirtied and with no vacuum (dirtyIssues): a window that keeps most of the list reads most of the
+// heap, whose pages production's writes leave not all-visible between two autovacuums. Autovacuum
+// goes back on issues after each group as the migration set it, also where the group failed
+// (continuationCost.restore).
 func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
-	half := r.summary.Lists[0].FirstTotal / 2
+	total := r.summary.Lists[0].FirstTotal
+	half := total/2 + total%2
 	for _, filter := range r.summary.Filters {
 		form := continuationFilteredPrefix + continuationIssues.Name + "-status-" + filter.Name
 		i := slices.IndexFunc(r.summary.FilteredGroups, func(g continuationFilteredGroup) bool { return g.Form == form })
-		if !filter.windowAlone || i < 0 || r.summary.FilteredGroups[i].Keys < half {
+		if !filter.windowed || i < 0 || r.summary.FilteredGroups[i].Keys < half {
 			continue
 		}
 		phase := form + continuationDirtySuffix
@@ -277,7 +277,7 @@ func (r *continuationCost) windowDirtyGroups(ctx context.Context) error {
 		if err == nil {
 			err = r.sendFilteredGroup(ctx, filteredPlan{phase, r.summary.FilteredGroups[i].Target, r.summary.Caller, r.client, true})
 		}
-		if _, rerr := r.statement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
+		if rerr := r.restore(ctx, continuationAutovacuumResetStatement); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 		if err != nil {

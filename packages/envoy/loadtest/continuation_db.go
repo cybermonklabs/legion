@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// The statements the cost run runs on the database the server serves, as its owner and with no
-// privilege beyond it, so the same statements run on the stack's Postgres and on INFRA-7159's
-// Cloud SQL copy.
+// The statements the cost run runs on the database the server serves. The copy's login holds the
+// capabilities continuation-run.sh's copy_preflight checks, since pg_control_checkpoint() and the
+// WAL readings need more than the tables' ownership.
 const (
 	// continuationCountersStatement reads the two tables' counters and the boundary of the
 	// duty_passes row of the maintenance lease's passes ($1): table-counters.tsv's relname, its
@@ -154,6 +154,7 @@ type costDatabase interface {
 	counters(ctx context.Context, window string, try int, phase string, read int, opened int64) (counterReading, error)
 	issuesPages(ctx context.Context) (relationVisibility, error)
 	exec(ctx context.Context, statement string) (int64, error)
+	restore(ctx context.Context, statement string) error
 	autovacuum(ctx context.Context) (autovacuumReading, error)
 	filterValues(ctx context.Context) (continuationFilterValues, error)
 	issueListTimes(ctx context.Context, at string) (issueListTimesReading, error)
@@ -258,6 +259,27 @@ func (d continuationDB) exec(ctx context.Context, statement string) (int64, erro
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// A cancelled pgx query closes its connection, so restoration needs a new session.
+func (d continuationDB) restore(ctx context.Context, statement string) error {
+	if d.conn.IsClosed() {
+		_ = d.conn.PgConn().Conn().Close()
+	}
+	conn, err := pgx.ConnectConfig(ctx, d.conn.Config())
+	if err != nil {
+		return err
+	}
+	defer closeContinuationConnection(conn)
+	_, err = conn.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol)
+	return err
+}
+
+func closeContinuationConnection(conn *pgx.Conn) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = conn.Close(ctx)
+	_ = conn.PgConn().Conn().Close()
 }
 
 // autovacuumReading is issues' autovacuum_count and last_autovacuum (nil where none has ended).

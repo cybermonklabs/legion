@@ -4999,9 +4999,9 @@ script's header describes in full:
   `job/run-common.sh`), a device other than the data volume's ending the run with 4
   (`disk_on_data_volume`); and `seed --corpus issue-list-scale` at
   `CONTINUATION_ISSUES=178440` (The issue list's corpus at a count of issues, above); then
-  `issues_rank_list_order` built again on the seeded template by its migration's own `create index
-  concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
-  `rank-index-build.tsv`, since the migration built it at setup over an empty `issues`; then
+  a second index with the definition of `issues_rank_list_order` built on the seeded template
+  concurrently after a checkpoint, without dropping the serving index; its size and the build's
+  milliseconds and WAL bytes in `rank-index-build.tsv`, then the second index removed;
   `person-2` made a restricted member on `P01`'s access list alone in that template
   (`limited_caller`), so the filtered groups have a caller who may read fewer issues than it may
   not (`limited-caller.log`); then
@@ -5035,13 +5035,18 @@ script's header describes in full:
 - `copy`, on [INFRA-7159](dispatch://INFRA-7159)'s copy of production's data, in namespace
   `dispatch-scratch` of cluster `dispatch`: the same builds and `stack.sh start`, for the stack's
   listener (its own Postgres stays unused), then `envoy-dispatch` started on
-  `CONTINUATION_DATABASE_URL`, the copy's database as its `postgres` user, which the manifest takes
-  from the Secret the copy's instructions name, so its boot runs the head's migrations there, with
-  the stack's listener as its `ENVOY_URL`, so `route_status=no_holder` reads the listener's roster;
-  no seed. The copy's URL, the server's agent token and the listener's bearer reach the server
-  through its environment alone, and `psql` reads the copy's password from a passfile, so no
-  command line holds one. Then `issues_rank_list_order` is built again on the copy
-  (`rank_index_build`, `rank-index-build.tsv`); the caller the copy's instructions name (`CONTINUATION_COPY_CALLER`) gets a personal agent
+  `CONTINUATION_DATABASE_URL`, which the manifest takes from the copy's Secret. Before boot or
+  any copy write, the run checks ownership, schema/index rights, checkpoint, WAL-inspection,
+  settings/reload and replication-slot capabilities. A missing capability ends it without a
+  verdict and names each missing capability; no phase is skipped and no grant is made.
+  The supported cluster copy uses its Postgres pod's `POSTGRES_USER` superuser.
+  Dispatch's boot runs the head's migrations there, with the stack's listener as `ENVOY_URL`,
+  so `route_status=no_holder` reads its roster; no seed.
+  The copy's database credentials reach `psql` through a private libpq service file and environment, not its command line.
+  The shared stack's ephemeral listener bearer has a separate launch path; this is no claim that
+  every stack command line is secret-free.
+  The concurrent build of a second equivalent index leaves the serving `issues_rank_list_order`
+  intact (`rank_index_build`, `rank-index-build.tsv`); the caller the copy's instructions name (`CONTINUATION_COPY_CALLER`) gets a personal agent
   token through `POST /api/v1/me/agent-tokens` sent as that person, and so does
   `continuation-limited`, a login the run then makes a restricted member on the access list of the
   copy's largest project alone (`copy_limited_caller`, `limited-caller.log`), the limited caller.
@@ -5204,8 +5209,8 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    sends its request once without `continuation=true` (`total-<form>`) and keeps that `total`
    (`total_without_continuation`), which the plain list reads from `issues` and the continued one
    from `issue_list_times` (`readPlainTotal`).
-   Then, for each `updated_from` and `closed_from` alone whose `sort=status` group on the largest
-   list holds at least half of its issues, one more filtered group of that window,
+   Then, for each `updated_from` and `closed_from`, alone or with the label, whose `sort=status`
+   group on the largest list holds at least half of its issues, one more filtered group of that window,
    `filtered-issues-status-<window>-dirty10`: autovacuum off on `issues`, a tenth of its heap's
    pages dirtied and its pages read again as a dirty group's are, the gate, 50 first pages, and
    autovacuum back as the migration set it, also where the group failed (`windowDirtyGroups`).
@@ -5214,7 +5219,9 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    server's own executions,
    for the largest list and then the project's list: for one second page and one last page of a new
    continuation of that list (`measure-walk-<list>`, then `measure-second-<list>` and
-   `measure-last-<list>`), each try first runs
+   `measure-last-<list>`). Before opening any window, the fresh walk must match the preflight
+   total and timed walk's page count, include every key and reach distinct second and last targets
+   where the list exceeds two pages. Each try first runs
    `vacuum (analyze) issue_continuations, issue_continuation_keys` on the run's own database
    connection (outside any transaction block, as the tables' owner) so autovacuum and autoanalyze
    have nothing pending on the two tables during the window, and then opens the window when the
@@ -5238,20 +5245,38 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
    `checkpoint complete` lines (`summary.json`'s `judge.groups[].checkpoints`, and a list under the
    verdict's table); the checkpoints judge nothing, so a group's p95 and p99 count every page.
    With `-checkpoint-poll`, for a database whose log is not on this machine, the run instead reads
-   `checkpoint_time` of `pg_control_checkpoint()` every 2 s on a connection of its own, from its
-   start to the judge (`checkpointPoll`): pg_control takes a checkpoint's start time only once it
-   completes, so each new value is a checkpoint that started then and completed by that reading.
-   At the judge, after the run's last request, the poll goes on until a checkpoint that started
-   after that point has completed, or until none completed for one `checkpoint_timeout`, so a checkpoint still
-   running when the groups ended completes and is named on the groups it overlapped; past three
-   `checkpoint_timeout` periods it stops, and the verdict says that a checkpoint running then is
-   named on no group (`judge.checkpoints_unsettled`). `summary.json`'s `checkpoint_poll` keeps the
-   spans, the period and whether they settled. A reading that fails ends the run with no verdict.
+   `checkpoint_time` of `pg_control_checkpoint()` and `num_done` of `pg_stat_checkpointer`
+   (PostgreSQL 18) every 2 s on a connection of its own, from its start to the judge
+   (`checkpointPoll`): pg_control takes a checkpoint's start time only once it completes, so each
+   new value is a checkpoint that started then and completed between the previous read's start and
+   this read's end, not at an exact time. Where `num_done` rose by more than the new values account
+   for, a checkpoint completed between two reads unseen; checkpoints run one at a time, so it ran
+   from after the newest completion seen before it to this read, and that span is marked. Each
+   read takes `num_done` first, which the checkpointer reports after it writes pg_control, so the
+   count never holds a completion pg_control cannot show; the counts are compared from the poll's
+   start.
+   Sampled annotations state possible overlap, not exact intervals.
+   At the judge the poll waits for a completed checkpoint whose start is after the last group,
+   or at most three `checkpoint_timeout` periods; an idle period alone proves no completion, and a
+   poll that ends without one marks possible overlap from the newest completion on, since
+   checkpoints run one at a time.
+   Connects and reads each have a deadline, and every exit cancels and joins the poll before its connection closes.
+   `summary.json` keeps the bounds and whether a post-group completion was observed; a deadline without
+   that observation records `judge.checkpoints_unsettled`.
    `-pg-log-dir` and `-checkpoint-poll` are not given together.
 
 It writes `summary.json` and `report.md` as each phase ends, after each wait for a quiet database,
 after each reading of the pages of `issues` and after the wait for its autovacuum, prints the
-judge's verdict, and exits non-zero on a failed one. The judge alone:
+judge's verdict, and exits non-zero on a failed one.
+TERM and INT cancel the cost run and restore autovacuum settings through fresh connections with
+bounded deadlines, because cancelling a query can close its original connection.
+SIGKILL or a database outage can prevent restoration; the run must use a disposable database.
+The judge alone:
+
+Table-size samples use one request counter across the full and limited callers, including the
+limited caller's count and filtered requests.
+When counters are supplied, the judge requires both the second- and last-page window for each
+of the largest and project lists; partial counter evidence is a harness failure, not a pass.
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen continuation-judge -lines <dispatch.log> -by form [-counters <table-counters.tsv> -chunk-row-bytes <n>]
@@ -5300,6 +5325,16 @@ db="pgcap_$(date +%s)" && createdb -h 127.0.0.1 -p 5433 -U legion_test "$db" &&
     -f loadtest/testdata/continuation/capture-counters.sql &&
   dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
 ```
+
+The write phases check database and WAL-retention capabilities before changing the side table.
+A temporary physical replication slot belongs to the measurement connection, so closing that
+session releases retained WAL even if the process cannot run cleanup.
+TERM and INT cancel measurements; cleanup uses fresh connections under a 25-second total bound.
+It commits trigger restoration before repairing side rows, and locks `issues` against writes
+during that repair so a concurrent trigger cannot be overwritten with an older snapshot.
+Cleanup restores the side table's original autovacuum setting and records each failed action.
+SIGKILL, a database outage or a blocking lock can prevent persistent settings or rows from being
+restored; a failed cleanup ends the run without a completed report.
 
 Every mode prints its last line as `continuation-run: <mode> pass` and exits 0, or as
 `continuation-run: <mode> fail: <why>` and exits 3 when the check ran and failed, or 4 when the

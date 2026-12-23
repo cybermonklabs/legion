@@ -47,7 +47,7 @@ type continuationGroup struct {
 	P95Ms     int64    `json:"p95_ms"`
 	P99Ms     int64    `json:"p99_ms"`
 	Failures  []string `json:"failures,omitempty"`
-	// Checkpoints names each checkpoint that ran while the group's requests did (markCheckpoints).
+	// Checkpoints distinguishes log-confirmed overlap from sampled possible overlap.
 	Checkpoints []string `json:"checkpoints,omitempty"`
 }
 
@@ -137,9 +137,9 @@ func (g continuationGrowth) line() string {
 		keyRows(g.Last.Keys.Rows), g.Last.Keys.Bytes, keysTable, g.Last.Header.Rows, g.Last.Header.Bytes, headerTable, verdict)
 }
 
-// judgeContinuationGrowth is the growth verdict of each list whose windows measure-second-<list>
-// and measure-last-<list> windows holds, each at its last try, which must have measured its
-// request.
+// judgeContinuationGrowth is the growth verdict of the largest list and of the project's list,
+// each from its measure-second-<list> and measure-last-<list> windows at their last try, which
+// must have measured its request. A list missing either window is a harness failure, not a pass.
 func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]continuationGrowth, error) {
 	last := map[string]counterWindow{}
 	for _, w := range windows {
@@ -149,13 +149,10 @@ func judgeContinuationGrowth(windows []counterWindow, chunkRowBytes int64) ([]co
 	for _, list := range []string{continuationIssues.Name, continuationProjectName} {
 		second, okSecond := last["measure-second-"+list]
 		final, okLast := last["measure-last-"+list]
-		if !okSecond && !okLast {
-			continue
-		}
 		if !okSecond || !okLast {
-			return nil, fmt.Errorf("the counters hold one of the windows measure-second-%s and measure-last-%s, not both", list, list)
+			return nil, fmt.Errorf("the counters require both windows measure-second-%s and measure-last-%s", list, list)
 		}
-		reads := make([]pageRead, 2)
+		var reads [2]pageRead
 		for i, w := range []counterWindow{second, final} {
 			read, again, err := w.measure()
 			if err != nil {
@@ -354,7 +351,7 @@ func writeContinuationVerdict(w io.Writer, v continuationVerdict) error {
 		}
 	}
 	if len(marked) > 0 {
-		b.WriteString("\nThe checkpoints that ran during a group, " + v.CheckpointsFrom + ":\n\n" + strings.Join(marked, ""))
+		b.WriteString("\nCheckpoint overlap by group, " + v.CheckpointsFrom + ". Log spans show logged times. Sampled spans mark possible overlap:\n\n" + strings.Join(marked, ""))
 	}
 	if v.CheckpointsUnsettled != "" {
 		b.WriteString("\n" + v.CheckpointsUnsettled + "\n")

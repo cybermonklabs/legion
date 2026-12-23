@@ -175,8 +175,12 @@ go_test(
         "accesslog_issuelist_test.go",
         "accesslog_test.go",
         "cloudsqlcpu_test.go",
+        "continuation_cleanup_test.go",
+        "continuation_integrity_test.go",
+        "continuation_measurement_test.go",
         "continuation_run_test.go",
         "continuation_test.go",
+        "continuation_writes_cleanup_test.go",
         "continuation_writes_test.go",
         "guard_test.go",
         "heaponly_kinds_test.go",
@@ -205,13 +209,17 @@ go_test(
         # kinds_summary, which source run-common.sh, and accesslog_issuelist_test.go its render.
         "job/issue-list-run.sh",  # keep
         "job/run-common.sh",  # keep
-        # continuation_run_test.go runs this script's bed mode and its copy mode's run_copy.
+        # continuation_run_test.go runs this script's bed mode and its copy mode's shell paths, the
+        # latter against a server of its own from the pinned PostgreSQL 18 (LOADTEST_PG_POSTGRES).
         "job/continuation-run.sh",  # keep
+        "//bazel/postgres",  # keep
+        "//bazel/postgres:bin_postgres",  # keep
     ],
     embed = [":loadtest_lib"],
     # oidcmint_test.go runs the listener Bazel built, and issuelist_test.go the Dispatch, not a
     # host go build of either (cmdtest's ENVOY_TEST_BINARIES).
     env = {
+        "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
         "ENVOY_TEST_BINARIES": json.encode([
             {
                 "command": "envoy-listener",
@@ -252,6 +260,7 @@ go_test(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

@@ -37,6 +37,7 @@ const (
 	// The inspection of a phase of 1,000 creates decodes every block reference of its WAL, which
 	// can outlast the 60 s every other statement of the run is held to.
 	writesInspectTimeout = "10min"
+	writesCleanupTimeout = 25 * time.Second
 
 	writesTenTimes = 10
 	writesGiB      = 1 << 30
@@ -193,7 +194,22 @@ select json_build_object('issues', count(*) filter (where i.status = 'done' and 
   from public.issues i left join public.issue_list_times s using (key)
  where i.key = any($1::text[])`
 
-const writesDropSlotStatement = `select pg_drop_replication_slot(slot_name) from pg_replication_slots where slot_name = $1::text`
+const writesCapabilitiesStatement = `
+select json_build_object(
+  'physical replication slot', (select rolsuper or rolreplication from pg_roles where rolname = current_user)
+    and has_function_privilege('pg_catalog.pg_create_physical_replication_slot(name,boolean,boolean)', 'EXECUTE'),
+  'CHECKPOINT', pg_has_role(current_user, 'pg_checkpoint', 'USAGE'),
+  'alter issues and issue_list_times', (select bool_and(pg_has_role(relowner, 'USAGE')) from pg_class
+    where oid in ('public.issues'::regclass, 'public.issue_list_times'::regclass)),
+  'read issues, events and side rows', has_table_privilege('public.issues', 'SELECT')
+    and has_table_privilege('public.events', 'SELECT') and has_table_privilege('public.issue_list_times', 'SELECT'),
+  'synchronize side rows', has_table_privilege('public.issue_list_times', 'INSERT,UPDATE'),
+  'read WAL and table statistics', pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
+    and has_function_privilege('pg_catalog.pg_current_wal_lsn()', 'EXECUTE')
+    and has_function_privilege('pg_catalog.pg_stat_force_next_flush()', 'EXECUTE')
+    and has_function_privilege('pg_catalog.pg_stat_clear_snapshot()', 'EXECUTE'),
+  'writable primary with replication slots', not pg_is_in_recovery() and current_setting('transaction_read_only') = 'off'
+    and current_setting('wal_level') <> 'minimal' and current_setting('max_replication_slots')::integer > 0)`
 
 type writesSummary struct {
 	SchemaVersion                   int                          `json:"schema_version"`
@@ -759,7 +775,7 @@ type continuationWrites struct {
 	attempts   []*writesHTTPEntry
 
 	triggerAttempted   bool
-	slotAttempted      bool
+	slotCreated        bool
 	autovacuumChanged  bool
 	originalAutovacuum *string
 	inspectSchema      string
@@ -781,11 +797,12 @@ type continuationWrites struct {
 // append, a status change that does not close, a close, a rank change, a create) as person-0 on
 // issues of one project, one at a time, in three phases each, without the triggers of
 // issue_list_times, with them, and without them again, each after a CHECKPOINT and a quiet window;
-// the WAL of each phase by relation from pg_walinspect; and the report of each kind's latencies and
-// of the side table's WAL, which judges nothing. It exits with an error only on a harness failure,
-// and prints `continuation-writes: done` last on success. It puts the triggers, the side table's
-// rows and its autovacuum back and drops its replication slot on every way out, a TERM or an INT
-// among them.
+// the WAL of each phase by relation from pg_walinspect, kept by a temporary physical slot that the
+// run's session owns, so the WAL goes free with that session even where cleanup cannot run; and the
+// report of each kind's latencies and of the side table's WAL, which judges nothing. It exits with an
+// error only on a harness failure, and prints `continuation-writes: done` last on success. On every
+// way out, a TERM or an INT among them, it puts the triggers, the side table's autovacuum and its
+// rows back through fresh sessions within writesCleanupTimeout.
 func runContinuationWrites(args []string) error {
 	fs := flag.NewFlagSet("continuation-writes", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback, written to as person-0 (X-Dispatch-User)")
@@ -857,6 +874,7 @@ func runContinuationWrites(args []string) error {
 			"Only the side table has autovacuum disabled; issues maintenance remains unchanged and is reported.",
 			"pg_stat_force_next_flush affects only the run's own backend; HTTP backend counters are read after idle and stable checks.",
 			"Warm-up, normalization, side-row synchronization and trigger DDL are outside measured ranges.",
+			"TERM and INT attempt restoration within 25 seconds; SIGKILL, database unavailability or conflicting locks can leave triggers disabled or side-table autovacuum changed and require operator repair. The temporary WAL slot ends with its owning database session.",
 		},
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -983,8 +1001,7 @@ func (w *continuationWrites) persist() error {
 
 func writesEpoch(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
 
-// connect opens a session of its own with the run's settings; cleanup opens one for each action,
-// since a session a signal cancelled mid-statement is closed.
+// A cancelled statement can close its session, so restoration uses fresh connections.
 func (w *continuationWrites) connect(ctx context.Context) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(w.dsn)
 	if err != nil {
@@ -1049,7 +1066,6 @@ func (w *continuationWrites) run(ctx context.Context) error {
 		return err
 	}
 	cleaned := false
-	// A panic still puts the database back: the slot would otherwise keep every later WAL segment.
 	defer func() {
 		if !cleaned {
 			w.cleanup()
@@ -1069,9 +1085,6 @@ func (w *continuationWrites) run(ctx context.Context) error {
 		w.event("abort", map[string]any{"error": w.summary.Error})
 	} else {
 		w.summary.Status = "complete"
-	}
-	if w.conn != nil {
-		_ = w.conn.Close(context.Background())
 	}
 	w.cleanup()
 	cleaned = true
@@ -1145,6 +1158,19 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	if err := meta.refusal(); err != nil {
 		return err
 	}
+	var capabilities map[string]bool
+	if err := w.sqlJSON(ctx, "capabilities", writesCapabilitiesStatement, &capabilities); err != nil {
+		return err
+	}
+	for _, capability := range []string{
+		"physical replication slot", "CHECKPOINT", "alter issues and issue_list_times",
+		"read issues, events and side rows", "synchronize side rows", "read WAL and table statistics",
+		"writable primary with replication slots",
+	} {
+		if !capabilities[capability] {
+			return fmt.Errorf("preflight requires %s capability before changing the database", capability)
+		}
+	}
 	fmt.Printf("continuation-writes: preflight: PostgreSQL %s, %s; checkpoint_timeout %s, max_wal_size %s\n", meta.ServerVersion, meta.LCCollate, meta.CheckpointTimeout, meta.MaxWALSize)
 	w.sideName, w.inspectSchema = meta.SideName, meta.Walinspect.Schema
 	w.checkpointView = "pg_catalog.pg_stat_bgwriter"
@@ -1154,6 +1180,14 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	if v, ok := meta.Side.options()["autovacuum_enabled"]; ok {
 		w.originalAutovacuum = &v
 	}
+	// Session ownership releases retained WAL even if the process cannot run cleanup.
+	var slot any
+	if err := w.sqlJSON(ctx, "retain-wal", "select to_json(s) from pg_create_physical_replication_slot($1::text::name, true, true) s", &slot, w.slot); err != nil {
+		return err
+	}
+	w.slotCreated = true
+	w.summary.OwnedReplicationSlot = w.slot
+	w.summary.WALSource = "pg_walinspect exact before-to-stable LSN ranges, retained by one connection-owned temporary physical slot"
 	// An autovacuum of the side table inside a phase would be charged to that phase's writes.
 	if w.originalAutovacuum == nil || *w.originalAutovacuum != "false" {
 		w.autovacuumChanged = true
@@ -1161,15 +1195,6 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 			return err
 		}
 	}
-	// The slot keeps the WAL from now on, so pg_walinspect can still read each phase's range once
-	// a checkpoint has passed it.
-	w.slotAttempted = true
-	var slot any
-	if err := w.sqlJSON(ctx, "retain-wal", "select to_json(s) from pg_create_physical_replication_slot($1::text::name, true) s", &slot, w.slot); err != nil {
-		return err
-	}
-	w.summary.OwnedReplicationSlot = w.slot
-	w.summary.WALSource = "pg_walinspect exact before-to-stable LSN ranges, retained by one own physical slot"
 	if _, err := w.sql(ctx, "pick-issues", func(ctx context.Context) ([]byte, error) {
 		var err error
 		if w.pick, err = pickKindsIssues(ctx, w.conn, w.project, nil); err != nil {
@@ -1869,28 +1894,25 @@ func (w *continuationWrites) report() writesReport {
 	return reportWrites(kinds)
 }
 
-// cleanup puts the database back as the run found it, each action on a session of its own, and
-// marks the run failed where one fails.
 func (w *continuationWrites) cleanup() {
+	ctx, cancel := context.WithTimeout(context.Background(), writesCleanupTimeout)
+	defer cancel()
+	if w.conn != nil {
+		closeCtx, closeCancel := context.WithTimeout(ctx, time.Second)
+		_ = w.conn.Close(closeCtx)
+		closeCancel()
+		// pgx can still be cancelling asynchronously after marking a connection closed.
+		_ = w.conn.PgConn().Conn().Close()
+	}
 	type action struct {
-		label string
-		run   func(ctx context.Context, conn *pgx.Conn) error
+		label   string
+		timeout time.Duration
+		run     func(ctx context.Context, conn *pgx.Conn) error
 	}
 	var actions []action
 	if w.triggerAttempted {
-		actions = append(actions, action{"enable-migration-triggers", func(ctx context.Context, conn *pgx.Conn) error {
-			return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-				if err := w.setTriggers(ctx, tx, true); err != nil {
-					return err
-				}
-				_, err := tx.Exec(ctx, writesSyncStatement)
-				return err
-			})
-		}})
-	}
-	if w.slotAttempted {
-		actions = append(actions, action{"remove-own-slot", func(ctx context.Context, conn *pgx.Conn) error {
-			_, err := conn.Exec(ctx, writesDropSlotStatement, w.slot)
+		actions = append(actions, action{"enable-migration-triggers", 5 * time.Second, func(ctx context.Context, conn *pgx.Conn) error {
+			_, err := conn.Exec(ctx, fmt.Sprintf(writesTriggersStatement, "enable"))
 			return err
 		}})
 	}
@@ -1899,22 +1921,60 @@ func (w *continuationWrites) cleanup() {
 		if w.originalAutovacuum != nil {
 			statement = "alter table public.issue_list_times set (autovacuum_enabled = '" + strings.ReplaceAll(*w.originalAutovacuum, "'", "''") + "')"
 		}
-		actions = append(actions, action{"restore-side-autovacuum", func(ctx context.Context, conn *pgx.Conn) error {
+		actions = append(actions, action{"restore-side-autovacuum", 5 * time.Second, func(ctx context.Context, conn *pgx.Conn) error {
 			_, err := conn.Exec(ctx, statement)
 			return err
 		}})
 	}
+	if w.triggerAttempted {
+		// Commit trigger restoration before a full-table repair that can fail or time out.
+		actions = append(actions, action{"synchronize-side-rows", 10 * time.Second, func(ctx context.Context, conn *pgx.Conn) error {
+			return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+				// Without this lock a trigger can write a newer row than the repair's snapshot.
+				if _, err := tx.Exec(ctx, "lock table public.issues in share row exclusive mode"); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, writesSyncStatement)
+				return err
+			})
+		}})
+	}
+	if w.slotCreated {
+		actions = append(actions, action{"remove-own-slot", 2 * time.Second, func(ctx context.Context, conn *pgx.Conn) error {
+			ticker := time.NewTicker(20 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				var retained bool
+				if err := conn.QueryRow(ctx, "select exists (select from pg_replication_slots where slot_name = $1)", w.slot).Scan(&retained); err != nil {
+					return err
+				}
+				if !retained {
+					return nil
+				}
+				select {
+				case <-ctx.Done():
+					return fmt.Errorf("the temporary WAL slot still exists after closing its owning connection: %w", ctx.Err())
+				case <-ticker.C:
+				}
+			}
+		}})
+	}
 	for _, a := range actions {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		_, err := w.sql(ctx, a.label, func(ctx context.Context) ([]byte, error) {
-			conn, err := w.connect(ctx)
+		actionCtx, actionCancel := context.WithTimeout(ctx, a.timeout)
+		_, err := w.sql(actionCtx, a.label, func(ctx context.Context) ([]byte, error) {
+			connectCtx, connectCancel := context.WithTimeout(ctx, 2*time.Second)
+			conn, err := w.connect(connectCtx)
+			connectCancel()
 			if err != nil {
 				return nil, err
 			}
-			defer func() { _ = conn.Close(context.Background()) }()
+			defer func() {
+				_ = conn.Close(ctx)
+				_ = conn.PgConn().Conn().Close()
+			}()
 			return nil, a.run(ctx, conn)
 		})
-		cancel()
+		actionCancel()
 		c := writesCleanup{Action: a.label, Success: err == nil}
 		if err != nil {
 			c.Error = w.redact(err.Error())

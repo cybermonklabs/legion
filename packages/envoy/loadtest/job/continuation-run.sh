@@ -539,6 +539,37 @@ bed_failed() {
 
 # ---- the Job's side: its end, its logs, its bucket ---------------------------------------------
 
+active_runner=""
+stop_active_runner() {
+  [ -n "$active_runner" ] || return 0
+  kill -TERM "$active_runner" 2>/dev/null || true
+  wait "$active_runner" 2>/dev/null || true
+  active_runner=""
+}
+
+on_stop() {
+  trap '' TERM INT
+  stop_active_runner
+  exit 143
+}
+
+logged_runner() {
+  local name=$1 rc=0
+  shift
+  (
+    cd -- "$LOADTEST_ROOT"
+    exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$LOADTEST_ROOT/home" TMPDIR="$LOADTEST_ROOT/tmp" \
+      XDG_CONFIG_HOME="$LOADTEST_ROOT/home/.config" XDG_DATA_HOME="$LOADTEST_ROOT/home/.local/share" \
+      XDG_CACHE_HOME="$LOADTEST_ROOT/home/.cache" XDG_STATE_HOME="$LOADTEST_ROOT/home/.local/state" \
+      LOADTEST_ROOT="$LOADTEST_ROOT" LOADTEST_STACK_SH="$lt/stack.sh" "$LOADTEST_ROOT/bin/loadgen" "$@"
+  ) >"$out/$name.log" 2>&1 &
+  active_runner=$!
+  wait "$active_runner" || rc=$?
+  active_runner=""
+  cat -- "$out/$name.log"
+  return "$rc"
+}
+
 # stop_own_dispatch: stops the copy mode's own Dispatch, where it started one.
 stop_own_dispatch() {
   [ -n "${own_dispatch:-}" ] || return 0
@@ -583,6 +614,8 @@ disk_on_data_volume() {
 
 # stop_started: what the run started that its end stops (run-common.sh's finish and on_exit).
 stop_started() {
+  stop_active_runner
+  drop_rank_index || note "could not drop disposable index public.$rank_index_name (rank-index-build.log)"
   stop_syncer
   wal_io_stop
   writes_settings_restore || note "could not put checkpoint_timeout and max_wal_size back (writes-settings.log)"
@@ -728,7 +761,7 @@ measure_cost() {
   sync_outputs "$out/cost" "$bucket/cost" &
   syncer=$!
   cost_rc=0
-  logged cost "$lt/stack.sh" loadgen continuation-cost -url "$url" -pg-file "$pgfile" -token-file "$tokenfile" \
+  logged_runner cost continuation-cost -url "$url" -pg-file "$pgfile" -token-file "$tokenfile" \
     -caller "$caller" -log "$log" -out "$out/cost" -node "$node" "$@" || cost_rc=$?
   stop_syncer
   gcloud storage rsync --quiet "$out/cost" "$bucket/cost" >/dev/null || fail "could not copy $out/cost to $bucket/cost"
@@ -740,24 +773,160 @@ measure_cost() {
   }
 }
 
-# pgfile_psql PGFILE ARG...: the image's psql with no psqlrc and ON_ERROR_STOP on the database whose
-# URL the file PGFILE holds. A password in the URL reaches psql through a passfile beside PGFILE
-# (PGPASSFILE, mode 600 under the run's umask), never its command line, which every process of the
-# node may read; the passfile's line takes any host, and escapes ':' and '\' as libpq reads them.
-pgfile_psql() {
-  local url password passfile=$1.pass
-  url=$(<"$1")
+# pgfile_psql PGFILE ARG...: psql on the database whose URL PGFILE holds. libpq itself parses the
+# URL, so psql connects with the same options it would read from it, and the options reach psql
+# through a private service file and the password through its environment: a command line is
+# readable by every process of the node.
+pgfile_psql() (
+  local pgfile=$1 service rc=0
   shift
-  if [[ $url =~ ^([a-z]+://[^:@/]*):([^@/]*)@(.*)$ ]]; then
-    url=${BASH_REMATCH[1]}@${BASH_REMATCH[3]}
-    password=${BASH_REMATCH[2]//\\/\\\\}
-    printf -v password '%b' "${password//%/\\x}"
-    password=${password//\\/\\\\}
-    printf '*:*:*:*:%s\n' "${password//:/\\:}" >"$passfile"
-    PGPASSFILE=$passfile "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "$url" "$@"
-    return
+  service=$(mktemp) || return 1
+  trap 'rm -f -- "$service"' EXIT
+  trap 'exit 143' TERM INT
+  # The parser's own errors can quote the URL, so only psql, which never prints a password, keeps
+  # stderr.
+  if python3 - "$pgfile" "$service" "$pg_bin/psql" "$@" 3<&0 4>&2 2>/dev/null <<'PY'
+import ctypes
+import os
+import sys
+
+class Option(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_char_p) for name in
+                ("keyword", "envvar", "compiled", "val", "label", "dispchar")] + [("dispsize", ctypes.c_int)]
+
+try:
+    pq = ctypes.CDLL("libpq.so.5")
+    pq.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
+    pq.PQconninfoParse.restype = ctypes.POINTER(Option)
+    pq.PQconninfoFree.argtypes = [ctypes.POINTER(Option)]
+    pq.PQfreemem.argtypes = [ctypes.c_void_p]
+    pq.PQconndefaults.restype = ctypes.POINTER(Option)
+    with open(sys.argv[1], "rb") as source:
+        dsn = source.read().rstrip(b"\r\n")
+    if not dsn.startswith((b"postgres://", b"postgresql://")) or b"\0" in dsn:
+        raise ValueError()
+    error = ctypes.c_void_p()
+    options = pq.PQconninfoParse(dsn, ctypes.byref(error))
+    if not options:
+        if error:
+            pq.PQfreemem(error)
+        raise ValueError()
+    environment = os.environb.copy()
+    for option in options:
+        if option.keyword is None:
+            break
+        if option.keyword == b"service" and option.val is not None:
+            os.environb[b"PGSERVICE"] = option.val
+    defaults = pq.PQconndefaults()
+    if not defaults:
+        raise ValueError()
+    inherited = {}
+    for option in defaults:
+        if option.keyword is None:
+            break
+        inherited[option.keyword] = option.val
+    pq.PQconninfoFree(defaults)
+    with open(sys.argv[2], "wb") as target:
+        os.chmod(sys.argv[2], 0o600)
+        target.write(b"[continuation]\n")
+        for option in options:
+            if option.keyword is None:
+                break
+            if option.keyword == b"service":
+                continue
+            value = option.val if option.val is not None else inherited.get(option.keyword)
+            if value is None:
+                continue
+            if option.keyword == b"password":
+                environment[b"PGPASSWORD"] = value
+                continue
+            line = option.keyword + b"=" + value + b"\n"
+            if b"\n" in value or b"\r" in value or len(line) >= 1023:
+                raise ValueError()
+            if value.rstrip(b" \t\v\f") != value:
+                raise ValueError()
+            target.write(line)
+    pq.PQconninfoFree(options)
+    environment[b"PGSERVICEFILE"] = os.fsencode(sys.argv[2])
+    environment[b"PGSERVICE"] = b"continuation"
+    os.dup2(3, 0)
+    os.dup2(4, 2)
+    os.close(3)
+    os.close(4)
+    os.execve(sys.argv[3], [sys.argv[3], "-X", "-w", "-v", "ON_ERROR_STOP=1", *sys.argv[4:]], environment)
+except Exception:
+    sys.exit(2)
+PY
+  then
+    return 0
+  else
+    rc=$?
   fi
-  "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -d "$url" "$@"
+  printf 'continuation-run: psql failed (status %d); URL parser diagnostics withheld\n' "$rc" >&2
+  return "$rc"
+)
+
+copy_preflight() {
+  local pgfile=$1 missing capability
+  if ! missing=$(PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' pgfile_psql "$pgfile" -qAt <<'SQL'
+with identity as (
+  select oid, rolsuper, rolreplication from pg_roles where rolname = current_user
+), needed_functions(signature, capability) as (
+  values ('pg_catalog.pg_reload_conf()', 'pg_reload_conf EXECUTE'),
+    ('pg_catalog.pg_control_checkpoint()', 'pg_control_checkpoint EXECUTE'),
+    ('pg_catalog.pg_create_physical_replication_slot(name,boolean,boolean)', 'physical replication slot EXECUTE'),
+    ('pg_catalog.pg_drop_replication_slot(name)', 'physical replication slot cleanup EXECUTE')
+), failures(capability) as (
+  select 'CHECKPOINT (superuser or pg_checkpoint)' where not pg_has_role(current_user, 'pg_checkpoint', 'USAGE')
+  union all select 'pg_file_settings SELECT and pg_show_all_file_settings EXECUTE'
+    where not has_table_privilege('pg_catalog.pg_file_settings', 'SELECT')
+       or not has_function_privilege('pg_catalog.pg_show_all_file_settings()', 'EXECUTE')
+  union all select 'ALTER SYSTEM ' || name from unnest(array['checkpoint_timeout', 'max_wal_size']) n(name)
+    where not has_parameter_privilege(name, 'ALTER SYSTEM')
+  union all select 'ALTER SYSTEM enabled (allow_alter_system)' where coalesce(current_setting('allow_alter_system', true), 'on') <> 'on'
+  union all select 'completed-checkpoint count for -checkpoint-poll (pg_stat_checkpointer.num_done, PostgreSQL 18 or later)'
+    where current_setting('server_version_num')::integer < 180000
+  union all select capability from needed_functions
+    where not coalesce(has_function_privilege(to_regprocedure(signature), 'EXECUTE'), false)
+  union all select 'physical replication slot (superuser or REPLICATION)'
+    from identity where not (rolsuper or rolreplication)
+  union all select 'physical replication slot capacity (max_replication_slots)'
+    where current_setting('max_replication_slots')::integer <= (select count(*) from pg_replication_slots)
+  union all select 'physical replication slot WAL (wal_level replica or logical)'
+    where current_setting('wal_level') not in ('replica', 'logical')
+  union all select 'writable primary database' where pg_is_in_recovery()
+  union all select 'pg_read_all_stats' where not pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')
+  union all select 'CREATE in public' where not has_schema_privilege('public', 'CREATE')
+  union all select 'CREATE in database' where not has_database_privilege(current_database(), 'CREATE')
+  union all select 'ownership of public.' || c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname in ('issues', 'issue_list_times', 'issue_continuations', 'issue_continuation_keys')
+      and not pg_has_role(current_user, c.relowner, 'USAGE')
+  union all select 'install pg_walinspect (superuser and available extension)'
+    where not exists (select from pg_extension where extname = 'pg_walinspect')
+      and (not (select rolsuper from identity)
+        or not exists (select from pg_available_extensions where name = 'pg_walinspect'))
+  union all select f.name || ' EXECUTE in the pg_walinspect schema'
+    from (values ('pg_get_wal_records_info', 'pg_lsn, pg_lsn'),
+                 ('pg_get_wal_block_info', 'pg_lsn, pg_lsn, boolean')) f(name, arguments)
+    join pg_extension e on e.extname = 'pg_walinspect'
+    where not exists (select from pg_proc p where p.pronamespace = e.extnamespace
+      and p.proname = f.name and oidvectortypes(p.proargtypes) = f.arguments
+      and has_function_privilege(p.oid, 'EXECUTE'))
+)
+select capability from failures order by capability;
+SQL
+  ); then
+    fail "could not read the copy's required capabilities; no copy change was attempted"
+  fi
+  if [ -n "$missing" ]; then
+    while IFS= read -r capability; do
+      printf 'continuation-run: copy is missing capability: %s\n' "$capability" >&2
+    done <<<"$missing"
+    fail "the copy lacks required capabilities; no copy change was attempted"
+  fi
+  PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=30000' pgfile_psql "$pgfile" -qAt \
+    -c 'select count(*) from pg_file_settings' >/dev/null ||
+    fail "could not read pg_file_settings; no copy change was attempted"
 }
 
 # writes_settings_keep PGFILE, writes_settings_restore: the values postgresql.auto.conf holds of
@@ -765,8 +934,8 @@ pgfile_psql() {
 # them and kept in writes-settings.tsv (in the bucket, an empty value for a setting it holds none
 # of); and after the write phases, and at every end of the run, each of them set to its value
 # again, or reset where it held none, and the configuration reloaded, so a copy's server keeps its
-# own settings. writes_settings_restore does nothing where nothing was kept, and its output goes to
-# writes-settings.log.
+# own settings. writes_settings_restore keeps what it kept until a restore succeeds, so a later end
+# of the run tries again, and its output goes to writes-settings.log.
 writes_settings_pgfile=""
 writes_settings_keep() {
   pgfile_psql "$1" -q -At -F $'\t' -c "select n.name, coalesce((select f.setting from pg_file_settings f
@@ -778,9 +947,8 @@ writes_settings_keep() {
 }
 writes_settings_restore() {
   [ -n "$writes_settings_pgfile" ] || return 0
-  local pgfile=$writes_settings_pgfile name value
+  local pgfile=$writes_settings_pgfile name value rc=0
   local -a statements=()
-  writes_settings_pgfile=""
   while IFS=$'\t' read -r name value; do
     if [ -n "$value" ]; then
       statements+=(-c "alter system set $name = '${value//\'/\'\'}'")
@@ -788,20 +956,25 @@ writes_settings_restore() {
       statements+=(-c "alter system reset $name")
     fi
   done <"$out/writes-settings.tsv"
-  pgfile_psql "$pgfile" -q "${statements[@]}" -c 'select pg_reload_conf()' >"$out/writes-settings.log" 2>&1
+  PGCONNECT_TIMEOUT=3 PGOPTIONS='-c statement_timeout=3000 -c lock_timeout=3000' \
+    pgfile_psql "$pgfile" -q "${statements[@]}" -c 'select pg_reload_conf()' >"$out/writes-settings.log" 2>&1 || rc=$?
+  ((rc == 0)) || return "$rc"
+  writes_settings_pgfile=""
 }
 
 # measure_writes URL PGFILE PROJECT: the write phases after the reads, on the database the reads
-# ran on, which PGFILE names (loadgen continuation-writes): each kind's 1,000 writes on issues of
-# PROJECT without the triggers of issue_list_times, with them and without them again, into
-# writes/, which reaches the bucket within a minute of each write. First it installs
-# pg_walinspect, which gives each write's WAL by relation, moves the time and WAL size of a timed
-# checkpoint past the run, so the only checkpoints are the CHECKPOINT each phase starts with, and
-# puts both back after the phases (writes_settings_keep), truncates the reads' continuations and
-# vacuums issues. Its figures are reports, which no term judges; a run that does not end with its
-# `continuation-writes: done` line ends the mode here with 4.
+# ran on, which PGFILE names (loadgen continuation-writes): first the capabilities they need, before
+# any change (copy_preflight); then each kind's 1,000 writes on issues of PROJECT without the
+# triggers of issue_list_times, with them and without them again, into writes/, which reaches the
+# bucket within a minute of each write. It installs pg_walinspect, which gives each write's WAL by
+# relation, moves the time and WAL size of a timed checkpoint past the run, so the only checkpoints
+# are the CHECKPOINT each phase starts with, and puts both back after the phases
+# (writes_settings_keep), truncates the reads' continuations and vacuums issues. Its figures are
+# reports, which no term judges; a run that does not end with its `continuation-writes: done` line
+# ends the mode here with 4.
 measure_writes() {
   local url=$1 pgfile=$2 project=$3
+  copy_preflight "$pgfile"
   writes_settings_keep "$pgfile"
   # The reads leave thousands of continuations, about 2 GB of key rows, which the maintenance sweep
   # deletes 1,000 at a pass once they expire; those deletes and their vacuums write hundreds to
@@ -816,7 +989,7 @@ measure_writes() {
   sync_outputs "$out/writes" "$bucket/writes" &
   syncer=$!
   writes_rc=0
-  logged writes "$lt/stack.sh" loadgen continuation-writes -url "$url" -pg-file "$pgfile" -project "$project" -out "$out/writes" -node "$node" || writes_rc=$?
+  logged_runner writes continuation-writes -url "$url" -pg-file "$pgfile" -project "$project" -out "$out/writes" -node "$node" || writes_rc=$?
   stop_syncer
   writes_settings_restore || fail "could not put checkpoint_timeout and max_wal_size back after the write phases (writes-settings.log)"
   gcloud storage rsync --quiet "$out/writes" "$bucket/writes" >/dev/null || fail "could not copy $out/writes to $bucket/writes"
@@ -890,49 +1063,66 @@ run_sql_hook() {
   note "CONTINUATION_SQL_${name^^}: $uri ran on $db (sql-$name.log)"
 }
 
-# rank_index_build DATABASE PSQL...: issues_rank_list_order built again by its migration's own
-# statement, concurrently as a boot builds it, on DATABASE (its name in the run's lines), which the
-# psql command PSQL... connects to: the seeded template dispatch_seed, whose index the migration
-# built at setup over an empty issues before the seed wrote 178,440 issues into it, or the copy,
-# whose boot built it; so the build a deployed database runs at that size is measured here. A
-# checkpoint first, so the WAL bytes count each page's first write after it, as a build on a
-# database in service writes it. The index's bytes, the build's milliseconds and its WAL bytes to
-# rank-index-build.tsv and the bucket.
+# rank_index_build DATABASE PSQL...: a disposable index with the definition of
+# issues_rank_list_order, built concurrently by its migration's statement on DATABASE (its name in
+# the run's lines), which the psql command PSQL... connects to, after a checkpoint, so the WAL
+# bytes count each page's first write after it, as a build on a database in service writes it; its
+# bytes, the build's milliseconds and its WAL bytes go to rank-index-build.tsv. The serving index
+# stays, since a copy keeps serving its reads; stop_started drops the disposable one on every end.
+rank_index_name=""
+rank_index_psql=()
 rank_index_build() {
   local database=$1 migration=$src/packages/envoy/internal/dispatch/store/migrations/20261218234549_issues_rank_list_order.up.sql
-  local sql=$work/sql/rank-index-build.sql
+  local sql=$work/sql/rank-index-build.sql line rc=0
   shift
   [ -f "$migration" ] || fail "the tree at $head_commit holds no migration $(basename -- "$migration")"
+  rank_index_name=zz_continuation_rank_$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
+  rank_index_psql=("$@")
   mkdir -p -- "$work/sql"
   {
-    printf 'drop index concurrently if exists issues_rank_list_order;\ncheckpoint;\n'
+    printf 'checkpoint;\n'
     printf 'select pg_current_wal_lsn() as lsn0, clock_timestamp() as t0 \\gset\n'
-    grep -v '^--' "$migration"
+    while IFS= read -r line; do
+      [[ $line == --* ]] || printf '%s\n' "${line/issues_rank_list_order/$rank_index_name}"
+    done <"$migration"
     printf "select round(extract(epoch from clock_timestamp() - :'t0'::timestamptz) * 1000) as build_ms,\n"
     printf "  pg_wal_lsn_diff(pg_current_wal_lsn(), :'lsn0') as wal_bytes \\\\gset\n"
-    printf "select pg_relation_size('issues_rank_list_order') as bytes, :build_ms as build_ms, :wal_bytes as wal_bytes,\n"
-    printf "  count(*) as issues from issues;\n"
+    printf "select pg_relation_size('public.%s') as bytes, :build_ms as build_ms, :wal_bytes as wal_bytes,\n" "$rank_index_name"
+    printf "  count(*) as issues from public.issues;\n"
   } >"$sql"
-  "$@" -q -A -F $'\t' -P footer=off -f "$sql" >"$out/rank-index-build.tsv" 2>"$out/rank-index-build.log" ||
-    fail "the build of issues_rank_list_order on $database failed (rank-index-build.log)"
+  "$@" -q -A -F $'\t' -P footer=off -f "$sql" >"$out/rank-index-build.tsv" 2>"$out/rank-index-build.log" || rc=$?
+  drop_rank_index || fail "could not drop disposable index public.$rank_index_name (rank-index-build.log)"
+  ((rc == 0)) || fail "the disposable equivalent of issues_rank_list_order on $database failed (rank-index-build.log)"
   upload "$out/rank-index-build.tsv"
-  note "issues_rank_list_order built again on $database: $(tail -n 1 "$out/rank-index-build.tsv")"
+  note "disposable equivalent of issues_rank_list_order built on $database: $(tail -n 1 "$out/rank-index-build.tsv")"
+}
+
+# drop_rank_index: drops the index rank_index_build made, where one may stand.
+drop_rank_index() {
+  [ -n "$rank_index_name" ] || return 0
+  PGCONNECT_TIMEOUT=3 PGOPTIONS='-c statement_timeout=5000 -c lock_timeout=3000' "${rank_index_psql[@]}" \
+    -q -c "drop index concurrently if exists public.$rank_index_name" >>"$out/rank-index-build.log" 2>&1 || return 1
+  rank_index_name=""
 }
 
 # issues_counters PSQL...: pg_stat_user_tables' n_tup_upd and n_tup_hot_upd of issues,
 # tab-separated, on the database the psql command PSQL... connects to. A backend reports its
 # counters within PGSTAT_IDLE_INTERVAL (10 s) of going idle, so they are read 11 s apart until two
-# readings agree.
+# readings agree, at most six times; counters that never agree are no reading.
 issues_counters() {
   local last="" reading try
   for try in 1 2 3 4 5 6; do
     reading=$("$@" -q -A -t -F $'\t' -c "select n_tup_upd, n_tup_hot_upd from pg_stat_user_tables where relid = 'public.issues'::regclass") ||
       return 1
-    [ "$reading" != "$last" ] || break
+    if [ "$reading" = "$last" ]; then
+      printf '%s\n' "$reading"
+      return 0
+    fi
     last=$reading
     ((try == 6)) || sleep 11
   done
-  printf '%s\n' "$reading"
+  note "the issues update counters did not settle in six readings"
+  return 1
 }
 
 # issues_updates BEFORE PSQL...: the run's updates of issues on the database the timed phases ran
@@ -1102,34 +1292,39 @@ copy_limited_caller() {
 }
 
 # run_copy: copy (the header says each step). The copy's database URL, the callers' tokens, the
-# server's agent token and the listener's bearer stay in files of mode 600 and in the processes
-# that read them; no command line and no output line holds one.
+# server's agent token and the listener's bearer stay in files of mode 600 and in the environments
+# of the processes that read them; no command line that run_copy starts and no output line holds
+# one. Before the stack starts or anything is written to the copy, copy_preflight names each
+# capability the run's login lacks.
 run_copy() {
-  local port listener project before secrets=$work/secrets log=$out/dispatch.log started=$SECONDS
+  local port listener project before secrets=$work/secrets log=$out/dispatch.log started
   local pgfile=$secrets/pg-url tokenfile=$secrets/token limitedfile=$secrets/limited
   [ -n "${CONTINUATION_DATABASE_URL:-}" ] || fail "the Job holds no CONTINUATION_DATABASE_URL: the copy's Secret did not reach it"
   [[ $caller =~ ^[A-Za-z0-9._@+-]+$ ]] || fail "CONTINUATION_COPY_CALLER='$caller' is not the login of the copy's caller"
+  mkdir -p -- "$secrets"
+  printf '%s\n' "$CONTINUATION_DATABASE_URL" >"$pgfile"
+  unset CONTINUATION_DATABASE_URL
+  copy_preflight "$pgfile"
   setup_stack
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
-  mkdir -p -- "$secrets" "$work/dispatch-home"
-  printf '%s\n' "$CONTINUATION_DATABASE_URL" >"$pgfile"
+  mkdir -p -- "$work/dispatch-home"
   head -c 24 /dev/urandom | base64 | tr -d '/+=' >"$secrets/agent-token"
   jq -er .listener_token "$stack_json" >"$secrets/listener-token" || fail "stack.json records no listener token"
   port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
   listener=$(jq -er .ports.listener "$stack_json") || fail "stack.json records no listener port"
-  # The Dispatch of the stack's own launch on the copy: the identity header, no NATS, the stack's
-  # listener for the route roster, nothing of this shell's environment; its boot runs the head's
-  # migrations on the copy. The inner shell exports the secrets from their files and execs the
-  # server, so they are in its environment and in no command line.
+  # The inner shell exports the secrets from their files and execs the server, so they are in its
+  # environment and in no command line.
   # shellcheck disable=SC2016 # the inner shell expands them.
   env -i HOME="$work/dispatch-home" TMPDIR="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home" \
     XDG_DATA_HOME="$work/dispatch-home" PATH=/usr/bin:/bin GOMAXPROCS="$cpus" \
     DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 \
     DISPATCH_PORT="$port" DISPATCH_WEB_DIST="$work/dispatch-home" DISPATCH_NATS_DISABLED=1 \
     ENVOY_URL="http://127.0.0.1:$listener" ENVOY_ACCOUNT_TOKEN_FILE="$LOADTEST_ROOT/run/dispatch-listener-token" \
+    DISPATCH_SERVER_URL="http://127.0.0.1:$port" \
     "$BASH" -c 'export DATABASE_URL=$(<"$1") DISPATCH_AGENT_TOKEN=$(<"$2") ENVOY_TOKEN=$(<"$3") && exec "$4"' run_copy \
     "$pgfile" "$secrets/agent-token" "$secrets/listener-token" "$LOADTEST_ROOT/bin/envoy-dispatch" >"$log" 2>&1 &
   own_dispatch=$!
+  started=$SECONDS
   until curl -sf -o /dev/null "http://127.0.0.1:$port/healthz"; do
     kill -0 "$own_dispatch" 2>/dev/null || fail "Dispatch exited before it served /healthz on the copy (dispatch.log)"
     ((SECONDS - started < 3600)) || fail "Dispatch did not serve /healthz on the copy within an hour (dispatch.log)"
@@ -1185,6 +1380,7 @@ case $mode in
 esac
 
 set_end_traps
+trap on_stop TERM INT
 
 head_commit=${CONTINUATION_COMMIT:-}
 run=${CONTINUATION_RUN:-}

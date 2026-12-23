@@ -112,7 +112,10 @@ spec:
         runAsNonRoot: true
         fsGroup: 1000
       activeDeadlineSeconds: ${CONTINUATION_DEADLINE}   # equal to the Job's
-      terminationGracePeriodSeconds: 30
+      # A TERM first waits for the running loadgen's own cleanup (at most 25 s), then the run's end
+      # restores the copy's settings and drops a disposable index under bounds of their own and
+      # copies the logs; a SIGKILL before then leaves the copy's ALTER SYSTEM settings changed.
+      terminationGracePeriodSeconds: 120
       nodeSelector:
         # The mode's (the render's table): build-nosandbox-c4d, on demand and without gVisor, C4D
         # first, for cost and negative-control, whose data directory the render puts on a

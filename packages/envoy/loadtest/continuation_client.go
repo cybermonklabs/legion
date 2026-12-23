@@ -182,6 +182,27 @@ type continuationWalk struct {
 	Last   string
 }
 
+// Counter measurements need a complete fresh walk so an early end cannot stand in for the last page.
+func (w continuationWalk) complete(expected int) error {
+	if w.Total != expected {
+		return fmt.Errorf("the walk read a total of %d, expected %d", w.Total, expected)
+	}
+	if len(w.Keys) != expected {
+		return fmt.Errorf("the walk read %d keys of the expected %d", len(w.Keys), expected)
+	}
+	pages := max(1, 1+(expected-1)/continuationLimit)
+	if w.Pages != pages {
+		return fmt.Errorf("the walk read %d pages of the expected %d", w.Pages, pages)
+	}
+	if pages > 1 && (w.Second == "" || w.Last == "") {
+		return errors.New("the walk has no second or last page target")
+	}
+	if pages > 2 && w.Second == w.Last {
+		return errors.New("the walk has the same target for its second and last pages")
+	}
+	return nil
+}
+
 // walk reads a list from first, the target of its first page, by each page's rel="next" link to
 // the page that carries none, every page sent as form. A page other than 200 ends the walk with an
 // error naming its place and answer, and so does a walk of more pages than its total has keys.

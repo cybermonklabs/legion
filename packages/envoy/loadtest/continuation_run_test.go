@@ -1,9 +1,13 @@
 package main
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -12,8 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -288,156 +297,473 @@ func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 	}
 }
 
-// TestTheContinuationCopyRunsTheLimitedCallerAndTheWritePhases runs continuation-run.sh's copy mode
-// (run_copy) with its builds, its Dispatch, curl, psql, continuation-cost and the stack's loadgen
-// faked: it starts the stack, whose listener the copy's Dispatch reads its route roster from, and
-// gives that Dispatch the copy's URL, its agent token and the listener's bearer in its environment
-// alone; it builds issues_rank_list_order again on the copy; it mints the caller's token and the
-// limited caller's, makes continuation-limited a restricted member of the copy's largest project
-// by the one statement the seed's limited_caller sends for person-2 on P01, with the login, the
-// project and the lister as psql variables, times that project's list with the limited caller's
-// groups and the checkpoints read from pg_control, records the run's updates of issues as the
-// counters' growth across the timed phases, runs the write phases on that project's issues once
-// the judge gave a verdict, and puts checkpoint_timeout and max_wal_size back as
-// postgresql.auto.conf held them; and no command line holds the copy's password, which psql reads
-// from a passfile, the agent token or the listener's bearer.
-func TestTheContinuationCopyRunsTheLimitedCallerAndTheWritePhases(t *testing.T) {
-	definitions := scriptDefinitions(t, continuationRunScript)
+// continuationPGBinEnv names the runfiles path of the pinned PostgreSQL 18's bin/postgres, which
+// the loadtest_test target supplies with the archive's tree; without it the copy tests take the
+// host's Debian install, as the Job's image has it.
+const continuationPGBinEnv = "LOADTEST_PG_POSTGRES"
+
+// continuationPGBin is the directory of initdb, pg_ctl and psql for the copy tests. The archive's
+// programs load its own libpq from lib/ beside bin/ (continuationPGEnv).
+func continuationPGBin() (string, error) {
+	rel, ok := os.LookupEnv(continuationPGBinEnv)
+	if !ok {
+		return "/usr/lib/postgresql/18/bin", nil
+	}
+	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	if root == "" || !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return "", fmt.Errorf("%s=%q names no file of the test's runfiles", continuationPGBinEnv, rel)
+	}
+	return filepath.Dir(filepath.Join(root, filepath.FromSlash(rel))), nil
+}
+
+func continuationPGEnv(bin string) []string {
+	return append(os.Environ(), "LD_LIBRARY_PATH="+filepath.Join(bin, "..", "lib"))
+}
+
+func continuationPostgres(t *testing.T) (string, string) {
+	t.Helper()
+	bin, err := continuationPGBin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "initdb")); err != nil {
+		testdb.SkipOutsideCI(t, "the copy safety tests need PostgreSQL 18's initdb, pg_ctl and psql: %v", err)
+	}
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	run := func(name string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(filepath.Join(bin, name), args...)
+		cmd.Env = continuationPGEnv(bin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+	}
+	run("initdb", "-D", data, "-U", "postgres", "--auth=trust", "--no-locale")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	options := fmt.Sprintf("-h 127.0.0.1 -p %d -c unix_socket_directories='' -c max_replication_slots=10 -c wal_level=replica", port)
+	run("pg_ctl", "-D", data, "-l", filepath.Join(dir, "postgres.log"), "-o", options, "-w", "start")
+	t.Cleanup(func() { run("pg_ctl", "-D", data, "-m", "immediate", "-w", "stop") })
+	if err := os.WriteFile(filepath.Join(data, "pg_hba.conf"), []byte("host all copy_credential 127.0.0.1/32 scram-sha-256\nhost all all 127.0.0.1/32 trust\nlocal all all trust\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("pg_ctl", "-D", data, "reload")
+	return bin, fmt.Sprintf("postgresql://postgres@127.0.0.1:%d/postgres?sslmode=disable", port)
+}
+
+func continuationShellCommand(t *testing.T, bin, dsn, body string) (*exec.Cmd, string) {
+	t.Helper()
 	work := t.TempDir()
-	tools := writeFakeTools(t, map[string]string{
-		"psql": `printf 'psql %s\n' "$*" >>"$TEST_WORK/calls.log"
-[ -z "${PGPASSFILE:-}" ] || cp "$PGPASSFILE" "$TEST_WORK/passfile"
-login=""
-for arg; do case $arg in login=*) login=${arg#login=} ;; esac; done
-if [ -n "$login" ]; then cat >"$TEST_WORK/member-$login.sql"; else [ -t 0 ] || cat >>"$TEST_WORK/calls.log"; fi
-case "$*" in
-  *"select project_key from issues"*) echo INFRA ;;
-  *pg_file_settings*) printf 'checkpoint_timeout\t\nmax_wal_size\t2GB\n' ;;
-  *n_tup_upd*) if [ -f "$TEST_WORK/out/cost.log" ]; then printf '1100\t1090\n'; else printf '100\t95\n'; fi ;;
-esac
-`,
-		"stack.sh": `printf 'stack.sh %s\n' "$*" >>"$TEST_WORK/calls.log"
-echo 'continuation-writes: done'
-`,
-		// The server's environment holds HOME, $TEST_WORK/dispatch-home, and none of the test's.
-		"envoy-dispatch": "env >\"$HOME/../dispatch-env\"\nexec sleep 30\n",
-	})
-	script := definitions + `
-set +E
-trap - ERR
-mode=copy work=$TEST_WORK out=$TEST_WORK/out bucket=gs://example-bucket/out/infra-7641/copy-1 caller=copy-caller cpus=2 node=gke-node-1
-src=$TEST_WORK/src head_commit=0123456789abcdef0123456789abcdef01234567
-syncer="" own_dispatch="" cost_rc=0 writes_rc=0
-sync_outputs() { :; }
-sleep() { :; }
-env() {
-  printf 'env %s\n' "$*" >>"$TEST_WORK/calls.log"
-  command env "$@"
+	pgfile := filepath.Join(work, "pg-url")
+	if err := os.WriteFile(pgfile, []byte(dsn+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := fs.ReadFile(store.Migrations(), "migrations/20261218234549_issues_rank_list_order.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrationDir := filepath.Join(work, "src", "packages", "envoy", "internal", "dispatch", "store", "migrations")
+	if err := os.MkdirAll(migrationDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(migrationDir, "20261218234549_issues_rank_list_order.up.sql"), migration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := scriptDefinitions(t, continuationRunScript) + `
+work=$TEST_WORK out=$TEST_WORK/out src=$TEST_WORK/src head_commit=fixture mode=copy
+pg_bin=$TEST_PGBIN pgfile=$TEST_WORK/pg-url
+syncer="" own_dispatch="" bucket=""
+mkdir -p "$out"
+upload() { :; }
+` + body
+	path := filepath.Join(work, "run.sh")
+	common, err := os.ReadFile("job/run-common.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "run-common.sh"), common, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testexec.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, "bash", path)
+	env := os.Environ()
+	if pgBin, err := continuationPGBin(); err == nil {
+		env = continuationPGEnv(pgBin)
+	}
+	cmd.Env = append(env, "TEST_WORK="+work, "TEST_PGBIN="+bin)
+	return cmd, work
 }
-pg_bin=$TEST_TOOLS
-mkdir -p "$out" "$src/packages/envoy/internal/dispatch/store/migrations"
-printf 'create index concurrently issues_rank_list_order on issues (rank);\n' >"$src/packages/envoy/internal/dispatch/store/migrations/20261218234549_issues_rank_list_order.up.sql"
-setup_stack() {
-  LOADTEST_ROOT=$work/root stack_json=$work/stack.json lt=$work/lt
-  mkdir -p "$LOADTEST_ROOT/bin" "$lt"
-  cp "$TEST_TOOLS/envoy-dispatch" "$LOADTEST_ROOT/bin/envoy-dispatch"
-  cp "$TEST_TOOLS/stack.sh" "$lt/stack.sh"
-  printf '{"ports": {"dispatch": 1, "listener": 7}, "listener_token": "listener-bearer"}' >"$stack_json"
-}
-curl() {
-  local who=""
-  printf 'curl %s\n' "$*" >>"$work/calls.log"
-  [[ $* != *healthz* || -f $work/dispatch-env ]] || return 7
-  while (($#)); do
-    case $1 in -H) [[ $2 != X-Dispatch-User:* ]] || who=${2#X-Dispatch-User: }; shift ;; esac
-    shift
-  done
-  if [ -n "$who" ]; then printf '{"token": "token-of-%s"}' "$who"; else echo '{}'; fi
-}
-measure_cost() {
-  printf 'measure_cost %s\n' "$*" >>"$work/calls.log"
-  echo 'continuation-judge: PASS' >"$out/cost.log"
-}
-gcloud() { :; }
-cgroup_reading() { echo fixture; }
-copy_logs() { :; }
-limited_caller 5432
-run_copy
-`
-	cmd := exec.Command("bash", writeIssueListHarness(t, t.TempDir(), script))
-	copyURL := (&url.URL{Scheme: "postgres", User: url.UserPassword("postgres", "pw:of-the-copy"), Host: "db.internal.example:5432", Path: "/dispatch"}).String()
-	cmd.Env = append(os.Environ(), "TEST_WORK="+work, "TEST_TOOLS="+tools, "CONTINUATION_DATABASE_URL="+copyURL)
+
+func runContinuationShell(t *testing.T, bin, dsn, body string) (string, error, string) {
+	t.Helper()
+	cmd, work := continuationShellCommand(t, bin, dsn, body)
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "continuation-run: copy pass") {
-		t.Fatalf("run_copy: %v\n%s", err, out)
-	}
-	raw, err := os.ReadFile(filepath.Join(work, "calls.log"))
+	return string(out), err, work
+}
+
+func TestContinuationCopyPostgresSafety(t *testing.T) {
+	t.Parallel()
+	bin, dsn := continuationPostgres(t)
+	ctx := context.Background()
+	db, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := string(raw)
-	for _, want := range []string{
-		"stack.sh start",
-		"-d postgres://postgres@db.internal.example:5432/dispatch -q -A -F \t -P footer=off -f " + work + "/sql/rank-index-build.sql",
-		"X-Dispatch-User: copy-caller",
-		"X-Dispatch-User: continuation-limited",
-		`-v login=person-2 -v project=P01 -v added_by={"kind": "user", "id": "person-0"}`,
-		`-v login=continuation-limited -v project=INFRA -v added_by={"kind": "user", "id": "copy-caller"}`,
-		"measure_cost http://127.0.0.1:1 " + work + "/secrets/pg-url " + work + "/secrets/token copy-caller " + work + "/out/dispatch.log -project INFRA -limited-token-file " + work + "/secrets/limited -limited-caller continuation-limited -checkpoint-poll",
-		"stack.sh loadgen continuation-writes -url http://127.0.0.1:1 -pg-file " + work + "/secrets/pg-url -project INFRA -out " + work + "/out/writes -node gke-node-1",
-		"-c alter system reset checkpoint_timeout -c alter system set max_wal_size = '2GB' -c select pg_reload_conf()",
-	} {
-		if !strings.Contains(calls, want) {
-			t.Errorf("the copy run made no call holding %q:\n%s", want, calls)
+	t.Cleanup(func() { _ = db.Close(ctx) })
+	execute := func(sql string) {
+		t.Helper()
+		if _, err := db.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if writes, restore := strings.Index(calls, "loadgen continuation-writes"), strings.Index(calls, "alter system reset checkpoint_timeout"); writes < 0 || restore < writes {
-		t.Errorf("the copy run put the settings back at %d, before the write phases at %d:\n%s", restore, writes, calls)
-	}
-	environ, err := os.ReadFile(filepath.Join(work, "dispatch-env"))
+	execute(`
+create role copy_credential login password 'copy-secret:@/ %';
+create role copy_probe login replication;
+create table issues (rank text, created_at timestamptz, key text, project_key text, status text);
+insert into issues select n::text, now(), 'P-' || n, 'P', 'open' from generate_series(1, 1000) n;
+create index issues_rank_list_order on issues (rank, created_at, key collate "C") include (project_key, status);
+create table schema_migrations (version bigint primary key);
+insert into schema_migrations values (20261218234549);
+create extension pg_walinspect;
+alter schema public owner to postgres;
+revoke create on schema public from public;
+grant usage, create on schema public to copy_probe;
+grant create on database postgres to copy_probe;
+alter table issues owner to copy_probe;
+grant pg_checkpoint, pg_read_all_stats to copy_probe;
+grant alter system on parameter checkpoint_timeout, max_wal_size to copy_probe;
+revoke execute on function pg_catalog.pg_show_all_file_settings(), pg_catalog.pg_reload_conf(),
+  pg_catalog.pg_control_checkpoint(), pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
+  pg_catalog.pg_drop_replication_slot(name) from public;
+grant select on pg_catalog.pg_file_settings to copy_probe;
+grant execute on function pg_catalog.pg_show_all_file_settings(), pg_catalog.pg_reload_conf(),
+  pg_catalog.pg_control_checkpoint(), pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean),
+  pg_catalog.pg_drop_replication_slot(name) to copy_probe;
+grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn),
+  public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe;
+`)
+	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, _ := os.ReadFile(filepath.Join(work, "secrets", "agent-token"))
-	for _, want := range []string{
-		"\nDATABASE_URL=" + copyURL + "\n",
-		"\nENVOY_URL=http://127.0.0.1:7\n",
-		"\nENVOY_TOKEN=listener-bearer\n",
-		"\nENVOY_ACCOUNT_TOKEN_FILE=" + work + "/root/run/dispatch-listener-token\n",
-		"\nDISPATCH_AGENT_TOKEN=" + strings.TrimSpace(string(agent)) + "\n",
-	} {
-		if len(strings.TrimSpace(string(agent))) < 16 || !strings.Contains("\n"+string(environ), want) {
-			t.Errorf("the copy's Dispatch ran with an environment holding no %q:\n%s", strings.TrimSpace(want), environ)
+	probe := *parsed
+	probe.User = url.User("copy_probe")
+	var servingOID uint32
+	var servingDefinition, ledger string
+	readServing := func() (uint32, string, string) {
+		t.Helper()
+		var oid uint32
+		var definition, migrations string
+		err := db.QueryRow(ctx, `select 'issues_rank_list_order'::regclass::oid,
+  pg_get_indexdef('issues_rank_list_order'::regclass),
+  (select string_agg(version::text, ',' order by version) from schema_migrations)`).Scan(&oid, &definition, &migrations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return oid, definition, migrations
+	}
+	servingOID, servingDefinition, ledger = readServing()
+	assertServing := func() {
+		t.Helper()
+		oid, definition, migrations := readServing()
+		if oid != servingOID || definition != servingDefinition || migrations != ledger {
+			t.Fatalf("serving index or ledger changed: oid=%d definition=%q migrations=%q", oid, definition, migrations)
+		}
+		var disposable int
+		if err := db.QueryRow(ctx, `select count(*) from pg_class where relname like 'zz_continuation_rank_%'`).Scan(&disposable); err != nil || disposable != 0 {
+			t.Fatalf("disposable indexes left: %d (%v)", disposable, err)
 		}
 	}
-	for _, secret := range []string{"of-the-copy", "listener-bearer", strings.TrimSpace(string(agent))} {
-		if strings.Contains(calls, secret) {
-			t.Errorf("a command line of the copy run holds %q:\n%s", secret, calls)
+
+	t.Run("credential URI forms", func(t *testing.T) {
+		credential := *parsed
+		credential.User = url.User("copy_credential")
+		secret := strings.ReplaceAll(url.QueryEscape("copy-secret:@/ %"), "+", "%20")
+		for _, query := range []string{
+			"password=" + secret,
+			"password=wrong&password=" + secret,
+			"pass%77ord=" + secret,
+			"sslpassword=unused-secret&password=" + secret,
+			"sslpass%77ord=first-secret&sslpassword=last-secret&pass%77ord=" + secret,
+			"sslpassword=first-secret&sslpass%77ord=last-secret&password=" + secret,
+		} {
+			credential.RawQuery = "sslmode=disable&" + query
+			tools := writeFakeTools(t, map[string]string{"psql": "printf '%s\\0' \"$@\" >\"$TEST_WORK/argv\"\nprintf '%s' \"$PGSERVICEFILE\" >\"$TEST_WORK/service-path\"\nexec " + shellword.Word(filepath.Join(bin, "psql")) + " \"$@\"\n"})
+			out, err, work := runContinuationShell(t, tools, credential.String(), `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
+			if err != nil || strings.TrimSpace(out) != "copy_credential" {
+				t.Fatalf("credential query did not authenticate: %v\n%s", err, out)
+			}
+			argv, err := os.ReadFile(filepath.Join(work, "argv"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, forbidden := range []string{"postgresql://", "password=", "pass%77ord=", "copy-secret", "unused-secret", "last-secret", secret} {
+				if strings.Contains(string(argv), forbidden) {
+					t.Errorf("psql argv contains credential material %q", forbidden)
+				}
+			}
+			service, err := os.ReadFile(filepath.Join(work, "service-path"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(string(service)); !os.IsNotExist(err) {
+				t.Fatalf("private libpq service file survived its psql call: %v", err)
+			}
 		}
-	}
-	if passfile, err := os.ReadFile(filepath.Join(work, "passfile")); err != nil || string(passfile) != "*:*:*:*:pw\\:of-the-copy\n" {
-		t.Errorf("psql read the passfile %q (%v), want the copy's password for any host", passfile, err)
-	}
-	if updates, err := os.ReadFile(filepath.Join(work, "out", "issues-updates.tsv")); err != nil || string(updates) != "updates\theap_only\theap_only_percent\n1000\t995\t99.50\n" {
-		t.Errorf("issues-updates.tsv holds %q (%v), want the 1000 updates and 995 heap-only ones of the timed phases", updates, err)
-	}
-	seed, seedErr := os.ReadFile(filepath.Join(work, "member-person-2.sql"))
-	copied, copyErr := os.ReadFile(filepath.Join(work, "member-continuation-limited.sql"))
-	if seedErr != nil || copyErr != nil || string(seed) != string(copied) ||
-		!strings.Contains(string(copied), "insert into project_access (project_key, principal_kind, principal, added_by, added_at)") ||
-		!strings.Contains(string(copied), "values (:'project', 'person', :'login', :'added_by'::jsonb, now())") {
-		t.Errorf("limited_caller sent %q (%v) and copy_limited_caller %q (%v), want one statement of the variables login, project and added_by",
-			seed, seedErr, copied, copyErr)
-	}
-	if err := filepath.WalkDir(filepath.Join(work, "out"), func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
+		credential.User = url.UserPassword("copy_credential", "copy-secret:@/ %")
+		credential.RawQuery = "sslmode=disable&connect_timeout=3&application_name=copy-uri"
+		out, err, _ := runContinuationShell(t, bin, credential.String(), `pgfile_psql "$pgfile" -qAt -c "select current_user || ':' || current_setting('application_name')"`)
+		if err != nil || strings.TrimSpace(out) != "copy_credential:copy-uri" {
+			t.Fatalf("userinfo credential and URI options: %v\n%s", err, out)
 		}
-		if b, err := os.ReadFile(path); err != nil || strings.Contains(string(b), "of-the-copy") {
-			t.Errorf("%s, which goes to the bucket, holds the copy's password (%v)", path, err)
+		credential.User = url.User("copy_credential")
+		credential.RawQuery = "sslmode=disable&password=wrong-password"
+		out, err, _ = runContinuationShell(t, bin, credential.String(), `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
+		if err == nil || strings.Contains(out, "wrong-password") || strings.Contains(out, credential.String()) {
+			t.Fatalf("wrong password: err=%v output=%q", err, out)
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+		credential.RawQuery = "sslmode=disable&password=private%invalid"
+		out, err, _ = runContinuationShell(t, bin, credential.String(), `pgfile_psql "$pgfile" -qAt -c 'select current_user'`)
+		if err == nil || strings.Contains(out, "private") {
+			t.Fatalf("malformed credential: err=%v output=%q", err, out)
+		}
+	})
+
+	t.Run("disposable concurrent index", func(t *testing.T) {
+		execute(`create table index_builds (definition text);
+create function capture_index_build() returns event_trigger language plpgsql as $$
+begin
+  insert into index_builds select pg_get_indexdef(objid) from pg_event_trigger_ddl_commands()
+    where object_type = 'index';
+end $$;
+create event trigger capture_index_build on ddl_command_end when tag in ('CREATE INDEX') execute function capture_index_build();
+grant insert on index_builds to copy_probe;`)
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "lock table issues in share mode"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		type result struct {
+			out, work string
+			err       error
+		}
+		done := make(chan result, 1)
+		cmd, work := continuationShellCommand(t, bin, probe.String(), `rank_index_build fixture pgfile_psql "$pgfile"`)
+		go func() {
+			out, err := cmd.CombinedOutput()
+			done <- result{string(out), work, err}
+		}()
+		observer, err := pgx.Connect(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = observer.Close(ctx) }()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			var waiting bool
+			if err := observer.QueryRow(ctx, `select exists(select from pg_locks
+  where relation = 'issues'::regclass and mode = 'ShareUpdateExclusiveLock' and not granted)`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			if waiting {
+				break
+			}
+			select {
+			case got := <-done:
+				t.Fatalf("index build did not acquire the concurrent-build lock: %v\n%s", got.err, got.out)
+			default:
+			}
+			if time.Now().After(deadline) {
+				_ = tx.Rollback(ctx)
+				t.Fatal("index build did not wait on the concurrent-build lock")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		got := <-done
+		if got.err != nil {
+			t.Fatalf("rank_index_build: %v\n%s", got.err, got.out)
+		}
+		var definition string
+		if err := db.QueryRow(ctx, `select definition from index_builds`).Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(definition, ` ON public.issues USING btree (rank, created_at, key COLLATE "C") INCLUDE (project_key, status)`) {
+			t.Fatalf("disposable index has the wrong shape: %s", definition)
+		}
+		raw, err := os.ReadFile(filepath.Join(got.work, "out", "rank-index-build.tsv"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 2 || lines[0] != "bytes\tbuild_ms\twal_bytes\tissues" {
+			t.Fatalf("index report: %q", raw)
+		}
+		fields := strings.Split(lines[1], "\t")
+		if len(fields) != 4 || fields[3] != "1000" {
+			t.Fatalf("index figures: %q", fields)
+		}
+		for _, field := range fields[:3] {
+			value, err := strconv.ParseFloat(field, 64)
+			if err != nil || value <= 0 {
+				t.Errorf("nonpositive or invalid index figure %q (%v)", field, err)
+			}
+		}
+		assertServing()
+		execute(`drop event trigger capture_index_build`)
+		execute(`revoke pg_checkpoint from copy_probe`)
+		out, err, _ := runContinuationShell(t, bin, probe.String(), `rank_index_build fixture pgfile_psql "$pgfile"`)
+		if err == nil {
+			t.Fatalf("index measurement succeeded without CHECKPOINT: %s", out)
+		}
+		assertServing()
+		execute(`grant pg_checkpoint to copy_probe`)
+	})
+
+	t.Run("capabilities before mutation", func(t *testing.T) {
+		for _, tc := range []struct{ name, deny, restore string }{
+			{"CHECKPOINT", "revoke pg_checkpoint from copy_probe", "grant pg_checkpoint to copy_probe"},
+			{"pg_file_settings", "revoke execute on function pg_catalog.pg_show_all_file_settings() from copy_probe", "grant execute on function pg_catalog.pg_show_all_file_settings() to copy_probe"},
+			{"pg_file_settings SELECT", "revoke select on pg_catalog.pg_file_settings from copy_probe", "grant select on pg_catalog.pg_file_settings to copy_probe"},
+			{"ALTER SYSTEM checkpoint_timeout", "revoke alter system on parameter checkpoint_timeout from copy_probe", "grant alter system on parameter checkpoint_timeout to copy_probe"},
+			{"ALTER SYSTEM max_wal_size", "revoke alter system on parameter max_wal_size from copy_probe", "grant alter system on parameter max_wal_size to copy_probe"},
+			{"pg_reload_conf", "revoke execute on function pg_catalog.pg_reload_conf() from copy_probe", "grant execute on function pg_catalog.pg_reload_conf() to copy_probe"},
+			{"physical replication slot", "alter role copy_probe noreplication", "alter role copy_probe replication"},
+			{"physical replication slot EXECUTE", "revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) from copy_probe", "grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) to copy_probe"},
+			{"physical replication slot cleanup", "revoke execute on function pg_catalog.pg_drop_replication_slot(name) from copy_probe", "grant execute on function pg_catalog.pg_drop_replication_slot(name) to copy_probe"},
+			{"pg_control_checkpoint", "revoke execute on function pg_catalog.pg_control_checkpoint() from copy_probe", "grant execute on function pg_catalog.pg_control_checkpoint() to copy_probe"},
+			{"pg_read_all_stats", "revoke pg_read_all_stats from copy_probe", "grant pg_read_all_stats to copy_probe"},
+			{"CREATE in public", "revoke create on schema public from copy_probe", "grant create on schema public to copy_probe"},
+			{"CREATE in database", "revoke create on database postgres from copy_probe", "grant create on database postgres to copy_probe"},
+			{"ownership of public.issues", "alter table issues owner to postgres", "alter table issues owner to copy_probe"},
+			{"pg_get_wal_records_info", "revoke execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn) from copy_probe", "grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn) to copy_probe"},
+			{"pg_get_wal_block_info", "revoke execute on function public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) from copy_probe", "grant execute on function public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe"},
+			{"install pg_walinspect", "drop extension pg_walinspect", "create extension pg_walinspect; grant execute on function public.pg_get_wal_records_info(pg_lsn, pg_lsn), public.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				execute(tc.deny)
+				out, err, _ := runContinuationShell(t, bin, probe.String(), `copy_preflight "$pgfile"`)
+				execute(tc.restore)
+				if err == nil || !strings.Contains(out, tc.name) {
+					t.Fatalf("missing %s: err=%v output=%q", tc.name, err, out)
+				}
+				assertServing()
+			})
+		}
+		out, err, _ := runContinuationShell(t, bin, probe.String(), `copy_preflight "$pgfile"`)
+		if err != nil {
+			t.Fatalf("permitted preflight: %v\n%s", err, out)
+		}
+		assertServing()
+		execute(`revoke pg_checkpoint from copy_probe; alter role copy_probe noreplication`)
+		out, err, _ = runContinuationShell(t, bin, probe.String(), `copy_preflight "$pgfile"`)
+		execute(`grant pg_checkpoint to copy_probe; alter role copy_probe replication`)
+		if err == nil || !strings.Contains(out, "CHECKPOINT") || !strings.Contains(out, "physical replication slot") {
+			t.Fatalf("multiple missing capabilities were not all named: err=%v output=%q", err, out)
+		}
+		assertServing()
+	})
+
+	t.Run("settings restored after failure", func(t *testing.T) {
+		execute(`alter system set max_wal_size = '2GB'`)
+		execute(`alter system reset checkpoint_timeout`)
+		out, err, _ := runContinuationShell(t, bin, dsn, `
+set_end_traps
+writes_settings_keep "$pgfile"
+pgfile_psql "$pgfile" -q -c "alter system set checkpoint_timeout = '30min'" -c "alter system set max_wal_size = '16GB'" -c 'select pg_reload_conf()'
+pgfile_psql "$pgfile" -qAt -c "select string_agg(setting, ',' order by name) from pg_file_settings where sourcefile like '%postgresql.auto.conf' and name in ('checkpoint_timeout', 'max_wal_size')"
+false
+`)
+		if err == nil || !strings.Contains(out, "30min,16GB") {
+			t.Fatalf("failure control did not reach changed settings: err=%v output=%s", err, out)
+		}
+		var maxWAL string
+		var checkpointRows int
+		if err := db.QueryRow(ctx, `select setting from pg_file_settings where name = 'max_wal_size' and sourcefile like '%postgresql.auto.conf'`).Scan(&maxWAL); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(ctx, `select count(*) from pg_file_settings where name = 'checkpoint_timeout' and sourcefile like '%postgresql.auto.conf'`).Scan(&checkpointRows); err != nil {
+			t.Fatal(err)
+		}
+		if maxWAL != "2GB" || checkpointRows != 0 {
+			t.Fatalf("settings after failed run: max_wal_size=%q checkpoint_timeout rows=%d", maxWAL, checkpointRows)
+		}
+	})
+}
+
+func TestContinuationIssueUpdateCounters(t *testing.T) {
+	t.Parallel()
+	out, err, work := runContinuationShell(t, "", "", `
+counters() { printf '1100\t1090\n'; }
+sleep() { :; }
+issues_updates $'100\t95' counters
+`)
+	if err != nil {
+		t.Fatalf("issues_updates: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(work, "out", "issues-updates.tsv"))
+	if err != nil || string(raw) != "updates\theap_only\theap_only_percent\n1000\t995\t99.50\n" {
+		t.Fatalf("counter arithmetic: %q (%v)", raw, err)
+	}
+	out, err, _ = runContinuationShell(t, "", "", `
+sleep() { :; }
+counters() { printf '%s\t0\n' "$(date +%s%N)"; }
+issues_counters counters
+`)
+	if err == nil {
+		t.Fatalf("unsettled counters were reported as settled: %s", out)
+	}
+}
+
+func TestContinuationRunnerForwardsShutdown(t *testing.T) {
+	t.Parallel()
+	tools := writeFakeTools(t, map[string]string{"loadgen": `
+trap 'kill "$sleeper" 2>/dev/null || true; wait "$sleeper" 2>/dev/null || true; printf "%s\n" "$1" >"$LOADTEST_ROOT/../cleaned"; exit 0' TERM
+sleep 60 &
+sleeper=$!
+: >"$LOADTEST_ROOT/../out/ready"
+wait "$sleeper"
+`})
+	for _, phase := range []string{"cost", "writes"} {
+		t.Run(phase, func(t *testing.T) {
+			out, err, work := runContinuationShell(t, "", "", `
+LOADTEST_ROOT=$work/root lt=$work/lt
+mkdir -p "$LOADTEST_ROOT/bin" "$LOADTEST_ROOT/tmp" "$LOADTEST_ROOT/home"
+cp `+shellword.Word(filepath.Join(tools, "loadgen"))+` "$LOADTEST_ROOT/bin/loadgen"
+copy_logs() { :; }
+set_end_traps
+trap on_stop TERM INT
+(
+  until [ -f "$out/ready" ]; do sleep 0.01; done
+  kill -TERM "$$"
+) &
+logged_runner `+phase+` continuation-`+phase+`
+`)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 143 {
+				t.Fatalf("shutdown exited %v, want 143:\n%s", err, out)
+			}
+			cleaned, err := os.ReadFile(filepath.Join(work, "cleaned"))
+			if err != nil || string(cleaned) != "continuation-"+phase+"\n" {
+				t.Fatalf("runner cleanup did not finish before shutdown: %q (%v)\n%s", cleaned, err, out)
+			}
+		})
 	}
 }

@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -153,6 +155,18 @@ func timeContinuationList(ctx context.Context, c *continuationClient, list conti
 	return timed, nil
 }
 
+func (r *continuationCost) recordTimed(list *continuationListSummary, timed continuationTimed) error {
+	list.Pages = timed.Pages
+	list.WAL = timed.WAL[:]
+	list.WALFirstPages = walBytesBetween(timed.WAL[0], timed.WAL[1])
+	list.Made = timed.Made
+	list.Renewed = timed.Renewed
+	if timed.Total != list.FirstTotal {
+		return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
+	}
+	return r.writeSummary("timed-" + list.Name)
+}
+
 // continuationCost is one cost run: its client, its session on the database (continuationDB,
 // through costDatabase), the gate that holds each timed phase until the database is quiet, the
 // clock it waits on between two reads (sleep, time.Sleep), where it writes, where the judge reads
@@ -175,6 +189,7 @@ type continuationCost struct {
 	sizes       []continuationSizes
 	wal         []walReading
 	reads       []counterReading
+	requests    int
 }
 
 // continuationLastPlace is the place of the last page of a list of total at continuationLimit, and
@@ -269,11 +284,12 @@ func (r *continuationCost) readWAL(ctx context.Context, at string, after bool) (
 }
 
 // readSizes reads the tables' sizes after each continuationSizeEvery requests into sizes.tsv.
-func (r *continuationCost) readSizes(ctx context.Context, sent int) error {
-	if sent%continuationSizeEvery != 0 {
+func (r *continuationCost) readSizes(ctx context.Context, _ int) error {
+	r.requests++
+	if r.requests%continuationSizeEvery != 0 {
 		return nil
 	}
-	s, err := r.db.sizes(ctx, sent)
+	s, err := r.db.sizes(ctx, r.requests)
 	if err != nil {
 		return err
 	}
@@ -350,7 +366,7 @@ func (r *continuationCost) measureWindow(ctx context.Context, name, target strin
 	}
 	fmt.Printf("continuation-cost: %s: autovacuum off on %s and %s for the window\n", name, headerTable, keysTable)
 	defer func() {
-		if _, resetErr := r.statement(context.WithoutCancel(ctx), continuationTablesAutovacuumResetStatement); resetErr != nil {
+		if resetErr := r.restore(ctx, continuationTablesAutovacuumResetStatement); resetErr != nil {
 			read, err = pageRead{}, errors.Join(err, fmt.Errorf("%s: put autovacuum back on %s and %s after the window: %w", name, headerTable, keysTable, resetErr))
 		}
 	}()
@@ -471,6 +487,15 @@ func (r *continuationCost) statement(ctx context.Context, statement string) (int
 		return 0, fmt.Errorf("%s: %w", strings.Join(strings.Fields(statement), " "), err)
 	}
 	return rows, nil
+}
+
+func (r *continuationCost) restore(ctx context.Context, statement string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := r.db.restore(ctx, statement); err != nil {
+		return fmt.Errorf("restore %s: %w", strings.Join(strings.Fields(statement), " "), err)
+	}
+	return nil
 }
 
 // dirtyShareError answers the harness failure of a dirty group whose update dirtied a share of
@@ -596,14 +621,14 @@ func (r *continuationCost) dirtyGroup(ctx context.Context, list continuationList
 			}
 		}
 	}
-	if _, rerr := r.statement(context.WithoutCancel(ctx), continuationAutovacuumResetStatement); rerr != nil {
+	if rerr := r.restore(ctx, continuationAutovacuumResetStatement); rerr != nil {
 		err = errors.Join(err, rerr)
 	}
 	if err == nil && last {
 		err = r.waitAutovacuum(ctx, before)
 	}
 	if logged {
-		if _, rerr := r.statement(context.WithoutCancel(ctx), continuationLogAutovacuumResetStatement); rerr != nil {
+		if rerr := r.restore(ctx, continuationLogAutovacuumResetStatement); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}
@@ -662,9 +687,9 @@ func (r *continuationCost) waitAutovacuum(ctx context.Context, before autovacuum
 func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 	var stopPoll func() (checkpointsPolled, error)
 	if r.checkpoints != nil {
-		pollCtx, endPoll := context.WithCancel(ctx)
-		defer endPoll()
-		stopPoll = r.startCheckpointPoll(pollCtx)
+		var cancelAndWait func()
+		stopPoll, cancelAndWait = r.startCheckpointPoll(ctx)
+		defer cancelAndWait()
 	}
 	if err := r.preflight(ctx, expectTotal); err != nil {
 		return err
@@ -673,21 +698,22 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		return err
 	}
 	r.client.afterEach = r.readSizes
+	if r.limited != nil {
+		r.limited.afterEach = r.readSizes
+	}
+	defer func() {
+		r.client.afterEach = nil
+		if r.limited != nil {
+			r.limited.afterEach = nil
+		}
+	}()
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
 		timed, err := timeContinuationList(ctx, r.client, list.continuationList, r.readWAL, r.quiet, r.readIssuesPages)
 		if err != nil {
 			return err
 		}
-		list.Pages = timed.Pages
-		list.WAL = timed.WAL[:]
-		list.WALFirstPages = walBytesBetween(timed.WAL[0], timed.WAL[1])
-		list.Made = timed.Made
-		list.Renewed = timed.Renewed
-		if timed.Total != list.FirstTotal {
-			return fmt.Errorf("the walk of %s read a total of %d, where the preflight read %d", list.Path, timed.Total, list.FirstTotal)
-		}
-		if err := r.writeSummary("timed-" + list.Name); err != nil {
+		if err := r.recordTimed(list, timed); err != nil {
 			return err
 		}
 		if list.Name == continuationIssues.Name {
@@ -719,6 +745,9 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		walk, err := r.client.walk(ctx, list.firstTarget(), "measure-walk-"+list.Name)
 		if err != nil {
 			return err
+		}
+		if err := walk.complete(list.FirstTotal); err != nil {
+			return fmt.Errorf("measure-walk-%s: %w", list.Name, err)
 		}
 		second, againSecond, err := r.measureWindow(ctx, "measure-second-"+list.Name, walk.Second)
 		if err != nil {
@@ -767,9 +796,9 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 			return err
 		}
 		r.summary.CheckpointPoll = &polled
-		verdict.markCheckpoints(lines, polled.Spans, fmt.Sprintf("from pg_control_checkpoint(), read every %s", checkpointPollEvery))
+		verdict.markCheckpoints(lines, polled.Spans, fmt.Sprintf("possible overlaps from pg_control_checkpoint(), read every %s; sampled completion bounds are not exact checkpoint intervals", checkpointPollEvery))
 		if !polled.Settled {
-			verdict.CheckpointsUnsettled = fmt.Sprintf("The checkpoints did not settle within %d checkpoint_timeout periods (%s) after the last group: a checkpoint still running then is named on no group.", checkpointSettleBound, polled.Settle)
+			verdict.CheckpointsUnsettled = fmt.Sprintf("No completed checkpoint starting after the last group was observed within %d checkpoint_timeout periods (%s). Checkpoints still running or missed between samples cannot be excluded; sampled groups show possible overlaps, not exact coverage.", checkpointSettleBound, polled.Settle)
 		}
 	}
 	r.summary.Judge = &verdict
@@ -836,7 +865,7 @@ func runContinuationCost(args []string) error {
 	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list, whose priority= and priority=none filtered groups the run times")
 	limitedCaller := fs.String("limited-caller", "", "with -limited-token-file, that caller's login")
 	pgLogDir := fs.String("pg-log-dir", "", "the stack's PostgreSQL log directory, whose checkpoint lines the judge reads to name each group a checkpoint fell in")
-	pollCheckpoints := fs.Bool("checkpoint-poll", false, "for a database whose PostgreSQL log is not on this machine: read pg_control_checkpoint() every 2 s on a connection of its own, and name each group a checkpoint fell in from those readings")
+	pollCheckpoints := fs.Bool("checkpoint-poll", false, "for a database whose PostgreSQL log is not on this machine: sample pg_control_checkpoint() every 2 s on a connection of its own and report possible group overlap, not exact checkpoint intervals")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -875,12 +904,15 @@ func runContinuationCost(args []string) error {
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, pg)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	connectCtx, cancel := context.WithTimeout(ctx, checkpointReadTimeout)
+	conn, err := pgx.Connect(connectCtx, pg)
+	cancel()
 	if err != nil {
 		return errors.New("connect to the Postgres -pg-file names: the URL or the server refused it")
 	}
-	defer func() { _ = conn.Close(context.Background()) }()
+	defer closeContinuationConnection(conn)
 	db := continuationDB{conn: conn}
 	cost := &continuationCost{
 		client: newContinuationClient(baseURL, token), db: db, sleep: time.Sleep, out: *out, log: *logPath, pgLogDir: *pgLogDir, project: *project,
@@ -892,21 +924,22 @@ func runContinuationCost(args []string) error {
 			QuietWaitBoundSeconds: int64(*quietWait / time.Second)},
 	}
 	if *pollCheckpoints {
-		polled, err := pgx.Connect(ctx, pg)
+		connectCtx, cancel := context.WithTimeout(ctx, checkpointReadTimeout)
+		polled, err := pgx.Connect(connectCtx, pg)
+		cancel()
 		if err != nil {
 			return errors.New("connect to the Postgres -pg-file names for -checkpoint-poll: the URL or the server refused it")
 		}
-		defer func() { _ = polled.Close(context.Background()) }()
+		defer closeContinuationConnection(polled)
 		var timeout int64
-		if err := polled.QueryRow(ctx, continuationCheckpointTimeoutStatement).Scan(&timeout); err != nil {
+		readCtx, cancel := context.WithTimeout(ctx, checkpointReadTimeout)
+		err = polled.QueryRow(readCtx, continuationCheckpointTimeoutStatement).Scan(&timeout)
+		cancel()
+		if err != nil {
 			return fmt.Errorf("read checkpoint_timeout for -checkpoint-poll: %w", err)
 		}
 		cost.checkpoints = &checkpointPoll{
-			read: func(ctx context.Context) (time.Time, error) {
-				var started time.Time
-				err := polled.QueryRow(ctx, continuationCheckpointTimeStatement).Scan(&started)
-				return started, err
-			},
+			read:   func(ctx context.Context) (checkpointReading, error) { return readCheckpoint(ctx, polled) },
 			sleep:  func(ctx context.Context) bool { return sleepUntil(ctx, time.Now().Add(checkpointPollEvery)) },
 			now:    time.Now,
 			settle: time.Duration(timeout) * time.Second,

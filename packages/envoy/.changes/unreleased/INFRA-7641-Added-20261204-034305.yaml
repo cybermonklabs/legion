@@ -33,6 +33,13 @@ body: |-
   `closed_to=` over the plain list tests each key against it, rather than reading every issue's row
   for the time. `envoy-dispatch refill-issue-list-times` writes the table again from `issues`, in
   one transaction that locks out writes of `issues`, after writes that fired no trigger.
+  The continuation cost harness rejects incomplete measurement walks and missing page-counter
+  pairs, samples table growth across both callers, and measures qualifying labeled time windows
+  in the dirty state too. Copy runs preflight required database capabilities before mutation
+  and measure a second rank index without removing the serving index. Checkpoint sampling reports
+  possible overlap and its uncertainty, with bounded reads and joined cancellation. Interrupted
+  write measurements restore trigger and autovacuum settings under bounded cleanup and retain
+  WAL with a connection-owned temporary slot.
 time: 2026-12-04T03:43:05Z
 custom:
     Issue: INFRA-7641
