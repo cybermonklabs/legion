@@ -147,7 +147,7 @@ theorem terminalAnswer (r : Runner Original) (n id : Nat) (req : TerminalRequest
     (¬ req.ready (world (r.state n)) → (fleet (r.state (n + 1))).finalReplies id = some .refused ∧
       (fleet (r.state (n + 1))).refusalActs id = some req.key.issue ∧
       ((timed (r.state (n + 1))).current req.key →
-        ∃ duty, (timed (r.state (n + 1))).refusalDuties id = some duty ∧ duty.key = req.key)) := by
+        ∃ duty, (timed (r.state (n + 1))).refusalDuties (.terminal id) = some duty ∧ duty.key = req.key)) := by
   have actual := r.nativeStepAt n (r.event n) rfl (by
     intro a impossible
     simp [Seen, impossible, timedEvent, RuleRunner.Event.capturedFleet] at selected)
