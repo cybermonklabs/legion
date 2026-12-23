@@ -17,9 +17,7 @@ theorem recordedWorkKeepsWaitDeliveryDebt (r : Runner Original) (input : InputTr
     have now := (R9.recordedWakeRowsPersist r n m after).2.2 id owed stored
     simp only [DutyClock, now, stored]
   · intro m _ ask _ wait answer
-    obtain ⟨payload, received, belongs, intent, registered, _, current⟩ := wait
-    exact R9.registeredWakeDischarges r input boot causal daemon m owed.key ask
-      ⟨payload, received, belongs, intent, registered, current⟩ answer
+    exact R9.registeredWakeDischarges r input boot causal daemon m owed.key ask wait answer
   · intro m _ attempt recurring
     exact R9A.recurringDeliveryOpportunitySettles r input boot daemon m owed.key (.work id) attempt recurring
 

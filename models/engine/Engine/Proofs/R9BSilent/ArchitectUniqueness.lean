@@ -39,7 +39,7 @@ private theorem receiveKeepsUnique {rows : Table SessionId Attempt} {id : Sessio
       Option.some.inj (by simpa [put] using stored)
     cases prior
     cases exactRow
-    change _ = .pending at pending
+    change _ = AttemptPhase.pending at pending
     exact ⟨_, found, fun ended => by cases pending.symm.trans ended⟩
   · exact ⟨phase, by simpa only [put, ite_eq_right same] using stored, live⟩
 
@@ -181,7 +181,9 @@ private theorem nativeKeepsUnique {s t : RuleRunner.State} {p e} (move : RuleRun
   case acceptReady | recoverReady => exact readyKeepsUnique (by assumption) before
   case expireQueue | replaceSilent => exact endOrWorkerKeepsUnique before (Or.inr rfl)
   case applyStop => exact stopKeepsUnique _ _ before
-  case workerClock => expose_names; cases move <;> exact before
+  case workerClock =>
+    expose_names
+    cases move <;> first | exact before | exact endOrWorkerKeepsUnique before (Or.inr rfl)
   case workerDueSource => expose_names; cases move <;> exact before
   case drain => expose_names; cases move <;> first | exact before | contradiction | exact endOrWorkerKeepsUnique before (Or.inr rfl)
   case dutyInput => expose_names; cases move <;> first | exact before | exact dutiesKeepUnique (by assumption) before
@@ -194,7 +196,7 @@ private theorem nativeKeepsUnique {s t : RuleRunner.State} {p e} (move : RuleRun
     · exact timedKeepsUnique (Audit.originalStep publish) before
     · exact before
   case retireOlder => exact endOrWorkerKeepsUnique before (Or.inr rfl)
-  case creditWrongDelivery => expose_names; cases fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 /-- A native start excludes another pending or running architect for this
 run, and every other step preserves that uniqueness. -/

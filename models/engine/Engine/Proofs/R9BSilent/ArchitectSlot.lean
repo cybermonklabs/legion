@@ -15,7 +15,8 @@ theorem currentArchitectHasAdmittedSlot (r : Runner Original) (boot : Boots r)
   obtain ⟨atStart, prior, wrote⟩ := R9A.startTicketOrigin r boot n id ticket known
   have launched : Seen r atStart (.start key id) := by
     rcases R9A.startWrittenHasLabel r atStart id ticket wrote with architect | worker
-    · exact sameKey ▸ architect
+    · change ticket.key = key at sameKey
+      rwa [sameKey] at architect
     · obtain ⟨new, _⟩ := R9A.workerLaunchWrites r atStart id ticket.key worker
       have persists := R9A.startTicketPersists r (atStart + 1) id _ new n (Nat.succ_le_of_lt prior)
       have found := Option.some.inj (known.symm.trans persists)

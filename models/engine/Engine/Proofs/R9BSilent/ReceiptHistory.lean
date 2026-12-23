@@ -87,20 +87,23 @@ private theorem intakeReadFrame {s : RuleRunner.NativeState} {f g : TimedFleet.S
       exact ⟨by simpa only [writes, put, ite_eq_right (Ne.symm different)] using known,
         preservedClockAtInput sampled⟩
 
+private theorem failureCaptureKeepsReads (s : NativeDuties.State) (f g : TimedFleet.State)
+    (edge : NativeDuties.FailureEdge) (id : SessionId) :
+    (s.captureFailedWorker f g edge id).reads = s.reads := by
+  unfold NativeDuties.State.captureFailedWorker
+  cases NativeDuties.failedWorker f g edge id with
+  | none => rfl
+  | some key =>
+    change (s.recordWorkerFailure id key).reads = s.reads
+    unfold NativeDuties.State.recordWorkerFailure
+    split <;> rfl
+
 private theorem fleetCaptureKeepsReads (s : RuleRunner.NativeState) (f g : TimedFleet.State) (e : TimedFleet.Event) :
     ReadFrame s (s.captureFleet f e g) f := by
-  apply flatReadFrame _ rfl
+  refine flatReadFrame (s := s) (t := s.captureFleet f e g) ?_ rfl
   change (if s.limits.isSome then s.duties.captureFleet f g e else s.duties).reads = s.duties.reads
   split
-  · cases e <;> try rfl
-    all_goals
-      unfold NativeDuties.State.captureFleet NativeDuties.State.captureFailedWorker
-      generalize NativeDuties.failedWorker _ _ _ _ = result
-      cases result with
-      | none => rfl
-      | some key =>
-        unfold NativeDuties.State.recordWorkerFailure
-        split <;> rfl
+  · cases e <;> first | rfl | exact failureCaptureKeepsReads _ _ _ _ _
   · rfl
 
 private theorem gapCaptureKeepsReads (s : RuleRunner.NativeState) (f g : TimedFleet.State)
@@ -118,13 +121,15 @@ private theorem stepReadFrame {s t : RuleRunner.State} {p e} (step : RuleRunner.
   case gap => exact gapCaptureKeepsReads _ _ _ _
   case ingress => cases ‹RuleRunner.Ingress› <;> exact flatReadFrame rfl rfl
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact flatReadFrame rfl rfl
-  case workerClock => expose_names; cases move <;> exact flatReadFrame rfl rfl
-  case workerDueSource => expose_names; cases move <;> exact flatReadFrame rfl rfl
+  case expireQueue =>
+    refine flatReadFrame ?_ ?_
+    · exact failureCaptureKeepsReads _ _ _ _ _
+    · rfl
   case dutyInput => exact intakeReadFrame (by assumption)
   case duties =>
     expose_names
     cases move <;> first | exact flatReadFrame rfl rfl | contradiction
-  case creditWrongDelivery => expose_names; cases fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 /-- Every work receipt observed from empty boot records its first clock and
 names the exact immutable obligation, even if someone has since acted on it. -/
@@ -170,7 +175,8 @@ theorem workReceiptPersists (r : Runner Original) (n id : Nat) (attempt : Sessio
   | succ k prior =>
     cases sender : r.senderEvent (n + k) with
     | some action =>
-      change (r.state (n + k + 1)).native.duties.reads (.work id, attempt) = some key ∧ _
+      change (r.state (n + k + 1)).native.duties.reads (.work id, attempt) = some key ∧
+        (r.state (n + k + 1)).native.firstDeliveryAt (.work id, attempt) = some stamp
       rw [((r.senderMoveAt (n + k) action).mp sender).2.1]
       exact prior
     | none =>
