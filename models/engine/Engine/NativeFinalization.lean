@@ -519,7 +519,9 @@ theorem selfPassOnlyUnderFault :
     · simp [State.isImplementer, selfPassed, declared, authored, State.setPass, State.addImplementer,
         boot, put, TaskKey.mk.injEq, same] at member
   have missing := missingIndependent selfPassed ⟨4, author⟩ selfPassedOnlySelf
-  refine ⟨fun _ _ => Step.rejectsApprovalWithoutEvidence missing, _, _, ?_, ?_, ?_⟩
+  refine ⟨fun _ _ => Step.rejectsApprovalWithoutEvidence missing,
+    { selfPassed with approvals := put selfPassed.approvals firstKey (some 13) },
+    approveFleet firstFleet firstKey firstIssue 13, ?_, ?_, ?_⟩
   · refine .approve _ _ _ _ _ rfl rfl rfl rfl (by decide) ⟨⟨3, 4, author⟩, ?_⟩
     intro task required
     rw [onlyTask task required]
