@@ -129,6 +129,14 @@ func TestQueuedConnectionsAreReadmittedAfterAHubRestart(t *testing.T) {
 // own channel, until the user it was admitted as expires; the server then closes it. Once the
 // service answers again it reconnects with the live token its client holds by then, and receives
 // again.
+//
+// The server arms a user's expiry once, at admission, so a round trip on ses_a's connection, whose
+// user expires with its two-second token, would have to finish inside those two seconds. So ses_b's
+// connection, whose user lives the product's ten minutes, receives while the service is stopped and
+// stays open through ses_a's expiry, and ses_a's connection is only admitted and then seen closed.
+// ses_a's token expires at the first whole second at least two seconds after its introspection,
+// and the broker answers it live only until then, so no setup step spends that life and its
+// reconnect is refused once it has expired.
 func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -137,58 +145,90 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	a := newSession(t, "ses_a", 15*time.Minute)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
-	read := introspector(a, &renewed)
-	armed := make(chan struct{})
+	b := newSession(t, "ses_b", 15*time.Minute)
+	read := introspector(b, &renewed)
+	var expiry atomic.Int64
 	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		<-armed
-		return read(ctx, token)
+		if token != a.token {
+			return read(ctx, token)
+		}
+		// The answer names its expiry in whole seconds, so it is rounded up to keep two seconds.
+		expiry.CompareAndSwap(0, unixAtOrAfter(time.Now().Add(2*time.Second)))
+		answer := a.answer
+		answer.ExpiresAt = expiry.Load()
+		answer.Active = time.Now().Before(time.Unix(answer.ExpiresAt, 0))
+		return answer, nil
 	}}
 	service := startService(t, url, keys, deps, Decide)
 	pub, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
 	defer pub.Close()
+	// receivesOn is a message to id's own channel, published by pub and received on conn's
+	// subscription own.
+	receivesOn := func(conn *nats.Conn, own *nats.Subscription, id string) func(payload string) {
+		return func(payload string) {
+			t.Helper()
+			require.NoError(t, conn.Flush())
+			require.NoError(t, pub.Publish(bus.DeliverSubject(id), []byte(payload)))
+			require.NoError(t, pub.Flush())
+			msg, err := own.NextMsgWithContext(testwait.Context(t))
+			require.NoError(t, err, "%s received nothing on its own channel", id)
+			require.Equal(t, payload, string(msg.Data))
+		}
+	}
+
+	var farDisconnected atomic.Int64
+	far, err := nats.Connect(url, sessionOption(b.key, func() string { return b.token }), nats.Timeout(10*time.Second), nats.NoReconnect(),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { farDisconnected.Add(1) }))
+	require.NoError(t, err)
+	defer far.Close()
+	farOwn, err := far.SubscribeSync(bus.DeliverSubject(b.id))
+	require.NoError(t, err)
+	require.NoError(t, far.Flush())
+	receives := receivesOn(far, farOwn, b.id)
 
 	var current atomic.Value
 	current.Store(a.token)
 	option := sessionOption(a.key, func() string { return current.Load().(string) })
 	var disconnected, reconnected atomic.Int64
-	a.answer.ExpiresAt = time.Now().Add(2 * time.Second).Unix()
-	close(armed)
 	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
 		nats.ReconnectWait(200*time.Millisecond),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }),
 		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
 	require.NoError(t, err)
 	defer nc.Close()
+	// No flush: its round trip would have to beat the user's expiry. nats.go writes the
+	// subscription again at the reconnect, and the receive after it flushes first.
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
-	require.NoError(t, nc.Flush())
-	receives := func(payload string) {
-		t.Helper()
-		require.NoError(t, nc.Flush())
-		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
-		require.NoError(t, pub.Flush())
-		msg, err := own.NextMsgWithContext(testwait.Context(t))
-		require.NoError(t, err, "ses_a received nothing on its own channel")
-		require.Equal(t, payload, string(msg.Data))
-	}
 
 	service.Close()
 	receives("while the service is stopped")
-	require.True(t, nc.IsConnected())
-	require.Zero(t, disconnected.Load(), "the open connection was dropped when the service stopped")
+	require.True(t, far.IsConnected())
+	require.Zero(t, farDisconnected.Load(), "the open connection was dropped when the service stopped")
 
 	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
 		return disconnected.Load() > 0
 	})
 	require.False(t, nc.IsConnected(), "the connection outlived its user")
+	require.True(t, far.IsConnected(), "ses_b's connection, whose user lives ten minutes, closed while the service was stopped")
+	require.Zero(t, farDisconnected.Load(), "ses_b's connection, whose user lives ten minutes, was dropped while the service was stopped")
 
 	current.Store(renewed.token)
 	startService(t, url, keys, deps, Decide)
 	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
 		return reconnected.Load() > 0 && nc.IsConnected()
 	})
-	receives("after the service is back")
+	receivesOn(nc, own, a.id)("after the service is back")
+}
+
+// unixAtOrAfter is the first whole second at or after at, in Unix seconds.
+func unixAtOrAfter(at time.Time) int64 {
+	seconds := at.Unix()
+	if at.After(time.Unix(seconds, 0)) {
+		seconds++
+	}
+	return seconds
 }
 
 // hubGaveUp is what nats-server logs, at debug level only, for an authorization request no service
