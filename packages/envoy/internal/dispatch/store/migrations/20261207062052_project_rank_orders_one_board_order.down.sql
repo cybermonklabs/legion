@@ -33,7 +33,7 @@ begin
 	perform set_config('lock_timeout', '5s', true);
 	lock table project_rank_orders in access exclusive mode;
 	alter table project_rank_orders alter column rank_order drop default;
-	update project_rank_orders set rank_order = 'board_rank_alone' where rank_order = 'one_board_order';
+	update project_rank_orders set rank_order = 'priority_first' where rank_order = 'one_board_order';
 	insert into project_rank_orders (project_key, rank_order)
 	select p.key, 'board_rank_alone' from projects p
 	where not exists (select from project_rank_orders r where r.project_key = p.key);
