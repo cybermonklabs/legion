@@ -53,7 +53,7 @@ var identityStatements = []struct {
 	pattern *regexp.Regexp
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
-	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*now\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
+	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*now\(\)\s*-\s*confirmed_at\b.*\bfrom\s+\(select\)\s+as\s+asked\s+left\s+join\s+people\s+on\s+people\.email\s*=\s*\$1\s*$`)},
 	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*insert\s+into\s+people\s*\(\s*email\s*\)\s*values\s*\(\s*\$1\s*\)\s*on\s+conflict\b`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
 }
@@ -122,6 +122,44 @@ func (c *statementCounter) take(t *testing.T) counted {
 	}
 	c.from = len(statements)
 	return got
+}
+
+func TestMembershipStatementCounterIgnoresOtherReads(t *testing.T) {
+	t.Parallel()
+	process, traced := newCacheStores(t, false, storetest.Open(t))
+	const login = "cookie-counter@d.example"
+	const membership = "PgPeopleStore.Membership"
+	ctx := t.Context()
+	if err := process.people.SignIn(ctx, login, "refresh-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := process.sessions.EnsureSession(ctx, login); err != nil {
+		t.Fatal(err)
+	}
+	process.counter.take(t)
+	if _, found, err := process.sessions.CurrentSessionGeneration(ctx, login); err != nil || !found {
+		t.Fatalf("read the session generation: found=%t, err=%v", found, err)
+	}
+	if got := process.counter.take(t); got.statements["CurrentSessionGeneration"] != 1 || got.statements[membership] != 0 {
+		t.Errorf("counted %v for the session-generation read; want only CurrentSessionGeneration ×1", got)
+	}
+	tx, err := traced.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := process.people.LockForShare(ctx, tx, login); err != nil {
+		t.Fatal(err)
+	}
+	if got := process.counter.take(t); got.statements[membership] != 0 {
+		t.Errorf("counted %v for LockForShare; want no Membership read", got)
+	}
+	if _, found, err := process.people.Membership(ctx, login); err != nil || !found {
+		t.Fatalf("read the membership: found=%t, err=%v", found, err)
+	}
+	if got := process.counter.take(t); got.statements[membership] != 1 {
+		t.Errorf("counted %v for Membership; want PgPeopleStore.Membership ×1", got)
+	}
 }
 
 // cacheProcess is one Dispatch server process over a store of its own whose every statement is
