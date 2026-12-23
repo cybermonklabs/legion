@@ -263,10 +263,11 @@ func TestTheApprovalCheckFixtureNamesTheLegionApp(t *testing.T) {
 		t.Fatalf("the approval check fixture gives %+v; want Legion verification by App 5341240", approval)
 	}
 	const head = "1111111111111111111111111111111111111111"
+	apps := map[string][]int64{approval.Name: {5341240}}
 	readiness := func(app int64) mergewindow.Readiness {
 		pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head,
 			ApprovalCheck: &mergewindow.ApprovalCheckRun{Head: head, AppID: app, ID: 9, Conclusion: "success", CompletedAt: time.Now()}}
-		return mergewindow.ApprovalReadiness(pr, []string{approval.Name}, approval)
+		return mergewindow.ApprovalReadiness(pr, []string{approval.Name}, apps, approval)
 	}
 	if got := readiness(5341240); !got.Ready {
 		t.Errorf("a Legion verification success of App 5341240 gives %+v; want ready", got)

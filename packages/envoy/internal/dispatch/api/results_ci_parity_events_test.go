@@ -453,6 +453,10 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	return listener
 }
 
+func (l *ciParityListener) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
+}
+
 // PublishEachWithin keeps each envelope the route publishes, as the hub would store it.
 func (l *ciParityListener) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
 	l.mu.Lock()
