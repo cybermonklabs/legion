@@ -631,11 +631,11 @@ In a build Job each web bundle's build needs more than node's default heap, so t
 export NODE_OPTIONS=--max-old-space-size=6144
 export DISPATCH_E2E_THREAD_BASE=<build B's commit, the base the run's refs name>
 packages/envoy/scripts/build-dispatch-build.sh \
-  --commit "$DISPATCH_E2E_THREAD_BASE" --out /work/base-dispatch
+  --commit "$DISPATCH_E2E_THREAD_BASE" --out "$TMPDIR/base-dispatch"
 cd packages/dispatch
 DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
-  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
-  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  DISPATCH_E2E_BINARY_B="$TMPDIR/base-dispatch/envoy-dispatch" \
+  DISPATCH_E2E_WEB_DIST_B="$TMPDIR/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 --output /work/out/old-client
 ```
@@ -649,8 +649,8 @@ This does not reduce the five-fixture calibration.
 ```bash
 DISPATCH_E2E_THREAD_PAINT_PROBE=1 \
   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
-  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
-  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  DISPATCH_E2E_BINARY_B="$TMPDIR/base-dispatch/envoy-dispatch" \
+  DISPATCH_E2E_WEB_DIST_B="$TMPDIR/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 \
     --grep 'one-pair native-paint refresh probe' --output /work/out/probe
@@ -662,8 +662,8 @@ the final command with:
 ```bash
 DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
   DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
-  DISPATCH_E2E_BINARY_B=/work/base-dispatch/envoy-dispatch \
-  DISPATCH_E2E_WEB_DIST_B=/work/base-dispatch/web \
+  DISPATCH_E2E_BINARY_B="$TMPDIR/base-dispatch/envoy-dispatch" \
+  DISPATCH_E2E_WEB_DIST_B="$TMPDIR/base-dispatch/web" \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 \
     --grep 'identical-build native-paint calibration' --output /work/out/calibration
