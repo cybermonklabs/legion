@@ -1568,7 +1568,7 @@ private theorem initialTimedQuiet (merge : OpaqueMerge.State) (fixed finished : 
         | have same := Option.some.inj known
           subst row
           cases mode
-      · repeat (first | (change (if key.issue = 0 then _ else _) = some row at known; rw [if_neg root] at known))
+      · repeat (first | (change (if key.issue = 0 then _ else _) = some row at known; rw [ite_eq_right root] at known))
         cases known), (fun _ => rfl), (fun _ impossible => by cases impossible),
       (by change 1 ≤ 1; exact Nat.le_refl _), (by
         intro id res recorded
