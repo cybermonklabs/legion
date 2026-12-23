@@ -25,6 +25,7 @@ structure Rows where
   dispositions : Table Addr Disposition := fun _ => none
   transfers : Table Addr Nat := fun _ => none
   startCancellation : Table SessionId Nat := fun _ => none
+  issuedAt : Table Addr Nat := fun _ => none
 
 structure Ledger extends Control, Rows where
 
@@ -179,6 +180,15 @@ structure FleetCapture (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
   modes : ∀ i x, (world f).dispatch.issues i = some x →
     ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless
 
+private def captureIssuedAt (s : State) (f t : TimedFleet.State) (e : TimedFleet.Event)
+    (issue : IssueId) (a : Addr) : Option Nat :=
+  if (captureQueue s f t e issue a).isSome then
+    match a.1 with
+    | .start | .wait _ => some f.now
+    | .executionGrant => (s.rows issue).issuedAt (.start, a.2)
+    | _ => none
+  else none
+
 def State.afterFleet (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
     (t : TimedFleet.State) : State :=
   { s with rows := fun i =>
@@ -186,7 +196,8 @@ def State.afterFleet (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
     { r with
       effects := fun a => (captureQueue s f t e i a).orElse fun _ => r.effects a
       receipts := fun a =>
-        if captureCommit f t e i a then (r.effects a).map Effect.epoch else r.receipts a } }
+        if captureCommit f t e i a then (r.effects a).map Effect.epoch else r.receipts a
+      issuedAt := fun a => (r.issuedAt a).orElse fun _ => captureIssuedAt s f t e i a } }
 
 /-- The unchecked-epoch control uses one actual send of an older stamped
 start. The same stored stamp supplies the execution grant's typed address. -/
@@ -306,8 +317,11 @@ theorem captureBlank {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : No
     funext addr
     change (if captureCommit f t e i addr then (none : Option Effect).map Effect.epoch else none) = none
     simp
-  change ({ effects := _, receipts := _ } : Rows) = {}
-  rw [effects, receipts]
+  have time : (fun a => captureIssuedAt {} f t e i a) = fun _ => none := by
+    funext a
+    simp [captureIssuedAt, blankCaptureQueue quiet]
+  change ({ effects := _, receipts := _, issuedAt := fun a => captureIssuedAt {} f t e i a } : Rows) = {}
+  rw [effects, receipts, time]
 
 /-- The reservation remains in the working set even before Dispatch changes
 the issue's status from todo to working. A fence changes neither identity. -/
@@ -453,6 +467,52 @@ def writeObligation (f : TimedFleet.State) (id : Nat) (owed : OwedRecord) : Time
   { f with fleet := { f.fleet with engine := { f.fleet.engine with world := { w with dispatch := {
     w.dispatch with obligations := put w.dispatch.obligations id (some owed) } } } } }
 
+inductive TransferTime where
+  | owed (since due : Nat) | deadlineOnly (due : Nat) | untimed | unavailable
+  deriving DecidableEq, Repr
+
+def TransferTime.clock : TransferTime → Option Nat
+  | .owed _ due | .deadlineOnly due => some due
+  | _ => none
+
+def TransferTime.since (time : TransferTime) (now : Nat) : Nat :=
+  match time with
+  | .owed since _ => since
+  | _ => now
+
+def TransferTime.permits (time : TransferTime) (due : Nat) : Prop :=
+  match time with
+  | .owed _ clock | .deadlineOnly clock => due = clock
+  | .untimed => True
+  | .unavailable => False
+
+/-- Look up the exact incumbent's clock. A charged effect without its source
+record cannot be assigned a new deadline by the receiver. -/
+def State.transferTime (s : State) (f : TimedFleet.State) (key : EscalationKey)
+    (effect : Effect) : TransferTime :=
+  let rows := s.rows key.issue
+  let w := world f
+  match effect.kind with
+  | .workDecision =>
+    match w.agents.decisions effect.id, w.dispatch.obligations effect.id with
+    | some d, some owed =>
+      if d.key = key ∧ owed.key = key ∧ d.modeEpoch = effect.epoch then
+        .owed owed.since owed.deadline else .unavailable
+    | _, _ => .unavailable
+  | .start | .executionGrant =>
+    match f.starts effect.id, rows.issuedAt (address effect), w.daemon.attempts effect.id with
+    | some ticket, some since, some attempt =>
+      if ticket.key = key ∧ attempt.key = key ∧ attempt.role = ticket.role ∧
+           ticket.dueAt = since + f.startLimit ∧
+           rows.effects (.start, effect.id) = some { effect with kind := .start } then
+        .owed since ticket.dueAt else .unavailable
+    | _, _, _ => .unavailable
+  | .wait deadline =>
+    match rows.issuedAt (address effect) with
+    | some since => .owed since deadline
+    | none => .deadlineOnly deadline
+  | _ => .untimed
+
 inductive Event where
   | fleet (event : TimedFleet.Event)
   | fence (issue : IssueId) (target : Mode)
@@ -538,11 +598,12 @@ inductive Step : State → TimedFleet.State → Part → Event → State → Tim
       (undecided : (world f).dispatch.decided id = none)
       (deadline : ∀ d, effect.kind.deadline = some d → due = d)
       (noLiveStart : NoLiveStart f i a)
-      (noHeldGrant : ∀ generation, a.1 = .admissionGrant generation → ¬ HeldPendingGrant f i a.2) :
+      (noHeldGrant : ∀ generation, a.1 = .admissionGrant generation → ¬ HeldPendingGrant f i a.2)
+      (clock : (s.transferTime f (x.key i) effect).permits due := by first | trivial | rfl) :
       Step s f .dispatch (.transfer i a id)
-        (s.setRows i { (s.rows i).dispose a (.transferred effect.kind.deadline) with
+        (s.setRows i { (s.rows i).dispose a (.transferred (s.transferTime f (x.key i) effect).clock) with
           transfers := put (s.rows i).transfers a (some id) })
-        (writeObligation f id ⟨x.key i, f.now, due⟩)
+        (writeObligation f id ⟨x.key i, (s.transferTime f (x.key i) effect).since f.now, due⟩)
   | finishSwitch (s : State) (f : TimedFleet.State) (i : IssueId) (x : Issue) (old target : Mode) (epoch : Nat)
       (found : (world f).dispatch.issues i = some x) (live : (s.ledger f i).process ≠ .crashed)
       (draining : (s.ledger f i).phase = .draining old target)
@@ -602,7 +663,17 @@ theorem afterFleet_other {s : State} {f t : TimedFleet.State} {e i}
       else (s.rows i).receipts a) = (s.rows i).receipts := by
     funext a
     simp [(quiet a).2]
-  simp only [State.afterFleet, q, c] <;> cases s.rows i <;> rfl
+  have time : (fun a => ((s.rows i).issuedAt a).orElse fun _ => captureIssuedAt s f t e i a) =
+      (s.rows i).issuedAt := by
+    funext a
+    simp [captureIssuedAt, (quiet a).1]
+  simp only [State.afterFleet, q, c, time] <;> cases s.rows i <;> rfl
+
+theorem afterFleetUnchanged {s : State} {f t : TimedFleet.State} {e}
+    (quiet : ∀ i a, captureQueue s f t e i a = none ∧ captureCommit f t e i a = false) :
+    s.afterFleet f e t = s := by
+  have rows : (s.afterFleet f e t).rows = s.rows := funext fun issue => afterFleet_other (quiet issue)
+  exact congrArg (fun rows => { s with rows }) rows
 
 theorem Step.fleetCapture {s f t p e next} (step : Step s f p (.fleet e) next t) :
     TimedFleet.Step f p e t ∧ FleetCapture s f e t ∧ next = s.afterFleet f e t := by
@@ -681,12 +752,13 @@ theorem Step.transferredExactly {s f p i a id next t}
     p = .dispatch ∧ (world f).dispatch.obligations id = none ∧
       (next.rows i).transfers a = some id ∧ (world t).daemon = (world f).daemon ∧
       ∃ effect owed, Uncommitted s i a effect ∧ id ≠ effect.id ∧
-        (next.rows i).dispositions a = some (.transferred effect.kind.deadline) ∧
+        (next.rows i).dispositions a = some (.transferred (s.transferTime f owed.key effect).clock) ∧
         (world t).dispatch.obligations id = some owed ∧ owed.key.issue = i ∧
         ∀ d, effect.kind.deadline = some d → owed.deadline = d := by
   cases step
   expose_names
-  exact ⟨rfl, by assumption, by simp [State.setRows, put], rfl, effect, ⟨x.key i, f.now, due⟩,
+  exact ⟨rfl, by assumption, by simp [State.setRows, put], rfl, effect,
+    ⟨x.key i, (s.transferTime f (x.key i) effect).since f.now, due⟩,
     by assumption, by assumption, by simp [State.setRows, Rows.dispose, put],
     by simp [writeObligation, world, put], rfl, by assumption⟩
 
@@ -797,6 +869,56 @@ theorem pendingStartCancellationWitness :
     .cancelStart _ _ 0 7 startEffect startTicket
       ⟨by decide, .a2, .a1, rfl⟩ stillOpen rfl pending rfl rfl,
     rfl, rfl, rfl, rfl⟩
+
+private def decisionAddress : Addr := (.workDecision, 4)
+private def decisionEffect : Effect := ⟨4, .workDecision, .a2, 0⟩
+private def decisionOwed : OwedRecord := ⟨startKey, 2, 17⟩
+private def decisionCut : TimedFleet.State :=
+  let f := reflect fixtureFleet 0 fixtureIssue .a2 1
+  let w := world f
+  let d : AuthoredDecision := ⟨0, 5, startKey, 0, ⟨0, 3⟩, ⟨3, 8⟩⟩
+  { f with now := 9, fleet := { f.fleet with engine := { f.fleet.engine with world := {
+    w with dispatch := { w.dispatch with obligations := put w.dispatch.obligations 4 (some decisionOwed) }
+           agents := { w.agents with decisions := put w.agents.decisions 4 (some d) } } } } }
+
+private def decisionDrain : State :=
+  (({} : State).setControl 0 { phase := .draining .a2 .a1, epoch := 1 }).setRows 0
+    { effects := put (fun _ => none) decisionAddress (some decisionEffect) }
+
+/-- The actual transfer keeps both fields. The old writer would have
+restarted this clock at 9, and neither a wrong due nor another issue suffices. -/
+theorem workDecisionTransferPreservesOriginalClock :
+    ∃ drain after, Step decisionDrain decisionCut .dispatch (.transfer 0 decisionAddress 6) drain after ∧
+      (world after).dispatch.obligations 6 = some decisionOwed ∧
+      (world (writeObligation decisionCut 6 ⟨startKey, decisionCut.now, 17⟩)).dispatch.obligations 6 ≠
+        some decisionOwed ∧
+      (drain.rows 0).dispositions decisionAddress = some (.transferred (some 17)) ∧
+      ¬ (decisionDrain.transferTime decisionCut startKey decisionEffect).permits 99 ∧
+      (decisionDrain.transferTime decisionCut ⟨1, 0⟩ decisionEffect) = .unavailable := by
+  exact ⟨_, _, .transfer _ _ 0 decisionAddress decisionEffect 6 { fixtureIssue with modeEpoch := 1 } 17
+      ⟨by decide, .a2, .a1, rfl⟩ ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+      rfl (by decide) rfl rfl (by intro _ h; cases h) (by intro h; cases h)
+      (by intro _ h; cases h) rfl, rfl, by decide, rfl,
+      (show ¬ (99 : Nat) = 17 by decide), rfl⟩
+
+/-- The send observation copies the actual start's time, not the later send
+clock. A seeded ticket missing that stamp and a wrong due both fail closed. -/
+theorem delayedGrantCaptureKeepsIssuedAt :
+    let queued := { startFleet with now := 7, startLimit := 6 }
+    let empty := { queued with starts := fun _ => none }
+    let start := ({} : State).afterFleet empty (.start startKey 7) queued
+    let before := { queued with now := 10 }
+    let sent := { before with sent := put before.sent 7 (some ()) }
+    let grant := start.afterFleet before (.send 7) sent
+    let effect : Effect := ⟨7, .executionGrant, .a2, 0⟩
+    (grant.rows 0).issuedAt (.executionGrant, 7) = some 7 ∧
+    grant.transferTime sent startKey effect = .owed 7 13 ∧
+    ({} : State).transferTime sent startKey effect = .unavailable ∧
+    grant.transferTime { sent with startLimit := 5 } startKey effect = .unavailable := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+#print axioms workDecisionTransferPreservesOriginalClock
+#print axioms delayedGrantCaptureKeepsIssuedAt
 
 namespace EqualRequestIds
 
