@@ -105,6 +105,17 @@ private def rankState : Nat → RuleRunner.State
   | 2 => rankSnapshot (quietWorld true (some 1) none) 0
   | n + 3 => rankSnapshot (quietWorld true (some 1) (some 1)) n
 
+/-- A configured empty boot and the unmanaged root after Dispatch creates it.
+The same prefix is suitable for native train controls that owe no slot. -/
+def emptyConfigured : RuleRunner.State := rankState 0
+def unmanagedCreated : RuleRunner.State := rankState 1
+
+theorem configuredCreateUnmanaged (rules : Rules) :
+    RuleRunner.Step rules emptyConfigured .dispatch (.fleet (.base (.engine (.engine (.create 0))))) unmanagedCreated :=
+  rankMove .create
+    (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 0 none inertRow rfl rfl) rfl)
+      trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ => rfl) (fun _ _ missing => by cases missing)
+
 private def rankOwner (bad : Bool) : Nat → Part
   | 0 => .dispatch
   | 1 => .controller
@@ -120,9 +131,7 @@ private def rankEvent : Nat → RuleRunner.Event
 private theorem rankStep (bad : Bool) (n : Nat) :
     RuleRunner.Step (rankPolicy bad) (rankState n) (rankOwner bad n) (rankEvent n) (rankState (n + 1)) := by
   rcases n with _ | (_ | (_ | n))
-  · exact rankMove .create
-      (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 0 none inertRow rfl rfl) rfl)
-        trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ => rfl) (fun _ _ missing => by cases missing)
+  · exact configuredCreateUnmanaged _
   · exact rankMove .propose
       (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.proposeRank _ 0 1) rfl)
         trivial trivial) trivial trivial)) (fun _ => rfl) (fun _ => rfl) (fun _ x found => ⟨x, found, rfl, rfl⟩)

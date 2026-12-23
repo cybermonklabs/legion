@@ -11,3 +11,4 @@ import Engine.Proofs.R12a.ParentCurrency
 import Engine.Proofs.R12a.Originals
 import Engine.Proofs.R12a.GrantReady
 import Engine.Proofs.R12a.Row04
+import Engine.Proofs.R12a.SelfPass

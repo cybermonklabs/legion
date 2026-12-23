@@ -119,6 +119,71 @@ theorem staleStopPastDeadlineBreaksIdentity {rules : Rules} {r : Runner rules} {
   exact Nat.not_le_of_lt late
     (cert.2.2.2.1 n stop arrival id a feed present sameIssue older live expired afterFeed notRetired)
 
+theorem selfApprovalBreaksOpaqueTrain {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n issue pr revision task : Nat}
+    (approved : b.trainApproved n issue pr revision)
+    (required : b.implementationTask issue pr revision task)
+    (onlyAuthors : ∀ verifier, b.taskPass n issue pr revision task verifier →
+      b.taskImplementer issue pr revision task verifier) : ¬ OpaqueTrain r b := by
+  intro train
+  obtain ⟨verifier, standing, independent⟩ := (train.1 n issue pr revision approved).2 task required
+  exact independent (onlyAuthors verifier standing)
+
+theorem wrongCreditBreaksOpaqueTrain {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n : Nat} {probe : TrainProbe} {prior : Issue}
+    (present : (world (r.state n)).dispatch.issues probe.issue = some prior)
+    (uncounted : prior.closeBasis.deliveryResults probe.request ≠ some .mergedIntoProtectedBase)
+    (counted : Credited r b n probe)
+    (noDelivery : ∀ m ≤ n, b.trainOutcome m probe.issue probe.request probe.revision ≠ some .landedProtected) :
+    ¬ OpaqueTrain r b := by
+  intro train
+  obtain ⟨⟨after, read, credited⟩, selected⟩ := counted
+  obtain ⟨m, recordedBy, actual, same, _, k, observedBy, delivered⟩ :=
+    train.2.1 n probe.issue prior after probe.request present read uncounted credited
+  have revision := Option.some.inj (same.symm.trans selected)
+  subst actual
+  exact noDelivery k (Nat.le_trans observedBy recordedBy) delivered
+
+theorem lostRecordBreaksOpaqueTrain {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n issue pr revision : Nat} (available : TrainAvailable b) (approved : b.trainApproved n issue pr revision)
+    (missing : ∀ m ≥ n, ∀ result, ¬ b.finalizedRecorded m issue pr revision result) : ¬ OpaqueTrain r b := by
+  intro good
+  obtain ⟨m, late, result, recorded, _⟩ := good.2.2 available n issue pr revision approved
+  exact missing m late result recorded
+
+#print axioms selfApprovalBreaksOpaqueTrain
+#print axioms wrongCreditBreaksOpaqueTrain
+#print axioms lostRecordBreaksOpaqueTrain
+
+theorem unapprovedLateReportBreaksRobustness {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n id : Nat} {report : AuthoredReport}
+    (old : (world (r.state n)).dispatch.recordedReports id = none)
+    (new : (world (r.state (n + 1))).dispatch.recordedReports id = some report)
+    (ended : (world (r.state n)).daemon.attempts report.attempt = some ⟨report.key, .worker, .ended⟩)
+    (unapproved : (world (r.state n)).dispatch.acceptedLate id ≠ some report) : ¬ robustness r b := by
+  intro robust
+  obtain ⟨_, _, _, _, accepted⟩ := robust.2.2.1 n id report old new
+  rcases accepted.2.2.2.2 with live | approved
+  · have phase := congrArg Attempt.phase (Option.some.inj (ended.symm.trans live))
+    cases phase
+  · exact unapproved approved
+
+theorem staleParentEffectBreaksRobustness {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n : Nat} {key : ParentDutyKey} {choice : ParentDecision}
+    (old : (fleet (r.state n)).engine.parentEffects key = none)
+    (new : (fleet (r.state (n + 1))).engine.parentEffects key = some choice)
+    (moved : (world (r.state n)).dispatch.parents key.child.issue ≠ some key.parent.issue) :
+    ¬ robustness r b := by
+  intro robust
+  have changed : (fleet (r.state (n + 1))).engine.parentEffects key ≠ (fleet (r.state n)).engine.parentEffects key := by
+    rw [old, new]
+    intro impossible
+    cases impossible
+  exact moved ((robust.2.2.2.2 n key).1 (Or.inr (Or.inr changed))).1
+
+#print axioms unapprovedLateReportBreaksRobustness
+#print axioms staleParentEffectBreaksRobustness
+
 #print axioms earlyStartBreaksIdentity
 #print axioms staleStopPastDeadlineBreaksIdentity
 
