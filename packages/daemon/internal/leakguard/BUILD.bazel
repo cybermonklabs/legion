@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The push step's harness, every test of prepush_step_test.go and the files of its kits, rig,
-# census and GitHub rig beside it, which the leakguard_prepush parts run and leakguard_test skips:
-# a test the harness adds later under either prefix lands in leakguard_prepush_step_test.
 # keep
 PREPUSH_STEP_HARNESS = "^TestPush(Step|esOutsideTheWrappers)"
 
@@ -87,7 +84,7 @@ go_library(
 )
 
 go_test(
-    name = "leakguard_test",
+    name = "leakguard_partition_test",
     size = "medium",  # keep
     srcs = [
         "bytecode_install_test.go",
@@ -148,8 +145,6 @@ go_test(
         "visibility_unserved_test.go",
         "wrappers_test.go",
     ],
-    # Every test but the push step's harness (PREPUSH_STEP_HARNESS), which
-    # the leakguard_prepush parts run.
     args = [
         "-test.skip",
         PREPUSH_STEP_HARNESS,
@@ -208,12 +203,11 @@ go_test(
     }),
 )
 
-# The push step's harness uses the compiled Legion test binary, running its real entrypoint.
 # keep
 go_test_part(
-    name = "leakguard_prepush_step_test",
+    name = "leakguard_prepush_step_test_shard_1",
     size = "medium",
-    of = "leakguard_test",
+    of = "leakguard_partition_test",
     args = [
         "-test.run",
         PREPUSH_STEP_HARNESS,
@@ -228,8 +222,6 @@ go_test_part(
     ],
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
     tags = ["x86_64"],
-    # prepush_strace: the recorder the push step's harness runs (LEGION_PREPUSH_STRACE), declared
-    # in place of a value the runner's environment had to supply.
     tools = [
         "git",
         "jj",
@@ -241,7 +233,7 @@ go_test_part(
 go_test_part(
     name = "leakguard_prepush_session_test",
     size = "medium",
-    of = "leakguard_test",
+    of = "leakguard_partition_test",
     args = [
         "-test.run",
         anchored(PREPUSH_SESSION_TESTS),
@@ -262,7 +254,7 @@ go_test_part(
 go_test_part(
     name = "leakguard_prepush_bound_test",
     size = "medium",
-    of = "leakguard_test",
+    of = "leakguard_partition_test",
     args = [
         "-test.run",
         anchored(PREPUSH_BOUND_TESTS),
@@ -276,5 +268,23 @@ go_test_part(
     tools = [
         "git",
         "jj",
+    ],
+)
+
+test_suite(
+    name = "leakguard_test",
+    tests = [
+        ":leakguard_partition_test",
+        ":leakguard_partition_test_shard_2",
+        ":leakguard_partition_test_shard_3",
+    ],
+)
+
+test_suite(
+    name = "leakguard_prepush_step_test",
+    tests = [
+        ":leakguard_prepush_bound_test",
+        ":leakguard_prepush_session_test",
+        ":leakguard_prepush_step_test_shard_1",
     ],
 )

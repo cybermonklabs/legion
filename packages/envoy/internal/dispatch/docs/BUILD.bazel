@@ -701,15 +701,49 @@ go_test_part(
 
 # keep
 go_test_part(
-    name = "docs_edit_rebuild_refusal_test",
+    name = "docs_edit_rebuild_open_refusal_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_EDIT_REBUILD_REFUSALS),
+        anchored(["TestAnEditsRebuildRefusesWhereARoomMayBeOpen"]),
         "-test.v",
     ],
     deadline = 120,
+    shared_inner = True,
     tags = [],
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_loading_refusal_test",
+    of = "docs_edit_rebuild_open_refusal_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess"]),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_silent_refusal_test",
+    of = "docs_edit_rebuild_open_refusal_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait"]),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+test_suite(
+    name = "docs_edit_rebuild_refusal_test",
+    tests = [
+        ":docs_edit_rebuild_loading_refusal_test",
+        ":docs_edit_rebuild_open_refusal_test",
+        ":docs_edit_rebuild_silent_refusal_test",
+    ],
 )
 
 # keep

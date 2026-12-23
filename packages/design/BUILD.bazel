@@ -116,10 +116,7 @@ bun_build(
     out_dir = "consumer_page",
 )
 
-# The consumer page's browser rows, in Playwright's shards (`--shard <n>/_CONSUMER_SHARDS`): each
-# target holds a quarter of the rows, so its 60 s holds its own share of the Chromium and WebKit
-# work rather than the whole of it.
-_CONSUMER_SHARDS = 4
+_CONSUMER_SHARDS = 8
 
 [
     bun_script_test(

@@ -81,9 +81,6 @@ func TestThePublicTasksHealthCheckPasses(t *testing.T) {
 	a.PrivateProjects = false
 	command, config := taskHealthCheck(t, a)
 	require.NotContains(t, config, "http:")
-	// The task's server runs without -a, so its monitoring listens on nats-server's default host,
-	// 0.0.0.0, where Go's listener takes IPv6 too. startRelease's -a 127.0.0.1 would leave this
-	// server's monitoring on IPv4 alone, which the probe's localhost misses where it resolves to ::1.
 	code, out := runTaskHealthCheck(t, config+"http: \"0.0.0.0:0\"\n", command)
 	require.Equal(t, 0, code, "the task's health check %q failed in the public task: %s", command, out)
 }

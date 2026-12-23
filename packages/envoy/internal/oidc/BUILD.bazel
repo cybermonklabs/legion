@@ -62,7 +62,7 @@ go_test(
     deadline = 60,  # keep
     embed = [":oidc"],
     race = "on",  # keep
-    shard_count = 3,  # keep
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/goroutinetest",
