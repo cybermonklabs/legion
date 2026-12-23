@@ -14,3 +14,16 @@ create table merge_window_readiness_policy_fences (
     witness jsonb not null,
     primary key (repo, ruleset_id)
 );
+
+create table merge_window_readiness_check_runs (
+    repo text not null,
+    sha text not null,
+    name text not null,
+    app bigint not null,
+    recorded_at timestamptz not null,
+    witness jsonb not null,
+    primary key (repo, sha, name, app)
+);
+
+create index merge_window_readiness_check_runs_expiry
+    on merge_window_readiness_check_runs (repo, recorded_at);

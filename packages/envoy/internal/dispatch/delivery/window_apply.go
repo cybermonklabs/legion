@@ -324,8 +324,9 @@ func windowReviewFields(event githubbody.ReviewEvent) map[string]string {
 		"kind": "review", "action": event.Action, "repo": event.Repository.FullName,
 		"number": strconv.FormatInt(event.PullRequest.Number, 10), "author": review.User.Login, "state": review.State,
 		"review_id": strconv.FormatInt(review.ID, 10), "submitted_at": windowTime(review.SubmittedAt),
-		"review_node_id": review.NodeID,
-		"commit_id":      review.CommitID, "head_sha": event.PullRequest.Head.SHA,
+		"review_node_id":        review.NodeID,
+		"review_author_node_id": review.User.NodeID,
+		"commit_id":             review.CommitID, "head_sha": event.PullRequest.Head.SHA,
 	}
 }
 
