@@ -110,8 +110,8 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * read that fails (`UNREAD_CHECK`), send no reminder. So every sentence of it is true of a role
  * that owes work.
  *
- * Each kind of work is finished by the `legion` tool's `handoff_complete`, and the four sentences
- * on a refusal cover a phase and a check. A phase's completion is refused
+ * Each kind of work is finished by the `legion` tool's `handoff_complete`. Use the refusal
+ * instructions that match the work. A phase's completion is refused
  * `HANDOFF_NOT_CURRENT_PHASE` when the role no longer works that phase
  * (`packages/daemon/internal/api/handoff.go`), and `HANDOFF_NOT_CURRENT_STEP` when it is not of
  * its task's own current run at the step the task stands at (the workflow core's rule 9a,
@@ -124,10 +124,8 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * transaction (`checkReported`, `packages/daemon/internal/workflow/check.go`). The two word each
  * answer differently, so the reminder keys each instruction on what the answer means, not on its
  * words. The first answer says that the issue has no open production check: no check is left to
- * report on. The second names an open check that opened at another time than the report's
- * `check_opened_at` (a check that a later merge opened, or a time no check opened at), and names
- * that check's current look. That check still takes a report made from the task of its current
- * look.
+ * report on. The second says another check is open and names its current look number, not its
+ * opening time. Report only from a task known to belong to that check and look.
  *
  * A report is refused `CHECK_LOOK_NOT_OPEN` when the look id it gives is not the id of the check's
  * current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`):
@@ -135,96 +133,69 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * a new id and a new task, or no look has that id, as with a mistyped id, while the check is still
  * open. How the look ended is no cause: a report of a look whose bound ended still counts until a
  * later look replaces it (`checkReported`, `packages/daemon/internal/workflow/check.go`).
- * The refusal moves nothing, and its answer names the current look. A task of that look whose
- * look id is the one the report gave is one the boot replaced, so only a task of that look with
- * another id can make the report count.
+ * The refusal moves nothing and names the current look number, which is not unique across checks.
+ * The new task must match the check opening time and look number, with a different look id.
+ * See `TestAReportOfTheFirstOfTwoOpenChecksClosesTheFirst` in the daemon's API tests.
  *
  * The report of the retro Legion runs after a close is refused `RETRO_NOT_OPEN` once its bound or
  * a todo has ended that retro (`retroReport`, `packages/daemon/internal/api/handoff.go`), and the
  * owed answer then says that the claim owes nothing (`owedBy`), so no reminder comes after that
  * refusal.
  *
- * `HANDOFF_ALREADY_RECORDED` answers a completion or a report under a key the daemon has already
- * processed (`if result.Duplicate`, `packages/daemon/internal/api/handoff.go`). For a phase's
- * completion, the daemon keeps one the workflow refused marked as processed (`ApplyFact`,
- * `packages/daemon/internal/intake/facts.go`), except a refusal of a kind `Result.Unspent` names,
- * which leaves the key unmarked so that a retry is judged again. So a retry of any other refusal
- * under the same key gets this answer while no completion is recorded and the phase stays owed.
- * The reminder comes only while the daemon's record holds the work owed, so in a reminded turn
- * this answer to a phase's completion always means that case, and doing nothing more would leave
- * the phase owed for ever. `ApplyFact` forgets a refused report on a production check (its
- * `(report && result.Refusal != nil) || result.Unspent` line), so for a check's report this answer
- * means that the report on that look was taken. A taken report ends the look (`checkReported`,
- * `packages/daemon/internal/workflow/check.go`), and the owed answer then says that the claim owes
- * nothing (`owedBy`, `packages/daemon/internal/api/owed.go`), so "while this reminder still comes"
- * does not occur for a check. Nor does it for the report of the retro after a close: a refusal of
- * it keeps nothing under its key (`retroReport`, and the workflow's `retroReported` leaves its
- * event unspent), and a taken one ends the retro, after which the owed answer says that the claim
- * owes nothing.
+ * `HANDOFF_ALREADY_RECORDED` means the daemon already processed the completion's key
+ * (`answerCompletion`, packages/daemon/internal/api/handoff.go). The original call may have
+ * completed the step or used the key on a refusal (`ApplyFact`, packages/daemon/internal/intake).
+ * The reminder looks up what the claim owes now, not the result of a particular call. If the same
+ * step is still owed, the agent checks the record and the original answer before escalating.
  *
- * A completion's key holds the phase entry, the commit and the verdict (`eventID` in
- * `answerCompletion`) and no report, so a completion sent again at the same commit is the same
- * key whatever report it carries. Where the daemon took that completion, Dispatch keeps the first
- * report under the key, another report is refused `HANDOFF_RETRY_CHANGED` and the same report is
- * answered `HANDOFF_ALREADY_RECORDED`. Where it refused the completion and spent the key, no record
- * holds the key, so any report is answered `HANDOFF_ALREADY_RECORDED` (daemon API contract entry
- * `20261220094954`). No new report makes a new key, so the reminder's last instruction tells
- * every role to tell its architect. A call that carries no report has a commit in its key too
- * (retro, the merger), a look
- * and its verdict (a check's report, `eventID` in `checkReport`), or the issue and its run (the
- * report of the retro after a close). That instruction rests on the key and on the cases above,
- * not on a kept refusal of a check's report: for a step's completion it follows a kept refusal of
- * that completion, and for a check's report and the retro after a close the case does not occur
- * (dispatch://INFRA-2746 R4).
- *
- * The opening names the work, and the last sentence is the needle the live proof matches
- * (`scripts/e2e/lib/claude-transcript.sh`): keep both word for word. A worker that waits declares
- * its wait once with `declare_wait`, which quiets this reminder while the wait stands
+ * The opening and closing phrases are transcript markers for the live Oh My Pi and Claude Code
+ * tests (`scripts/e2e/lib/claude-transcript.sh`). A declared wait pauses the completion reminder
  * (`src/phase-reminder.ts`). This is the one copy, read by both hosts: the Claude Code
  * bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220)
  * until the bridge became pure transport. */
 export function owedReminder(work: string): string {
   return (
-    `Your turn ended with ${work} still owed: the Legion daemon's record holds it open for your ` +
-    "role. If that work is done, call the `legion` tool now with op `handoff_complete` and the " +
-    "fields your role's instructions give. If you are waiting on something (CI, a review, a " +
-    "person), call the `legion` tool once with op `declare_wait`, naming what you wait on in " +
-    "`waiting_on` and when to look again in `wake_at`: the wait ends at that time or when new " +
-    "work comes, and this reminder does not come while it stands. If the daemon refuses your " +
-    "`handoff_complete` `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP`, do nothing more for that work: the daemon " +
-    "sends you any next task itself. If it refuses your check report `CHECK_NOT_OPEN`, read its " +
-    "answer: when the answer says that the issue has no open production check, do nothing more " +
-    "for that report, and when the answer names an open check that opened at another time than " +
-    "the `check_opened_at` you gave, report again with `check_opened_at` and `look_id` from your " +
-    "newest task of that check's current look, which the answer names, or, if you hold no task " +
-    "of that look, do nothing more for that report, since the daemon sends you any next task of " +
-    "the check itself. If it refuses your " +
-    "check report `CHECK_LOOK_NOT_OPEN`, the `look_id` you gave is not the id of the current " +
-    "look: if your newest task of that check's current look, which the answer names, gives a " +
-    "`look_id` other than the one you gave, report again with `check_opened_at` and `look_id` " +
-    "from that task, and otherwise do nothing more for that report, since the daemon sends you " +
-    "any next task of the check itself. If it answers `HANDOFF_ALREADY_RECORDED` while this " +
-    "reminder still comes, it keeps the refusal of an earlier completion at the same commit and " +
-    "took none: read your record with the `legion` tool's `read_record` and the refusal your " +
-    "first completion got, and tell your architect. This reminder repeats at the end of every " +
-    "turn for as long as the daemon's record holds that work open."
+    `Your turn ended with ${work} still owed. Legion's record holds it open for your role.\n\n` +
+    "Call `legion` with op `handoff_complete` now if the work is done. " +
+    "Use the fields in your role's instructions.\n\n" +
+    "For a production check waiting for deployment or evidence, follow the task's `handoff_complete` instructions for verdict `pending`. " +
+    "Set `wake_at` for the next look. Omit `wake_at` on the last look. " +
+    "A `pending` report on the last look closes the check as not run.\n\n" +
+    "Call `legion` once with op `declare_wait` if you need to wait during an open phase. " +
+    "Set `waiting_on` to what you need and `wake_at` to when to check again. " +
+    "The wait ends at `wake_at` or when new work arrives. The completion reminder pauses during the wait.\n\n" +
+    "On `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP`, stop work on the phase or step you tried to complete. " +
+    "Legion sends any next task.\n\n" +
+    "On `CHECK_NOT_OPEN`, drop the report unless the refusal says another production check is open. " +
+    "Use your newest task for that other check. Its `check_opened_at` must differ from the one you sent. " +
+    "Match the look number in the refusal too. " +
+    "Report on that check with `check_opened_at` and `look_id` from its task. " +
+    "Drop the report if you cannot identify a matching task. Legion sends any next task.\n\n" +
+    "On `CHECK_LOOK_NOT_OPEN`, use your newest task with the same `check_opened_at` you sent and the look number in the refusal. " +
+    "Retry `handoff_complete` only if that task gives a different `look_id` from the one you sent. " +
+    "Use both fields from that task. Otherwise drop the report. Legion sends any next task.\n\n" +
+    "On `HANDOFF_ALREADY_RECORDED`, your retry recorded no new completion. " +
+    "If this reminder still asks for the same step, read the record with `legion` op `read_record`. " +
+    "Check the original `handoff_complete` response for a refusal. Tell your architect if the step is still open.\n\n" +
+    "This reminder repeats at the end of every turn when Legion confirms you still owe work. " +
+    "Later reminders may arrive after a delay."
   );
 }
 
 const TEXT_TOOL_CALL =
-  "Your last message holds a tool call written as text, so it did not run: make it a real tool call. ";
+  "If you meant to run the tool call written as text in your last message, make it a real tool call. Text alone runs nothing. ";
 
 /** The reminder a settling message earns: `owedReminder` for the `work` the daemon answered the
  * claim owes, which is the only answer a reminder is sent on (`UNREAD_CHECK` in
- * `src/phase-reminder.ts`). It is led by `TEXT_TOOL_CALL` when that message holds a tool call
- * written as text, which is the step the worker failed to take. A reminder no settling message
- * decided (the resume timer's) passes `""` for the text. */
+ * `src/phase-reminder.ts`). It starts with `TEXT_TOOL_CALL` when the message contains markup
+ * shaped like a tool call. This can also match examples in prose. A reminder sent by the resume
+ * timer passes `""` for the text. */
 export function reminderText(lastAssistantText: string, work: string): string {
   const reminder = owedReminder(work);
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL + reminder : reminder;
 }
 
-/** A text-shaped call still needs correction during a declared wait, without a completion ask. */
+/** Prompts about tool-shaped text during a declared wait, without asking for completion. */
 export function quietReminderText(lastAssistantText: string): string | undefined {
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL.trimEnd() : undefined;
 }

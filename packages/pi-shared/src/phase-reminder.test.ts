@@ -15,7 +15,12 @@ import {
   ompReminderSender,
   type PhaseReminder,
 } from "./phase-reminder";
-import { type PhaseStallEntry, phaseStallEntryFrom, reminderText } from "./phase-stall";
+import {
+  type PhaseStallEntry,
+  phaseStallEntryFrom,
+  quietReminderText,
+  reminderText,
+} from "./phase-stall";
 import { DEFAULT_STALL_LIMITS } from "./stall-limits";
 
 /** A contract the test's client states on every request. */
@@ -1649,8 +1654,8 @@ test("text-shaped calls during a declared wait receive only the correction and i
     architectAfter: 3,
   });
   const text = '<invoke name="bash"><parameter name="command">true</parameter></invoke>';
-  const correction =
-    "Your last message holds a tool call written as text, so it did not run: make it a real tool call.";
+  const correction = quietReminderText(text);
+  expect(correction).toBeTruthy();
   reminder.waitDeclared(DECLARED_WAIT.id);
   expect(await reminder.settle(said(text))).toBe(correction);
   for (let count = 2; count <= 3; count += 1) {

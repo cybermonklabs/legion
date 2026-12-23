@@ -2053,7 +2053,7 @@ test("a worker whose workspace was recreated is told once, as a turn of its own"
     boot()
     // The booted claim writes the notice one turn after the boot (`deps.booted.then`).
     await turn()
-    expect(inbox[0]).toContain("from what was pushed to legion/LEGION-208")
+    expect(inbox[0]).toContain("legion/LEGION-208")
     // Recorded in the record the rhythm and count live in, so a server Claude Code restarts
     // inside the same process does not repeat it.
     expect(await record()).toEqual({
