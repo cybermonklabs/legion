@@ -65,6 +65,53 @@ func TestAReadyTaskStartsWithoutAnOutboxWriteForItsGitHubWork(t *testing.T) {
 	}
 }
 
+func TestACustomCheckWaitsForAReopenedImplementationInput(t *testing.T) {
+	t.Parallel()
+	pool := attestationPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-a", "review-a"},
+			state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"check-b"}, needs: []string{"a"},
+			state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"checker"}, agents: []claim.Agent{"check-c"}, needs: []string{"b"},
+			state: record.TaskWaiting},
+		planTask{id: "d", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"impl-d", "review-d"},
+			needs: []string{"c"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true)
+	})
+	assertAttestationRun(t, pool, root.Key, root.Generation)
+	start := func() {
+		t.Helper()
+		onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the owner registered another task")
+		})
+	}
+	start()
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "c", record.TaskWaiting, record.TaskPlace{})
+	assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
+
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		a := storedTaskID(t, tx, engine.store, root.Key, root.Generation, "a")
+		if err := engine.store.SetPassedHead(ctx, tx, root.Key, root.Generation, "a", "repaired-a"); err != nil {
+			return err
+		}
+		return engine.store.MoveTask(ctx, tx, a, stepPlace(2), record.TaskPassed)
+	})
+	start()
+	rows := tasksOf(t, pool, engine, root.Key)
+	assertWaits(t, rows, "c", stepPlace(1), record.StepWaitNone)
+	if got, want := rows["c"].JoinedInputs, (map[string]string{"a": "repaired-a", "b": "head-b"}); !maps.Equal(got, want) {
+		t.Fatalf("C pinned %v; want %v after A's repair", got, want)
+	}
+	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].PlanTask != "c" {
+		t.Fatalf("checker starts = %+v; want just C's first start", starts)
+	}
+}
+
 func TestATesterStartsWithTwoInputRevisionsAndStaysStarted(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
