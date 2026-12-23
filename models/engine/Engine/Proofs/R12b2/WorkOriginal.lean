@@ -13,6 +13,27 @@ theorem originalWorkRecordOfReceipts (discharge : R9A)
     receipts r input boot causal temporal,
     Engine.V7.Proofs.R12b2.originalReportCurrent r⟩
 
+/-- A terminal occurrence is the first committed reply for its durable
+request id. The reply cannot disappear or be written as fresh again. -/
+theorem originalTerminalActionOnce (r : Runner Original) (input : InputTrace)
+    {n m issue id : Nat}
+    (one : (project r input).actionReceipt n issue (.terminal id))
+    (two : (project r input).actionReceipt m issue (.terminal id)) : n = m := by
+  have cannotRepeat {a b : Nat} (prior : a < b)
+      (first : ActualCommit r a issue (.terminal id))
+      (second : ActualCommit r b issue (.terminal id)) : False := by
+    obtain ⟨req, sent, _, _, _, committed, _⟩ := first
+    obtain ⟨_, _, _, _, pending, _, _⟩ := second
+    have after := R9.terminalRequestPersists r a id req sent (a + 1) (Nat.le_succ _)
+    have receipt := R9.terminalReplyPersists r (a + 1) id req .committed after committed b (Nat.succ_le_of_lt prior)
+    rw [pending] at receipt
+    cases receipt
+  rcases Nat.lt_trichotomy n m with earlier | same | later
+  · exact (cannotRepeat earlier one two).elim
+  · exact same
+  · exact (cannotRepeat later two one).elim
+
 #print axioms originalWorkRecordOfReceipts
+#print axioms originalTerminalActionOnce
 
 end Engine.V7.Contracts.Proofs.R12b2

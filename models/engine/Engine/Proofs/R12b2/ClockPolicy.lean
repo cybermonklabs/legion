@@ -1,0 +1,167 @@
+import Engine.Proofs.FairContinuation.All
+
+namespace Engine.V7.Contracts.Proofs.R12b2
+
+open Engine.V6 FairContinuation
+
+theorem noOfferingWithoutArchitect {rules : Rules} (s : RuleRunner.State)
+    (empty : ∀ key id, ¬ (world s).currentArchitect key id)
+    (sender : RuleRunner.SenderState) (duty : NativeDuties.Duty) (attempt : SessionId) :
+    ¬ DutyOffer rules ⟨s, sender⟩ duty attempt := by
+  rintro ⟨⟨_, _, _, delivered, _⟩, _⟩
+  cases delivered
+  exact empty _ _ (by assumption)
+
+theorem noScopedHandlerOutsideDrain {rules : Rules} (s : RuleRunner.State)
+    (native : ∀ i old target, (s.native.drain.ledger s.fleet i).phase ≠ .draining old target)
+    (attached : ∀ old target, s.mode.phase ≠ .draining old target)
+    {selects} (need : ScopedNeed selects) :
+    ¬ ∃ e t, selects s e ∧ RuleRunner.Step rules s .dispatch e t ∧ RuleRunner.NativeUrgency.permits rules s e := by
+  rintro ⟨e, t, selected, step, _⟩
+  cases need with
+  | nativeDisposition i ep addr effect =>
+    obtain ⟨⟨old, target, draining⟩, _⟩ := selected
+    exact native i old target draining
+  | attachedDisposition i ep effect =>
+    obtain ⟨_, ⟨old, target, draining⟩, _⟩ := selected
+    exact attached old target draining
+  | conclusion i ep =>
+    change (∃ target, e = .drain (.finishSwitch i ep target)) ∨ e = .drain (.abortSwitch i ep) ∨
+      (s.modeIssue = some i ∧ ((∃ target, e = .mode (.finishSwitch ep target)) ∨ e = .mode (.abortSwitch ep)))
+      at selected
+    rcases selected with ⟨target, rfl⟩ | rfl | ⟨_, ⟨target, rfl⟩ | rfl⟩
+    · cases step
+      cases ‹NativeDrain.Step _ _ _ _ _ _›
+      exact native i _ target (by assumption)
+    · cases step
+      cases ‹NativeDrain.Step _ _ _ _ _ _›
+      exact native i _ _ (by assumption)
+    · cases step
+      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
+      exact attached _ target (by assumption)
+    · cases step
+      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
+      exact attached _ _ (by assumption)
+
+#print axioms noOfferingWithoutArchitect
+#print axioms noScopedHandlerOutsideDrain
+
+
+theorem noSenderWithoutReplies {rules : Rules} (s : RuleRunner.State)
+    (unanswered : ∀ req, RuleRunner.DurableReply s req = none)
+    {part action} (need : SenderNeed part action) : ¬ SenderOffer rules ⟨s, {}⟩ part action := by
+  rintro ⟨_, move, _⟩
+  cases need with
+  | offer req =>
+    cases move
+    exact (by assumption : RuleRunner.DurableReply s req ≠ none) (unanswered req)
+  | arrive req =>
+    cases move
+    have missing : (none : Option Unit) = some () := by assumption
+    cases missing
+  | receive req =>
+    cases move
+    have missing : (none : Option Unit) = some () := by assumption
+    cases missing
+  | retry req =>
+    cases move
+    have missing : (none : Option Unit) = some () := by assumption
+    cases missing
+
+#print axioms noSenderWithoutReplies
+/-- A helper for concrete settled tails. These are exclusions over the full
+runner, not over the chosen tick policy; an enabled duty cannot be hidden by
+leaving it out of the policy's labels. -/
+structure SettledCuts (rules : Rules) (view : Nat → Cut) where
+  tick : ∀ n, ComposedStep rules (view n).state (view n).sender .daemon (.fleet .tick) none
+    (view (n + 1)).state (view (n + 1)).sender
+  increases : ∀ n, (view n).state.fleet.now < (view (n + 1)).state.fleet.now
+  noNative : ∀ n {part selects}, NativeNeed part selects → ¬ NativeOffer rules (view n) part selects
+  noScoped : ∀ n {selects}, ScopedNeed selects → ¬ ∃ e t, selects (view n).state e ∧
+    RuleRunner.Step rules (view n).state .dispatch e t ∧ RuleRunner.NativeUrgency.permits rules (view n).state e
+  noSender : ∀ n {part action}, SenderNeed part action → ¬ SenderOffer rules (view n) part action
+  noDuty : ∀ n duty attempt, ¬ DutyOffer rules (view n) duty attempt
+  noRelease : ∀ n ep, (fleet (view n).state).release ≠ .active ep
+
+private def clockSchedule : Schedule Nat Unit where
+  legal n _ next := next = n + 1
+  serves id n _ next := id = 0 ∧ next = n + 1
+  next n := ⟨(), n + 1, rfl⟩
+
+private theorem clockEnabled (n : Nat) : clockSchedule.Enabled n 0 := ⟨(), n + 1, rfl, rfl, rfl⟩
+
+/-- Both projections use the same lawful clock schedule after their own
+finite prefixes discharge every actual outstanding service. -/
+def settledTickPolicy {rules : Rules} {view : Nat → Cut} (cuts : SettledCuts rules view) : Policy rules Nat Unit where
+  view := view
+  choice _ := ⟨.daemon, .fleet .tick, none, none⟩
+  scheduler := clockSchedule
+  sound n _ next legal := by
+    change next = n + 1 at legal
+    subst next
+    exact cuts.tick n
+  native needed := ⟨1, fun n offered => (cuts.noNative n needed offered).elim,
+    fun _ _ _ served => (Nat.noConfusion served.1)⟩
+  stateService needed := ⟨1, fun n offered => (cuts.noScoped n needed offered).elim,
+    fun _ _ _ served => (Nat.noConfusion served.1)⟩
+  sender needed := ⟨1, fun n offered => (cuts.noSender n needed offered).elim,
+    fun _ _ _ served => (Nat.noConfusion served.1)⟩
+  duty duty attempt := ⟨1, fun n offered => (cuts.noDuty n duty attempt offered).elim,
+    fun _ _ _ served => (Nat.noConfusion served.1)⟩
+  clock := ⟨0, fun _ _ _ n => ⟨n, Nat.le_refl n, clockEnabled n⟩, fun n _ t served => by
+    change 0 = 0 ∧ t = n + 1 at served
+    rw [served.2]
+    exact cuts.increases n⟩
+  clockFrame n _ t legal := by
+    change t = n + 1 at legal
+    subst t
+    exact Nat.le_of_lt (cuts.increases n)
+  release ep := ⟨1, fun n active _ => (cuts.noRelease n ep active).elim,
+    fun _ _ _ served => (Nat.noConfusion served.1)⟩
+  carryRelease ep n _ _ _ active _ _ := (cuts.noRelease n ep active).elim
+
+/-- Splice one real fair matched stop-tail into both exact prefixes. Script
+fitting remains local to the finite effects which precede the settled tails. -/
+theorem joinSettledPair {left right : Rules} {cut : Nat} {lview rview : Nat → Cut}
+    (leftPrefix : Prefix left cut) (rightPrefix : Prefix right cut)
+    (leftTail : SettledCuts left lview) (rightTail : SettledCuts right rview)
+    (leftFrame : (lview 0).state = leftPrefix.state cut ∧ (lview 0).sender = leftPrefix.sender cut)
+    (rightFrame : (rview 0).state = rightPrefix.state cut ∧ (rview 0).sender = rightPrefix.sender cut)
+    (leftCarry : leftPrefix.ReleaseCarry) (rightCarry : rightPrefix.ReleaseCarry) :
+    ∃ (l : Runner left) (r : Runner right), Temporal l ∧ Temporal r ∧
+      l.originalUntil = 0 ∧ r.originalUntil = 0 ∧
+      (∀ n ≤ cut, l.state n = leftPrefix.state n ∧ r.state n = rightPrefix.state n ∧
+        l.sender n = leftPrefix.sender n ∧ r.sender n = rightPrefix.sender n) ∧
+      (∀ n < cut, l.event n = leftPrefix.event n ∧ r.event n = rightPrefix.event n ∧
+        l.owner n = leftPrefix.owner n ∧ r.owner n = rightPrefix.owner n ∧
+        l.senderEvent n = leftPrefix.senderEvent n ∧ r.senderEvent n = rightPrefix.senderEvent n) ∧
+      (∀ n, l.event (cut + n) = .fleet .tick ∧ r.event (cut + n) = .fleet .tick ∧
+        l.owner (cut + n) = .daemon ∧ r.owner (cut + n) = .daemon ∧
+        l.senderEvent (cut + n) = none ∧ r.senderEvent (cut + n) = none) := by
+  let pl := settledTickPolicy leftTail
+  let pr := settledTickPolicy rightTail
+  obtain ⟨l, r, states, actions, first, fl, fr, fairL, fairR⟩ := pl.pairedFairRun pr rfl 0
+  have ls := (fl.2 0).1.trans ((congrArg (fun n => (lview n).state) first).trans leftFrame.1)
+  have rs := (fr.2 0).1.trans ((congrArg (fun n => (rview n).state) first).trans rightFrame.1)
+  have lg := (fl.2 0).2.1.trans ((congrArg (fun n => (lview n).sender) first).trans leftFrame.2)
+  have rg := (fr.2 0).2.1.trans ((congrArg (fun n => (rview n).sender) first).trans rightFrame.2)
+  have beforeL := leftPrefix.joinBefore l fl.1 ls lg
+  have beforeR := rightPrefix.joinBefore r fr.1 rs rg
+  refine ⟨leftPrefix.join l fl.1 ls lg, rightPrefix.join r fr.1 rs rg,
+    leftPrefix.temporalJoin l fl.1 ls lg leftCarry fairL,
+    rightPrefix.temporalJoin r fr.1 rs rg rightCarry fairR, rfl, rfl, ?_, ?_, ?_⟩
+  · intro n early
+    exact ⟨(beforeL.1 n early).1, (beforeR.1 n early).1, (beforeL.1 n early).2, (beforeR.1 n early).2⟩
+  · intro n early
+    obtain ⟨lo, le, ls⟩ := beforeL.2 n early
+    obtain ⟨ro, re, rs⟩ := beforeR.2 n early
+    exact ⟨le, re, lo, ro, ls, rs⟩
+  · intro n
+    simpa only [Prefix.joinEventAtTail, Prefix.joinOwnerAtTail, Prefix.joinSenderEventAtTail] using
+      And.intro (fl.2 n).2.2.2.1 (And.intro (fr.2 n).2.2.2.1 (And.intro (fl.2 n).2.2.1
+        (And.intro (fr.2 n).2.2.1 (And.intro (fl.2 n).2.2.2.2.1 (fr.2 n).2.2.2.2.1))))
+
+#print axioms settledTickPolicy
+#print axioms joinSettledPair
+
+end Engine.V7.Contracts.Proofs.R12b2
