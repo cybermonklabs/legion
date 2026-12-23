@@ -1650,6 +1650,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err := validateNoSessionConsumerGrant(cfg, brokerConfig); err != nil {
+		log.Fatal(err)
+	}
 	brokerTokenAuth := newBrokerTokens(brokerConfig)
 	if brokerTokenAuth != nil {
 		brokerTokenAuth.logger = logger.Slog()

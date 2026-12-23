@@ -1603,11 +1603,9 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 }
 
 // PutClearingGap is a role claim's refresh of sessionID's registration (cmd/listener's
-// roleSetHandler): it writes the refresh's machine and selfSubscribed, stamps UpdatedAt and writes
-// the port out, over the record the one read of each pass finds, so a forged record is cleared and
-// the session's own registration is kept. The refresh's machine is machineID, and under
-// PutClearingGapKeepingMachine the machine a record it keeps (the first two cases below) names,
-// machineID only where it names none. It writes no credential of the claim's: the claim may yet be
+// roleSetHandler): it writes machineID and selfSubscribed, stamps UpdatedAt and writes the port
+// out, over the record the one read of each pass finds, so a forged record is cleared and the
+// session's own registration is kept. It writes no credential of the claim's: the claim may yet be
 // refused, and a refused claim leaves the session's credential as it stood (ClaimCredentialWithin
 // writes the credential of a claim that landed). Each pass reads the stream leader (readForClear),
 // never the cache or a direct get, since neither can tell a RePublish from a registration, decides
@@ -1616,7 +1614,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // pass reads and decides again, and no field of a record stored in between survives a decision made
 // on the record before it. The record a pass reads decides what it writes:
 //   - the session's own writer's record (DecodeEntry binds it and its SessionID is the key): that
-//     record with the refresh's machine and selfSubscribed written, UpdatedAt stamped and Port
+//     record with machineID and selfSubscribed written, UpdatedAt stamped and Port
 //     written out, and every other field kept - the gap mark, the delivery set (Delivery, Epoch,
 //     ConsumerStart, read together so the record never reads as an earlier release's), the client
 //     instance, capabilities, display fields, the keys this build does not know, and the
@@ -1631,8 +1629,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 //   - any other - a RePublish, a copy of another key's record, a record naming another key, a
 //     marker, or no message at all: the session's key, machineID, selfSubscribed and UpdatedAt,
 //     stamped, and nothing else - no credential recorded, no gap mark - so a forged record is
-//     cleared at the sequence it is stored at. A record no writer's names no machine of the
-//     session's to keep, so it names machineID in either mode.
+//     cleared at the sequence it is stored at.
 //
 // A record whose credential this writes as none recorded is a session whose scope every reader
 // holds as unknown until a claim that lands, or the session's next registration, records one.
@@ -1642,20 +1639,19 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // Update at the revision the pass read, never a create (write says why). Several processes
 // can run under one session id and refresh its claims at once, so once it has lost entryWriteLosses
 // writes (writeEntryAt's stop rule) to what may be the session's own other processes, it reads the
-// leader once more and succeeds where the session's own record already carries the change (the
-// refresh's machine, which under PutClearingGapKeepingMachine is any machine it names,
-// selfSubscribed, no port) and a registration time no earlier than this call's start on this
-// registry's clock: such a record was refreshed while the call ran, as a refresh that landed
-// would have left it. Any other record answers ErrWriteConflict, a record stamped before the call
-// among them, since nothing refreshed it. Writes that keep a record's time (SetRepositoryGap) can
-// make every write lose, and a claim stamped with that older time would land already lapsed. A
-// record another listener refreshed carries that listener's clock. Where that clock runs behind
-// this one by more than the time between this call's start and that refresh, a record refreshed
-// during the call reads as stamped before it and the call answers ErrWriteConflict too, which the
-// claim route answers 503 with Retry-After for its client to claim again; where it runs ahead, a
-// record refreshed just before the call can read as refreshed during it, and the call succeeds
-// with that record's time, which is still a registration of the session's own. An empty
-// machineID is refused with ErrEntryUnbound.
+// leader once more and succeeds where the session's own record already carries the change
+// (machineID, selfSubscribed, no port) and a registration time no earlier than this call's start
+// on this registry's clock: such a record was refreshed while the call ran, as a refresh that
+// landed would have left it. Any other record answers ErrWriteConflict, a record stamped before
+// the call among them, since nothing refreshed it. Writes that keep a record's time
+// (SetRepositoryGap) can make every write lose, and a claim stamped with that older time would
+// land already lapsed. A record another listener refreshed carries that listener's clock. Where
+// that clock runs behind this one by more than the time between this call's start and that
+// refresh, a record refreshed during the call reads as stamped before it and the call answers
+// ErrWriteConflict too, which the claim route answers 503 with Retry-After for its client to claim
+// again; where it runs ahead, a record refreshed just before the call can read as refreshed during
+// it, and the call succeeds with that record's time, which is still a registration of the session's
+// own. An empty machineID is refused with ErrEntryUnbound.
 //
 // It answers prior, the record it decided on, as that read found it and so as it stood before this
 // write, and own true, where that record is the session's own writer's record naming its key (the
@@ -1671,16 +1667,17 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // pass whose write landed stamped, or, where every write was lost, those the record the last read
 // found already carrying the change carries; and the zero registration with an error.
 // cmd/listener's roleSetHandler stamps the claim it writes next at that time
-// (store.RoleClaimRequest.RegisteredAt says why), writes the claim's interest record on that
-// machine, so the record and the interest row name one listener, and fences the claim's credential
-// and scope writes to the registration (ClaimCredentialWithin, KnownSessions.RecordClaimScopeWithin).
+// (store.RoleClaimRequest.RegisteredAt says why) and fences the claim's credential and scope writes
+// to the registration (ClaimCredentialWithin, KnownSessions.RecordClaimScopeWithin).
 func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
 	return r.putClearingGap(ctx, sessionID, machineID, false, selfSubscribed)
 }
 
 // PutClearingGapKeepingMachine is PutClearingGap for a listener that relays no session
-// (cmd/listener's ENVOY_NO_SESSION_CONSUMER_GRANT): a record it keeps keeps the machine it names,
-// so the listener that relays the session goes on relaying it.
+// (cmd/listener's ENVOY_NO_SESSION_CONSUMER_GRANT), but for the machine: a record it keeps (the
+// first two cases) keeps the machine it names, and gets machineID only where it names none, so the
+// listener that relays the session goes on relaying it; and the read after the last lost write
+// takes the session's own record naming any machine as carrying the change.
 func (r *SessionRegistry) PutClearingGapKeepingMachine(ctx context.Context, sessionID, machineID string, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
 	return r.putClearingGap(ctx, sessionID, machineID, true, selfSubscribed)
 }
@@ -1748,7 +1745,7 @@ func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machine
 // registration it refreshed (SessionEntry.AdmissionToken), which only a registration's admission
 // changes and every refresh, renewal and gap mark keeps, none for an entry the refresh wrote bare,
 // and the registration time the refresh stamped (SessionEntry.UpdatedAt). MachineID is the machine
-// the entry names, which the claim's interest write names too; Holds does not read it.
+// the entry names, which Holds does not compare.
 type ClaimRegistration struct {
 	AdmissionToken string
 	UpdatedAt      int64
