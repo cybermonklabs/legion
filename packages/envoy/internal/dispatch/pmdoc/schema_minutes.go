@@ -77,7 +77,7 @@ func heldMinutesValue(value any) (float64, bool) {
 }
 
 // minutesDigits is value, a `minutes` value a document holds (heldMinutesValue), as the plain
-// base-10 digits of its count, which model.BlockAttributeValue.Minutes carries to the JSON; "" for
+// base-10 digits of its count, which blockwire.BlockAttributeValue.Minutes carries to the JSON; "" for
 // a value that is none.
 func minutesDigits(value any) string {
 	n, ok := heldMinutesValue(value)
