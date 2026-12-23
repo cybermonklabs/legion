@@ -743,9 +743,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		composed(t, spec, "the controller's file")
 	})
 	t.Run("a worker's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
-		s := specsOf(t)
-		s.rolePromptFiles = map[claim.Role]config.RolePromptFile{claim.RoleReviewer: {}}
-		_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleReviewer)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
@@ -754,7 +752,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section in place of its whole and configured text, and the reviewer's file",
+			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section, and the reviewer's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want.RolePromptPaths)
 		}
 		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))

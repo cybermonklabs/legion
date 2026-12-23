@@ -85,6 +85,10 @@ func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) htt
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 			return
 		}
+		if d.ciStore != nil && !d.ciStore.CacheServable() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": "ci cache refilling"})
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
