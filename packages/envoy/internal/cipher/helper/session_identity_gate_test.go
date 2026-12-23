@@ -75,8 +75,6 @@ func TestOnlyARecordOfThisBootRePinsItsProcess(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "sessions.json")
-			// A process that IS alive, recorded with the pid and start ticks it really has:
-			// after a reboot, matching those two is all an unrelated process can do.
 			live := sleeper(t)
 			pid := live.Process.Pid
 			ticks, err := StartTicks(pid)
@@ -97,9 +95,7 @@ func TestOnlyARecordOfThisBootRePinsItsProcess(t *testing.T) {
 			recs[0].BootID = tc.bootID(recs[0].BootID)
 			writeRecords(t, state, recs)
 
-			// This test asserts only whether the process was re-pinned or parked, so the
-			// fake broker needs no enrollment seeded for it.
-			r := startRig(t, state) // startRig runs Recover
+			r := startRig(t, state)
 			sess := r.srv.Registry.Get(pid)
 			if tc.rePinned {
 				if sess == nil {
@@ -201,8 +197,6 @@ func TestAProcessComingBackWhileItsSessionRetiresFindsTheIdentity(t *testing.T) 
 			defer wg.Done()
 			<-start
 			reg.Retire(old, func(cur identity) (Record, bool) {
-				// The record the helper's own park function builds (Server.dormantRecord),
-				// so this race runs against the record production parks, key and all.
 				gone := time.Now()
 				rec, err := reg.record(old, cur)
 				if err != nil {
@@ -228,8 +222,6 @@ func TestAProcessComingBackWhileItsSessionRetiresFindsTheIdentity(t *testing.T) 
 
 		switch {
 		case adm.Held:
-			// The live session still held the name; the caller is told to retry, and the
-			// retire that follows parks the identity for it.
 		case adm.Won:
 			if !adm.Took {
 				t.Fatal("a process coming back after its session retired was admitted with NO record: the identity it left behind is stranded")
@@ -283,8 +275,6 @@ func TestAReclaimedIdentityKeepsItsEnrollmentID(t *testing.T) {
 	if got := sess.identity().Thumbprint; got != thumbprintOf(t, key) {
 		t.Fatal("the reclaimed session must sign with the recorded key")
 	}
-	// What a restart in this window would read: the live record, which must carry the
-	// enrollment the session took back rather than an empty one.
 	if err := r.srv.Registry.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +285,6 @@ func TestAReclaimedIdentityKeepsItsEnrollmentID(t *testing.T) {
 	if len(recs) != 1 || recs[0].EnrollmentID != "enr-before" {
 		t.Fatalf("the saved record is %+v, want one naming enr-before", recs)
 	}
-	// And what the gate was holding back does land: the inherited enrollment is confirmed by a
-	// renew the session signs alone, which is why the reply above had to be read before it.
 	release()
 	waitFor(t, func() bool {
 		held := sess.identity()
@@ -334,8 +322,6 @@ func TestANamedRecordWithNoEnrollmentIsStillParked(t *testing.T) {
 	if err != nil || kept == nil || !kept.Equal(key) {
 		t.Fatalf("the parked record must still carry the session's key (%v)", err)
 	}
-	// And the session coming back takes it: the broker's idempotent enroll answers that key
-	// under that runtime id with whatever row it already has.
 	id := testSessionID
 	if resp := r.call(t, Request{Op: "register", WaitSeconds: 10, SessionID: &id}); !resp.OK {
 		t.Fatalf("register: %+v", resp)
@@ -373,8 +359,6 @@ func TestARegisterThatFailsLeavesTheIdentityWhereItWas(t *testing.T) {
 		key := parkedRecord(t, state)
 		r := startRig(t, state)
 		seedEnrollment(r.fake, "enr-before", thumbprintOf(t, key), SessionRuntimeID(testSessionID))
-		// register resolves and admits the victim pid, then re-reads the peer and finds it
-		// names another process: the admission is undone, and the record must go back with it.
 		victim := sleeper(t)
 		impostor := sleeper(t)
 		peer, err := PinPID(impostor.Process.Pid)
@@ -398,8 +382,6 @@ func TestARegisterThatFailsLeavesTheIdentityWhereItWas(t *testing.T) {
 			t.Fatal(err)
 		}
 		reg.Park(dormantRecordFor(t, 1000, testSessionID, "enr-before", key))
-		// A root that already owns the pid's tree: the registration loses the race and gets
-		// that session's reply instead, having built nothing and taken nothing.
 		root := namedSession(t, 3000, "other-session", nil)
 		reg.Add(root)
 		reg.parent = func(pid int) (int, error) {
@@ -475,10 +457,6 @@ func reclaimedIdentityRigAmending(t *testing.T, amend func(*Record)) (*rig, *ecd
 	}
 	r := newRigOn(t, state)
 	gate, release := testGate(t)
-	// The confirming renew this gate holds is a FIRST confirmation, so the helper bounds it
-	// (DefaultFirstConfirmBound, 3 s). That bound is armed on this rig's own clock, which no row
-	// moves unless it is the bound it reads, so the rows that hold the gate across the
-	// confirmation and release it cannot race it at all, however loaded the host.
 	r.fake.mu.Lock()
 	r.fake.renewGate = gate
 	r.fake.mu.Unlock()
@@ -511,7 +489,7 @@ func reclaimedIdentityRigRefusingRenew(t *testing.T) *rig {
 	t.Helper()
 	r, _, _, release := reclaimedIdentityRig(t)
 	r.fake.mu.Lock()
-	r.fake.refuseRenewNext = 1 // 401 ENROLLMENT_NOT_LIVE, the broker's one verdict that a row has ended
+	r.fake.refuseRenewNext = 1
 	r.fake.mu.Unlock()
 	release()
 	return r
@@ -579,9 +557,6 @@ func requireReclaimable(t *testing.T, r *rig, key *ecdsa.PrivateKey) {
 	}
 }
 
-// Session ownership must survive ancestry races, renames and registration failures without
-// handing the identity to another process or revoking the enrollment its holder keeps.
-
 // TestTheAncestryWinnerIsRefusedToAPeerWhosePIDChanged: a registration whose pid turns out to be
 // inside a session another root won still has to prove its peer is who it said. Without that
 // check the registration's --session-id — and the dormant key and enrollment kept for it — would
@@ -594,21 +569,15 @@ func TestTheAncestryWinnerIsRefusedToAPeerWhosePIDChanged(t *testing.T) {
 	key := parkedRecord(t, state)
 	r := startRig(t, state)
 	seedEnrollment(r.fake, "enr-before", thumbprintOf(t, key), SessionRuntimeID(testSessionID))
-	if root := r.call(t, Request{Op: "register", WaitSeconds: 5}); !root.OK { // this test process
+	if root := r.call(t, Request{Op: "register", WaitSeconds: 5}); !root.OK {
 		t.Fatalf("register root: %+v", root)
 	}
-	victim := sleeper(t) // a child of this process, so inside that root's tree
+	victim := sleeper(t)
 	impostor := sleeper(t)
 	peer, err := PinPID(impostor.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The first walk — register's own Root(pid) — must MISS and the admission's must FIND, or
-	// the registration never reaches the branch this test is about: it takes the fresh-admission
-	// path instead, where a different peer check refuses it. So the victim's parent is hidden
-	// from the first question asked about it and shown to every later one. A reviewer's mutation
-	// proved this matters: with the victim hidden from both walks, removing the winner branch's
-	// peer check left this test passing.
 	var walks atomic.Int32
 	hidden := func(pid int) (int, error) {
 		if pid == victim.Process.Pid && walks.Add(1) == 1 {
@@ -639,13 +608,11 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 		t.Fatal(err)
 	}
 	sess.setEnrolledAt("enr-old", sess.identity().Generation)
-	renewed := sess.identity() // what Broker.Renew signed
+	renewed := sess.identity()
 	if renewed.EnrollmentID != "enr-old" || !renewed.Confirmed {
 		t.Fatalf("the session must hold enr-old, confirmed: %+v", renewed)
 	}
 
-	// The rename lands while that renew is in flight, giving the session a dormant identity's
-	// key and the enrollment that key holds.
 	reclaimedKey, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -657,7 +624,6 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 		t.Fatalf("the renamed session holds %q, want the reclaimed enr-kept", got)
 	}
 
-	// Now the old renew's refusal arrives.
 	if id, applied := sess.markLapsedAt(renewed, "the broker refused this session's renew"); applied {
 		t.Fatalf("a refusal for enr-old lapsed the session's current enrollment as %q", id)
 	}
@@ -667,7 +633,6 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 	if got := sess.lapsed(); got != "enr-old" {
 		t.Fatalf("the lapsed id is %q, want enr-old, the one the rename retired", got)
 	}
-	// A refusal that really is for the identity the session holds still applies.
 	if id, applied := sess.markLapsedAt(sess.identity(), "refused"); !applied || id != "enr-kept" {
 		t.Fatalf("a refusal for the current enrollment must lapse it: %q %v", id, applied)
 	}
@@ -682,7 +647,7 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 func TestTheBlockingEnrollmentTakesTheLapsedSlot(t *testing.T) {
 	t.Parallel()
 	sess := namedSession(t, 1000, testSessionID, nil)
-	sess.adoptLapsed("enr-old-pid") // what a rename retired: the old runtime's enrollment
+	sess.adoptLapsed("enr-old-pid")
 	orphans := takeLapsed(sess, []string{"enr-blocking", "enr-other"}, true)
 	if got := sess.lapsed(); got != "enr-blocking" {
 		t.Fatalf("the lapsed slot holds %q, want the blocking enr-blocking", got)
@@ -690,7 +655,6 @@ func TestTheBlockingEnrollmentTakesTheLapsedSlot(t *testing.T) {
 	if len(orphans) != 2 || orphans[0] != "enr-old-pid" || orphans[1] != "enr-other" {
 		t.Fatalf("orphans %v, want the displaced enr-old-pid and enr-other", orphans)
 	}
-	// With nothing blocking, an occupied slot is left alone.
 	other := namedSession(t, 1001, testSessionID, nil)
 	other.adoptLapsed("enr-old-pid")
 	if got := takeLapsed(other, []string{"enr-spare"}, false); len(got) != 1 || got[0] != "enr-spare" {
@@ -712,7 +676,6 @@ func TestNamingASessionThatHasLeftIsNotASuccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Never added to the registry: exactly what a session retired a moment ago looks like.
 	resp, refused := r.srv.adoptSessionID(context.Background(), sess, testSessionID)
 	if !refused || resp.Code != CodeNotASession {
 		t.Fatalf("naming a session that has left the registry got %+v (refused %v), want NOT_A_SESSION", resp, refused)
@@ -721,8 +684,6 @@ func TestNamingASessionThatHasLeftIsNotASuccess(t *testing.T) {
 		t.Fatal("a session that has left the registry must not be renamed")
 	}
 }
-
-// A returning session must retain its identity through transient failures.
 
 // TestATransientRenewFailureDoesNotCostTheInheritedEnrollment: the renew that confirms an
 // inherited enrollment is the one thing standing between a session and a fresh identity, so
@@ -734,15 +695,9 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	key := parkedRecord(t, state)
 	r := newRigOn(t, state)
-	// Pin the caller by pid, as reclaimedIdentityRig does: this tests the confirming renew,
-	// not socket peer discovery, which needs SO_PEERPIDFD and is unavailable on gVisor.
 	r.callerPID.Store(int64(os.Getpid()))
 	start := r.clock.Now()
 	r.login(t)
-	// The broker holds enr-before for this runtime id but will NOT answer an enroll with it:
-	// its conflict is keyed on (launcher credential, runtime id), not on the key's thumbprint,
-	// so a machine that has logged in again is refused 409 rather than handed the same row.
-	// Seeding byTP as well would let a fall-through to the enroll pass unnoticed.
 	r.fake.mu.Lock()
 	r.fake.enrolled["enr-before"] = thumbprintOf(t, key)
 	r.fake.runtimeIDToID[SessionRuntimeID(testSessionID)] = "enr-before"
@@ -750,24 +705,12 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	r.fake.mu.Unlock()
 
 	id := testSessionID
-	// The register waits for the session to enroll or for its 5 s on the server's fake
-	// (waitForRegister), and the confirming renew the 503 failed retries a second later on that
-	// same fake (confirmInherited's retry), which nothing has moved from its start. So the row
-	// sends the register, fires that retry once it is armed, and only then reads the answer.
-	// The first confirm's bound (DefaultFirstConfirmBound on the same fake) is no longer pending
-	// then: confirmInherited cancels it as the first attempt returns, before retryUntilStop
-	// arms the retry.
 	const waitSeconds = 5
 	wait := waitSeconds * time.Second
 	replies := sendCall(t, r.sock, Request{Op: "register", SessionID: &id, WaitSeconds: waitSeconds})
 	retry := start.Add(time.Second)
 	r.clock.AwaitArmedAt(t, "the inherited enrollment's confirming renew retried 1 s after the 503", retry)
 	before := moveTo(r.clock, retry)
-	// A retried renew that fails too arms the next retry 2 s on (confirmInherited's retryUntilStop), which
-	// nothing in the row fires, and fails the row at once. The register's own waits run out on the
-	// fake: the connection's deadlines, armed before the register made its session
-	// (registerWaits), and its wait, armed from start, or from the retry where the register's
-	// handler reached it only after the move.
 	ownWaits := registerWaits(start, wait)
 	awaitOnFake(t, r.clock, "the register's answer, or its session enrolled, once the confirming renew's retry ran", before, func(at time.Time) bool {
 		return ownWaits(at) || at.Equal(retry.Add(wait))
@@ -816,20 +759,14 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	}
 	sess.setEnrolledAt("enr-kept", sess.identity().Generation)
 	served := sess.identity().Generation
-	sess.wakeEnroll() // the rename's wake, left over from before enr-kept was confirmed
+	sess.wakeEnroll()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan bool, 1)
 	start := r.clock.Now()
 	go func() { done <- r.srv.renewLoop(ctx, sess, start.Add(time.Hour), served) }()
-	// The loop waits for its renew a third of the way into the hour's lease.
 	r.clock.AwaitArmedAt(t, "the renew loop's wait, a third of the way into its lease", start.Add(time.Hour/3))
-	// A minute on, a wake for the identity the loop renews comes again, as the one left over did.
-	// Whichever of the two it takes after the move, a loop that went back to its wait arms its
-	// next renew a third of the way into what is left of the lease then: a moment of its own, which
-	// a loop that acted on a wake and returned never arms, and which no wait armed before the move
-	// is due at.
 	r.clock.Advance(time.Minute)
 	sess.wakeEnroll()
 	r.clock.AwaitArmedAt(t, "the renew loop's wait, armed again after the left-over wake", start.Add(time.Minute+(time.Hour-time.Minute)/3))
@@ -839,7 +776,6 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	default:
 	}
 
-	// A wake for an identity that really has moved on still ends the loop at once.
 	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), nil, "", "named") {
 		t.Fatal("rename")
 	}
@@ -857,7 +793,7 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 func TestARevokeFinishingAfterARenameLeavesTheBlockingID(t *testing.T) {
 	t.Parallel()
 	sess := namedSession(t, 1000, testSessionID, nil)
-	sess.adoptLapsed("enr-old") // the id whose revoke is in flight
+	sess.adoptLapsed("enr-old")
 	takeLapsed(sess, []string{"enr-blocking"}, true)
 	if sess.clearLapsedIf("enr-old") {
 		t.Fatal("the finished revoke cleared a slot that no longer held its id")
@@ -865,8 +801,6 @@ func TestARevokeFinishingAfterARenameLeavesTheBlockingID(t *testing.T) {
 	if got := sess.lapsed(); got != "enr-blocking" {
 		t.Fatalf("the lapsed slot holds %q, want the blocking enr-blocking", got)
 	}
-	// The stale enroll's answer arrives next: it names the runtime the session has left, so it
-	// blocks nothing and must not take the slot from the one that does.
 	if sess.adoptLapsed("enr-stale") {
 		t.Fatal("a stale enroll's id displaced the blocking one")
 	}
@@ -888,8 +822,6 @@ func TestARevokeFinishingAfterARenameLeavesTheBlockingID(t *testing.T) {
 func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, filepath.Join(t.TempDir(), "sessions.json"))
-	// enr-blocking is live under the runtime id the session is about to be renamed to, so a
-	// fresh enroll for that runtime is refused until it is revoked.
 	seedEnrollment(r.fake, "enr-blocking", "tp-blocking", SessionRuntimeID(testSessionID))
 	key, err := proof.NewKey()
 	if err != nil {
@@ -904,28 +836,24 @@ func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 
 	gate, release := testGate(t)
 	r.fake.mu.Lock()
-	r.fake.enrollGate = gate // the session's first enroll, for its old runtime id, waits here
+	r.fake.enrollGate = gate
 	r.fake.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go r.srv.enrollLoop(ctx, sess)
 
-	// Wait until that enroll is in flight: past the generation check, blocked at the gate.
 	waitFor(t, func() bool {
 		r.fake.mu.Lock()
 		defer r.fake.mu.Unlock()
 		return r.fake.enrollArrivals >= 1
 	})
-	// The rename lands while it is in flight, reclaiming the blocking enrollment into the slot.
 	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), key, "", "named while enrolling") {
 		t.Fatal("rename")
 	}
 	takeLapsed(sess, []string{"enr-blocking"}, true)
-	release() // the in-flight enroll now returns an id for the runtime the session has left
+	release()
 
-	// At HEAD the session enrols under its new name; with the blocker overwritten it never
-	// does, because the blocker it dropped keeps refusing the new runtime's enroll.
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
 	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
 		t.Fatalf("the session enrolled under %q, want its new name's runtime id", got)
@@ -960,11 +888,10 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sess.adoptLapsed("enr-old") // the id whose revoke the loop runs first
+	sess.adoptLapsed("enr-old")
 	r.srv.Registry.Add(sess)
 	t.Cleanup(func() { r.srv.Registry.Remove(sess) })
 
-	// Hold the removal of enr-old at the gate until the rename has landed under it.
 	gate, open := testGate(t)
 	r.fake.mu.Lock()
 	r.fake.revokeFirstGate = gate
@@ -983,7 +910,7 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 		t.Fatal("rename")
 	}
 	takeLapsed(sess, []string{"enr-blocking"}, true)
-	open() // the revoke of enr-old finishes now, after the rename it raced
+	open()
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
 	if got := sess.RuntimeID(); got != SessionRuntimeID(testSessionID) {
@@ -1018,7 +945,6 @@ func TestARegisterForASessionTheRegistryNoLongerHoldsIsRefused(t *testing.T) {
 		{"no name at all", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Never added to the registry: exactly what a session retired a moment ago is.
 			sess := namedSession(t, 4242, testSessionID, nil)
 			sess.setEnrolledAt("enr-kept", sess.identity().Generation)
 			resp, refused := r.srv.adoptSessionID(context.Background(), sess, tc.sessionID)
@@ -1035,16 +961,15 @@ func TestARegisterForASessionTheRegistryNoLongerHoldsIsRefused(t *testing.T) {
 // nothing live holds and the sweep is about to revoke.
 func TestARegisterWaitingWhenItsSessionRetiresIsNotASuccess(t *testing.T) {
 	t.Parallel()
-	r := newRigOn(t, "") // its clock never moves, so only the retire can end the wait below
-	r.login(t)           // logged in, so the reply actually waits
+	r := newRigOn(t, "")
+	r.login(t)
 	sess, err := newSession(4242, 1, "testhost:4242:1", testSessionID, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.srv.Registry.Add(sess) // live and unenrolled, so the wait does not return at once
+	r.srv.Registry.Add(sess)
 	done := make(chan Response, 1)
 	go func() { done <- r.srv.registerReply(sess, 5*time.Second) }()
-	// Retire it while the reply is mid-wait; Remove closes its stop, which wakes the wait.
 	r.srv.Registry.Remove(sess)
 	if resp := testwait.Receive(t, "registerReply to return once its session retired", done); resp.OK || resp.Code != CodeNotASession {
 		t.Fatalf("a register whose session retired mid-wait got %+v, want NOT_A_SESSION", resp)

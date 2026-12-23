@@ -62,18 +62,17 @@ expect.extend(reportableJestDomMatchers());
 // The per-test deadline is the `--timeout` of the command line that runs the file: 60000 on the
 // `test:web` script, which runs `web/src` and which `test:web:cold` and `test:web:late-reads` run
 // with one more preload, read under load and written in `package.json`'s `"//"` note, but for
-// `web/src/app-sign-out.test.tsx`, which `test`'s third command runs alone through `test:web`
+// `web/src/app-sign-out.test.tsx`, which `test`'s second command runs alone through `test:web`
 // with `--timeout 410000` after the script's own (Bun takes the last `--timeout` of a command
-// line); and 60000 on `test:harness`, which runs `e2e/__tests__`. Bun's own default is 5000 ms,
-// which a lane test failed on a 2-core pod, where it read 4.45 s idle and 6.55 s loaded: "the
-// Playwright config refuses a --workers that is not the lane count", of
-// `e2e/__tests__/harness-lanes.test.ts`, a file pull request #3435 later deleted. The flag
-// carries it rather than a `jest.setTimeout` here,
+// line); and 60000 on `test:harness`, which runs the few Bun tests under `e2e/`. Bun's own default
+// is 5000 ms, which a lane test failed on a 2-core pod, where it read 4.45 s idle and 6.55 s
+// loaded, in a file pull request #3435 later deleted. The flag carries it rather than a
+// `jest.setTimeout` here,
 // for two measured reasons: a preload's deadline is not dependable, since a 6 s probe in a
 // directory run started by hand ended "this test timed out after 5000ms" three times of three
 // with two scratch files beside it and passed with one, and what file of a run kept it and what
-// file lost it did not reproduce the same way twice; and the `e2e/__tests__` lane loads no
-// preload at all, so there the flag is the only deadline a row gets unless it sets its own.
+// file lost it did not reproduce the same way twice; and `test:harness` loads no preload at all,
+// so there the flag is the only deadline a row gets unless it sets its own.
 // `test:web` also preloads `@legion/test-fixtures/row-deadline`, which keeps the deadline each
 // row's waits end by. The flag neither cuts nor raises a deadline a row sets for itself, measured
 // in both directions rather than assumed: a row carrying `}, 500)` that slept 1.2 s failed at
@@ -81,12 +80,9 @@ expect.extend(reportableJestDomMatchers());
 // under `bun test --timeout 200`. So a row's own deadline takes the flag's place whether it is
 // larger or smaller, and the waits below, which read the flag, would then end by a deadline the
 // row does not have. That is why no row or hook under `web/src` sets one, nor calls
-// `setDefaultTimeout`, but the eight rows of `useIssueDrafts.exploration.test.ts`: they share one
-// exploration that takes minutes, and wait on nothing else (that file and the note say why). In
-// `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
-// `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
-// waits for, or a number with its reason on the line directly above it. What lowering a flag
-// would cut is every row of its command that sets none.
+// `setDefaultTimeout`, but the seven rows of `useIssueDrafts.exploration.test.ts`: they share
+// one exhaustive replay that uses no deadline-aware wait. Lowering the flag affects rows that
+// do not set a deadline of their own.
 //
 // The wait budget is set as each wait starts, from the row's own deadline. Every `waitFor` and
 // `findBy*` runs inside Testing Library's `asyncWrapper` and reads `asyncUtilTimeout` as the wait
