@@ -65,7 +65,9 @@ private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
     all_goals first
     | exact parentReleasedNotCurrent m bad _ (by assumption)
     | exact parentReleasedNoCancellation m bad _ (by assumption) (by assumption) (by assumption)
-    | exact parentReleasedNoStaleRefusal m bad _ (by intro h; rw [h] at *; contradiction) (by assumption)
+    | (have sent := ‹(fleet (quiet m bad n)).engine.pending _ = some _›
+       have owed := parentReleasedNoStaleRefusal m bad _ (fun absent => by cases sent.symm.trans absent)
+       exact owed (by assumption))
     | (cases ‹Move _ _ _ _› <;> first | exact required | (cases bad <;> contradiction))
     | (cases bad <;> contradiction)
   case admission =>
@@ -104,7 +106,9 @@ private theorem noAudit {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
   cases bad <;> cases move <;> first
   | exact noTimed (by assumption) required
   | contradiction
-  | exact parentReleasedRowsInactive m true _ _ (by assumption) (by assumption)
+  | (have live := ‹World.currentArchitect _ _ _›
+     have ended := attemptsEnded (m := m) (bad := true) (n := n) live.2
+     cases ended)
 
 private theorem noObserved {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t label}
     (step : RuleRunner.Step (parentForkRules bad) (quiet m bad n) p e t)
