@@ -26132,11 +26132,9 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     const context = sessionContext(sessionID);
     try {
       await fixture.handlers.get("session_start")?.({}, context);
-      const started = Date.now();
-      await waitFor(
-        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok,
-        started + 30_000,
-        "the session's registration"
+      await until(
+        "the session's registration",
+        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok
       );
       const registration = {
         session_id: sessionID,
