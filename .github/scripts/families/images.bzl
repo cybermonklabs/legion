@@ -67,6 +67,7 @@ _CI_IMAGES_PACKAGE_DATA = [
 
 def images_targets():
     """Declares the targets."""
+
     # Job test-arm64: the Bun pin check.
     tool_harness_test(
         name = "check_bun_version_test",
@@ -205,7 +206,7 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
     # Job test-arm64: the fetch of a row's executable for scripts and tests outside
@@ -220,7 +221,7 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
     # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
@@ -232,7 +233,7 @@ def images_targets():
             "mirror-ci-tools.sh",
             "test-lib.sh",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["tar"],
     )
 
     # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
@@ -345,9 +346,7 @@ def images_targets():
         tags = ["no-sandbox"],
     )
 
-    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
-    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
-    # own. Each fixture holds the check's two Python readers, as the checkout does.
+    # The go.work.sum check uses a fixture workspace, a local file proxy, and the pinned Go SDK.
     tool_harness_test(
         name = "check_go_work_sum_test",
         src = "check-go-work-sum.test.sh",
@@ -358,7 +357,7 @@ def images_targets():
             "workflow_paths.py",
             "//packages/daemon:go.mod",
         ],
-        tools = _PYYAML,
+        tools = _PYYAML + ["go_sdk"],
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
@@ -459,5 +458,5 @@ def images_targets():
             "@proof_sdk_offline_fetch//:fetch",
             "//:bun_install_inputs",
         ],
-        tools = ["bun"],
+        tools = ["bun", "tar"],
     )

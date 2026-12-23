@@ -9,12 +9,13 @@ load(":families/ci_run.bzl", "CI_LEG_TEST_DATA", "CI_LEG_TEST_ENV")
 
 def github_targets():
     """Declares the targets."""
+
     # Job test-arm64: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It
     # judges real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive-if-local, so
     # Bazel runs it alone. Its real Runner.Worker case passes over under Bazel, whose server is no
     # child of the step: ci-leg.sh prepare runs that case on its step's shell in the leg that holds
     # this target.
-    harness_test(
+    tool_harness_test(
         name = "gh_read_test",
         src = "gh-read.test.sh",
         data = native.glob(["testdata/gh-read/**"]) + [
@@ -31,6 +32,7 @@ def github_targets():
             "cpu:16",
             "exclusive-if-local",
         ],
+        tools = ["gh"],
     )
 
     # Job test-arm64: the harness pool ci.yaml's pr-title job queues its quality report through, and
@@ -153,7 +155,7 @@ def github_targets():
 
     # Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded
     # histories.
-    harness_test(
+    tool_harness_test(
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
@@ -164,6 +166,7 @@ def github_targets():
             "//:.github/workflows/ci.yaml",
             "//:.github/workflows/main-bypass-check.yaml",
         ],
+        tools = ["yq"],
     )
 
     # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,
