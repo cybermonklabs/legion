@@ -75,12 +75,13 @@ source "$repo_root/.github/scripts/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+unset LEGION_BASE_SHA CI_COMPARISON_KIND GITHUB_ACTIONS
 
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
   mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
-  cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$tree/bazel/"
+  cp "$script_dir"/{test-inventory.sh,bazel_patterns.py,size_ratchet.py} "$tree/bazel/"
   touch "$tree/pkg/BUILD.bazel"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
   echo '{"workspaces": ["web"]}' > "$tree/package.json"
@@ -90,6 +91,7 @@ make_tree() {
   echo patch > "$tree/patches/one.patch"
   echo sum > "$tree/pkg/go.sum"
   echo lock > "$tree/MODULE.bazel.lock"
+  printf 'test:ci --test_timeout=60,300,900,4200\n' > "$tree/.bazelrc"
   local fixture changed
   for fixture in go-sum:pkg/go.sum module-bazel-lock:MODULE.bazel.lock; do
     changed=${fixture#*:}
@@ -120,6 +122,7 @@ for path, body in files.items():
 PY
 actual=$work/real-graph
 make_tree "$actual"
+: > "$actual/bazel/test-size-exceptions.tsv"
 : > "$actual/MODULE.bazel"
 cat > "$actual/pkg/rule.bzl" <<'BZL'
 def _test_impl(ctx):
@@ -148,6 +151,7 @@ load(":rule.bzl", "sh_test")
 
 sh_test(
     name = "owned_test",
+    size = "small",
     srcs = $sources,
     tags = ["bun-no-install", "bun-runner"],
 )
@@ -282,19 +286,35 @@ inner() {
 # every lock input but those the `<label> <target>` lines of missing name for it. Its output is in
 # $work/<name>.out and its status in $work/<name>.status.
 run() {
-  local name=$1 checkout=${2:-$tree} status=0 dir=$work/$1 target
+  local name=$1 checkout=${2:-$tree} status=0 dir=$work/$1 target small
+  small=$(set_attr size '"stringValue":"small"')
   [ -e "$dir/held" ] || echo '//pkg:a.test.sh' > "$dir/held"
   [ -e "$dir/bun" ] || echo '//pkg:a_bun_test' > "$dir/bun"
   touch "$dir/missing"
   {
     cat "$dir/rules.jsonl"
-    [ ! -s "$dir/held" ] || rule //pkg:held_test sh_test "$(set_attr data "\"stringListValue\":$(json_list < "$dir/held")")"
+    [ ! -s "$dir/held" ] || rule //pkg:held_test sh_test "$small" "$(set_attr data "\"stringListValue\":$(json_list < "$dir/held")")"
     while read -r target; do
       graph_rule "$target" sh_test \
         "$(printf '%s\n' "${LOCK_INPUTS[@]}" | while read -r label; do grep -qxF "$label $target" "$dir/missing" || echo "$label"; done | json_list)" \
-        '[]' "$BUN_TAGS"
+        '[]' "$BUN_TAGS" "$small"
     done < "$dir/bun"
   } > "$dir/answer.jsonl"
+  if [ -f "$dir/exceptions" ]; then
+    cp "$dir/exceptions" "$checkout/bazel/test-size-exceptions.tsv"
+  else
+    # File, lock and wrapper fixtures need a matching head list.
+    PYTHONPATH="$script_dir" python3 -B - "$dir/answer.jsonl" > "$checkout/bazel/test-size-exceptions.tsv" <<'PY'
+import sys
+
+from bazel_patterns import RuleGraph
+from size_ratchet import graph_budgets
+
+for label, budget in graph_budgets(RuleGraph.load(sys.argv[1]), []).items():
+    if budget.exceptional():
+        print(label, *budget.fields(), sep="\t")
+PY
+  fi
   STUB_DIR=$dir BAZEL=$work/bazel "$checkout/bazel/test-inventory.sh" ${INVENTORY_ARGS[@]+"${INVENTORY_ARGS[@]}"} \
     > "$work/$name.out" 2>&1 || status=$?
   echo "$status" > "$work/$name.status"
@@ -772,4 +792,13 @@ check "it names the fixture and the test its answer lost" \
 check "it names a fixture whose changed file git tracks no more" \
   "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/module-bazel-lock.txt: its change edits gone/MODULE.bazel.lock, which git tracks no more")"
 check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
+
+echo "test size ratchet through the inventory command"
+pair > "$(case_dir ratchet_shell)/rules.jsonl"
+rule //pkg:new_medium sh_test "$(set_attr tags '"stringListValue":["manual"]')" >> "$work/ratchet_shell/rules.jsonl"
+printf '//pkg:x_test\tlarge\teternal\t900\n' > "$work/ratchet_shell/exceptions"
+run ratchet_shell
+check "the unlisted medium test fails" "$(is "$(cat "$work/ratchet_shell.status")" 1)"
+check "the shell exposes the ratchet diagnostic" \
+  "$(contains "$(cat "$work/ratchet_shell.out")" '^::error::test size ratchet: //pkg:new_medium: unlisted test budget')"
 summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, and the lock inputs and bazel-diff's lock answers to the tests that read them"
