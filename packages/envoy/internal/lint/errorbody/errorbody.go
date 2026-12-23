@@ -154,20 +154,12 @@ func isRefusalMap(pass *analysis.Pass, lit *ast.CompositeLit) bool {
 //   - a local variable of a basic type, so no method takes its address, declared with a success's
 //     status, assigned nothing but such statuses, and whose address is never taken, so nothing
 //     else can write it;
-//   - a parameter, held as such a local is, of an unexported function of the package that is
-//     called at least once, each call passing a success's status there, and never used as a
-//     value, through which a call the rule cannot see could pass any status: another package can
-//     call an exported function, and an interface a method;
 //   - a call of a function of the package whose one result is unnamed, so no deferred call can
 //     rewrite it, and each of whose return statements gives a success's status.
 type statuses struct {
 	pass *analysis.Pass
-	// decls is each function of the pass's files by its object, and calls each call of one by its
-	// name, both read once a proof needs them.
+	// decls is each function of the pass's files by its object, read once a proof needs it.
 	decls map[*types.Func]*ast.FuncDecl
-	calls map[*ast.Ident]*ast.CallExpr
-	// uses is each identifier that names a function of the package, by that function.
-	uses map[*types.Func][]*ast.Ident
 	// open is each variable and function a proof is under way for, so a proof that comes back to
 	// one proves nothing.
 	open map[types.Object]bool
@@ -205,8 +197,8 @@ func (s *statuses) successOnly(expr ast.Expr) bool {
 	return false
 }
 
-// variable reports whether each value v holds is a success's status: v is a local variable or a
-// parameter that statuses accepts.
+// variable reports whether each value v holds is a success's status: v is a local variable that
+// statuses accepts.
 func (s *statuses) variable(v *types.Var) bool {
 	if v.IsField() || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() || s.open[v] {
 		return false
@@ -228,11 +220,6 @@ func (s *statuses) variable(v *types.Var) bool {
 	s.open[v] = true
 	defer delete(s.open, v)
 	declared, only := false, true
-	if f, ok := scope.(*ast.FuncDecl); ok {
-		if at, ok := parameterIndex(s.pass, f, v); ok {
-			declared, only = true, s.passed(f, at)
-		}
-	}
 	names := func(e ast.Expr) bool {
 		id, ok := ast.Unparen(e).(*ast.Ident)
 		return ok && s.pass.TypesInfo.ObjectOf(id) == v
@@ -268,46 +255,6 @@ func (s *statuses) variable(v *types.Var) bool {
 	return declared && only
 }
 
-// parameterIndex is the index of v among the parameters of f, and false where v is none of them
-// or is a variadic one, whose calls pass a slice.
-func parameterIndex(pass *analysis.Pass, f *ast.FuncDecl, v *types.Var) (int, bool) {
-	at := 0
-	for _, field := range f.Type.Params.List {
-		for _, name := range field.Names {
-			if pass.TypesInfo.Defs[name] == v {
-				_, variadic := field.Type.(*ast.Ellipsis)
-				return at, !variadic
-			}
-			at++
-		}
-		if len(field.Names) == 0 {
-			at++
-		}
-	}
-	return 0, false
-}
-
-// passed reports whether f is an unexported function, not a method, that the package calls at
-// least once and never uses as a value, each call passing a success's status as its parameter at.
-func (s *statuses) passed(f *ast.FuncDecl, at int) bool {
-	fn, ok := s.pass.TypesInfo.Defs[f.Name].(*types.Func)
-	if !ok || f.Recv != nil || fn.Exported() {
-		return false
-	}
-	s.index()
-	uses := s.uses[fn]
-	if len(uses) == 0 {
-		return false
-	}
-	for _, use := range uses {
-		call := s.calls[use]
-		if call == nil || len(call.Args) != fn.Signature().Params().Len() || !s.successOnly(call.Args[at]) {
-			return false
-		}
-	}
-	return true
-}
-
 // returned reports whether call is a call of a function of the package whose one result is
 // unnamed and each of whose return statements gives a success's status.
 func (s *statuses) returned(call *ast.CallExpr) bool {
@@ -320,8 +267,7 @@ func (s *statuses) returned(call *ast.CallExpr) bool {
 	if results.Len() != 1 || results.At(0).Name() != "" || s.open[fn] {
 		return false
 	}
-	s.index()
-	f := s.decls[fn]
+	f := s.decl(fn)
 	if f == nil || f.Body == nil {
 		return false
 	}
@@ -340,32 +286,19 @@ func (s *statuses) returned(call *ast.CallExpr) bool {
 	return only
 }
 
-// index reads, once, each function the pass's files declare, each use of one, and each call that
-// names its function by an identifier.
-func (s *statuses) index() {
-	if s.decls != nil {
-		return
-	}
-	s.decls = make(map[*types.Func]*ast.FuncDecl)
-	s.calls = make(map[*ast.Ident]*ast.CallExpr)
-	s.uses = make(map[*types.Func][]*ast.Ident)
-	for _, file := range s.pass.Files {
-		ast.Inspect(file, func(node ast.Node) bool {
-			switch node := node.(type) {
-			case *ast.FuncDecl:
-				if fn, ok := s.pass.TypesInfo.Defs[node.Name].(*types.Func); ok {
-					s.decls[fn] = node
-				}
-			case *ast.CallExpr:
-				if id, ok := ast.Unparen(node.Fun).(*ast.Ident); ok {
-					s.calls[id] = node
-				}
-			case *ast.Ident:
-				if fn, ok := s.pass.TypesInfo.Uses[node].(*types.Func); ok && fn.Pkg() == s.pass.Pkg {
-					s.uses[fn] = append(s.uses[fn], node)
+// decl is the declaration of fn among the pass's files, nil where they hold none.
+func (s *statuses) decl(fn *types.Func) *ast.FuncDecl {
+	if s.decls == nil {
+		s.decls = make(map[*types.Func]*ast.FuncDecl)
+		for _, file := range s.pass.Files {
+			for _, d := range file.Decls {
+				if f, ok := d.(*ast.FuncDecl); ok {
+					if obj, ok := s.pass.TypesInfo.Defs[f.Name].(*types.Func); ok {
+						s.decls[obj] = f
+					}
 				}
 			}
-			return true
-		})
+		}
 	}
+	return s.decls[fn]
 }

@@ -5,6 +5,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -13,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
-// byteTransports lists functions or writer types that pass on a response
-// already written elsewhere, at the status it was written with. It does not exempt their own
-// JSON encodes of a refusal-shaped body.
+// byteTransports lists functions or writer types that answer at the status a kept or held answer
+// recorded, never at one they choose, so their writes are not judged by their status. It does not
+// exempt their own JSON encodes of a refusal-shaped body.
 var byteTransports = map[string]map[string]string{
 	"request_keys.go": {
 		"replayStoredAnswer": "replays bytes already written for this request key",
@@ -35,6 +36,11 @@ var byteTransports = map[string]map[string]string{
 
 const githubProxyTransportReason = "passes on GitHub's own REST status and bytes, not a Dispatch refusal"
 
+// jsonWriters are api's functions that write body, their third argument, as a JSON answer at
+// status, their second, which their caller chooses: each call of one is judged by the status and
+// the body it passes, and the function's own writes are not judged by their status.
+var jsonWriters = []string{"WriteJSON", "writeIssueSummariesJSON"}
+
 type write struct {
 	call   *ast.CallExpr
 	writer ast.Expr
@@ -51,6 +57,7 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 	inFunction := func(path, functionName string) bool {
 		return pkg == path && function != nil && function.Recv == nil && name == functionName
 	}
+	writesCallersStatus := slices.ContainsFunc(jsonWriters, func(writer string) bool { return inFunction(report.APIPackage, writer) })
 	var callsInBody []*ast.CallExpr
 	assignments := make(map[types.Object][]ast.Expr)
 	assign := func(lhs, rhs []ast.Expr) {
@@ -129,9 +136,9 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 		if pkg == report.APIRefusalPackage {
 			continue
 		}
-		if calls(pass, call, report.APIPackage, "WriteJSON") && len(call.Args) == 3 {
-			if proof.refusal(call.Args[1]) && transportOf(pass, function) == "" {
-				report.Reportf(pass, call.Pos(), "WriteJSON with an error status, or one read at run time that is not always a 2xx: use the shared refusal writer")
+		if writer := jsonWriter(pass, call); writer != "" && len(call.Args) == 3 {
+			if !writesCallersStatus && proof.refusal(call.Args[1]) && transportOf(pass, function) == "" {
+				report.Reportf(pass, call.Pos(), "%s with an error status, or one read at run time that is not always a 2xx: use the shared refusal writer", writer)
 			}
 			if !builder && (hasRefusalFields(pass.TypesInfo.TypeOf(call.Args[2])) || hasRefusalFields(pass.TypesInfo.TypeOf(origin(call.Args[2])))) {
 				reportRefusalStruct(pass, call.Pos())
@@ -185,8 +192,7 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 			reportRefusalStruct(pass, w.call.Pos())
 		}
 	}
-	// This generic encoder is checked at calls to api.WriteJSON instead.
-	if inFunction(report.APIPackage, "WriteJSON") {
+	if writesCallersStatus {
 		return
 	}
 	for _, header := range headers {
@@ -213,6 +219,16 @@ func checkWrites(pass *analysis.Pass, proof *statuses, node ast.Node, function *
 			break
 		}
 	}
+}
+
+// jsonWriter is the name of the function of jsonWriters that call calls, "" for any other call.
+func jsonWriter(pass *analysis.Pass, call *ast.CallExpr) string {
+	for _, name := range jsonWriters {
+		if calls(pass, call, report.APIPackage, name) {
+			return name
+		}
+	}
+	return ""
 }
 
 func reportRefusalStruct(pass *analysis.Pass, pos token.Pos) {

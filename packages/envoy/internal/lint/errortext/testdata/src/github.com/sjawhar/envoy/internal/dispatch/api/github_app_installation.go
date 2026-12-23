@@ -13,7 +13,7 @@ func getAppInstallation(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, GitHubAppUnconfigured, errNoAppKey.Error())                                  // allowed: Dispatch-authored sentinel at the allowed site
 	writeHandlerError(w, r, &apiError{code: GitHubAppUnconfigured, message: errNoAppKey.Error()}) // allowed: a literal names its code in its code field
 	refused := &apiError{code: GitHubAppUnconfigured, message: "fixed"}
-	refused.message = errNoAppKey.Error() // allowed: the literal that defines refused names its code
+	refused.message = errNoAppKey.Error() // want `error text in a refusal message`
 	writeHandlerError(w, r, refused)
 }
 

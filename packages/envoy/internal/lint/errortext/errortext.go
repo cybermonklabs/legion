@@ -114,8 +114,7 @@ type site struct {
 	at   token.Pos     // where it is reported: its call, its literal, or the field it stores into
 	call *ast.CallExpr // nil for an apiError literal or a store into one's message
 	// code is the expression that names the refusal's code: the call's argument the sink names,
-	// or the code field of the literal, or of the literal that defines the apiError a store's
-	// message goes into; nil where there is none.
+	// or the literal's code field; nil where there is none, as for a store into a message.
 	code   ast.Expr
 	owner  string
 	file   string
@@ -211,28 +210,15 @@ func (a *analysisState) refusalSites() map[token.Pos]site {
 // the position of its message field, where SSA stores the message (siteOf). ok is false for any
 // other literal, and for one whose refusal goes nowhere (dropped).
 func (a *analysisState) literalSite(lit *ast.CompositeLit) (key token.Pos, s site, ok bool) {
-	key, code, ok := a.apiErrorFields(lit)
-	if !ok || !key.IsValid() {
-		return token.NoPos, site{}, false
-	}
-	if store, ok := a.stores[key]; ok && dropped(store, literalSink) {
-		return token.NoPos, site{}, false
-	}
-	return key, site{at: lit.Pos(), sink: literalSink, code: code}, true
-}
-
-// apiErrorFields reads lit where it is an apiError literal: the position of its message field,
-// token.NoPos where it sets none, and the expression of its code field, nil where it sets none.
-// ok is false for any other literal.
-func (a *analysisState) apiErrorFields(lit *ast.CompositeLit) (message token.Pos, code ast.Expr, ok bool) {
 	named, _ := types.Unalias(a.pass.TypesInfo.TypeOf(lit)).(*types.Named)
 	if named == nil || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != report.APIPackage || named.Obj().Name() != apiErrorType {
-		return token.NoPos, nil, false
+		return token.NoPos, site{}, false
 	}
 	fields, _ := named.Underlying().(*types.Struct)
 	if fields == nil {
-		return token.NoPos, nil, false
+		return token.NoPos, site{}, false
 	}
+	s = site{at: lit.Pos(), sink: literalSink}
 	for i, element := range lit.Elts {
 		name, value, pos := "", element, element.Pos()
 		if pair, keyed := element.(*ast.KeyValueExpr); keyed {
@@ -246,19 +232,25 @@ func (a *analysisState) apiErrorFields(lit *ast.CompositeLit) (message token.Pos
 		}
 		switch name {
 		case apiErrorMessage:
-			message = pos
+			key = pos
 		case apiErrorCode:
-			code = value
+			s.code = value
 		}
 	}
-	return message, code, true
+	if !key.IsValid() {
+		return token.NoPos, site{}, false
+	}
+	if store, ok := a.stores[key]; ok && dropped(store, literalSink) {
+		return token.NoPos, site{}, false
+	}
+	return key, s, true
 }
 
 // assignedSite is the site of sel where it is the message field of an apiError that an
 // assignment stores into, keyed by the position of the field's name, where SSA stores the message
-// (siteOf). Its code is that of the literal that defines the apiError's variable
-// (definingLiteral), nil where none does. ok is false for any other selector. Unlike a literal, a
-// store is judged whatever becomes of its apiError, which another function may have built.
+// (siteOf). It names no code, so only an entry of the allow list that names none allows it. ok is
+// false for any other selector. Unlike a literal, a store is judged whatever becomes of its
+// apiError, which another function may have built.
 func (a *analysisState) assignedSite(sel *ast.SelectorExpr, stack []ast.Node) (key token.Pos, s site, ok bool) {
 	if len(stack) == 0 || !a.messageField(sel) {
 		return token.NoPos, site{}, false
@@ -267,11 +259,7 @@ func (a *analysisState) assignedSite(sel *ast.SelectorExpr, stack []ast.Node) (k
 	if assign == nil || !slices.Contains(assign.Lhs, ast.Expr(sel)) {
 		return token.NoPos, site{}, false
 	}
-	s = site{at: sel.Pos(), sink: literalSink}
-	if lit := a.definingLiteral(sel.X, stack); lit != nil {
-		_, s.code, _ = a.apiErrorFields(lit)
-	}
-	return sel.Sel.Pos(), s, true
+	return sel.Sel.Pos(), site{at: sel.Pos(), sink: literalSink}, true
 }
 
 // messageField reports whether sel selects the message field of api's apiError, through whatever
@@ -299,74 +287,6 @@ func (a *analysisState) messageField(sel *ast.SelectorExpr) bool {
 		}
 	}
 	return false
-}
-
-// definingLiteral is the composite literal that defines the variable base names, with := or var,
-// where base is an identifier of a variable of the function in stack that nothing else assigns and
-// whose address is never taken; nil otherwise.
-func (a *analysisState) definingLiteral(base ast.Expr, stack []ast.Node) *ast.CompositeLit {
-	id, _ := ast.Unparen(base).(*ast.Ident)
-	if id == nil {
-		return nil
-	}
-	v, _ := a.pass.TypesInfo.Uses[id].(*types.Var)
-	var scope ast.Node
-	for _, node := range stack {
-		if f, ok := node.(*ast.FuncDecl); ok {
-			scope = f
-			break
-		}
-	}
-	if v == nil || scope == nil {
-		return nil
-	}
-	var lit *ast.CompositeLit
-	defined, other := 0, false
-	define := func(value ast.Expr) {
-		defined++
-		value = ast.Unparen(value)
-		if pointer, ok := value.(*ast.UnaryExpr); ok && pointer.Op == token.AND {
-			value = ast.Unparen(pointer.X)
-		}
-		lit, _ = value.(*ast.CompositeLit)
-	}
-	names := func(e ast.Expr) bool {
-		name, ok := ast.Unparen(e).(*ast.Ident)
-		return ok && a.pass.TypesInfo.ObjectOf(name) == v
-	}
-	ast.Inspect(scope, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.ValueSpec:
-			for i, name := range node.Names {
-				switch {
-				case a.pass.TypesInfo.Defs[name] != v:
-				case len(node.Values) == len(node.Names):
-					define(node.Values[i])
-				default:
-					other = true
-				}
-			}
-		case *ast.AssignStmt:
-			for i, lhs := range node.Lhs {
-				switch {
-				case !names(lhs):
-				case node.Tok == token.DEFINE && len(node.Lhs) == len(node.Rhs) && a.pass.TypesInfo.Defs[lhs.(*ast.Ident)] == v:
-					define(node.Rhs[i])
-				default:
-					other = true
-				}
-			}
-		case *ast.UnaryExpr:
-			other = other || node.Op == token.AND && names(node.X)
-		case *ast.RangeStmt:
-			other = other || node.Key != nil && names(node.Key) || node.Value != nil && names(node.Value)
-		}
-		return true
-	})
-	if defined != 1 || other {
-		return nil
-	}
-	return lit
 }
 
 // siteOf is the site inst makes, if any, and the values its sink counts: a call's arguments, less

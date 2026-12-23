@@ -105,53 +105,23 @@ func assignedCall(w http.ResponseWriter, created bool) {
 	_ = json.NewEncoder(w).Encode(successBody{})
 }
 
-// A parameter's status is a success's where its function is an unexported function of the
-// package, called at least once, every call passing a success's status there, and never used as
-// a value, through which a call the rule cannot see could pass any status. Another package can
-// call an exported function, and an interface a method.
-func writeSummaries(w http.ResponseWriter, status int) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status) // allowed: every call of writeSummaries passes a 2xx
-	_, _ = w.Write([]byte("[]"))
+// writeIssueSummariesJSON writes at the status its caller passes, as WriteJSON does: each call is
+// judged by that status, and its own writes are not.
+func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []string) {
+	if issues == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status) // allowed: the status of each call is judged
+		_, _ = w.Write([]byte("null\n"))
+		return
+	}
+	WriteJSON(w, status, issues) // allowed: the status of each call is judged
 }
 
-func summaries(w http.ResponseWriter, created bool) {
-	writeSummaries(w, http.StatusOK)
-	writeSummaries(w, createdStatus(created))
-}
-
-func writeAnswered(w http.ResponseWriter, status int) {
-	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
-}
-
-func writeRead(w http.ResponseWriter, status int) {
-	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
-}
-
-func writeHeld(w http.ResponseWriter, status int) {
-	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
-}
-
-var heldWriter = writeHeld
-
-func WriteExported(w http.ResponseWriter, status int) {
-	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
-}
-
-type answerer struct{}
-
-func (answerer) write(w http.ResponseWriter, status int) {
-	WriteJSON(w, status, successBody{}) // want `^errorbody: WriteJSON with an error status`
-}
-
-func answers(w http.ResponseWriter, read int) {
-	writeAnswered(w, http.StatusOK)
-	writeAnswered(w, http.StatusConflict)
-	writeRead(w, http.StatusOK)
-	writeRead(w, read)
-	writeHeld(w, http.StatusOK)
-	WriteExported(w, http.StatusOK)
-	answerer{}.write(w, http.StatusOK)
+func summaries(w http.ResponseWriter, created bool, read int) {
+	writeIssueSummariesJSON(w, http.StatusOK, nil)          // allowed: a constant 2xx
+	writeIssueSummariesJSON(w, createdStatus(created), nil) // allowed: each return of createdStatus is a constant 2xx
+	writeIssueSummariesJSON(w, http.StatusNotFound, nil)    // want `^errorbody: writeIssueSummariesJSON with an error status, or one read at run time that is not always a 2xx: use the shared refusal writer$`
+	writeIssueSummariesJSON(w, read, nil)                   // want `^errorbody: writeIssueSummariesJSON with an error status`
 }
 
 // A Content-Type a refusal form names is JSON, whichever form, so a raw write after it is judged as
