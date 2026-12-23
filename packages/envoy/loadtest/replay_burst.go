@@ -19,7 +19,6 @@ const (
 	burstSuffix  = " (window-end burst)"
 )
 
-// The shell accepts decimal counts, including leading zeroes. flag.Int would read those as octal.
 type replayBurstCount int
 
 func (n replayBurstCount) String() string { return strconv.Itoa(int(n)) }
@@ -58,7 +57,6 @@ func (r *windowEndBurstRecord) failure() error {
 	return fmt.Errorf("replay window-end burst: %d of %d writes answered 2xx, %d failed, %d late", r.OK, r.Issues, r.Failed, r.Late)
 }
 
-// Read the seed titles of open issues the replay cannot close or change.
 func readWindowEndBurstIssues(ctx context.Context, conn *pgx.Conn, n int, replayKeys []string) ([]windowEndBurstIssue, error) {
 	rows, err := conn.Query(ctx, `
 		select key, title from public.issues
@@ -82,7 +80,6 @@ func readWindowEndBurstIssues(ctx context.Context, conn *pgx.Conn, n int, replay
 	return issues, nil
 }
 
-// These writes use the run's bearer, but none of the replay's action, pacing or end-state records.
 func runWindowEndBurst(ctx context.Context, a *api, issues []windowEndBurstIssue, winStart, winEnd time.Time) windowEndBurstRecord {
 	record := windowEndBurstRecord{Issues: len(issues), Suffix: burstSuffix}
 	if len(issues) == 0 {

@@ -141,8 +141,6 @@ func requirePerRowCopyEnabled(t *testing.T, database *store.Store) {
 	}
 }
 
-// requireUpkeepTriggersEnabled fails unless each search upkeep trigger of embeddings and
-// embedding_queue, which every item batch turns off and on, stands enabled after the seed.
 func requireUpkeepTriggersEnabled(t *testing.T, database *store.Store) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select c.relname::text || '.' || t.tgname::text || ' ' || t.tgenabled::text
@@ -517,8 +515,6 @@ func TestTheBatchCopyReadsEmbeddingsByItsKeyOnTheGenericPlan(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, `analyze public.embeddings`); err != nil {
 				t.Fatalf("analyze embeddings before the vector step: %v", err)
 			}
-			// The rows the vector step writes, read before it: each of its batches deletes its
-			// windows from embedding_queue, where embeddedRows reads them.
 			run := &seedRun{database: database, sizes: sizes, plan: newPlan(sizes, newLegionPlan(sizes))}
 			var err error
 			if rowKinds, ids, err = run.embeddedRows(ctx); err != nil {

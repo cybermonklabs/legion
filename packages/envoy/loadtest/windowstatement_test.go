@@ -8,17 +8,6 @@ import (
 	"testing"
 )
 
-// The pg-statements-window-*.sample fixtures are the collector's own files, reduced as
-// jq '{reset: .reset, kept: {window: .kept.window}}' reduces a step's pg-statements.json. They were
-// captured before a comparison ran, from loadgen pg-statements of this tree with
-// -keep window='insert into embedding_window_states' on the pgserver 16.2 Postgres this stack ran
-// before its native PostgreSQL 18, with pg_stat_statements built from PostgreSQL 16.2's source and
-// preloaded, over statements shaped like each build's write of an owner's windows (refs/blocks.go
-// at main and at the head) on stand-in tables: base and head each from a reset that worked, and
-// reset-failed right after the head's, by a role with pg_read_all_stats whose reset the server
-// refused (permission denied, SQLSTATE 42501), so its counters hold the head's calls.
-
-// windowStatementIn runs loadgen window-statement on the step directory dir and reads what it wrote.
 func windowStatementIn(t *testing.T, dir string) windowStatementReport {
 	t.Helper()
 	if err := runWindowStatement([]string{"-step", dir}); err != nil {
@@ -31,7 +20,6 @@ func windowStatementIn(t *testing.T, dir string) windowStatementReport {
 	return report
 }
 
-// stepHolding is a step directory holding name with content.
 func stepHolding(t *testing.T, name string, content []byte) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -41,15 +29,9 @@ func stepHolding(t *testing.T, name string, content []byte) string {
 	return dir
 }
 
-// TestTheWindowStatementReportSumsItsRows: where the collector's reset worked, the calls and the
-// total are the sums over the kept rows and the mean is the total over the calls; a file that
-// keeps no row reports no call and no mean; after a failed reset, a stack with no
-// pg_stat_statements, or a collector that kept nothing under kept.window, the step has no figure;
-// and a comparison step whose collector wrote neither its file nor its refusal fails.
 func TestTheWindowStatementReportSumsItsRows(t *testing.T) {
 	for _, tc := range []struct {
 		fixture string
-		// The sums of the fixture's two kept rows.
 		calls   int64
 		totalMs float64
 	}{
@@ -130,14 +112,6 @@ func TestTheWindowStatementReportSumsItsRows(t *testing.T) {
 	}
 }
 
-// TestAComparisonStepReportsTheWindowStatement reads a head comparison step that a fresh stack ran:
-// stack.sh start preloaded pg_stat_statements on the native PostgreSQL 18, and run-step.sh
-// ran the step under LOADTEST_COMPARISON_REPORTS=1 with --window-end-burst 20.
-// LOADTEST_COMPARISON_STEP names that step's directory, such as one of the comparison Job's head-N
-// archives unpacked; the test needs no stack itself, which is why it runs only where one ran. The
-// collector found the extension at 1.12, the default version PostgreSQL 18 ships, and kept the
-// window statement, the step recorded no refusal, and its report gives the window statement's calls
-// and mean.
 func TestAComparisonStepReportsTheWindowStatement(t *testing.T) {
 	dir := os.Getenv("LOADTEST_COMPARISON_STEP")
 	if dir == "" {

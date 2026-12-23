@@ -21,13 +21,8 @@ workspace_sources(name = "tree")
 # keep
 OPENAPI_DOCUMENT = ["TestOpenAPIDocumentLive"]
 
-# No target holds the failover drill, which runs with go test in a build Job
-# (bazel/test-inventory.sh says why).
 # gazelle:exclude proof_failover_test.go
 
-# The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
-# transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
-# nothing beside them.
 # keep
 ALONE = [
     "TestAProcessReportsASilentNATSCutWithinSeconds",
@@ -43,16 +38,12 @@ ALONE = [
     "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
 ]
 
-# These cases need a real autovacuum worker. Their own server launches one promptly without
-# changing the lock timeout Dispatch uses against it.
 # keep
 AUTOVACUUM = [
     "TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater",
     "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
 ]
 
-# These cases spend their time on real deadlines or on the smallest supported connection
-# budget. Keep their serial work from accumulating in the ordinary shards.
 # keep
 PROCESS_BOUNDS = [
     "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
@@ -65,19 +56,12 @@ MIGRATE_BOUNDS = [
     "TestMigrateWaitTimesOutNamingEveryMissingPrerequisite",
 ]
 
-# The rows that run builds of envoy-dispatch no go_binary stands for, which :checkout_builds makes
-# (checkout_builds.bzl): one with a Go overlay of a block schema a version ahead
-# (older_build_test.go), and one stamped with the commit of the files it is built from, whose
-# answers it holds to the committed OpenAPI entries (legion_observations_process_test.go).
-# dispatch_checkout_builds_test runs them, in the sandbox.
 # keep
 CHECKOUT_BUILDS = [
     "TestAnOlderBuildServesOverANewerStoreSchema",
     "TestLegionObservationsProcess",
 ]
 
-# Whole-process merge bot proofs. Run the wall-clock next-poll bound in a separate invocation
-# from the parallel staging and results cases.
 # keep
 MERGE_BOT_RUNTIME = [
     "TestMergeBotOneJobLandRead",
@@ -89,31 +73,17 @@ MERGE_BOT_RUNTIME = [
 # keep
 MERGE_BOT_RECOVERY = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"]
 
-# The boot refusal rows run separately with two PostgreSQL extension configurations.
 # keep
 TEXTSEARCH_REFUSALS = ["TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds"]
 
-# The fill-length check's start of the server at scale, on the copy of the coverage corpus that
-# packages/envoy/scripts/coverage-scale.sh makes and DISPATCH_COVERAGE_FILL_URL names, which no CI
-# configuration gives: dispatch_test skips it and dispatch_measurements_test, tagged manual and
-# ci-excluded, runs it by hand, so no CI run reports its skip as a pass.
 # keep
 MEASUREMENTS = ["TestTheServerFillsTheCoverageCountsAtScale"]
 
-# The event store's tests in this package (event_store_boot_test.go, event_store_repositories_test.go):
-# Dispatch, or its Postgres, on the event store. These tests run in event_store_containers_test.
 # keep
 EVENT_STORE = [
     "TestDispatchEventStore",
 ]
 
-# The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
-# its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
-# the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
-# native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
-# (step_boot_test.go).
 # keep
 _STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
@@ -125,14 +95,9 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build tag serverTag (main_test.go) gives cmdtest.
 # keep
 _SERVER_TAG = "testhooks"
 
-# ENVOY_TEST_BINARIES (internal/cmdtest): every build those tests ask for, by command name and
-# flags. The unstamped envoy-dispatch is cmdtest.Build's with _SERVER_TAG, and github-native-cost
-# is the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped
-# build's flags are cmdtest.StampedCommand's with that tag.
 # keep
 _PLAIN_BINARY = {
     "binaries": [{
@@ -171,11 +136,6 @@ _TEST_BINARIES = [
     for binary, stamp in _STAMPED.items()
 ]
 
-# What the external two-build scenarios read beyond their inner test's data: the
-# sources of the commands they build with the host go in the checkout (envoy-dispatch, and the
-# broker twobuild_forward_repair_test.go builds) and the module files that go reads, and the
-# dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with the packages it
-# imports.
 # keep
 _TWO_BUILD_DATA = [
     ":commands_go_srcs",
@@ -187,8 +147,6 @@ _TWO_BUILD_DATA = [
 
 go_library(
     name = "dispatch_lib",
-    # Every .go file of the directory but the tests: a file added later is in the library with no
-    # edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(
         ["*.go"],
         exclude = ["*_test.go"],
@@ -310,10 +268,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The go_binary builds below: dispatch_test_plain, unstamped, for the tests of this
-# module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
-# and the stamped dispatch_test_* below. Each is built with testhooks; :dispatch, the production
-# build, has no tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",
@@ -394,22 +348,12 @@ go_binary(
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
-# The sources of the server's package and of every package of this repository it imports
-# (bazel/go:srcs.bzl), which :checkout_builds and :dispatch_go_sources build from.
 # keep
 go_srcs(
     name = "dispatch_go_srcs",
     deps = [":dispatch_test_plain"],
 )
 
-# The three builds CHECKOUT_BUILDS and MERGE_BOT_RUNTIME take, made by one action Bazel caches from
-# :dispatch_go_srcs and the workspace's module files, with the declared module tree and no network
-# (checkout_builds.bzl, checkout-builds.sh): envoy-dispatch-newer, with an overlay of schema raised
-# a version and declaring the typed block newer (newer-blocks.json, the bytes the test holds to a go
-# test run's); envoy-dispatch-observations, stamped with COMMIT, the commit of those files made a
-# git repository of one commit as the source_tree_git tool makes its tree; and
-# envoy-dispatch-runtime-inactive, that stamped build with an overlay of the merge bot's bot.go
-# that logs each step it completes. The three share the action's Go build cache.
 # keep
 dispatch_checkout_builds(
     name = "checkout_builds",
@@ -421,7 +365,6 @@ dispatch_checkout_builds(
     schema = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
 )
 
-# The data shared by dispatch_test and event_store_containers_test.
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
@@ -431,23 +374,16 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_plain",
-    # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
-    # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
-    # (merge_bot_runtime_control_anchors_test.go).
     "//:.github/workflows/ci.yaml",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
-    # TestTheRecordNamesItsChosenModel reads the committed measurement as data.
     "//packages/envoy/going:decision_models.json",
-    # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go of
-    # internal/dispatch/api.
     "//packages/envoy/internal/dispatch/api:go_files",
     "//packages/envoy/internal/dispatch/docs:all_files",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
-    # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
     "//packages/envoy/internal/dispatch/checkapply:go_files",
     "//packages/envoy/internal/dispatch/mergebot:go_files",
     "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
@@ -456,7 +392,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    # event_store_boot_test.go's cases of the event store.
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
@@ -465,12 +400,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
 go_test(
     name = "dispatch_test",
     size = "medium",  # keep
-    # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
-    # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test,
-    # dispatch_merge_bot_runtime_test and event_store_containers_test run, all untagged, so a
-    # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
         anchored(ALONE + AUTOVACUUM + PROCESS_BOUNDS + MIGRATE_BOUNDS + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + MERGE_BOT_RECOVERY + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE + OPENAPI_DOCUMENT),
@@ -478,13 +408,9 @@ go_test(
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 300,  # keep
     embed = [":dispatch_lib"],
-    # Every build of a command its tests ask cmdtest for is a declared binary (_TEST_BINARIES), so
-    # no test runs the host go, and it runs in the sandbox with the Postgres its services start.
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
     shards = 24,  # keep
-    # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
-    # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/agentloop",
@@ -669,11 +595,6 @@ go_test_part(
     ],
 )
 
-# The driver receives each service and binary independently. The receiver
-# starts no browser and never touches the dashboard or the released CLI.
-# Each test below carries issue_create_inner's args and data, which go_test_part
-# gives the inner, and issue-create.sh passes the args on to it
-# (bazel/test-inventory.sh).
 # keep
 _ISSUE_CREATE_DATA = [
     "issue-create.sh",
@@ -751,7 +672,6 @@ with_tools_test(
     ],
 )
 
-# Measure the full-margin case separately; its low GC target costs more CPU than other edits.
 # keep
 _FULL_MARGIN_MEMORY_TESTS = ["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]
 
@@ -761,7 +681,6 @@ _MEMORY_HISTORY_TESTS = ["TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeave
 # keep
 _MEMORY_DECODE_CAP_TESTS = ["TestVersionsPastTheDecodeCapRebuildTheDocument"]
 
-# These write-limit tests need no copy of the heavyweight documents other tests share.
 # keep
 _MEMORY_WRITE_LIMIT_TESTS = [
     "TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold",
@@ -797,8 +716,6 @@ go_test_part(
     deadline = 3600,
 )
 
-# History fixtures compete for the same process slots as the memory windows. Run them on their
-# own PostgreSQL server so the writes and readers do not queue behind unrelated cases.
 # keep
 go_test_part(
     name = "dispatch_memory_history_test",
@@ -829,9 +746,6 @@ go_test_part(
     ],
 )
 
-# The tests of dispatch_test's //go:build multiprocess files, in its build with that tag. It takes
-# dispatch_test's declared binaries (its env), the fleet's and the Legion facts' stamped builds
-# among them, and the Postgres its services start, in the sandbox.
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
@@ -860,8 +774,6 @@ go_test_part(
     env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
 )
 
-# ALONE, with nothing else running beside its bounds (exclusive-if-local). It takes dispatch_test's
-# declared binaries and the Postgres its services start, in the sandbox.
 # keep
 go_test_part(
     name = "dispatch_alone_test",
@@ -934,7 +846,6 @@ go_test_part(
     ],
 )
 
-# Both refusal cases use the pinned PostgreSQL distribution.
 # keep
 go_test_part(
     name = "dispatch_textsearch_refusals_test",
@@ -959,7 +870,6 @@ go_test_part(
     services = ["postgres"],
 )
 
-# MEASUREMENTS, by hand only: tagged manual and ci-excluded, so no CI selection names it.
 # keep
 go_test_part(
     name = "dispatch_measurements_test",
@@ -979,12 +889,6 @@ go_test_part(
     ],
 )
 
-# CHECKOUT_BUILDS: its tests take envoy-dispatch-newer, envoy-dispatch-observations and the COMMIT
-# the second is stamped with from :checkout_builds (DISPATCH_CHECKOUT_BUILDS), and the unstamped
-# envoy-dispatch from :dispatch_test_plain (ENVOY_TEST_BINARIES), so they run no go command and
-# read no source tree; it runs on dispatch_test's Postgres, in the sandbox. On x86_64, sampling
-# its process tree with a 0.1 s pause between readings found a 3,921,472 KiB peak summed RSS
-# (shared pages count per process); the tag adds a tenth. A run averaged up to 1.67 CPUs.
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
@@ -996,10 +900,7 @@ go_test_part(
     data = [
         ":checkout_builds",
         ":dispatch_test_plain",
-        # TestLegionObservationsProcess holds the server's answers to the committed OpenAPI
-        # entries.
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
-        # TestAnOlderBuildServesOverANewerStoreSchema holds the older build's types to it.
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     ],
     deadline = 3600,
@@ -1013,18 +914,6 @@ go_test_part(
     ],
 )
 
-# MERGE_BOT_RUNTIME takes its servers, envoy-dispatch-observations and
-# envoy-dispatch-runtime-inactive, from :checkout_builds, and the worker and checker from their
-# go_binary rules. A planted control still builds the changed command with an overlay. The CLI runs
-# from the declared Bun install, and the checkout and source files remain available for those
-# controls. It builds nothing. These figures were read while it still ran its person-order cases at
-# once, which went with the person-order route, so they bound it from above: on a 4-CPU arm64 pod,
-# its process tree held at most 2,595 MB by summed PSS (each shared page split among the up to 407
-# processes that map it; their summed RSS, which counts it in each, read 15.1 GB), sampled with a
-# 0.1 s pause between readings (runs 20261221T060716Z-e429098076a0-f008 and
-# 20261221T060719Z-e429098076a0-eff0), and averaged 1.66 and 1.65 CPUs. So it reserves 2,900 MB,
-# that peak with a tenth more rounded up, and two CPUs.
-# Bound this target's service setup, tests, and cleanup without inheriting dispatch_test's hour.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
@@ -1082,7 +971,6 @@ go_test_part(
     ],
 )
 
-# EVENT_STORE runs the event store and Dispatch's Postgres in the sandbox.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -1105,46 +993,12 @@ go_test_part(
     ],
 )
 
-# The runner resolves the checkout from the declared pin, and refuses missing or copied pins; a
-# build or a tool the target holds needs no pin, and a runfile it does not hold is refused.
 harness_test(
     name = "dispatch_build_runner_test",
     src = "dispatch-build-runner.test.sh",
     data = ["//packages/envoy/scripts:dispatch-build-test.sh"],
 )
 
-# The two-build scenarios: dispatch_test's tests of one build tag, each against earlier builds
-# (dispatch_build_test, packages/envoy/scripts/defs.bzl). The twobuild scenarios share one inner
-# test, the basebuild one has its own; both inners are ci-inner and manual, so only these public
-# tests run them. Their 1,800 s deadline covers a build's preparation (a build of a release takes
-# about two minutes on a miss), the servers' start and the run.
-#
-# The cacheable scenarios, all but dispatch_twobuild_newest_release_test, hold every build they run
-# as a Bazel output and read nothing else of the machine: the pinned releases
-# (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
-# this tree's servers, CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
-# (dispatch_next_release_builds), this tree with each migration a lane row plants
-# (dispatch_planted_migration_builds), a Postgres server of their own and the pinned Bun. No row
-# builds anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change.
-# The newest-release scenario builds from git history with the host go in the checkout
-# (testcheckout), reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
-# _TWO_BUILD_DATA beyond its inner's data. Its current-build receipts (twobuild_consumption_test.go)
-# record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
-# puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
-# records, so a reader compares each receipt with it. No test reads it.
-#
-# release-comparison: the release route's population (a two-builds-previous dispatch runs these
-# with the previous build that dispatch names, TWO_BUILDS_PREVIOUS). A pull request leaves every
-# scenario out, as its timeout is eternal (deadline_timeout of the 1,800 s deadline); every other
-# run that reaches one runs it, and Bazel's cache answers a cacheable one whose inputs did not change.
-# The twobuild inner holds only what the twobuild rows read of this tree, beside the package's own
-# files: pmdoc's corpus and block manifest (twobuild_documents_test.go, twobuild_staged_test.go),
-# text's two reference tables (twobuild_documents_test.go), the store's migrations
-# (twobuild_migrations_test.go) and embedqueue's frozen coverage statements
-# (twobuild_upkeep_test.go). dispatch_test's data serves its other tests (ci.yaml, the docs, the
-# API's and the merge bot's Go files, the stamped builds), and would rerun the cacheable scenarios on
-# a change to what none of their rows reads. Each scenario adds what it reads beyond that: this
-# tree's builds (_CURRENT), or _TWO_BUILD_DATA for the host go of an external one.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
@@ -1163,9 +1017,6 @@ go_tagged_inner(
     tag = "twobuild",
 )
 
-# The basebuild inner holds what its one CI test, TestNoReadReachesTheDecisionsDocument, reads of
-# this tree beside the package's own files: the api package's Go files, which it parses, and text's
-# href table.
 # keep
 go_tagged_inner(
     name = "dispatch_basebuild_inner",
@@ -1177,14 +1028,8 @@ go_tagged_inner(
     tag = "basebuild",
 )
 
-# The commit this tree's builds carry in the cacheable scenarios: its stamped server, this tree's
-# own build's COMMIT, and the commit the rows read as this tree's (DISPATCH_CURRENT_COMMIT,
-# twoBuildCurrentSource). A commit read from git would give each commit its own key; this one names
-# no commit any release carries, so the rows still tell this tree from each release.
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 
-# This tree's envoy-dispatch stamped with _CURRENT_COMMIT: the stamped server the rows start beside
-# a release (cmdtest.BuildStamped), and the server of this tree's own build.
 # keep
 go_binary(
     name = "dispatch_test_current",
@@ -1195,12 +1040,8 @@ go_binary(
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
 
-# The commit the delivery-rank cutover row stamps a build of this tree with: rankCutoverStamp of
-# twobuild_delivery_rank_cutover_test.go, which that row asks cmdtest.BuildStamped for under the
-# command name envoy-dispatch-rank-cutover.
 _RANK_CUTOVER_STAMP = "6648664866486648664866486648664866486648"
 
-# This tree's envoy-dispatch stamped with _RANK_CUTOVER_STAMP.
 # keep
 go_binary(
     name = "dispatch_test_rank_cutover",
@@ -1211,8 +1052,6 @@ go_binary(
     x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
 )
 
-# This tree's own build, laid out as build-dispatch-build.sh lays out a release's: the earlier build
-# of dispatch_twobuild_same_test.
 dispatch_tree_build(
     name = "dispatch_current_build",
     blocks = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -1224,12 +1063,6 @@ dispatch_tree_build(
     web = "//packages/dispatch:web_dist",
 )
 
-# This tree's current side as the cacheable scenarios declare it (twoBuildCurrentSource): its
-# commit, its builds through cmdtest (ENVOY_TEST_BINARIES: the unstamped same-source control, the
-# stamped server, the delivery-rank cutover row's stamped build, and the seed the upkeep cold-start
-# rows run, twobuild_upkeep_test.go), its CLI bundle, its envoy-broker, release N+1 of each set of
-# migrations a next-release row edits (nextRelease, twobuild_migrations_test.go), and this tree
-# with each migration a lane row plants (candidateWithLaneMigration, twobuild_step_test.go).
 _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
     "ENVOY_TEST_BINARIES": json.encode([
@@ -1290,10 +1123,6 @@ _CURRENT_DECLARE = {
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
 
-# Release N+1 of each set of migrations a next-release row edits: this tree with those shipped
-# migrations edited in place, as a pull request edits one, built offline from this command's
-# sources (dispatch_next_release_build, packages/envoy/scripts/defs.bzl), stamped as this tree's
-# server is. The rows boot these; none builds.
 dispatch_next_release_build(
     name = "dispatch_next_release_builds",
     migrations = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
@@ -1305,10 +1134,6 @@ dispatch_next_release_build(
     stamp = _CURRENT_COMMIT,
 )
 
-# This tree with each migration a lane row plants added to the store's, a version after every
-# release so no earlier build has run it, built offline from this command's sources
-# (planted_migration_builds.bzl), unstamped and with testhooks as the row's go build -overlay
-# is. The rows run these; none builds.
 dispatch_planted_migration_builds(
     name = "dispatch_planted_migration_builds",
     migrations = "packages/envoy/internal/dispatch/store/migrations",
@@ -1328,13 +1153,6 @@ go_source_tree(
     ],
 )
 
-# The previous release: every test the twobuild tag adds, this tree beside the release
-# PREVIOUS_RELEASE_COMMIT pins, with the protocol-0 first-rollout build for the owner lock refusal
-# rows (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for
-# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback, the rank-first build
-# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go and the rollback floor
-# (ROLLBACK_FLOOR_COMMIT) for the step rows that run a release older than the migrate step
-# (twobuild_migrate_step_test.go, and forEachEarlierBuild's rows in twobuild_step_test.go).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -1359,15 +1177,6 @@ dispatch_build_test(
     tags = ["x86_64"],
 )
 
-# The newest release: every test the twobuild tag adds, this tree beside the newest
-# legion-envoy-v* release in main's history (or the commit a release dispatch names), which the pin
-# of dispatch_twobuild_previous_test can trail until the release-pin pull request merges.
-# It builds that release from git history, so it is external, and a merge group leaves it out
-# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its rows use
-# the PostgreSQL service this target starts, which logs crash call chains. The declared Go SDK
-# builds both revisions; the older one can fetch modules not in the current tree's proxy.
-# The current CLI bundle reads the node_modules bun_checkout publishes into the checkout.
-# The target reserves 5,600 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -1402,11 +1211,8 @@ dispatch_build_test(
     ],
 )
 
-# The stamp of this tree's server beside the base release: headBuildStamp of
-# previous_build_answer_test.go, the commit the basebuild rows ask cmdtest.BuildStamped for.
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"
 
-# This tree's envoy-dispatch stamped with _BASEBUILD_HEAD_STAMP.
 # keep
 go_binary(
     name = "dispatch_test_basebuild_head",
@@ -1417,11 +1223,6 @@ go_binary(
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
 
-# The decisions document against the base release at BASE_COMMIT
-# (packages/envoy/scripts/dispatch-build-pins.txt), linked as $TMPDIR/base-dispatch; the target
-# fails unless that one test passed.
-# resources:memory: its processes held 2,418 MB at once (run 50592398535's test-x86_64 (5), its
-# leg's `ci-leg: machine` line at 06:56:08Z), with a tenth more (INFRA-6469).
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
@@ -1453,13 +1254,6 @@ dispatch_build_test(
     test = "TestNoReadReachesTheDecisionsDocument",
 )
 
-# The same-build pairing: the twobuild tests again, with this tree's own build as the previous
-# build, so an assertion that holds only across a version boundary fails in the change that breaks
-# it rather than once a release carries that change. The owner lock refusal rows skip here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows, since DISPATCH_RANK_FIRST_BUILD is
-# unset, and the rollback-floor step rows, since DISPATCH_ROLLBACK_FLOOR_BUILD is unset.
-# Its builds held 3,362 MB at once (run 50592398535's test-x86_64 (13), 06:57:24Z),
-# so it reserves 3,700 MB and two CPUs.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
@@ -1481,8 +1275,6 @@ dispatch_build_test(
     ],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to
-# ci.yaml's job names.
 # keep
 exports_files(
     [
@@ -1493,7 +1285,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
@@ -1504,7 +1295,6 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_all_any_go_but_all_any_test_go_all_testdata_all",
@@ -1520,7 +1310,6 @@ filegroup(
     ],
 )
 
-# Files the component's setting inventory parses, excluding tests.
 # keep
 filegroup(
     name = "files_settings_any_go_but_all_any_test_go",
@@ -1535,7 +1324,6 @@ filegroup(
     ],
 )
 
-# The guide scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
 # keep
 filegroup(
     name = "reads_scripts_guides",
@@ -1543,8 +1331,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The status-frame traces //packages/proof-editor's tests/refusal-trace.test.ts reads by relative
-# path, named in its bun_test data.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -1552,12 +1338,6 @@ filegroup(
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
-# The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
-# binaries, as sources (bazel/go:srcs.bzl): the server the merge bot's staging proof builds with
-# the declared go in its tree (source_tree_git), and the two-build scenarios with the host go in
-# the checkout; the broker the two-build forward repair builds; the seed the two-build upkeep
-# scenarios build (twobuild_upkeep_test.go); and the merge window worker and checker the staging
-# proof builds beside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",
@@ -1570,12 +1350,6 @@ go_srcs(
     ],
 )
 
-# Job test-x86_64: "Check the OpenAPI document is generated from the route table", as the step runs
-# it: this binary's `openapi --check`, which renders both documents from the route table and
-# compares each with its committed entries, writing nothing, and exits 1 naming each entry that is
-# stale, missing or no longer emitted. harness.sh runs the binary from the root of a copy of the
-# runfiles, which hold the committed entries, and the subcommand finds them by walking up from
-# there, as it finds them from the root of the checkout in the step.
 # keep
 harness_test(
     name = "openapi_check",
@@ -1593,8 +1367,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-arm64: the control patch of issue-create-receiver.sh that mutates this command, applied
-# to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_issue_create_receiver_unknown_off",
@@ -1603,7 +1375,6 @@ go_control_test(
     patch = "//scripts:e2e/testdata/issue-create-receiver-unknown-off.patch",
 )
 
-# The nested models command validates these paths in the committed manifest.
 # keep
 exports_files(
     [

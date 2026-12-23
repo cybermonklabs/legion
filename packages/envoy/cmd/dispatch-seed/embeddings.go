@@ -43,9 +43,6 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 		}
 	}
 	at := baseTime.Add(seedSpan)
-	// The write triggers cannot be the source of pending issue text: they may already
-	// have been dropped. Read the final version of each primary spec, not its write marks.
-	// Keep the synthetic text time, but make the job due now, like a seeded window.
 	issueKeys := make([]string, min(batchRows, len(r.plan.issues)))
 	if err := r.inItemBatches(ctx, "issue embedding inputs", len(r.plan.issues), batchRows,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
@@ -139,8 +136,6 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("build the HNSW indexes: %w", err)
 	}
-	// No server runs during a seed. Its first activation fills the counts from
-	// these rows; replaying our marks would enqueue the seed's historical text.
 	if _, err := r.database.Pool.Exec(ctx, `delete from search_upkeep_marks where source = any($1)`, upkeep.OwnSources); err != nil {
 		return fmt.Errorf("clear the seed's search upkeep marks: %w", err)
 	}
@@ -152,14 +147,8 @@ func (r *seedRun) writeEmbeddings(ctx context.Context) error {
 	return nil
 }
 
-// windowAgeBatch is how many rows of embeddings rebuildWindowAges reads at a time.
 const windowAgeBatch = 10_000
 
-// rebuildWindowAges writes the window ages that the search upkeep triggers keep, and that each item
-// batch turned off, with the activation's own repair (upkeep.RefreshWindowAges) over every window.
-// A loadtest replay reads the ages table of a database made from a seed (replay.sh's reset analyzes
-// it, and the comparison's counters read it) before its server need have activated, so the seed
-// leaves the ages as the triggers would have.
 func (r *seedRun) rebuildWindowAges(ctx context.Context) error {
 	if r.upkeepTriggers.off == nil {
 		return nil

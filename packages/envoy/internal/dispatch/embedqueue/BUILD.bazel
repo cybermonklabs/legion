@@ -1,6 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestAWriteIsEmbeddedOnItsNotification",
@@ -9,9 +8,6 @@ ALONE = [
     "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
 ]
 
-# The coverage scale measurement creates and drops databases, so it needs a dedicated
-# PostgreSQL server. packages/envoy/scripts/coverage-scale.sh starts that server and
-# passes its URL in DISPATCH_COVERAGE_SCALE_URL.
 # keep
 MEASUREMENTS = [
     "TestCoverageStatementScale",
@@ -98,7 +94,6 @@ go_test(
         "testdata/main_route_coverage_statement.sql",
         "testdata/head_coverage_query.sql",
     ],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock/clocktest",
@@ -137,14 +132,12 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server embedqueue_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
 go_test_part(
     name = "embedqueue_measurements_test",
@@ -164,7 +157,6 @@ go_test_part(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// These controls are the reads the fix replaced.
 const (
 	ageFillBatchControl = `select kind, id from embeddings where kind in ` + refs.WindowKinds + `
 		and (kind, id) > ($1, $2) order by kind, id limit $3`
@@ -20,12 +19,6 @@ const (
 		and embedded_hash is distinct from content_hash and not dead order by kind, id limit $3`
 )
 
-// TestTheAgeFillsReadStartsAtItsCursor holds the age fill's batch read (AgeFillBatch) to a scan
-// of embeddings_pkey whose index condition is the cursor's row comparison alone. Postgres does
-// not start a scan at a row comparison that it holds beside `kind = ANY (...)`: the scan starts at
-// the first kind of the list, so each batch would read every key before its cursor. On a few rows
-// of embeddings with the statistics of production's table stated (activationReadStatistics), the
-// generic plan a cached statement settles on, sequential scans left on, reads embeddings so.
 func TestTheAgeFillsReadStartsAtItsCursor(t *testing.T) {
 	t.Parallel()
 	plan := activationReadPlan(t, "age_fill_batch", upkeep.AgeFillBatch,
@@ -41,14 +34,6 @@ func TestTheAgeFillsReadStartsAtItsCursor(t *testing.T) {
 		})
 }
 
-// TestTheReconcilesPendingReadUsesEmbeddingsPending holds the reconcile's read of the old shape's
-// pending rows (ReconcilePending) to a scan of embeddings_pending in that index's key order, whose
-// index condition is the cursor's row comparison alone. Postgres cannot estimate `embedded_hash
-// is distinct from content_hash` and expects nearly every row to match, so a read of the pending
-// rows in (kind, id) order is planned as a walk of embeddings_pkey with a heap fetch for every row,
-// which reads to the table's end where few rows are pending. On the fixture and statistics of
-// TestTheAgeFillsReadStartsAtItsCursor, the generic plan reads embeddings through
-// embeddings_pending alone, with no sort.
 func TestTheReconcilesPendingReadUsesEmbeddingsPending(t *testing.T) {
 	t.Parallel()
 	plan := activationReadPlan(t, "reconcile_pending", upkeep.ReconcilePending,
@@ -65,10 +50,6 @@ func TestTheReconcilesPendingReadUsesEmbeddingsPending(t *testing.T) {
 		})
 }
 
-// activationReadPlan is the generic plan of statement, a batch read of the activation, prepared
-// under name with the parameter types parameters and explained with literals, on 40 rows of
-// embeddings (eight of each kind the activation reads, half of them pending) with
-// activationReadStatistics stated.
 func activationReadPlan(t *testing.T, name, statement string, parameters, literals []string) json.RawMessage {
 	t.Helper()
 	database := storetest.Open(t)
@@ -93,10 +74,6 @@ func activationReadPlan(t *testing.T, name, statement string, parameters, litera
 	return explaintest.GenericPlan(t, ctx, connection, name, statement, parameters, literals)
 }
 
-// requireCursorScan holds every scan of embeddings in plan to a scan of index whose index
-// condition is the cursor's row comparison alone, row being its text up to the cursor's values,
-// and holds plan to no sort: such a scan starts at the cursor and reads the index in the
-// statement's own order, so the limit ends it.
 func requireCursorScan(t testing.TB, subject string, plan json.RawMessage, index, row string) {
 	t.Helper()
 	explaintest.LogPlan(t, subject, plan)
@@ -121,15 +98,6 @@ func requireCursorScan(t testing.TB, subject string, plan json.RawMessage, index
 	}
 }
 
-// activationReadStatistics states the statistics the plans of the activation's batch reads rest
-// on, those ANALYZE leaves on embeddings at production's size: 4,380,881 rows, none dead, 1,000
-// of them pending (embeddings_pending), 0.56 % of them issues and the rest windows, most of them
-// document and comment blocks. The planner reads a relation's rows as its reltuples over its
-// relpages times the pages it holds on disk (table_block_relation_estimate_size), so each
-// relation's relpages is stated as the pages the test's few rows take, and its reltuples as
-// production's. No statistics of embedded_hash or content_hash are stated, which leaves the
-// planner's estimate of `embedded_hash is distinct from content_hash` at nearly every row, the
-// estimate it makes with them.
 var activationReadStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'embeddings',
 	       'relpages', greatest(pg_relation_size('public.embeddings') / current_setting('block_size')::bigint, 1)::integer,

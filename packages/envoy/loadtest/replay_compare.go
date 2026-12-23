@@ -19,7 +19,6 @@ const (
 	baseEmbeddingRows = " from public.embeddings where embedded_hash is distinct from content_hash and not dead"
 	headEmbeddingRows = " from public.embedding_queue where not dead"
 
-	// Three batches of azureMaxBatchTexts (internal/dispatch/embed/azure.go).
 	minBaseReplayPending = 3 * 96
 )
 
@@ -201,7 +200,6 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 				return detail, err
 			}
 			if detail == "" {
-				// Do not accept a sample if new work arrived during the two coverage reads.
 				pending, err = read()
 				if err != nil {
 					return detail, err
@@ -218,16 +216,11 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 	}
 }
 
-// notIndexedCount is one kind the coverage route names under not_indexed, with its item count.
 type notIndexedCount struct {
 	kind  string
 	items int64
 }
 
-// The oracle and the HTTP report read separate snapshots. Compare counts, not the age of
-// the oldest lacking item, whose elapsed seconds change even when nothing writes. kinds, total
-// and notIndexed are the route's report (dispatchCoverage.readCoverage), as coverageKinds lists
-// its kinds.
 func compareCoverage(ctx context.Context, conn *pgx.Conn, oracle, identity string, kinds []coverageKind,
 	total coverageKind, notIndexed []notIndexedCount) (string, error) {
 	rows, err := conn.Query(ctx, oracle, identity)

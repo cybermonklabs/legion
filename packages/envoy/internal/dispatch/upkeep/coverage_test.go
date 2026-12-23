@@ -116,8 +116,6 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	assert("inserted a window")
 	exec(t, f.Pool, `update embeddings set model=$1 where kind='document_block'`, dev.Identity())
 	assert("updated the stored window")
-	// A change of a vector row's model under REPEATABLE READ is refused by the meaning-vector
-	// copy's trigger (25001), so a plain SQL write makes that change under READ COMMITTED.
 	tx := begin(t, f, pgx.RepeatableRead)
 	_, err := tx.Exec(t.Context(), `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
 	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "25001" {

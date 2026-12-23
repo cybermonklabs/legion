@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-// A pending issue text mark belongs to upkeep: it must record each owed enqueue, not just the
-// latest text. Repair only items for which no outstanding mark can do that work.
 const repairIssueInputs = `
 	left join embedding_queue q on q.kind = 'issue' and q.id = i.key
 	left join embeddings e on e.kind = 'issue' and e.id = i.key
@@ -64,9 +62,6 @@ const lockQueueItems = `select from embedding_queue q
 	join unnest($1::text[], $2::text[]) v(kind, id) using (kind, id)
 	order by q.kind, q.id for update of q`
 
-// If the kept triggers already wrote a new issue hash, its mark must reach the
-// queue before this pass can clear the old vector. Otherwise the clear would
-// enqueue the current text ahead of the worker and hide an owed write from it.
 const canClearForeign = `(e.kind <> 'issue'
 	or exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
 	or not exists (select from search_upkeep_marks m
@@ -106,7 +101,6 @@ func coverForeignVectors(ctx context.Context, deps Deps) (int64, error) {
 			if err := cleared.Err(); err != nil || len(ids) == 0 {
 				return 0, err
 			}
-			// A newer queued text takes precedence and keeps its existing retry state and age.
 			_, err = tx.Exec(ctx, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
 				select e.kind, e.id, e.text_snapshot, e.content_hash, e.covers, e.project_key
 				from embeddings e join unnest($1::text[], $2::text[]) v(kind, id) using (kind,id)
@@ -206,8 +200,6 @@ func recordKeptSources(ctx context.Context, deps Deps) (int64, error) {
 	return recordSources(ctx, deps.Store)
 }
 
-// The source cache serves only the release before's refresh and recount. It writes no vector
-// or queue row, and a cache entry describes all inputs it read, so a concurrent edit invalidates it.
 func recordSources(ctx context.Context, database *store.Store) (int64, error) {
 	var recorded int64
 	for {

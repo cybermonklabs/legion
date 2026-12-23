@@ -18,28 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// enqueueEachWindow is the window write of 20b6bc97, unchanged at 93e7d50d: the function for one
-// window, byte for byte, which that build's
-// windowsStatement called once for each kept window of an owner. embedding_windows_enqueue
-// replaced it with one call for an owner's windows, and it is the oracle that call is held to.
-// A test creates it in its own database under a name of its own (createEachWindowFunction). The
-// file must never be edited to follow a schema change: a copy edited to fit answers for nothing
-// that was ever served.
-//
 //go:embed testdata/enqueue_each_window.sql
 var enqueueEachWindow string
 
 var (
-	// eachWindowName is the name the oracle's create statement gives it.
-	eachWindowName = regexp.MustCompile(`(?m)^create function public\.\w+\(`)
-	// eachWindowProbe is each of the oracle's two probes of pg_trigger: one before its lock of
-	// issues, and one after it while the kept trigger stands.
+	eachWindowName  = regexp.MustCompile(`(?m)^create function public\.\w+\(`)
 	eachWindowProbe = regexp.MustCompile(`exists \(select from pg_catalog\.pg_trigger where tgrelid = 'public\.issues'::pg_catalog\.regclass\s+and tgname = 'issues_embeddings_enqueue'\)`)
 )
 
-// createEachWindowFunction creates the oracle in database as public.<name>. probed routes both
-// of its probes of pg_trigger through search_upkeep_kept_triggers_stand(), the function the set
-// write probes through, and changes nothing else of it.
 func createEachWindowFunction(t *testing.T, database *store.Store, name string, probed bool) {
 	t.Helper()
 	if n := len(eachWindowName.FindAllStringIndex(enqueueEachWindow, -1)); n != 1 {
@@ -57,11 +43,6 @@ func createEachWindowFunction(t *testing.T, database *store.Store, name string, 
 	}
 }
 
-// writeEachWindow writes owner's windows as 20b6bc97's queueWindows did: the lock of the input
-// tables, the slot's own statement, the windows statement, whose select called function once for
-// each window where the head's calls embedding_windows_enqueue once, and the delete of the
-// dropped queued windows. The rest of the windows statement is the head's, which 20b6bc97 sent
-// as it stands.
 func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []itemblocks.Window) error {
 	t.Helper()
 	statement, args, ids, err := windowsStatement(DocumentWindowKind, owner, windows, testBlockState)
@@ -85,18 +66,13 @@ func writeEachWindow(t *testing.T, tx pgx.Tx, function, owner string, windows []
 	})
 }
 
-// testBlockState is the block state these tests' window writes stamp: no block index stands
-// behind their owners, and nothing they compare reads the stamp.
 var testBlockState = blockState{query: `select ''::text as block_state`}
 
-// windowSchemas are the two schemas a window write runs on: the head's with the kept triggers, as
-// production runs it until the contract step, and the one kepttriggers/drop.sql leaves.
 var windowSchemas = []struct {
 	name    string
 	dropped bool
 }{{"with the kept triggers", false}, {"after the drop script", true}}
 
-// openWindowDatabase is a migrated database of its own for t, on the schema dropped names.
 func openWindowDatabase(t *testing.T, dropped bool) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -108,8 +84,6 @@ func openWindowDatabase(t *testing.T, dropped bool) *store.Store {
 	return database
 }
 
-// createWindowOwners creates project and one document of it for each of slugs, and answers the
-// documents' ids, the owner keys of their windows, in the order of slugs.
 func createWindowOwners(t *testing.T, tx pgx.Tx, project string, slugs ...string) []string {
 	t.Helper()
 	createReferenceProject(t, tx, project)
@@ -120,7 +94,6 @@ func createWindowOwners(t *testing.T, tx pgx.Tx, project string, slugs ...string
 	return owners
 }
 
-// inTransaction runs write in a transaction of database and commits it.
 func inTransaction(t *testing.T, database *store.Store, what string, write func(tx pgx.Tx) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -137,7 +110,6 @@ func inTransaction(t *testing.T, database *store.Store, what string, write func(
 	}
 }
 
-// textRows is each row query answers, its one text column.
 func textRows(t *testing.T, database *store.Store, query string, args ...any) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), query, args...)
@@ -151,30 +123,23 @@ func textRows(t *testing.T, database *store.Store, query string, args ...any) []
 	return texts
 }
 
-// windowHash is the hash of the text the SQL expression text is, as both window writes take it.
 func windowHash(text string) string {
 	return `encode(sha256(convert_to(` + text + `, 'UTF8')), 'hex')`
 }
 
-// storedVector is a vector of the dimension of embeddings.embedding, read from the column's type.
 const storedVector = `(select array_fill(1::real, array[a.atttypmod])::vector
 	from pg_attribute a where a.attrelid = 'public.embeddings'::regclass and a.attname = 'embedding')`
 
-// seededSince is the time each fixture row was queued or stored at, so a read tells a row a write
-// queued again (now) from one it left.
 var seededSince = time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// seededWindow is one window of the owner TestTheSetWindowWriteMatchesTheWriteOfEachWindow
-// writes, in the state the write finds it in.
 type seededWindow struct {
 	suffix  string
-	queued  string // the text of its queue row; "" for no row
-	dead    bool   // whether that row is dead
-	stored  string // the text its stored vector is of; "" for no vector
-	written string // the text the write gives it; "" for a window the write drops
+	queued  string
+	dead    bool
+	stored  string
+	written string
 }
 
-// setWindowFixture is one window in each state a write of its owner can find.
 var setWindowFixture = []seededWindow{
 	{suffix: "new-a", written: "A new window"},
 	{suffix: "new-b", written: "Another new window"},
@@ -186,10 +151,6 @@ var setWindowFixture = []seededWindow{
 	{suffix: "dropped", stored: "A dropped window", queued: "A dropped window's queued text"},
 }
 
-// seedWindow writes w as the owner's window: its queue row, and its row of embeddings as each
-// schema holds one. With the kept triggers that row is the old shape, the waiting text where a
-// queue row stands, with the vector's hash beside it, and dead where the queue row is; after the
-// drop only a stored vector has one.
 func seedWindow(t *testing.T, tx pgx.Tx, owner string, dropped bool, w seededWindow) {
 	t.Helper()
 	id := owner + "#" + w.suffix
@@ -221,9 +182,6 @@ func seedWindow(t *testing.T, tx pgx.Tx, owner string, dropped bool, w seededWin
 	execFixture(t, tx, "store the window "+w.suffix, `insert into embeddings (`+columns+`) values (`+values+`)`, args...)
 }
 
-// windowClasses counts the window items of each class as the source holds them, as the
-// activation's fill counts them (upkeep's initialCounts): the queue's text and dead where a row
-// waits, the stored row's text where none does, and matched where the vector is of that text.
 const windowClasses = `
 	select kind, case when matched then coalesce(model, '') else '' end as model, matched, dead, count(*) as items
 	from (
@@ -238,9 +196,6 @@ const windowClasses = `
 	) w
 	where has_text group by 1, 2, 3, 4`
 
-// setWindowTemplate makes the database both writes of TestTheSetWindowWriteMatchesTheWriteOfEachWindow
-// copy: migrated, on the schema dropped names, with the owner's windows of setWindowFixture, no
-// mark, and the head's counts of the windows it holds, as an activation leaves them.
 func setWindowTemplate(t *testing.T, dropped bool) func(databaseURL string) error {
 	return func(databaseURL string) error {
 		ctx := context.Background()
@@ -273,16 +228,6 @@ func setWindowTemplate(t *testing.T, dropped bool) func(databaseURL string) erro
 	}
 }
 
-// The head's window write, one call of embedding_windows_enqueue for the owner's windows, leaves
-// what 20b6bc97's write of each window left, on two copies of one database: the queue rows, the
-// rows of embeddings (the old shape, while the kept triggers stand), each class's sum of the
-// window marks, and the head's counts that sum reaches, which are the source's. The owner holds
-// a window in each state a write finds: two new, queued with the same text and with another,
-// dead in the queue with the same text, held by the stored vector with no queue row and with a
-// stale one, and one the write drops. The mark rows themselves are not compared: the triggers sum
-// each statement's change for each class, and the set write moves the windows in fewer
-// statements, so its two new windows are one mark of 2 where the write of each is two of 1. A set
-// write that misses one of them, or writes one twice, moves that class's sum.
 func TestTheSetWindowWriteMatchesTheWriteOfEachWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -361,7 +306,6 @@ func TestTheSetWindowWriteMatchesTheWriteOfEachWindow(t *testing.T) {
 	}
 }
 
-// twentyWindows is an owner's 20 windows, each covering one block and holding a text of its own.
 func twentyWindows(text string) []itemblocks.Window {
 	windows := make([]itemblocks.Window, 20)
 	for i := range windows {
@@ -371,12 +315,6 @@ func twentyWindows(text string) []itemblocks.Window {
 	return windows
 }
 
-// A rewrite of an owner's 20 windows in which one text changed writes a new version of that
-// window's rows alone: the ctid and xmin of the other 19 windows' rows of embedding_queue and of
-// embeddings stay as they were, and a rewrite with no text changed moves none. Each window holds a
-// stored vector of an older text, so it has a row of embeddings on either schema; the write keeps
-// the old shape of that row while the kept triggers stand and writes none after the drop. A set
-// write that upserted every window, with no condition on its hash, fails here.
 func TestTheWindowWriteWritesOnlyTheChangedWindows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -455,13 +393,6 @@ func TestTheWindowWriteWritesOnlyTheChangedWindows(t *testing.T) {
 	}
 }
 
-// A window write asks once whether the kept triggers stand for an owner's windows, whatever their
-// number: with search_upkeep_kept_triggers_stand() replaced by one that records each call and
-// answers as the original does, a write of one owner's 20 windows records one call, and the writes
-// of two owners in one transaction record two. The control is 20b6bc97's write of each window with
-// both of its probes routed through the same function: it records 40 for the one owner's 20
-// windows while the kept triggers stand and 20 after the drop, where its first probe answers no.
-// So a probe for each window, or a second probe in the call, fails here.
 func TestTheWindowWriteProbesTheKeptTriggersOncePerOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

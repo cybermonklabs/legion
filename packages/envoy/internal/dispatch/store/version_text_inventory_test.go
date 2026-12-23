@@ -1,8 +1,3 @@
-// The inventory of every reader and writer of a version's text: a scan of the envoy module's Go
-// source for SQL that names a text column of artifact_versions, or the table of the versions' forms,
-// artifact_version_forms, outside the accessor package, internal/dispatch/versions, and a read of
-// the database's catalog for each SQL function and trigger that reads one.
-
 package store
 
 import (
@@ -25,67 +20,12 @@ import (
 	"testing"
 )
 
-// versionTextColumns are the columns of artifact_versions that hold a version's text and its
-// vector. Only the accessor package names them.
 var versionTextColumns = map[string]bool{"markdown": true, "search": true}
 
-// versionFormsTable is the table of each version's form (migration
-// 20261222010748_artifact_versions_text_form): its delta, the byte length and SHA-256 of its text,
-// and its schema version. Every column of it describes a version's text, so only the accessor
-// package names the table at all.
 const versionFormsTable = "artifact_version_forms"
 
-// versionTextAccessorDir is the accessor package's directory, relative to the module root. The scan
-// does not read it, and a constant or a call of it is text the scan does not open.
 const versionTextAccessorDir = "internal/dispatch/versions"
 
-// The scan reads the Go source with go/parser alone, no type check, so it runs in seconds. Each
-// string expression in the code (a literal, a `+` chain, a fmt.Sprintf, a strings.Join of a literal
-// list, a name of a string constant or variable) is evaluated to its text, with each package-level
-// constant and variable it names resolved by import path and each local variable it names resolved
-// to every value the function assigns it. A part the scan cannot read, a call or a parameter,
-// stays a placeholder. The text is then read as SQL: its relations (after from, join, into, update,
-// table, copy, truncate and using), the alias each one binds, and the columns it names, each in the
-// query block it is written in.
-//
-// A text reports where it names artifact_versions as a relation and names one of
-// versionTextColumns of it: unqualified in the block that reads the table, through an alias the
-// text binds to it (`artifact_versions v`, `artifact_versions as v`, a lateral subquery or a CTE
-// over it that passes the column through), or as artifact_versions.<column>; or where it selects *
-// or <alias>.* from it. A CopyFrom into pgx.Identifier{"artifact_versions"} whose columns name one
-// reports too, and one whose column list the scan cannot read whole reports artifact_versions. A
-// text that names versionFormsTable as a relation reports it, whatever it reads or writes of the
-// table, and so does a CopyFrom into pgx.Identifier{"artifact_version_forms"}.
-//
-// Three shapes hand a table to SQL that the scan cannot compose, and each reports the table it
-// names, artifact_versions or versionFormsTable, among its columns. A call that the evaluation
-// does not compose (any but fmt.Sprintf, strings.Join of a literal list and a call of the
-// accessor) and that is no CopyFrom into a pgx.Identifier literal reports at the call where one of
-// its arguments is exactly the table, with each version-text column that another argument, or an
-// element of the list another argument is (a composite literal, or a variable assigned one), is
-// exactly: the helper builds its SQL of its arguments. A pgx.Identifier with an element that is
-// exactly the table reports at the literal, but for the one a CopyFrom takes as its table, which
-// reports as above. A struct literal, keyed by field names or of a struct type the sources
-// declare, reports at the literal where one of its string fields names the table as a word and
-// another field names a version-text column as a word, bare or after an alias: a later function
-// joins such fields into a statement. A field names only what the scan reads of it, so one that
-// composes the accessor's text names no column; and a field that names both is a statement,
-// judged as SQL on its own. Any other name of either table in no statement, such as a key of
-// asof.CutReadTables or a struct field beside no field that names a version-text column, does not
-// report.
-//
-// A listed reader (versionTextListedReaders) is one site of those three shapes, by its file, the
-// function that holds it and its source text, that names artifact_versions and no version-text
-// column through it, with the reason it stays: the test logs it rather than fail, and fails on an
-// entry that matches no site or more than one.
-//
-// A text's finding is reported once, at the string expression that composes it: a statement built
-// of two constants, one naming the column and one the relation, reports at the statement, while a
-// statement that only quotes a constant (or a local variable) holding the whole violation leaves
-// it to that constant's own declaration.
-
-// versionTextSource is one parsed Go file with its import path and the import path each name it
-// imports stands for.
 type versionTextSource struct {
 	importPath string
 	display    string
@@ -93,11 +33,6 @@ type versionTextSource struct {
 	imports    map[string]string
 }
 
-// versionTextFinding is one site that names a text column of artifact_versions, or
-// versionFormsTable, outside the accessor: the string expression's file and line, the function (or
-// package-level value) that holds it, the columns it names (`*` for a star, versionFormsTable for
-// the table of the forms, and artifact_versions where a helper's argument, a pgx.Identifier or a
-// struct field names that table), and the source text of each expression the scan reports there.
 type versionTextFinding struct {
 	path     string
 	line     int
@@ -110,10 +45,6 @@ func (f versionTextFinding) String() string {
 	return fmt.Sprintf("%s:%d %s: %s", f.path, f.line, f.function, strings.Join(f.columns, ", "))
 }
 
-// versionTextListedReaders are the sites of a helper's argument, a pgx.Identifier or a struct
-// field that stay as they are, each by its file, the function (or package-level value) that holds
-// it and its one expression's source text, with the reason it stays. Each names artifact_versions
-// and no version-text column, and matches exactly one site.
 var versionTextListedReaders = map[string]string{
 	`internal/dispatch/asof/shadows.go shadows createdByTheCut("artifact_versions")`: `createdByTheCut("artifact_versions") is the as-of shadow of artifact_versions, the rows ` +
 		`created by the cut with every column (select * from public.artifact_versions where created_at <= <cut>): ` +
@@ -121,16 +52,11 @@ var versionTextListedReaders = map[string]string{
 		`interprets no column of its own`,
 }
 
-// Every non-test Go file of the module reads and writes a version's text only through the
-// accessor: each site the scan reports, but a listed reader, is a statement to move onto
-// internal/dispatch/versions.
 func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 	t.Parallel()
 	root, module := envoyModuleRoot(t)
 	positions := token.NewFileSet()
 	sources := moduleVersionTextSources(t, positions, root, module)
-	// A scan of no file reports nothing, and so would pass whatever the module holds: the module
-	// has thousands of non-test Go files, so fewer than a hundred is a walk that missed them.
 	if len(sources) < 100 {
 		t.Fatalf("the scan parsed %d non-test Go files under %s, want at least 100: it read too little of the module to hold it to anything", len(sources), root)
 	}
@@ -153,19 +79,11 @@ func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 	}
 }
 
-// versionTextFixtureModule is the import path the fixtures of TestTheVersionTextScannerFindsEachShape
-// are read under: a fixture of package p is the package versiontext.example/p, so a fixture can
-// compose a constant of another one, and versiontext.example/versions stands for the accessor.
 const versionTextFixtureModule = "versiontext.example"
 
-// The scan reports each shape of a read or a write of version text that a fixture holds, and each
-// shape that hands a table of it to SQL the scan cannot compose, and reports none of the texts that
-// name artifact_versions and no text column of it.
 func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 	t.Parallel()
-	// want is, for each fixture, every finding the scan must report in it, and no other.
 	want := map[string][]string{
-		// Positive: each is reported.
 		"alias_column.go.txt":       {"alias_column.go.txt:8 loadVersion: markdown"},
 		"unqualified_column.go.txt": {"unqualified_column.go.txt:8 editNoticeVersionMarkdown: markdown"},
 		"select_star.go.txt":        {"select_star.go.txt:11 loadArtifactsByRefKey: *"},
@@ -176,20 +94,12 @@ func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 		"update_search.go.txt":      {"update_search.go.txt:8 setVersionVector: search"},
 		"table_qualified.go.txt":    {"table_qualified.go.txt:4 latestText: markdown"},
 		"copy_from.go.txt":          {"copy_from.go.txt:11 writeVersions: markdown"},
-		// The table of the versions' forms, named as a relation (by a constant, with a star, by
-		// a truncate) and as the table of a CopyFrom: every column of it describes a version's
-		// text. Its name as a map key, a relation of no statement, is not reported.
 		"form_table.go.txt": {
 			"form_table.go.txt:10 deltaOf: artifact_version_forms",
 			"form_table.go.txt:14 formsWithVersions: artifact_version_forms",
 			"form_table.go.txt:27 writeForms: artifact_version_forms",
 			"form_table.go.txt:32 emptyForms: artifact_version_forms",
 		},
-		// A table handed to SQL the scan cannot compose: as a helper's argument beside a column,
-		// beside a call with another table and column that is not reported, through a constant
-		// with no column, and as the table of the forms; beside a list literal or a local list
-		// that holds a column; as a pgx.Identifier a later CopyFrom takes; and in a struct field
-		// beside a field that names a column, the fields named or in order.
 		"helper_argument.go.txt": {"helper_argument.go.txt:10 versionMarkdown: artifact_versions, markdown"},
 		"helper_list.go.txt": {
 			"helper_list.go.txt:12 versionTexts: artifact_versions, markdown",
@@ -203,33 +113,24 @@ func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 			"struct_fields.go.txt:8 versionSource: artifact_versions, markdown",
 			"struct_fields.go.txt:16 vectorSource: artifact_versions, search",
 		},
-		// A CopyFrom into artifact_versions whose column list the scan cannot read whole names the
-		// table: a list the accessor returns, and a local an append extends. A wrapper's CopyFrom
-		// whose table is a string is a helper's call, with the columns of its list.
 		"copy_from_accessor_columns.go.txt": {"copy_from_accessor_columns.go.txt:14 writeBaseVersions: artifact_versions"},
 		"copy_from_appended_columns.go.txt": {"copy_from_appended_columns.go.txt:13 writeVersionsWithText: artifact_versions"},
 		"copy_from_wrapper.go.txt":          {"copy_from_wrapper.go.txt:13 writeTexts: artifact_versions, markdown"},
-		// Negative: none is reported.
-		"document_search_beside.go.txt": nil,
-		"comments_search.go.txt":        nil,
-		"delete_versions.go.txt":        nil,
-		"metadata_columns.go.txt":       nil,
-		"insert_pattern.go.txt":         nil,
-		"relation_size.go.txt":          nil,
-		"accessor_constant.go.txt":      nil,
-		// Negative shapes of a table handed on: a fmt.Sprintf the scan composes and reads as SQL,
-		// a call of the accessor, a helper's call with another table, a struct whose fields name
-		// another table or take the column from the accessor, and a list of statements.
-		"sprintf_table.go.txt":          nil,
-		"accessor_argument.go.txt":      nil,
-		"helper_comments.go.txt":        nil,
-		"struct_comments.go.txt":        nil,
-		"struct_accessor_column.go.txt": nil,
-		"statement_list.go.txt":         nil,
-		// The packages the fixtures above compose: model's fragment names no relation, and the
-		// accessor is not scanned.
-		"model.go.txt":    nil,
-		"versions.go.txt": nil,
+		"document_search_beside.go.txt":     nil,
+		"comments_search.go.txt":            nil,
+		"delete_versions.go.txt":            nil,
+		"metadata_columns.go.txt":           nil,
+		"insert_pattern.go.txt":             nil,
+		"relation_size.go.txt":              nil,
+		"accessor_constant.go.txt":          nil,
+		"sprintf_table.go.txt":              nil,
+		"accessor_argument.go.txt":          nil,
+		"helper_comments.go.txt":            nil,
+		"struct_comments.go.txt":            nil,
+		"struct_accessor_column.go.txt":     nil,
+		"statement_list.go.txt":             nil,
+		"model.go.txt":                      nil,
+		"versions.go.txt":                   nil,
 	}
 	names, err := filepath.Glob(filepath.Join("testdata", "versiontext", "*.go.txt"))
 	if err != nil {
@@ -277,7 +178,6 @@ func readVersionTextFile(t *testing.T, name string) []byte {
 	return content
 }
 
-// envoyModuleRoot is the directory of the go.mod that holds this package, and its module path.
 func envoyModuleRoot(t *testing.T) (string, string) {
 	t.Helper()
 	dir, err := os.Getwd()
@@ -296,7 +196,6 @@ func envoyModuleRoot(t *testing.T) (string, string) {
 	}
 }
 
-// goModulePath is the module path of dir's go.mod, and false when dir holds none.
 func goModulePath(t *testing.T, dir string) (string, bool) {
 	t.Helper()
 	content, err := os.ReadFile(filepath.Join(dir, "go.mod"))
@@ -315,9 +214,6 @@ func goModulePath(t *testing.T, dir string) (string, bool) {
 	return "", false
 }
 
-// moduleVersionTextSources parses every non-test Go file under root, skipping each testdata
-// directory, each directory the go tool ignores (a name that starts with . or _) and the accessor
-// package. A directory with a go.mod of its own (infra) is read under its own module path.
 func moduleVersionTextSources(t *testing.T, positions *token.FileSet, root, module string) []versionTextSource {
 	t.Helper()
 	modules := map[string]string{".": module}
@@ -359,8 +255,6 @@ func moduleVersionTextSources(t *testing.T, positions *token.FileSet, root, modu
 	return sources
 }
 
-// versionTextImportPath is the import path of the package in dir, relative to the module root:
-// the path of the nearest module at or above it, and dir's path below that module's root.
 func versionTextImportPath(modules map[string]string, dir string) string {
 	for at := dir; ; at = path.Dir(at) {
 		if module, ok := modules[at]; ok {
@@ -376,21 +270,12 @@ func versionTextImportPath(modules map[string]string, dir string) string {
 	}
 }
 
-// versionTextScan is the scan of one set of sources.
 type versionTextScan struct {
-	positions *token.FileSet
-	accessor  string
-	sources   []versionTextSource
-	// values holds each package-level string constant and variable that is a literal or a `+` of
-	// literals and names, by import path and name: a name declared in two files of one package
-	// under different build tags has two.
-	values map[string]map[string][]versionTextDeclaration
-	// lists holds each package-level variable whose value is a composite literal, for the column
-	// list of a CopyFrom.
-	lists map[string]map[string]*ast.CompositeLit
-	// structTypes holds each package-level type whose declaration is a struct, a slice, an array or
-	// a map, by import path and name, with whether it is a struct: a literal of a struct type is a
-	// struct literal whether or not it names its fields.
+	positions   *token.FileSet
+	accessor    string
+	sources     []versionTextSource
+	values      map[string]map[string][]versionTextDeclaration
+	lists       map[string]map[string]*ast.CompositeLit
 	structTypes map[string]map[string]bool
 	resolved    map[ast.Expr][]versionTextValue
 	resolving   map[ast.Expr]bool
@@ -480,8 +365,6 @@ func newVersionTextScan(positions *token.FileSet, sources []versionTextSource, a
 	return scan
 }
 
-// versionTextPackageName is the name an import of a package outside the scanned sources binds:
-// its last path element, or the one before a major version suffix (github.com/jackc/pgx/v5).
 func versionTextPackageName(imported string) string {
 	elements := strings.Split(imported, "/")
 	name := elements[len(elements)-1]
@@ -491,8 +374,6 @@ func versionTextPackageName(imported string) string {
 	return name
 }
 
-// versionTextConstantShape is whether value is a literal or a `+` of literals and names, the
-// values the table of package-level strings holds.
 func versionTextConstantShape(value ast.Expr) bool {
 	switch node := value.(type) {
 	case *ast.BasicLit:
@@ -510,7 +391,6 @@ func versionTextConstantShape(value ast.Expr) bool {
 	return false
 }
 
-// findings are the sites of every source outside the accessor, sorted by file and line.
 func (s *versionTextScan) findings() []versionTextFinding {
 	type key struct {
 		path     string
@@ -592,7 +472,6 @@ func (s *versionTextScan) findings() []versionTextFinding {
 	return findings
 }
 
-// versionTextFunctionName is a function's name, with its receiver's type for a method.
 func versionTextFunctionName(decl *ast.FuncDecl) string {
 	if decl.Recv == nil || len(decl.Recv.List) == 0 {
 		return decl.Name.Name
@@ -616,14 +495,7 @@ func versionTextFunctionName(decl *ast.FuncDecl) string {
 	}
 }
 
-// walk evaluates each string expression under root, the largest one first: a `+` chain is one
-// statement, and its parts are not statements of their own, but a part it cannot read (a call's
-// arguments) is walked again for the strings inside it. It also reads each CopyFrom, each call it
-// does not compose for a helper's arguments, and each composite literal for a pgx.Identifier and
-// for a struct's fields.
 func (s *versionTextScan) walk(source *versionTextSource, locals *versionTextLocals, root ast.Node, function string, record func(ast.Expr, string, map[string]bool)) {
-	// copied holds the table of each CopyFrom under root, which copyFromColumns judges: ast.Inspect
-	// reaches a call before its arguments.
 	copied := map[ast.Expr]bool{}
 	ast.Inspect(root, func(node ast.Node) bool {
 		if call, ok := node.(*ast.CallExpr); ok {
@@ -668,8 +540,6 @@ func (s *versionTextScan) walk(source *versionTextSource, locals *versionTextLoc
 	})
 }
 
-// versionTextPiece is a run of a text: its words, or a mark for a part the scan does not read,
-// with the string expression that wrote it.
 type versionTextPiece struct {
 	text   string
 	mark   byte
@@ -677,22 +547,13 @@ type versionTextPiece struct {
 }
 
 const (
-	// versionTextUnread marks a part that is not constant: a call, a parameter, a runtime value.
-	versionTextUnread byte = 1
-	// versionTextAccessor marks a constant or a call of the accessor package, whose SQL the scan
-	// does not open.
-	versionTextAccessor byte = 2
-	// maxVersionTextAlternatives bounds the texts one expression evaluates to, where it names
-	// local variables that are assigned more than one value.
-	maxVersionTextAlternatives = 16
+	versionTextUnread          byte = 1
+	versionTextAccessor        byte = 2
+	maxVersionTextAlternatives      = 16
 )
 
-// versionTextValue is one text an expression can evaluate to.
 type versionTextValue []versionTextPiece
 
-// versionTextEvaluation evaluates the expressions of one source. site is the string expression
-// being evaluated: each literal it holds is a piece of that site, and each constant or variable it
-// names brings the pieces of that name's own site.
 type versionTextEvaluation struct {
 	scan   *versionTextScan
 	source *versionTextSource
@@ -752,8 +613,6 @@ func (e versionTextEvaluation) value(expression ast.Expr) ([]versionTextValue, b
 	return nil, false
 }
 
-// imported is the import path a package name stands for in this source, where no local variable
-// of the function takes the name.
 func (e versionTextEvaluation) imported(expression ast.Expr) (string, bool) {
 	name, ok := expression.(*ast.Ident)
 	if !ok || (e.locals != nil && e.locals.declares(name.Name)) {
@@ -767,8 +626,6 @@ func (e versionTextEvaluation) marked(mark byte) []versionTextValue {
 	return []versionTextValue{{{mark: mark, origin: e.site}}}
 }
 
-// unreadPart is the placeholder of a part the scan cannot read, which the walk reads again for
-// the strings inside it.
 func (e versionTextEvaluation) unreadPart(part ast.Expr) []versionTextValue {
 	if e.unread != nil {
 		*e.unread = append(*e.unread, part)
@@ -776,8 +633,6 @@ func (e versionTextEvaluation) unreadPart(part ast.Expr) []versionTextValue {
 	return e.marked(versionTextUnread)
 }
 
-// call evaluates fmt.Sprintf, strings.Join of a literal list, and a call of the accessor package,
-// whose SQL it does not open. Any other call is not text the scan reads.
 func (e versionTextEvaluation) call(call *ast.CallExpr) ([]versionTextValue, bool) {
 	function, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok {
@@ -813,7 +668,6 @@ func (e versionTextEvaluation) call(call *ast.CallExpr) ([]versionTextValue, boo
 	return nil, false
 }
 
-// part is an expression's texts, or the placeholder of one the scan cannot read.
 func (e versionTextEvaluation) part(expression ast.Expr) []versionTextValue {
 	if values, ok := e.value(expression); ok {
 		return values
@@ -821,7 +675,6 @@ func (e versionTextEvaluation) part(expression ast.Expr) []versionTextValue {
 	return e.unreadPart(expression)
 }
 
-// sprintf evaluates fmt.Sprintf: each verb of its format takes the text of its argument.
 func (e versionTextEvaluation) sprintf(call *ast.CallExpr) ([]versionTextValue, bool) {
 	formats, ok := e.value(call.Args[0])
 	if !ok {
@@ -872,8 +725,6 @@ func (e versionTextEvaluation) sprintf(call *ast.CallExpr) ([]versionTextValue, 
 	return results, true
 }
 
-// joinVersionTextValues is every text of left followed by every text of right, at most
-// maxVersionTextAlternatives of them.
 func joinVersionTextValues(left, right []versionTextValue) []versionTextValue {
 	joined := make([]versionTextValue, 0, min(len(left)*len(right), maxVersionTextAlternatives))
 	for _, first := range left {
@@ -897,8 +748,6 @@ func appendVersionTextValues(values, more []versionTextValue) []versionTextValue
 	return values
 }
 
-// fromSite is values with each piece written by site: the pieces a name brings into an expression
-// are its declaration's, which reports what they hold on their own.
 func fromSite(values []versionTextValue, site token.Pos) []versionTextValue {
 	moved := make([]versionTextValue, len(values))
 	for index, value := range values {
@@ -911,7 +760,6 @@ func fromSite(values []versionTextValue, site token.Pos) []versionTextValue {
 	return moved
 }
 
-// packageValue is the texts of a package-level constant or variable.
 func (s *versionTextScan) packageValue(importPath, name string) ([]versionTextValue, bool) {
 	var values []versionTextValue
 	for _, declared := range s.values[importPath][name] {
@@ -940,9 +788,6 @@ func (s *versionTextScan) declarationValue(declared versionTextDeclaration) []ve
 	return values
 }
 
-// versionTextLocals are the names a function declares, with every value it assigns each one; a
-// nil value is one the scan cannot read (a parameter, a call's result). The function's scopes are
-// one: a name declared twice in it has the values of both.
 type versionTextLocals struct {
 	assigned map[string][]ast.Expr
 	values   map[string][]versionTextValue
@@ -981,7 +826,6 @@ func collectVersionTextLocals(root ast.Node) *versionTextLocals {
 				}
 				switch {
 				case node.Tok != token.DEFINE && node.Tok != token.ASSIGN:
-					// x += y keeps x's values; y is a string expression of its own.
 					if _, declared := locals.assigned[name.Name]; !declared {
 						assign(name, nil)
 					}
@@ -1021,8 +865,6 @@ func (l *versionTextLocals) declares(name string) bool {
 	return declared
 }
 
-// value is every text the function assigns name, each piece written by the assignment's own
-// right-hand side, and nil when none of them is text; false when the function declares no such name.
 func (l *versionTextLocals) value(e versionTextEvaluation, name string) ([]versionTextValue, bool) {
 	assigned, declared := l.assigned[name]
 	if !declared {
@@ -1060,12 +902,6 @@ func (l *versionTextLocals) value(e versionTextEvaluation, name string) ([]versi
 	return values, true
 }
 
-// copyFromColumns is the version-text columns that a CopyFrom into
-// pgx.Identifier{"artifact_versions"} names in its column list, and versionFormsTable for a
-// CopyFrom into pgx.Identifier{"artifact_version_forms"}, whatever its columns. Where the scan
-// cannot read the whole column list (a call such as the accessor's CopyColumns, a parameter, a
-// local assigned anything but a literal, an element that is not plain text), the CopyFrom names
-// the table itself, artifact_versions, as a helper's argument or a pgx.Identifier does.
 func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *versionTextLocals, call *ast.CallExpr) map[string]bool {
 	evaluation := versionTextEvaluation{scan: s, source: source, locals: locals, site: call.Pos()}
 	table, ok := evaluation.copyFromTable(call)
@@ -1105,8 +941,6 @@ func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *ver
 	return named
 }
 
-// copyFromTable is the table of a CopyFrom with a table and a column list whose table is a
-// pgx.Identifier literal: the call copyFromColumns judges.
 func (e versionTextEvaluation) copyFromTable(call *ast.CallExpr) (*ast.CompositeLit, bool) {
 	function, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || function.Sel.Name != "CopyFrom" || len(call.Args) < 3 {
@@ -1119,7 +953,6 @@ func (e versionTextEvaluation) copyFromTable(call *ast.CallExpr) (*ast.Composite
 	return table, true
 }
 
-// pgxIdentifier is whether list is an Identifier of a package imported from github.com/jackc/pgx.
 func (e versionTextEvaluation) pgxIdentifier(list *ast.CompositeLit) bool {
 	identifier, ok := list.Type.(*ast.SelectorExpr)
 	if !ok || identifier.Sel.Name != "Identifier" {
@@ -1129,13 +962,10 @@ func (e versionTextEvaluation) pgxIdentifier(list *ast.CompositeLit) bool {
 	return ok && strings.HasPrefix(imported, "github.com/jackc/pgx")
 }
 
-// versionTextTableName is whether name is artifact_versions or versionFormsTable.
 func versionTextTableName(name string) bool {
 	return name == "artifact_versions" || name == versionFormsTable
 }
 
-// identifierTable is the table a pgx.Identifier names where one of its elements is exactly
-// artifact_versions or versionFormsTable.
 func (e versionTextEvaluation) identifierTable(list *ast.CompositeLit) map[string]bool {
 	if !e.pgxIdentifier(list) {
 		return nil
@@ -1155,11 +985,6 @@ func (e versionTextEvaluation) identifierTable(list *ast.CompositeLit) map[strin
 	return named
 }
 
-// helperArguments is, for a call the evaluation does not compose, the table one of its arguments
-// is exactly, artifact_versions or versionFormsTable, with each version-text column that another
-// argument, or an element of the list another argument is, is exactly: the helper builds SQL of
-// them that the scan does not follow. A CopyFrom into a pgx.Identifier literal is
-// copyFromColumns's to read.
 func (e versionTextEvaluation) helperArguments(call *ast.CallExpr) map[string]bool {
 	if _, judged := e.copyFromTable(call); judged {
 		return nil
@@ -1198,9 +1023,6 @@ func (e versionTextEvaluation) helperArguments(call *ast.CallExpr) map[string]bo
 	return named
 }
 
-// structFields is the tables and the version-text columns a struct literal names in two different
-// string fields: artifact_versions or versionFormsTable as a word of one field, and a version-text
-// column as a word of another.
 func (e versionTextEvaluation) structFields(list *ast.CompositeLit) map[string]bool {
 	if !e.structLiteral(list) {
 		return nil
@@ -1242,9 +1064,6 @@ func (e versionTextEvaluation) structFields(list *ast.CompositeLit) map[string]b
 	return named
 }
 
-// structLiteral is whether list is a struct literal: of a struct type, or, where the sources do
-// not declare its type a slice, an array or a map, with each element keyed by a field's name. A
-// list of statements is no struct literal.
 func (e versionTextEvaluation) structLiteral(list *ast.CompositeLit) bool {
 	switch node := list.Type.(type) {
 	case *ast.StructType:
@@ -1274,8 +1093,6 @@ func (e versionTextEvaluation) structLiteral(list *ast.CompositeLit) bool {
 	return len(list.Elts) > 0
 }
 
-// versionTextWords is each word of the text value holds where the scan reads it: a part it does
-// not read names nothing.
 func versionTextWords(value versionTextValue) []string {
 	var text strings.Builder
 	for _, piece := range value {
@@ -1294,7 +1111,6 @@ func versionTextWords(value versionTextValue) []string {
 	return words
 }
 
-// versionTextPlain is a text whose every piece the scan reads, and "" for one with a placeholder.
 func versionTextPlain(value versionTextValue) string {
 	var text strings.Builder
 	for _, piece := range value {
@@ -1306,10 +1122,6 @@ func versionTextPlain(value versionTextValue) string {
 	return text.String()
 }
 
-// listElements is the elements of a composite literal, or of the composite literals a local or
-// package-level variable it names is assigned, and whether they are the whole list: not for any
-// other expression, nor for a local with any value that is not a literal (a parameter, a call's
-// result, an append).
 func (s *versionTextScan) listElements(source *versionTextSource, locals *versionTextLocals, expression ast.Expr) ([]ast.Expr, bool) {
 	switch node := expression.(type) {
 	case *ast.CompositeLit:
@@ -1342,10 +1154,6 @@ func (s *versionTextScan) listElements(source *versionTextSource, locals *versio
 	return nil, false
 }
 
-// versionTextViolations is the version-text columns each text of a string expression at site
-// names of artifact_versions, and versionFormsTable where the text names it as a relation, leaving
-// out each one whose relation and column are both written by one other site, which reports it
-// itself.
 func versionTextViolations(values []versionTextValue, site token.Pos) map[string]bool {
 	var named map[string]bool
 	for _, value := range values {
@@ -1390,13 +1198,6 @@ func versionTextViolations(values []versionTextValue, site token.Pos) map[string
 	return named
 }
 
-// The SQL reader. It reads a text as a sequence of tokens, with each parenthesis that opens a
-// query (select, with, values, insert, update, delete, table) a block, each block split into
-// scopes at `;`, union, intersect and except, and each scope with the relations its from-items
-// bind. It reads only what the violations need: it never decides that a text is SQL, and a text
-// that is not is a text with no relation.
-
-// The kinds of a versionTextToken.
 const (
 	versionTextWord byte = iota + 1
 	versionTextPunct
@@ -1407,9 +1208,6 @@ const (
 	versionTextAccessorToken
 )
 
-// versionTextToken is one token of a text: a word (lowercased; a quoted identifier as written), a
-// punctuation mark, a quoted string, a number, a parameter, or the mark of a part the scan does
-// not read, with its byte offsets in the text.
 type versionTextToken struct {
 	kind  byte
 	text  string
@@ -1417,7 +1215,6 @@ type versionTextToken struct {
 	end   int
 }
 
-// versionTextReserved are the words that end a from-item, so none is taken for an alias.
 var versionTextReserved = func() map[string]bool {
 	reserved := map[string]bool{}
 	for _, word := range strings.Fields(`add all alter and any array as asc between by case column conflict constraint
@@ -1430,9 +1227,6 @@ var versionTextReserved = func() map[string]bool {
 	return reserved
 }()
 
-// versionTextRelation is a relation a scope binds: its alias (the table's name where it has none),
-// and whether it is artifact_versions itself (relation is the token that names it) or a derived
-// table or CTE (derived is the parenthesis of its query).
 type versionTextRelation struct {
 	alias    string
 	versions bool
@@ -1440,9 +1234,6 @@ type versionTextRelation struct {
 	derived  int
 }
 
-// versionTextScope is one query of a block: the block's open parenthesis (-1 for the whole text),
-// the scope the block is written in, its first token, the tokens written in it at its own level,
-// and the relations its from-items bind.
 type versionTextScope struct {
 	block     int
 	parent    int
@@ -1451,10 +1242,6 @@ type versionTextScope struct {
 	relations []versionTextRelation
 }
 
-// derivedVersionText is what a derived table passes on from artifact_versions: relation is the
-// token of the artifact_versions it reads (-1 for none); all, that its select list passes every
-// column (`*`, `v.*`); open, that its select list holds a part the scan cannot read; text, each
-// output column by name and whether it is a version-text column passed through.
 type derivedVersionText struct {
 	relation int
 	all      bool
@@ -1462,19 +1249,12 @@ type derivedVersionText struct {
 	text     map[string]bool
 }
 
-// versionTextViolation is one read of a version-text column (name, or `*`): the byte spans of the
-// token that names the column and of the artifact_versions it is read from.
 type versionTextViolation struct {
 	name     string
 	column   [2]int
 	relation [2]int
 }
 
-// versionTextSQL is one text read as SQL. By token: group is the innermost open parenthesis around
-// it (-1 for none), blockOf the innermost one that opens a query, scopeOf its scope, and bound
-// whether it names a relation, an alias or a CTE rather than a column. closing is each open
-// parenthesis's close, block whether it opens a query, ctes each block's CTEs by name, and
-// derived what each derived table passes on.
 type versionTextSQL struct {
 	tokens     []versionTextToken
 	group      []int
@@ -1652,14 +1432,11 @@ func (a *versionTextSQL) punct(index int, text string) bool {
 	return index >= 0 && index < len(a.tokens) && a.tokens[index].kind == versionTextPunct && a.tokens[index].text == text
 }
 
-// alias is whether the token at index can be an alias: a word that is not reserved.
 func (a *versionTextSQL) alias(index int) bool {
 	word := a.word(index)
 	return word != "" && !versionTextReserved[word]
 }
 
-// level is whether the token at index is written in its block itself, not inside a function's
-// or an expression's parentheses.
 func (a *versionTextSQL) level(index int) bool {
 	return a.group[index] == a.blockOf[index]
 }
@@ -1668,8 +1445,6 @@ func (a *versionTextSQL) span(index int) [2]int {
 	return [2]int{a.tokens[index].start, a.tokens[index].end}
 }
 
-// readCTEs reads the WITH list a scope starts with: each name binds the query in its parentheses
-// for the block's scopes and those nested in them.
 func (a *versionTextSQL) readCTEs(id int) {
 	at := a.scopes[id].first
 	if at < 0 || a.word(at) != "with" {
@@ -1721,9 +1496,6 @@ func (a *versionTextSQL) cte(name string, id int) (int, bool) {
 	return 0, false
 }
 
-// readRelations reads the from-items of a scope: after from (not `is distinct from`), join and
-// using, with each one after a comma; after insert into, update (not `for update` or `do update`),
-// table, copy and truncate.
 func (a *versionTextSQL) readRelations(id int) {
 	for _, at := range a.scopes[id].tokens {
 		switch a.word(at) {
@@ -1750,9 +1522,6 @@ func (a *versionTextSQL) readRelations(id int) {
 	}
 }
 
-// relation reads the from-item at index and binds it in scope id; it returns the index after it.
-// A function in FROM (unnest(...) as copied(pattern)), and a part the scan cannot read, binds an
-// alias that names no relation the scan follows.
 func (a *versionTextSQL) relation(at, id int, keyword string, statement bool) int {
 	for a.word(at) == "only" || a.word(at) == "lateral" {
 		at++
@@ -1788,8 +1557,6 @@ func (a *versionTextSQL) relation(at, id int, keyword string, statement bool) in
 		case "artifact_versions":
 			relation.versions, relation.relation = true, named
 		case versionFormsTable:
-			// Every column of the table describes a version's text, so to name it as a relation is
-			// to read or write version text.
 			a.violations = append(a.violations, versionTextViolation{name: versionFormsTable, column: a.span(named), relation: a.span(named)})
 		default:
 			if paren, ok := a.cte(name, id); ok {
@@ -1824,7 +1591,6 @@ func (a *versionTextSQL) relation(at, id int, keyword string, statement bool) in
 		if keyword == "into" {
 			a.scopes[id].relations = append(a.scopes[id].relations, versionTextRelation{alias: "excluded", versions: true, relation: relation.relation, derived: -1})
 		}
-		// TABLE artifact_versions, and COPY of the table with no column list, are every column.
 		if (keyword == "table" && statement) || (keyword == "copy" && !a.punct(at, "(")) {
 			a.violations = append(a.violations, versionTextViolation{name: "*", column: a.span(relation.relation), relation: a.span(relation.relation)})
 		}
@@ -1832,8 +1598,6 @@ func (a *versionTextSQL) relation(at, id int, keyword string, statement bool) in
 	return at
 }
 
-// reads is the token of the artifact_versions whose column a read of column (or of `*`) through
-// relation reads, or -1 where the read reads no version text.
 func (a *versionTextSQL) reads(relation versionTextRelation, column string) int {
 	if relation.versions {
 		return relation.relation
@@ -1861,7 +1625,6 @@ func (a *versionTextSQL) reads(relation versionTextRelation, column string) int 
 	return -1
 }
 
-// derivedOf reads what the query in the parenthesis at paren passes on from artifact_versions.
 func (a *versionTextSQL) derivedOf(paren int) *derivedVersionText {
 	if derived, ok := a.derived[paren]; ok {
 		return derived
@@ -1892,7 +1655,6 @@ func (a *versionTextSQL) derivedOf(paren int) *derivedVersionText {
 	return derived
 }
 
-// readSelectList reads the output columns of scope id's select list into derived.
 func (a *versionTextSQL) readSelectList(id int, derived *derivedVersionText) {
 	tokens := a.scopes[id].tokens
 	start := slices.IndexFunc(tokens, func(at int) bool { return a.word(at) == "select" })
@@ -1976,7 +1738,6 @@ func (a *versionTextSQL) readOutput(id, begin, end int, derived *derivedVersionT
 	derived.text[name] = derived.text[name] || passes
 }
 
-// resolve is the relation alias names in scope id or a scope around it.
 func (a *versionTextSQL) resolve(alias string, id int) *versionTextRelation {
 	for scope := id; scope >= 0; scope = a.scopes[scope].parent {
 		relations := a.scopes[scope].relations
@@ -1989,8 +1750,6 @@ func (a *versionTextSQL) resolve(alias string, id int) *versionTextRelation {
 	return nil
 }
 
-// readColumns finds each version-text column the text names of artifact_versions, and each star
-// that selects one.
 func (a *versionTextSQL) readColumns() {
 	add := func(name string, at, relation int) {
 		a.violations = append(a.violations, versionTextViolation{name: name, column: a.span(at), relation: a.span(relation)})
@@ -2038,16 +1797,6 @@ func (a *versionTextSQL) readColumns() {
 	}
 }
 
-// The SQL objects that read version text. TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned
-// reads every function of schema public, and every trigger on artifact_versions and on
-// artifact_version_forms. A function reads version text where its body names a version-text
-// column as a word and also names artifact_versions, or is a trigger function attached to either
-// table, or names artifact_version_forms at all, every column of which describes a version's text.
-// Each such function is an accessor function or a pinned reader; each accessor function and each
-// pinned reader, read or not by that rule, has the body of its pin; and each trigger is pinned. So
-// a new read added to any of them, or a new object that reads, fails the test.
-
-// versionTextAccessorFunctions are the accessor's SQL functions, each by the md5 of its prosrc.
 var versionTextAccessorFunctions = map[string]string{
 	"artifact_version_text":           "0b965a52b67fd892934e17c30fd464c1",
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
@@ -2056,8 +1805,6 @@ var versionTextAccessorFunctions = map[string]string{
 	"artifact_versions_issues_search": "e0a724bd713da695e88fbc5ef1820b8b",
 }
 
-// versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
-// by the md5 of its prosrc, with the reason it stays.
 var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	"issue_embedding_spec": {
 		md5:    "5621ca9febdbb132063030088a349ff0",
@@ -2084,15 +1831,6 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	},
 }
 
-// versionTextPinnedTriggers are the triggers on artifact_versions and on artifact_version_forms,
-// each by its exact pg_get_triggerdef: a row trigger on an insert of a whole row or on an update of
-// markdown, a statement trigger that counts the table's rows, a trigger whose function is a pinned
-// reader (search upkeep's, which keep a mark's text before its version row changes or goes), or a
-// row trigger whose function reads no version text (artifact_versions_question_revisions moves the
-// question-map revisions of the row's document and of its (artifact_id, number) slot, and its WHEN
-// compares old.markdown with new.markdown alone, so a delta row's write moves them as a whole row's
-// does; task_progress_owe_versions reads the newest version's number alone). No trigger is on
-// artifact_version_forms.
 var versionTextPinnedTriggers = map[string]string{
 	"artifact_versions_block_index_owed":              `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
 	"artifact_versions_document_search":               `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
@@ -2123,8 +1861,6 @@ var (
 	versionFormsTableWord   = regexp.MustCompile(`(?i)\b` + versionFormsTable + `\b`)
 )
 
-// versionTextTables is the SQL list of the two tables a trigger that reads version text is on:
-// artifact_version_forms through to_regclass, which is null on a database that has no such table.
 const versionTextTables = `('public.artifact_versions'::regclass, to_regclass('public.` + versionFormsTable + `'))`
 
 func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testing.T) {
@@ -2213,14 +1949,8 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	}
 }
 
-// versionTextReadFunctions are the functions the version-form migrations create or replace that a
-// read statement calls; the trigger functions they replace are left out.
 var versionTextReadFunctions = []string{"artifact_version_search", "artifact_version_text", "artifact_version_text_sha256"}
 
-// TestTheVersionTextFunctionsAreParallelSafe: each function a read statement calls to read a
-// version is declared parallel safe (pg_proc.proparallel 's'). A statement that calls a function
-// that is not parallel safe gets no parallel plan, and every statement that composes
-// versions.TextOf, the search statement among them, calls artifact_version_text.
 func TestTheVersionTextFunctionsAreParallelSafe(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

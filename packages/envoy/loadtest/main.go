@@ -230,12 +230,8 @@ func main() {
 	}
 }
 
-// usageError is a command's refusal of its own command line.
 type usageError struct{ error }
 
-// exitStatus is loadgen's exit status for a command's error: 3 for pg-statements' refusal at its
-// start (pgStatementsRefusal), which run-step.sh records as a stack with no statement statistics
-// and goes on from; 2 for a usage error, as for a flag the flag package refuses; 1 for any other.
 func exitStatus(err error) int {
 	switch {
 	case errors.As(err, new(pgStatementsRefusal)):

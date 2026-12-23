@@ -8,12 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// DefaultPauseBackends is the transaction count at which the keyword fill pauses: the smallest
-// count that at most 1 % of the one-second readings of the load-test calibration reached, so the
-// fill steps aside only in seconds busier than 99 in 100 of `main`'s load. The calibration
-// replayed production's write mix on `main` (rate 0.05, seed 1, GOMAXPROCS 2) in three steps,
-// 7,020 readings: p50 0, p95 1, p99 1, max 3; 1 or more in 5.84 % of the seconds and 2 or more
-// in 0.56 %.
 const DefaultPauseBackends = 2
 
 const (
@@ -24,13 +18,10 @@ const (
 	signalError      = "dispatch: the keyword fill could not read database load"
 )
 
-// LoadSignal reads the number of other client backends in a transaction on the same database.
 type LoadSignal interface {
 	Read(ctx context.Context) (int, error)
 }
 
-// pauser checks database load before each batch and each second while paused. Only the fill's
-// goroutine uses it. A batch already in flight is not interrupted.
 type pauser struct {
 	signal LoadSignal
 	bound  int
@@ -41,7 +32,6 @@ type pauser struct {
 	backends int
 }
 
-// waitUntilBelowBound returns once the signal is below the bound or ctx ends.
 func (p *pauser) waitUntilBelowBound(ctx context.Context) error {
 	var pausedAt time.Time
 	for {

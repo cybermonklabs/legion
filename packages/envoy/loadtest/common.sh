@@ -885,17 +885,6 @@ replay_fetch_part() {
   note "part $file: $(stat -c %s -- "$dst") bytes, sha256 matches"
 }
 
-# The replay seed whose dump's sha256 is REPLAY_UNINDEXABLE_SEED_SHA256 holds four documents
-# (REPLAY_UNINDEXABLE_ARTIFACTS) that the block index owes for good: each has a stored state, no
-# stored content and no renderer stamp, and its rendering fails readback with a schema error under
-# block schema 15, so Dispatch's integrity guard keeps its document_block_versions row at a null
-# version, at every build that carries that guard. replay_unindexable_ids_sql SEED_SHA256 prints
-# the four as a SQL list ('…', …) for that seed alone, and nothing for any other seed;
-# replay_block_index_skip SEED_SHA256 prints the condition that leaves them out of a count of
-# document_block_versions rows with a null version, or nothing. Every wait for a replay seed's
-# block index adds that condition (stack.sh replay-prepare, cluster.sh replay-prepare); every other
-# owed document row, and every block_grammar_owed row, still counts. The preparation diagnostic
-# (jobs/prepare-diagnostics.sh) counts every owed row and the four apart.
 REPLAY_UNINDEXABLE_SEED_SHA256=9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0
 REPLAY_UNINDEXABLE_ARTIFACTS=(
   6d24d231-20c9-41b1-9d43-8ac68d79b843

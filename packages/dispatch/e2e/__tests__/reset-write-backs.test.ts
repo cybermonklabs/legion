@@ -24,8 +24,6 @@ if (!live) {
 const storeTables = ["graph_nodes", "graph_tuples"];
 const upkeepState = "search_upkeep_state";
 
-// The reset's own lock list and write-backs (e2e/reset.ts), run in a block as the reset runs them,
-// against the checked-out migrations' creators.
 function resetWriteBacks(): string {
   const creators = scanMigrationTableCreators();
   const locked = scopedTablesSql(storeTables, (names) =>
@@ -52,8 +50,6 @@ describe.skipIf(!live)("the reset's write-backs on an older server's schema", ()
 
   beforeAll(async () => {
     await sqlAt(server, [`CREATE DATABASE ${database}`]);
-    // A schema from before the search upkeep tables: the store's tables and the outcome cursor.
-    // Each case below sets search_upkeep_state, its migration's version and the cursor itself.
     await sqlAt(databaseUrl(), [
       "CREATE TABLE public.schema_migrations (version bigint PRIMARY KEY)",
       "CREATE TABLE graph_nodes (id int)",
@@ -63,7 +59,6 @@ describe.skipIf(!live)("the reset's write-backs on an older server's schema", ()
     ]);
   });
 
-  // The older schema: no search_upkeep_state, no version of its migration, and a moved cursor.
   const olderSchema = (): string[] => [
     `DROP TABLE IF EXISTS ${upkeepState}`,
     `DELETE FROM public.schema_migrations WHERE version = ${upkeepMigration}`,

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Exercise compare-replay.sh and prepare-diagnostics.sh with local stack, psql and storage stand-ins.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ((EUID != 0)) || { echo 'Run this check as a non-root user, as required by compare-replay.sh' >&2; exit 2; }
@@ -11,7 +10,6 @@ real_jq=$(command -v jq)
 real_timeout=$(command -v timeout)
 export LOADTEST_TEST_REAL_TIMEOUT=$real_timeout
 export LOADTEST_TEST_REAL_TAR=$real_tar LOADTEST_TEST_REAL_JQ=$real_jq
-# The fake stack records its own psql's directory as pg_bindir; an override would select another.
 unset LOADTEST_PG_BINDIR
 
 mkdir -p "$temporary_dir/bin" "$temporary_dir/fixture"
@@ -24,7 +22,6 @@ printf '{"bundle":{"parts":[{"file":"input.part","sha256":"%s"}]},"seed":{"parts
 printf '{"name":"in/INFRA-7301/replay-2026-10-26/input.part","file":"input.part","generation":"1234","sha256":"%s","secret_extra":"SECRET_STAGED_META"}\n' "$hash" >"$fixture/staged.jsonl"
 index_hash=$(sha256sum "$fixture/staged.jsonl"); index_hash=${index_hash%% *}
 
-# Synthetic log combining safe block-index records, Go escapes, unknown messages, unparseable lines and secrets.
 cat >"$fixture/server.log" <<'EOF'
 time=2026-12-11T04:03:54.123Z level=INFO msg="dispatch: block index" documents=10 items=2 item_blocks=0 texts=0 windows=0 retired=1 events=5 marked=0 comments=0 object_nodes=0 orphans_gone=0 stale_lenses_gone=0 another_build=false owed_documents=2 owed_items=2 owed_item_blocks=0 owed_texts=0 live_ahead=1 oldest_owed_at=2026-12-11T04:00:00Z oldest_owed_age_seconds=234.5 unknown_secret=SECRET_LOG_UNKNOWN
 time=2026-12-11T04:03:55.456Z level=ERROR msg="dispatch: block index skipped a document it could not index" artifact=00000000-0000-0000-0000-000000000001 error="SECRET_LOG_ERROR \x1b raw body text" secret_attr="SECRET_LOG_ATTR"
@@ -321,11 +318,9 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
   [[ $events != *measured-slot* && $events != *"setup $HEAD_COMMIT"* && $events != *stub-2s* ]] || fail "$mode ran HEAD or a measured slot/stub"
   [[ $(grep -c '^setup ' "$COMPARE_SCRATCH/stack/events") == 1 ]] || fail "$mode set up more than BASE"
 
-  # In --prepare-only mode, raw stack/psql/sanitizer stderr must not reach durable pod stdout/stderr.
   if [[ $mode != compare-failed && $mode != calibrate-failed ]]; then
     ! grep -q SECRET_ "$COMPARE_SCRATCH/output" || { cat "$COMPARE_SCRATCH/output" >&2; fail "$mode leaked a secret to pod output"; }
   else
-    # Outside --prepare-only, replay-prepare prints its own lines as it always has.
     grep -qF 'stack.sh: Dispatch still owes 4 block-index entries after 3600 s; see /private/SECRET_STACK_STDERR' \
       "$COMPARE_SCRATCH/output" || { cat "$COMPARE_SCRATCH/output" >&2; fail "$mode withheld replay-prepare's own output"; }
   fi
@@ -481,8 +476,6 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
       .still_matches_gate_total==$matches and .counts_captured_at!=null' "$extracted/capture.json" >/dev/null ||
       fail 'later counts were not compared with the gate total'
     if [[ $mode == pinned-seed ]]; then
-      # Every owed row is counted; the gate's total is compared with the rows it counts, which leave
-      # the pinned seed's four out, and the capture records that the exclusion applied.
       "$real_jq" -e '.components.excluded_documents_owed==4 and .component_sum==7 and .gate_counted_sum==3
         and .block_index_excluded.seed_dump_sha256=="9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0"
         and (.block_index_excluded.artifact_ids|length)==4' "$extracted/capture.json" >/dev/null ||
@@ -504,8 +497,6 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
     grep -q '"message_class":"stack.sh: dispatch exited during block-index backfill"' "$COMPARE_SCRATCH/output" || fail 'dispatch-exited sanitized marker missing from pod output'
   fi
   if [[ $mode == command-sanitizer-failed ]]; then
-    # Setup succeeded with its sanitizer failing: the Job said so and went on to replay-prepare,
-    # whose own failure is the one the capture and the exit status report.
     grep -q 'Preparation command output sanitization failed (status 52)' "$COMPARE_SCRATCH/output" ||
       fail 'a failed sanitizer of a successful command was not reported'
     [[ $events == *"replay-prepare $BASE_COMMIT"* ]] || fail 'a failed sanitizer of a successful command stopped the preparation'
@@ -524,7 +515,6 @@ for mode in gate-timeout dispatch-exited compare-failed calibrate-failed capture
   printf 'PASS: %s preserves exit %d, safe sanitized evidence and privacy boundaries\n' "$case_name" "$expected"
 done
 
-# Pinning check: a wrong staged index SHA256 must refuse before stack.sh setup runs.
 export LOADTEST_TEST_CASE=index-mismatch COMPARE_SCRATCH=$temporary_dir/index-mismatch
 stage_workspace "$COMPARE_SCRATCH"
 rc=0

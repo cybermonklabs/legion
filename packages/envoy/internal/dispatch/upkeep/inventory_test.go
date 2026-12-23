@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-// WriteRouteIndex walks the same declaration table the production mux uses.
-// Keep both versions in the inventory: new aliases must be classified too.
 func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 	for _, v := range []int{1, 2} {
 		t.Run(fmt.Sprintf("v%d routes", v), func(t *testing.T) {
@@ -222,9 +220,6 @@ func TestEveryWriteOfAnUpkeepInputHasASource(t *testing.T) {
 	check("v2 primary rebuild", []string{"issue_text", "document_version"}, func() {
 		f.request(t, http.MethodPost, v2Doc+"/rebuilds", map[string]string{"markdown": "Version two repaired."}, http.StatusOK)
 	})
-	// A delete removes only an untouched document, whole, and a restore is refused: a written
-	// document's delete and its restore write no upkeep input, and leave its versions and its
-	// pending settlement as they were; an untouched document's removal deletes its one version.
 	for _, version := range []int{1, 2} {
 		prefix := fmt.Sprintf("/api/v%d", version)
 		var document struct{ Artifact model.Artifact }
@@ -411,10 +406,6 @@ type inventoryMark struct{ xid, source, kind, key, version, direction string }
 
 func assertWriteMarks(t *testing.T, f *fixture, last int, required, allowed []string) {
 	t.Helper()
-	// Count positive and negative marks separately, not net; an import that
-	// removes and re-adds one component must account for both witnessed rows.
-	// Only the columns that feed upkeep are inputs: an event sequence update
-	// to an issue and a file artifact insert do not themselves owe an enqueue.
 	const expected = `with rows as (
 		select xid, rel, op, before_row, after_row, coalesce(after_row,before_row) as row
 		from test_upkeep_writes
@@ -550,8 +541,6 @@ POST /artifacts/{id}/asks # document_version if it settles a document
 PUT /asks/{id}/state # document_version, issue_text if it settles a primary document`,
 }
 
-// These routes leave no change to the columns and row counts that search upkeep
-// reads. Some still update unrelated columns (for example, the event sequence).
 var noUpkeepInputWrites = map[int]string{
 	1: `POST /agents/{session_id}/interrupts
 POST /agents/{session_id}/messages

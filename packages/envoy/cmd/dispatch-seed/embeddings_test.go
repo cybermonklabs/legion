@@ -30,11 +30,6 @@ type seededEmbedding struct {
 
 type seededEmbeddingKey struct{ table, kind, id string }
 
-// embeddingStateScale is the smallest scale, to two figures, at which the seed writes this Legion
-// history, which minScale leaves out because sizes.fitLegionHistory caps the Legion issues at one
-// less than the big project's: a closed issue beyond the page, the large tree, a second page tree,
-// two open rows, a stray filing and an admission block over both roots. At 0.00073 the Legion
-// issues round to two, and the issue beyond the page goes.
 const embeddingStateScale = 0.00074
 
 func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
@@ -55,8 +50,6 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			seedRequire(t, err)
 			checkSeedMarks(t, db)
 			requireUpkeepTriggersEnabled(t, db)
-			// The batches turned off the triggers that keep the window ages, so the seed
-			// rebuilt them: before any activation they stand as the source names them.
 			if windows, _ := upkeepDrift(t, db); len(windows) != 0 {
 				t.Fatalf("before activation %d windows' ages stand apart from their source, first %+v", len(windows), windows[0])
 			}
@@ -111,8 +104,6 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				counts[row.kind] = model.SearchCoverageCounts{Items: n}
 			}
 
-			// Run only upkeep, not the coverage recount or embedder. Activation must
-			// count the seed, not replace its queue or replay the seed's old writes.
 			callers, err := db.Pool.Leases()
 			seedRequire(t, err)
 			leases, err := upkeep.ReserveLeases(callers)
@@ -153,7 +144,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				actual[count.Kind] = model.SearchCoverageCounts{Items: count.Items}
 			}
 			for kind, count := range actual {
-				count.OldestLackingSeconds = nil // The seed chooses texts, not the test's wall clock.
+				count.OldestLackingSeconds = nil
 				if want, ok := counts[kind]; !ok || count != want {
 					t.Errorf("%s: coverage %+v, source %+v", kind, count, want)
 				}
@@ -181,8 +172,6 @@ func checkSeedMarks(t *testing.T, db *store.Store) {
 	}
 }
 
-// upkeepDrift reads where the upkeep base stands apart from the source (upkeep.MeasureDrift): the
-// windows whose stored age is not the one their rows name, and each class whose count differs.
 func upkeepDrift(t *testing.T, db *store.Store) ([]upkeep.WindowKey, map[upkeep.Class]int64) {
 	t.Helper()
 	deltas := map[upkeep.Class]int64{}
@@ -268,9 +257,6 @@ func seedHash(body string) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// Read only the source tables, not embeddings, the queue, or a coverage base.
-// The windowing functions here only split the source text; block ids come from
-// its index, not from whichever windows the seed happened to write.
 func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbedding {
 	t.Helper()
 	ctx := t.Context()
@@ -297,8 +283,6 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 	for i, document := range plan.documents {
 		var name, project string
 		seedRequire(t, tx.QueryRow(ctx, `select name, project_key from artifacts where id=$1`, document.ID).Scan(&name, &project))
-		// The seeded document's numbered blocks are all top-level: its
-		// table's rows and cells have ids but no indexed text of their own.
 		rows, err := tx.Query(ctx, `select b.block_id, b.type, v.text
 			from document_blocks b join document_block_texts v on
 				(v.artifact_id, v.block_id, v.version) = (b.artifact_id, b.block_id, b.changed_version)

@@ -9,9 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// issueApplied is a batch's application of its issues: the marks it applied, its queue writes'
-// outcomes, its issue_text marks, and of those the ones a later mark of the same issue followed,
-// with the markdown bytes read for them.
 type issueApplied struct {
 	ids                        []int64
 	queued, satisfied, repairs int
@@ -19,11 +16,6 @@ type issueApplied struct {
 	supersededBytes            int64
 }
 
-// applyIssues runs with the issues' owners and slots already locked. The first read
-// happened before those locks; a fresh read includes every mark of the issues that
-// committed before we took their slots, and later writers wait until this batch commits.
-// One set of statements reads every issue, and one round trip sends every issue's queue
-// writes, in key order and each issue's in the order PlanIssueQueue gives them.
 func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (issueApplied, error) {
 	var applied issueApplied
 	states, err := ReadIssueTextStates(ctx, tx, keys, IssueTextReadOptions{
@@ -33,7 +25,7 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 		return applied, fmt.Errorf("read the search upkeep issues: %w", err)
 	}
 	writes := &pgx.Batch{}
-	var writers []string // the issue key of each queue write, in batch order
+	var writers []string
 	notify := false
 	for _, key := range keys {
 		state := states[key]
@@ -86,8 +78,6 @@ func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (iss
 	return applied, results.Close()
 }
 
-// enqueueIssue's queue transition and its witness commit together. The two modifying
-// CTEs are mutually exclusive: a text already held by the vector needs no queue row.
 const enqueueIssue = `with removed as (
 	delete from embedding_queue where kind = 'issue' and id = $1 and $7
 ), queued as (
@@ -102,10 +92,6 @@ values ($5, coalesce($4, now()), 'issue', $1, $3, $6)`
 
 const clearIssueQueue = `delete from embedding_queue where kind = 'issue' and id = $1`
 
-// applyIssueClasses saves the classes of the issues of keys as their rows stand: it deletes the
-// state row of an issue that is gone and writes each changed class, in key order, and adds each
-// class change to deltas. It writes nothing for no keys: a nil keys goes to Postgres as null, which
-// search_upkeep_issue_classes reads as every issue.
 func applyIssueClasses(ctx context.Context, tx pgx.Tx, keys []string, deltas map[Class]int64) error {
 	if len(keys) == 0 {
 		return nil
@@ -145,17 +131,11 @@ func applyIssueClasses(ctx context.Context, tx pgx.Tx, keys []string, deltas map
 	return rows.Err()
 }
 
-// unmarkedIssues answers the keys of $1 that no issue mark of upkeep's own sources ($2) waits on.
 const unmarkedIssues = `select key from unnest($1::text[]) k(key) where not exists (
 	select from search_upkeep_marks where source = any($2::text[])
 	and source in ('issue_text', 'issue_item') and search_upkeep_marks.key = k.key
 )`
 
-// RepairIssueClasses saves the classes of the issues of keys that no issue mark waits on, as the
-// worker saves a batch's (applyIssueClasses), and adds their class changes to the counts
-// (AddCounts), in tx. An issue a mark waits on is left to the worker, which saves its class when it
-// applies the mark. The caller holds the issues' owner locks and slots (LockSlots), so no mark of
-// theirs commits or is applied while tx runs.
 func RepairIssueClasses(ctx context.Context, tx pgx.Tx, keys []string) error {
 	rows, err := tx.Query(ctx, unmarkedIssues, keys, OwnSources)
 	if err != nil {

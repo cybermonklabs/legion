@@ -98,17 +98,6 @@ const tables = [
   "embedding_issue_sources",
   "embedding_window_states",
   "meaning_vectors_owner_repairs",
-  // Search upkeep's queue and what it derives from the rows above (migration
-  // 20261222214000_search_upkeep_tables): the text each item waits to be embedded with, the marks
-  // of committed writes the worker has not applied yet and the markdown kept for them, the record
-  // of what each write queued, the base counts and issue classes the activation fills, and the
-  // write time of each stored window. No foreign key reaches any of them, so the closure below
-  // does not find them: a row a scenario left would queue, count or class an item of the next
-  // scenario under the same key. The reset's own deletes fire the mark triggers, which write marks
-  // and their markdown again, and the second pass below empties what they wrote. The counts, the
-  // classes and the write times go with the rows they are of, and the reset writes
-  // search_upkeep_state back to before the activation (`rewrites`), so the holder activates again
-  // and fills them from the emptied tables.
   "embedding_queue",
   "search_upkeep_marks",
   "search_upkeep_mark_texts",

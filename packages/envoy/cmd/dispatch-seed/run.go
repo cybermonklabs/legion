@@ -172,12 +172,6 @@ func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, 
 	return nil
 }
 
-// inItemBatches is inBatches for a step that writes vectors or queued texts, or rows whose kept
-// triggers queue them. Each batch turns this schema's search upkeep triggers on embeddings and
-// embedding_queue off in its transaction and on again before it commits, as writeEmbeddings does
-// for the per-row copy into meaning_vectors, so a batch that fails leaves them on. No server runs
-// during a seed: the marks they would write are deleted at its end anyway, and the window ages
-// they keep are rebuilt there (rebuildWindowAges).
 func (r *seedRun) inItemBatches(ctx context.Context, label string, total, size int, write func(context.Context, pgx.Tx, int, int) error) error {
 	if r.upkeepTriggers.off == nil {
 		return r.inBatches(ctx, label, total, size, write)
@@ -200,9 +194,6 @@ func (r *seedRun) inItemBatches(ctx context.Context, label string, total, size i
 	})
 }
 
-// upkeepTriggerSwitch holds one statement a table that turns the search upkeep triggers of
-// embeddings and embedding_queue off, and one that turns them on; both are empty on a schema
-// without them.
 type upkeepTriggerSwitch struct{ off, on []string }
 
 func readUpkeepTriggers(ctx context.Context, database *store.Store) (upkeepTriggerSwitch, error) {

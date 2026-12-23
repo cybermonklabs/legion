@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Capture only fail-closed sanitized preparation logs, raw debt identifiers and validated nonsecret metadata.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../common.sh
 source "$here/../common.sh"
 ROOT=${LOADTEST_ROOT:?}
 
-# sql_dispatch supplies the stack's psql and a clean environment. The final --dbname selects
-# the prepared database instead of dispatch. Session and transaction settings enforce read-only bounds.
 if [[ ${1:-} == --query ]]; then
   db=$2
   sql_dispatch --dbname="$db" -At \
@@ -34,8 +31,6 @@ record() {
   fi
 }
 
-# Each bounded child owns a process group. If the outer collection deadline interrupts this
-# shell, kill that entire group too: nested timeout groups must not survive their stage.
 active_child=
 interrupt_collection() {
   trap - TERM INT HUP
@@ -59,15 +54,10 @@ run_bounded() {
   return "$rc"
 }
 counts_at=
-# restored_seed_sha: the validated restored seed's dump sha256 (seed.json), or nothing.
 restored_seed_sha() {
   [[ -s $out/seed.json ]] || return 0
   jq -r '.seed_dump_sha256 // empty' "$out/seed.json" 2>/dev/null || true
 }
-# The capture counts every owed row. Where the restored seed is the one whose four documents the
-# readiness waits leave out (common.sh replay_block_index_skip), it also counts those four still
-# owed (excluded_documents_owed) and records them (block_index_excluded), and the gate's total is
-# compared with what the gate counts: every owed row less those four.
 write_capture_summary() {
   local gate=null counts=null excluded=null seed
   if [[ -f $COMPARE_SCRATCH/prepare-gate.json ]]; then
@@ -127,7 +117,6 @@ for script in compare-replay.sh prepare-diagnostics.sh prepare-debt.sql prepare-
     record harness_hashes failed
 done
 
-# Never copy stack.json, environment files, signing keys or whole directories.
 if jq -e --arg kind build -f "$here/prepare-metadata.jq" \
   "$ROOT/bin/envoy-dispatch.json" >"$out/build.json" 2>/dev/null; then
   if jq -e --arg commit "$commit" '.dispatch_commit == $commit' "$out/build.json" >/dev/null; then
@@ -169,8 +158,6 @@ mkdir -p -- "$out/logs"
 printf '{"exit_status":null,"status":"in-progress","bound_seconds":120,"per_log_bound_seconds":45}\n' >"$out/sanitization-status.json"
 sanitization_status=0
 
-# Hash the complete local file even when its content cannot be exported. Export only the
-# sanitizer's allowlisted records, with an explicit coverage or withholding record.
 remaining=134217728 output_remaining=134217728 found=false
 for log in "$ROOT"/logs/dispatch-replay-prepare-*.log; do
   [[ -f $log && ! -L $log ]] || continue
@@ -243,7 +230,6 @@ if [[ -n $sha ]]; then
   db=dispatch_replay_${sha:0:16}
   [[ -f $ROOT/logs/dispatch-replay-prepare-${sha:0:16}.log ]] ||
     record current_prepare_server_log missing
-  # Record only validated local database identifier, never stack.json or credentials.
   jq -n --arg db "$db" '{database:$db}' >"$out/database.json"
   if [[ -f $ROOT/replay/prepared/${sha:0:16}.json ]]; then
     jq --arg kind prepared -f "$here/prepare-metadata.jq" \
@@ -268,7 +254,6 @@ select json_build_object(
 commit;"
   for kind in counts rows; do
     rc=0
-    # Query stderr can contain database values. Report its status, not its unfiltered text.
     if [[ $kind == counts ]]; then
       run_bounded 20 1024 bash "$0" --query "$db" -f - \
         <<<"$counts_sql" >"$out/counts.json" 2>/dev/null || rc=$?

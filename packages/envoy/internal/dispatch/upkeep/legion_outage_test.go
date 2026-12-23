@@ -72,7 +72,6 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 					"Obligation step of %s, episode %d, is in the outage.\n\nLast start error: %s",
 					join.subject, join.effect, join.lastError))
 
-				// Window creation belongs to the block-index tick, not to either outage request.
 				var cursors docs.BlockIndexCursors
 				for {
 					must(t, t.Context().Err())
@@ -108,7 +107,6 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 				compareCoverage(t, fmt.Sprintf("after outage effect %d", join.effect), report, sourceCoverage(t, f, ""))
 			}
 
-			// Each control removes one real queued item, even where a kept old-shape row remains.
 			for _, item := range want {
 				tx := begin(t, f, pgx.ReadCommitted)
 				tag, err := tx.Exec(t.Context(), `delete from embedding_queue where kind=$1 and id=$2`, item.kind, item.id)
@@ -144,8 +142,6 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 	}
 }
 
-// outageWriter keeps the real broker-token verifier and mux while replacing only the broker's answer.
-// The caller creates UP as a person before this helper registers the daemon's API.
 func outageWriter(t *testing.T, f *fixture) func(*testing.T, map[string]any) []byte {
 	t.Helper()
 	const origin = "https://dispatch.example"

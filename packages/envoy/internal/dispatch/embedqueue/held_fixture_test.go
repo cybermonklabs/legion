@@ -44,8 +44,6 @@ func releaseTestQueue(t *testing.T, hold *duty.Hold) {
 	}
 }
 
-// enqueueLegacyFixtures copies the pending texts seeded by tests that also assert the previous
-// release's behavior. The queue alone owns retries once the test starts embedding.
 func enqueueLegacyFixtures(t *testing.T, db *store.Store) {
 	t.Helper()
 	mustExec(t, db.Pool, `insert into embedding_queue as q (kind,id,text_snapshot,content_hash,covers,project_key,
@@ -83,7 +81,6 @@ func testCover(t *testing.T, ctx context.Context, deps Deps) error {
 	return Cover(ctx, deps)
 }
 
-// Missing-source fixtures simulate a restore with no unapplied issue-text marks.
 func clearFixtureIssueMarks(t *testing.T, db *store.Store) {
 	t.Helper()
 	mustExec(t, db.Pool, `delete from search_upkeep_marks where source = any($1) and source = 'issue_text'`, upkeep.OwnSources)

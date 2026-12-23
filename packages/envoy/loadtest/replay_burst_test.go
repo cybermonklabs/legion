@@ -87,7 +87,6 @@ func TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts(t *testing.T) {
 				if time.Now().Before(start) {
 					t.Errorf("burst reached %s before %s", r.URL.Path, start)
 				}
-				// Hold the initial requests briefly so the workers overlap.
 				sleepUntil(r.Context(), start.Add(100*time.Millisecond))
 				mu.Lock()
 				active--

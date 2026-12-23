@@ -43,9 +43,6 @@ func TestTwoWritersOfOneWindowCountItOnce(t *testing.T) {
 						values ('document_block', $1, 'A queued text', 'new')`, id)
 						return err
 					}
-					// The meaning-vector copy refuses a write of a vector row under REPEATABLE READ
-					// (25001), so the vector writer runs at READ COMMITTED and the queue writer at
-					// the level under test.
 					firstWrite, secondWrite := vectorWrite, queueWrite
 					firstLevel, secondLevel := pgx.ReadCommitted, level
 					if firstKind == "queued" {
@@ -156,8 +153,6 @@ func TestTheActivationAndAWindowWriteDoNotDeadlock(t *testing.T) {
 	}
 }
 
-// The old scanner locks its whole batch before either UPDATE runs. Both branches must
-// run in one statement, even when one branch updates no row.
 const releaseBeforeEmbeddingScan = `
 	with head as (
 		select kind, id, (text_snapshot !~ '[^[:space:]]') as nothing from embeddings
@@ -177,9 +172,6 @@ const releaseBeforeEmbeddingScan = `
 	)
 	select (select count(*) from claimed), (select count(*) from settled)`
 
-// tryLockSlot takes slot's row of search_upkeep_window_slots with nowait on a pool connection,
-// outside every transaction of the test, and lets it go when the statement ends: it answers the
-// lock-not-available error (55P03) while a transaction holds the slot.
 func tryLockSlot(t *testing.T, f *fixture, slot upkeep.Slot) error {
 	var locked int
 	return f.Pool.QueryRow(t.Context(), `select slot from search_upkeep_window_slots
@@ -222,8 +214,6 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 	must(t, tryLockSlot(t, f, slot))
 	must(t, claim.Rollback(t.Context()))
 
-	// Changing an input still takes the same slot, even if this pending window's
-	// unmatched class happens to stay the same.
 	write := begin(t, f, pgx.ReadCommitted)
 	exec(t, write, `update embeddings set content_hash = 'a different hash' where kind = $1 and id = $2`, kind, id)
 	sqlState(t, tryLockSlot(t, f, slot), "55P03")
@@ -296,8 +286,6 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 			exec(t, f.Pool, `select embedding_windows_enqueue($1, $2,
 				'[{"suffix":"b1","text":"Queued text","covers":["b1"]},
 				  {"suffix":"b2","text":"Pending sibling","covers":["b2"]}]')`, slot.Kind, slot.Owner)
-			// The old scanner stores the queued text, then an old text writer leaves
-			// the queue unchanged while replacing only the old shape with blank text.
 			exec(t, f.Pool, `update embeddings set embedding = $3::text::vector,
 				embedded_hash = content_hash, model = 'test-model'
 				where kind = $1 and id = $2`, kind, id, vector)
@@ -371,8 +359,6 @@ func oldEmbeddingWriteBesideAWindowWrite(t *testing.T, blank bool) {
 				exec(t, f.Pool, `select embeddings_enqueue_window($1, $2, ' ', array['b1'])`, kind, id)
 			}
 			old, head := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
-			// Hold the old write's row and the head's slot before either statement
-			// runs, so starting one goroutine first cannot hide the lock inversion.
 			exec(t, old, `select from embeddings where kind = $1 and id = $2 for update`, kind, id)
 			must(t, upkeep.LockSlots(t.Context(), head, slot))
 			stored := async(func() error {

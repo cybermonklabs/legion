@@ -63,8 +63,6 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The embedding state test seeds two databases at once at the scale that keeps the Legion history,
-# so it runs in a part of its own rather than adding both seeds to the 60 s of a shard's other tests.
 EMBEDDING_STATE = ["TestTheSeedLeavesEveryItemsEmbeddingState"]
 
 go_test(

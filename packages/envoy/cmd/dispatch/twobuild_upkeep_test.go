@@ -40,12 +40,8 @@ import (
 const upkeepFixtureProject = "UPKP"
 const rejectedUpkeepText = "upkeep fixture rejected text"
 
-// upkeepIssueTextHash is the hash of the current text of the issue i, as a queue row and a vector
-// row of that text hold it in content_hash.
 const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')`
 
-// releaseBeforeProcesses is the server_processes rows of the release before: those with no row of
-// server_process_search_upkeep, which the head's admission writes beside its own.
 const releaseBeforeProcesses = `server_processes
 	where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`
 
@@ -58,15 +54,11 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	if upkeepSQLBool(t, db, `select to_regclass('embedding_queue') is not null`) {
 		t.Skip("this lane uses the head as both builds; the case requires the schema from before upkeep")
 	}
-	// Past the skip the previous build is of another commit than this checkout, so this tree's
-	// server is the stamped ordinary build, as newTwoBuildsOf takes it.
 	pair := &twoBuilds{dispatchPair: newPairOn(t, db), build: previous, executable: currentTwoBuildExecutable(t)}
 	older := pair.startPrevious(t, nil)
 	source := readCoverageOracles(t).before
 	older.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
 	before := createUpkeepIssue(t, older, "Written before the migration")
-	// An issue the test never writes again: its item and its document's windows stay pending through
-	// the migration and the head's activation, which must keep both.
 	untouched := createUpkeepIssue(t, older, "An issue the test never writes again")
 	testwait.Until(t, "the earlier build to window the untouched issue's document", func() (withOutput[bool], bool) {
 		windowed := upkeepSQLBool(t, db, `select exists (select from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1)`,
@@ -76,8 +68,6 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	testwait.Eventually(t, "the earlier build to finish its boot count pass", func() bool {
 		return older.logged(coverageFilledLine) || older.logged(coverageRecountedLine)
 	})
-	// Every item and each owner's windows before the head starts, which later reads compare with:
-	// the test writes only the first issue's own document after this.
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	written := "document_block:" + before.PrimaryArtifactID
@@ -94,8 +84,6 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape), written)
 
-	// A restart on filled counts recounts immediately. Hold that recount away
-	// from the API's write, and verify both reads before and after its correction.
 	stop(t, older)
 	recount := holdInTransaction(t, db, `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`)
 	older = pair.startPrevious(t, nil)
@@ -112,7 +100,6 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	older.waitForLog(t, 30*time.Second, coverageRecountedLine)
 	assertUpkeepRoutes(t, db, source, older, current)
 	holdHeadUpkeepRecount(t, db)
-	// Every item as the release before leaves it, which the head's activation must keep.
 	beforeActivation := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	stop(t, older)
 	ageOutEarlierUpkeep(t, db)
@@ -150,15 +137,6 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	waitForNoOwnerOwedWindows(t, db)
 	waitForNoUpkeepMarks(t, db)
 	stop(t, head)
-	// Leave the issue's document and its comment with no window and owed their windows, as a head
-	// that stops before its block index has windowed them leaves them: the release before's boot
-	// block index writes those windows before its registration turns marking off, so their marks
-	// stand while only the release before runs. A queued window's class follows its queue row, so
-	// only a window with no queue row moves a count when the release before, which writes no queue
-	// row, writes it. The routes count comment windows, so the comment's marks are ones a returning
-	// head that applied them twice would show. That head's activation counts those writes from the
-	// source rows and deletes the window and count marks its snapshot sees (upkeep's fillCounts),
-	// so each is counted once.
 	for _, owner := range []struct{ kind, key string }{{"document_block", issue.PrimaryArtifactID}, {"comment_block", commentOwner}} {
 		upkeepExec(t, db, `delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2`, owner.kind, owner.key)
 		if tag, err := db.Pool.Exec(t.Context(), `delete from embeddings
@@ -173,33 +151,12 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select array_agg(kind order by kind,id), array_agg(id order by kind,id),
 		array_agg(content_hash order by kind,id), array_agg(coalesce(project_key,'') order by kind,id)
 		from embedding_queue where not dead`).Scan(&kinds, &ids, &hashes, &projects))
-	// Hold only the scanner's due time until the first route read, so that
-	// the read actually covers pending text rather than a completed store.
 	upkeepExec(t, db, `update embeddings e set next_attempt_at='infinity'
 		from unnest($1::text[],$2::text[]) k(kind,id) where (e.kind,e.id)=(k.kind,k.id)`, kinds, ids)
-	// The setup's removals above mark too, one for each window. A head that stopped before its block
-	// index windowed these owners left no such marks, and a returning head that applied marks again
-	// would cancel each against the boot pass's rewrite of the same window, so no count would show
-	// it. The test removes them: every mark of the worker's own sources that stands from here is the
-	// boot pass's, and the returning head refills its counts from the source, since the release
-	// before's registration clears activated_at.
 	upkeepExec(t, db, `delete from search_upkeep_marks where source = any($1)`, upkeep.OwnSources)
-	// Each owner's windows before the rollback, which later reads compare with: the test writes only
-	// the issue's document, and owners of its own, after this.
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	written := "document_block:" + issue.PrimaryArtifactID
-	// The windows the boot pass writes are pending rows the hold above does not cover, so the release
-	// before's model holds every document call until the route read: no store lands between the
-	// route's read and the source statement's.
 	model := heldUpkeepModelOf(t, func([]string) bool { return true })
-	// The release before's block index starts before it registers, and its first pass can wait out
-	// a period the head's last pass served, so its registration can come first. The test holds the
-	// registry's lock, which each admission of processes.Register takes first
-	// (rankFirstRegistryLock), until the boot pass has written a comment or ask window mark: the
-	// routes count those windows, so a returning head that applied such a mark twice would show it,
-	// where a run whose standing marks were the document's alone compared no count they move. While
-	// the head is stopped only that registration turns marking off, so marking off during the hold
-	// means the registration did not wait for the lock.
 	const countedWindowMark = `select exists (select from search_upkeep_marks
 		where source = 'window' and kind in ('comment_block', 'ask_part'))`
 	registry := holdInTransaction(t, db, fmt.Sprintf("select pg_advisory_xact_lock(%d)", rankFirstRegistryLock))
@@ -215,8 +172,6 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	release(t, registry)
 	waitTwoBuildHealthy(t, older)
 	requireEarlierUpkeep(t, db)
-	// The marks of the writes made before the release before registered. They stay until a head
-	// activates again.
 	leftover := ownUpkeepMarks(t, db)
 	if !upkeepSQLBool(t, db, countedWindowMark) {
 		t.Fatalf("the boot pass's comment or ask window marks were gone once the release before registered: marks %v", leftover)
@@ -251,8 +206,6 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		}
 	}
 	upkeepWaitFor(t, db, "the older index to write a comment window", `select exists (select from embeddings where kind='comment_block')`)
-	// While only the release before runs, its writes leave no mark: its registration turned marking
-	// off and set activated_at to null, which makes a returning head refill the counts.
 	if !upkeepSQLBool(t, db, `select not marking and activated_at is null from search_upkeep_state where id`) {
 		t.Fatal("search upkeep stayed on while only the release before ran")
 	}
@@ -261,8 +214,6 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 		t.Fatal("the release before's writes after it registered left marks of the worker's own sources")
 	}
 	beforeActivation := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
-	// Each owner's windows as the release before leaves them, the comments and documents it wrote
-	// among them, which the head's reactivation must keep.
 	rolled := upkeepWindows(t, db, releaseBeforeShape)
 	requireUpkeepWindowsKept(t, windows, rolled, written)
 	stop(t, older)
@@ -281,10 +232,6 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	b := newTwoBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
-	// The lane seed's windows before the head runs, which its activation, stores and dead mark must
-	// keep: an owner the test writes later is its own. The lane's template holds a seed window only
-	// where its boots served a block index tick, so a pending window of an owner nothing marks owed
-	// is written here first, as the activation test writes Y.
 	const seededOwner = "dead-mark-seed"
 	upkeepExec(t, db, `select embedding_windows_enqueue('document_block', $1, '[{"suffix":"S","text":"A window the head must keep","covers":["S"]}]')`, seededOwner)
 	seeded := upkeepWindows(t, db, releaseBeforeShape)
@@ -302,8 +249,6 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	}
 	waitForNoOwnerOwedWindows(t, db)
 	waitForNoUpkeepMarks(t, db)
-	// The head's own reading of every item and count before the rollback, which the release
-	// before's rows must hold after it.
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	headItems := requireUpkeepItemsMatchSource(t, db, headShape)
 	requireUpkeepItemsKept(t, seededItems, headItems, issue.Key, "document_block:"+issue.PrimaryArtifactID)
@@ -349,11 +294,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	upkeepWaitFor(t, db, "X, Y, Z and W to enter the head queue", `select count(*)=4 from embedding_queue where id=any($1)`, []string{x.Key, y, z.Key, w})
 	waitForNoOwnerOwedWindows(t, db)
 	waitForNoUpkeepMarks(t, db)
-	// Do not let the earlier scanner win a race with the edit or the delete.
 	upkeepExec(t, db, `update embeddings set next_attempt_at='infinity' where id=any($1)`, []string{x.Key, w})
-	// Keep every other pending item pending through the activation too, but Y and the witness, which
-	// the release before must store, and Z, which it must fail: the activation's copy of the pending
-	// items then covers items the test does not name.
 	upkeepExec(t, db, `update embeddings set next_attempt_at='infinity'
 		where embedded_hash is distinct from content_hash and not dead and not (id = any($1))`, []string{y, witness.Key, z.Key})
 	upkeepExec(t, db, `create function test_keep_old_text_due_later() returns trigger language plpgsql as $$
@@ -371,8 +312,6 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 	upkeepWaitFor(t, db, "the release before to store the searchable issue's vector", `select
 		exists (select from embeddings where kind='issue' and id=$1 and embedding is not null and embedded_hash=content_hash)`, witness.Key)
 	waitForUpkeepDeath(t, db, "embeddings", z.Key)
-	// The activation is a repair, so every item's expected state is read here, from the release
-	// before's rows, before it runs; it must leave each item as it found it.
 	before := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	stop(t, older)
 	ageOutEarlierUpkeep(t, db)
@@ -387,8 +326,6 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 		t.Fatal("activation did not replace X, remove Y and W, preserve Z's dead mark, and leave no vector for B")
 	}
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
-	// Run an actual meaning query with an unrelated word: the fixture's
-	// query vector matches every stored vector, and no keyword can match X.
 	stop(t, head)
 	head = b.startCurrent(t, env)
 	var search displaymodel.SearchResponse
@@ -418,8 +355,6 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 	head := b.startCurrent(t, nil)
 	waitForUpkeepGate(t, db, true)
 	stop(t, head)
-	// Postpone the old scanner's first pass over the comment until the test
-	// records the difference between when it was written and when it was stored.
 	upkeepExec(t, db, `create function test_postpone_old_comment() returns trigger language plpgsql as $$
 		begin new.next_attempt_at := 'infinity'; return new; end $$;
 		create trigger test_postpone_old_comment before insert on embeddings for each row
@@ -498,13 +433,6 @@ func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T
 	requireNoUpkeepMarks(t, db)
 }
 
-// The release before's scanner holds a batch outstanding, its answer held back by the model,
-// when its process's registration ages out. The fleet gate opens, a head process takes the
-// embedding hold and starts a batch of its own, and a second head process takes the hold over
-// while that batch is outstanding. The test then lets each held answer return in its own order:
-// the second head's first, then the first head's, after the second head stored, then the release
-// before's, last, so each late store meets the head's guards. Once the work drains, each item of
-// the run holds the vector of its current text, stored once.
 func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testing.T) {
 	b := newTwoBuilds(t)
 	db := b.database
@@ -534,9 +462,6 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	x := createUpkeepIssue(t, older, "X, held by the release before's scanner, "+heldUpkeepWord)
 	olderModel.awaitHeld(t, "the release before's scanner to call the model for "+x.Key, x.Title)
 
-	// The release before's process keeps running, its batch outstanding, while its registration
-	// ages out: each of its heartbeats is refused from here, and its row goes, as the prune takes
-	// the row of a process whose heartbeat lapsed.
 	var instance string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select instance::text from `+releaseBeforeProcesses).Scan(&instance))
 	upkeepExec(t, db, `create function test_refuse_older_heartbeat() returns trigger language plpgsql as $$
@@ -562,10 +487,6 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	var expires time.Time
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select holder::text, expires_at from duty_holds
 		where name = $1 and expires_at > clock_timestamp()`, embedqueue.HoldName).Scan(&former, &expires))
-	// A holder sees its hold lost at a renewal that finds the row another's, or at its loss
-	// deadline, its last renewal's send plus the TTL less the margin. Each write of duty_holds from
-	// the first holder's sessions is refused from just after a renewal, so it renews nothing and
-	// finds no row another's until that deadline, and the takeover comes well inside it.
 	upkeepWaitFor(t, db, "the first head process to renew its hold", `select expires_at > $3 from duty_holds
 		where name = $1 and holder = $2::uuid`, embedqueue.HoldName, former, expires)
 	upkeepExec(t, db, `create function test_refuse_former_holder() returns trigger language plpgsql as $$
@@ -604,8 +525,6 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	at = release(olderModel, "the release before's answer")
 	upkeepWaitFor(t, db, "the release before's scanner to store "+x.Key, storedSince, x.Key, at)
 
-	// The claim the activation copied into the queue lapses, as it would have in the minutes the
-	// age-out stands for, and the holder takes what the queue still holds.
 	upkeepExec(t, db, `update embedding_queue set next_attempt_at = now() where not dead and next_attempt_at > now()`)
 	upkeepExec(t, db, `select pg_notify('dispatch_embeddings', '')`)
 	upkeepWaitFor(t, db, "the queue to drain", `select not exists (select from embedding_queue where not dead)`)
@@ -614,11 +533,6 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), first.process, second.process)
 }
 
-// With the kept triggers, a registration that writes its row of server_process_search_upkeep in
-// its statement leaves marking on and the activation set, and one that writes server_processes
-// alone, the release before's, turns both off: the trigger server_processes_search_upkeep_off
-// reads the two forms apart. The state is read before any head process runs again, so only that
-// trigger can have set it.
 func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
 	b := newTwoBuilds(t)
 	db := b.database
@@ -658,8 +572,6 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	holdHeadUpkeepRecount(t, db)
 	seed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../dispatch-seed"})
-	// Four issues give us two stored vectors to edit, without testing the
-	// throughput of the embedder on the measurement corpus.
 	cmd := exec.CommandContext(t.Context(), seed, "--no-migrate", "--scale", "0.0002", "--database-url", db.Pool.Config().ConnString())
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("seed the cold start: %v\n%s", err, output)
@@ -672,24 +584,15 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	requireNoUpkeepMarks(t, db)
 	unedited := seededUpkeepSnapshot(t, db, first, second)
-	// The first activation is a repair, so each item's expected state is read here, before the
-	// process starts, from the rows that activation reconciles from: the kept triggers' embeddings,
-	// or the queue and vectors the seed wrote on the dropped schema.
 	seededShape := releaseBeforeShape
 	if dropped {
 		seededShape = headShape
 	}
 	seeded := requireUpkeepItemsMatchSource(t, db, seededShape)
 	seededWindows := upkeepWindows(t, db, seededShape)
-	// Comment and message windows include their issue's title. Hold the block
-	// index so its startup repair cannot rewrite those windows after our edits.
-	const loopLeaseNamespace int32 = 0x4C4F4F50 // duty's two-key "LOOP" namespace
+	const loopLeaseNamespace int32 = 0x4C4F4F50
 	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.BlockIndexLease)
-	// Hold the worker before step 1, then hold only step 3's write to the
-	// counts table. The API can keep committing while both holds stand.
 	gateHold := takeUpkeepLaneHold(t, db)
-	// A transaction-held table lock here would itself be an open transaction
-	// that step 1 has to wait for. The statement trigger waits on a session lock.
 	upkeepExec(t, db, `create function test_hold_upkeep_fill() returns trigger language plpgsql as $$
 		begin perform pg_advisory_xact_lock(hashtext('test-upkeep-fill')); return null; end $$;
 		create trigger test_hold_upkeep_fill before delete on search_upkeep_counts
@@ -750,9 +653,6 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireUpkeepItemsMatchSource(t, db, headShape)
-	// The block index stays held, so the embedder's stores keep each seeded window: on the dropped
-	// schema a queued window has no other row, and a store that dropped its queue row would leave
-	// nothing that asks for it.
 	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
 	requireNoUpkeepMarks(t, db)
 }
@@ -779,8 +679,6 @@ func ageOutEarlierUpkeep(t *testing.T, db *store.Store) {
 	if upkeepSQLBool(t, db, `select exists (select from `+releaseBeforeProcesses+`)`) {
 		t.Fatal("the release before still has a process row after shutdown")
 	}
-	// Tests first observe a graceful exit. Then advance the grace period without
-	// sleeping through two and a half minutes of wall time in every case.
 	upkeepExec(t, db, `update search_upkeep_state set older_seen_at=clock_timestamp()-interval '3 minutes' where id`)
 }
 
@@ -793,7 +691,6 @@ func waitForUpkeepGate(t *testing.T, db *store.Store, want bool) {
 	})
 }
 
-// ownUpkeepMarks is the id of each mark of the worker's own sources, in order.
 func ownUpkeepMarks(t *testing.T, db *store.Store) []int64 {
 	t.Helper()
 	var ids []int64
@@ -809,11 +706,6 @@ func requireNoUpkeepMarks(t *testing.T, db *store.Store) {
 	}
 }
 
-// standingUpkeepMarks describes each standing mark of the worker's own sources, in id order: its
-// source and kind, the owner and row its key names, its items, the transaction that wrote it and
-// when, beside the read's own time and the queue and vector rows of that key, so a failure names
-// the write that marked after a drain and what it marked. kepttriggers.DropSQL drops
-// embeddings.dead, so on that schema the vector row's description names no dead.
 func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
 	t.Helper()
 	query := `select format(
@@ -841,10 +733,6 @@ func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	requireNoUpkeepMarks(t, db)
 }
 
-// waitForNoOwnerOwedWindows waits until the head's block index owes no owner blocks or windows. A
-// head's first start on the lane's seeded database windows the seeded comments, asks and documents
-// as well as the test's own owners, and each window it writes leaves a mark, so a drain read before
-// that ends can see a mark written after it. A test that holds the block index cannot call it.
 func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
 	t.Helper()
 	upkeepWaitFor(t, db, "the head's block index to owe no owner blocks or windows", `select
@@ -876,11 +764,6 @@ func requireQueueAgreesWithOldShape(t *testing.T, db *store.Store) {
 	}
 }
 
-// upkeepShape names the rows that hold an item's effective state. releaseBeforeShape is the
-// release before's: embeddings alone, each pending row owed or dead at its content_hash, which is
-// what that release reads while a process of it serves and, beside the kept triggers, what the
-// head's first activation reconciles from. headShape is the head's: a queue row first, owed or
-// dead at its content_hash, else a stored vector at its embedded_hash.
 type upkeepShape bool
 
 const (
@@ -888,20 +771,13 @@ const (
 	headShape          upkeepShape = true
 )
 
-// upkeepItem is an item of the embedding work, by its kind and id.
 type upkeepItem struct{ kind, id string }
 
-// upkeepItemState is what an item holds or waits for in a shape: the hash of that text, empty
-// where it holds no vector and waits for nothing; its project; whether it holds a vector of that
-// text; and whether it is dead.
 type upkeepItemState struct {
 	hash, project string
 	stored, dead  bool
 }
 
-// upkeepShapeItems is the state of each item of embeddings and embedding_queue in a shape, a
-// window item only where it has text to embed, beside whether the hash it holds or waits for is
-// its text's.
 var upkeepShapeItems = map[upkeepShape]string{
 	releaseBeforeShape: `select e.kind, e.id,
 			case when e.embedded_hash is distinct from e.content_hash or coalesce(e.dead, false)
@@ -921,8 +797,6 @@ var upkeepShapeItems = map[upkeepShape]string{
 		where kind = 'issue' or text ~ '[^[:space:]]'`,
 }
 
-// readUpkeepItems reads, in tx, upkeepShapeItems of shape: each item's state, and for each item
-// whether the hash it holds or waits for is its text's.
 func readUpkeepItems(t *testing.T, tx pgx.Tx, shape upkeepShape) (map[upkeepItem]upkeepItemState, map[upkeepItem]bool) {
 	t.Helper()
 	held, ofText := map[upkeepItem]upkeepItemState{}, map[upkeepItem]bool{}
@@ -940,12 +814,6 @@ func readUpkeepItems(t *testing.T, tx pgx.Tx, shape upkeepShape) (map[upkeepItem
 	return held, ofText
 }
 
-// requireUpkeepItemsMatchSource compares every item's state in shape with the source, in one
-// read-only snapshot, which the caller takes before any recount or repair could correct a loss:
-// each issue with text is held at the hash of its current text in its project, each issue item
-// has an issue with text, and each window item is stored, owed or dead at the hash of its text,
-// in its owner's project as embeddings_owner_project_key resolves it from the source.
-// It fails naming each item that differs, and returns the state it read.
 func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepShape) map[upkeepItem]upkeepItemState {
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -966,7 +834,6 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 	ownerProject := map[upkeepItem]string{}
 	var window upkeepItem
 	var project string
-	// The release before's shape is embeddings alone, and its schema may hold no embedding_queue.
 	windowIDs := `select kind, id from embeddings where kind <> 'issue'`
 	if shape == headShape {
 		windowIDs += ` union select kind, id from embedding_queue where kind <> 'issue'`
@@ -1004,8 +871,6 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 	return held
 }
 
-// requireUpkeepItemsSame fails naming each item whose state after differs from its state before,
-// but the issues of except, which the test wrote between the two reads.
 func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepItemState, except ...string) {
 	t.Helper()
 	items := map[upkeepItem]bool{}
@@ -1031,12 +896,6 @@ func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepIte
 	}
 }
 
-// requireUpkeepItemsKept fails naming each item of before that after lost or changed: each is
-// held after at its hash, project and dead mark, and an item that waited for its vector before
-// may hold it since. An item first held after holds no dead mark, since nothing the operation
-// did should fail it; requireUpkeepItemsMatchSource judges its hash. The items of except, which
-// the test wrote between the two reads, are left out: an issue by its key, a window by its owner
-// (<kind>:<owner>).
 func requireUpkeepItemsKept(t *testing.T, before, after map[upkeepItem]upkeepItemState, except ...string) {
 	t.Helper()
 	excepted := func(item upkeepItem) bool {
@@ -1064,7 +923,6 @@ func requireUpkeepItemsKept(t *testing.T, before, after map[upkeepItem]upkeepIte
 	}
 }
 
-// upkeepWindows is each owner's window items in shape, by `<kind>:<owner>`, each list in order.
 func upkeepWindows(t *testing.T, db *store.Store, shape upkeepShape) map[string][]string {
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
@@ -1084,10 +942,6 @@ func upkeepWindows(t *testing.T, db *store.Store, shape upkeepShape) map[string]
 	return windows
 }
 
-// requireUpkeepWindowsKept fails naming each owner of before, but those of touched
-// (`<kind>:<owner>`), which the test wrote after it read before, whose windows after differ from
-// its windows before: an operation that dropped a window row outright leaves nothing that asks for
-// it. An owner first written after before is the test's own write.
 func requireUpkeepWindowsKept(t *testing.T, before, after map[string][]string, touched ...string) {
 	t.Helper()
 	var differences []string
@@ -1168,8 +1022,6 @@ func upkeepWaitFor(t *testing.T, db *store.Store, what, sql string, args ...any)
 	testwait.Eventually(t, what, func() bool { return upkeepSQLBool(t, db, sql, args...) })
 }
 
-// Make a confirmed failure's retry due without sleeping through the production backoff.
-// Both builds still have to call the model, confirm the failure and persist each attempt.
 func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
 	t.Helper()
 	testwait.Eventually(t, "the embedder to mark "+key+" dead", func() bool {
@@ -1219,9 +1071,6 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 	}
 }
 
-// The earlier release and the head both use the real model client's HTTP path.
-// Fail only the selected text, so the queue's health probe succeeds and both
-// scanners can tell a terminal item failure from a service failure.
 func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64) {
 	t.Helper()
 	calls := new(atomic.Int64)
@@ -1249,13 +1098,11 @@ func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64)
 	return upkeepModelEnv(s.URL), calls
 }
 
-// writeUpkeepVectors answers a model call for n texts with one vector for each.
 func writeUpkeepVectors(w http.ResponseWriter, n int) {
 	vector := "[1" + strings.Repeat(",0", embed.Dimension-1) + "]"
 	fmt.Fprintf(w, `{"embeddings":{"float":[%s]}}`, strings.TrimSuffix(strings.Repeat(vector+",", n), ","))
 }
 
-// upkeepModelEnv points a process's Bedrock client at the model url serves.
 func upkeepModelEnv(url string) map[string]string {
 	return map[string]string{
 		"AWS_REGION": "us-west-2", "AWS_ACCESS_KEY_ID": "fixture", "AWS_SECRET_ACCESS_KEY": "fixture",
@@ -1263,16 +1110,8 @@ func upkeepModelEnv(url string) map[string]string {
 	}
 }
 
-// heldUpkeepWord marks the texts whose model calls a heldModel holds: an issue whose title holds
-// it has it in its text.
 const heldUpkeepWord = "heldanswer"
 
-// heldModel is the model upkeepModel stands in for, with its answers held back: a document call,
-// a queue's, any of whose texts holds heldUpkeepWord waits until the test releases the model, so
-// the test sets the order in which each process's batch returns. Every other call, the embedders'
-// canary and a search's query among them, is answered at once, and so is every call once the
-// model is released. Each process gets a model of its own, so a held call names the process that
-// made it.
 type heldModel struct {
 	env      map[string]string
 	released chan struct{}
@@ -1281,8 +1120,6 @@ type heldModel struct {
 	calls    []*heldCall
 }
 
-// heldCall is one call a heldModel held: its texts, and done, closed once the call was answered or
-// its caller gave up on it, which abandoned records.
 type heldCall struct {
 	texts     []string
 	done      chan struct{}
@@ -1296,7 +1133,6 @@ func heldUpkeepModel(t *testing.T) *heldModel {
 	})
 }
 
-// heldUpkeepModelOf is heldUpkeepModel holding each document call whose texts held selects.
 func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel {
 	t.Helper()
 	m := &heldModel{released: make(chan struct{})}
@@ -1330,13 +1166,11 @@ func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel 
 		writeUpkeepVectors(w, len(request.Texts))
 	}))
 	t.Cleanup(s.Close)
-	// Before the server closes, which waits for every call it is answering.
 	t.Cleanup(m.open)
 	m.env = upkeepModelEnv(s.URL)
 	return m
 }
 
-// holds reports whether the model holds, unanswered, a call one of whose texts holds text.
 func (m *heldModel) holds(text string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1353,15 +1187,11 @@ func (m *heldModel) holds(text string) bool {
 	return false
 }
 
-// awaitHeld waits until the model holds a call one of whose texts holds text.
 func (m *heldModel) awaitHeld(t *testing.T, what, text string) {
 	t.Helper()
 	testwait.Until(t, what, func() (*heldModel, bool) { return m, m.holds(text) })
 }
 
-// release answers each call the model holds, and every later call at once, and waits until each
-// held call is answered. It fails the test for a call whose caller gave up on it first: that
-// caller never saw its answer, so it tried no store of it.
 func (m *heldModel) release(t *testing.T, whose string) {
 	t.Helper()
 	m.open()
@@ -1379,7 +1209,6 @@ func (m *heldModel) release(t *testing.T, whose string) {
 	}
 }
 
-// String lists the texts of each call the model has held, for a wait's failure.
 func (m *heldModel) String() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1390,30 +1219,19 @@ func (m *heldModel) String() string {
 	return "held calls: [" + strings.Join(texts, ", ") + "]"
 }
 
-// upkeepProcessSetting is the session setting from which each database session of a process
-// startTaggedCurrent starts reads that process's tag, so a trigger of the test can tell the
-// process's writes from every other process's.
 const upkeepProcessSetting = "dispatch_test.process"
 
-// upkeepHead is one head process of the takeover test, with its model and the tag its database
-// sessions carry.
 type upkeepHead struct {
 	tag     string
 	model   *heldModel
 	process *dispatchProcess
 }
 
-// startTaggedCurrent is startCurrent for a process each of whose database sessions reads tag
-// from upkeepProcessSetting, a run-time parameter of the URL it connects with. It returns without
-// waiting for the process's health, so the caller can start several before it waits for each.
 func startTaggedCurrent(t *testing.T, b *twoBuilds, env map[string]string, tag string) *dispatchProcess {
 	t.Helper()
 	return b.executable.start(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, b.options(env))
 }
 
-// recordUpkeepStores records in test_upkeep_stores each store of a vector into embeddings, an
-// insert or an update to a new embedded_at that leaves the row a vector of its own text, with the
-// database's moment of the store.
 func recordUpkeepStores(t *testing.T, db *store.Store) {
 	t.Helper()
 	upkeepExec(t, db, `create table test_upkeep_stores (kind text, id text, content_hash text,
@@ -1427,16 +1245,11 @@ func recordUpkeepStores(t *testing.T, db *store.Store) {
 		for each row execute function test_record_upkeep_store()`)
 }
 
-// upkeepRelease is a held answer the test released, and the database's moment just before it.
 type upkeepRelease struct {
 	whose string
 	at    time.Time
 }
 
-// requireEachUpkeepItemStoredOnce fails the test for each item of embeddings with text to embed
-// that is still queued, or holds no vector of its current text, or whose stores
-// test_upkeep_stores recorded other than once. A failure names the item and each of its stores,
-// with the last release before it.
 func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []upkeepRelease) {
 	t.Helper()
 	type item struct{ kind, id string }
@@ -1476,14 +1289,12 @@ func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []u
 	upkeepRequire(t, err)
 }
 
-// readUpkeepState reads search_upkeep_state's marking, and whether its activated_at is set.
 func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
 	t.Helper()
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select marking, activated_at is not null from search_upkeep_state where id`).Scan(&marking, &activated))
 	return marking, activated
 }
 
-// Keep a recount from repairing the counts or age table under test.
 func holdHeadUpkeepRecount(t *testing.T, db *store.Store) {
 	t.Helper()
 	holdUpkeepSessionLock(t, db, "hashtext($1)", "search-upkeep-recount")
@@ -1537,7 +1348,6 @@ func requireSeededUpkeepSnapshot(t *testing.T, before, after map[string]json.Raw
 	}
 }
 
-// requireBooting fails t when the process has exited.
 func requireBooting(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	select {

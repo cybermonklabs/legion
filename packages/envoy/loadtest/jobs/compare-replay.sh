@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-# Runs in the comparison Job, after it clones the public repository at HEAD_COMMIT.
 run_slot() {
   local name=$1 commit=$2 sample_signal=${3:-0} rc summary
   local burst_retried=false burst_args=() reports=
-  # Calibration measures ordinary replay traffic, without the burst used to measure drain time,
-  # and the database's count of open transactions, to which the window statement's collector would
-  # add its reads of pg_locks: so only a comparison step runs it and writes the two reports, the
-  # window statement's and the superseded marks' (run-step.sh, LOADTEST_COMPARISON_REPORTS).
   if ! $calibrate; then
     burst_args=(--window-end-burst "$REPLAY_WINDOW_END_BURST")
     reports=1
@@ -32,7 +27,7 @@ run_slot() {
       saturations=$((saturations + 1))
       if ((saturations > 1)); then
         echo "$name saturated: repeat the comparison at a lower common rate" >&2
-        return 64 # The Job must not retry this rate in a replacement pod.
+        return 64
       fi
       printf '%s saturated; repeating it as %sb before the next slot\n' "$name" "$name"
       name=${name}b
@@ -98,9 +93,7 @@ if $prepare_only && $calibrate; then
   echo '--prepare-only and --calibrate cannot be used together' >&2
   exit 2
 fi
-# Preparation uses only the zero-latency stub, not the measured step's latency.
 if ! $prepare_only; then
-  # Dispatch's Azure request deadline is 60 s. Whole seconds let the pilot double the delay.
   [[ $stub_latency =~ ^([1-9]|[1-5][0-9])s$ ]] ||
     { echo '--stub-latency must be a whole number of seconds from 1s through 59s' >&2; exit 2; }
 fi
@@ -141,7 +134,6 @@ stack=$loadtest/stack.sh
 parts=$COMPARE_SCRATCH/parts
 mkdir -- "$parts"
 in_prefix=in/INFRA-7301/replay-2026-10-26
-# Kueue can restart a failed pod on another box. Never mix its timings into the first attempt.
 out_prefix=out/INFRA-7301/$COMPARE_RUN/$COMPARE_POD_UID
 metadata=http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
 storage=https://storage.googleapis.com
@@ -175,8 +167,6 @@ if $prepare_only; then
   [[ ${actual%% *} == "$REPLAY_STAGED_INDEX_SHA256" ]] ||
     { echo 'Staged index SHA256 differs from the pinned preparation input' >&2; exit 1; }
 fi
-# Compare all names and hashes with the checkout's replay manifest before downloading any part.
-# Each fetch then names the staged generation, and checks the bytes before replay-get sees them.
 jq -ers --arg prefix "$in_prefix/" --slurpfile manifest "$loadtest/replay-2026-10-26.json" '
   ($manifest[0] | [.bundle.parts[], .seed.parts[]] | map([.file, .sha256]) | sort) as $expected
   | if length == 0 or (map([.file, .sha256]) | sort) != $expected then error("staged parts differ from the replay manifest") else . end
@@ -247,7 +237,6 @@ capture_prepare() {
     fi
   fi
   write_prepare_stages "$out/stage-status.json" "$original_status" "$capture_status" "$sanitization_status" -1 -2
-  # Explicit allowlist: even interrupted collectors cannot add raw temporary files to the archive.
   for file in metadata.json capture.json capture.jsonl counts.json rows.json build.json seed.json \
     input-generations.json prepared.json database.json harness.sha256 collection-status.json \
     sanitization-status.json stage-status.json; do
@@ -262,7 +251,6 @@ capture_prepare() {
     2>/dev/null || archive_status=$?
   if [[ -f $archive ]] && (( $(stat -c %s -- "$archive") >= 268435456 )); then archive_status=153; fi
   write_prepare_stages "$out/stage-status.json" "$original_status" "$capture_status" "$sanitization_status" "$archive_status" -1
-  # One process group and one 90 s budget cover the archive upload and the stage-status sidecar.
   timeout -k 2 90 bash -c "$(declare -f gcs upload write_prepare_stages)
     set -u
     name=\$1 archive=\$2 out=\$3 original=\$4 collection=\$5 sanitization=\$6 archive_rc=\$7
@@ -279,7 +267,6 @@ capture_prepare() {
     read -r upload_status <"$out/upload-exit-status"
   fi
   write_prepare_stages "$out/stage-status.json" "$original_status" "$capture_status" "$sanitization_status" "$archive_status" "$upload_status"
-  # The Job log preserves this final record even when storage refuses the status sidecar.
   cat -- "$out/stage-status.json"
   printf 'Preparation diagnostic: outcome=%s original_status=%d collection_status=%d archive_status=%d upload_status=%d\n' \
     "$prepare_outcome" "$original_status" "$capture_status" "$archive_status" "$upload_status"
@@ -319,11 +306,6 @@ DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=$quota
 SSL_CERT_FILE=$cert
 EOF
 }
-# prepare_command [--gate] COMMAND...: run one preparation command. Under --prepare-only its output
-# goes to a private file and only prepare-log.jq's sanitized records of it are printed. In every
-# other mode it prints as it runs, as it always has; with --gate (stack.sh replay-prepare) a copy
-# also goes to the private file. Where a --gate command fails, its block-index gate record is
-# derived from that file into prepare-gate.json for the failure capture (prepare-diagnostics.sh).
 prepare_command() {
   local gate=false
   if [[ ${1:-} == --gate ]]; then gate=true; shift; fi
@@ -333,7 +315,6 @@ prepare_command() {
   if $prepare_only; then
     "$@" >"$private_log" 2>&1 || rc=$?
   else
-    # The status file holds the command's status, which a pipeline through tee would not give.
     { s=0; "$@" 2>&1 || s=$?; printf '%d\n' "$s" >"$private_log.status"; } | tee -- "$private_log"
     read -r rc <"$private_log.status"
     rm -f -- "$private_log.status"
@@ -350,8 +331,6 @@ prepare_command() {
     rm -f -- "$safe_log"
   fi
   rm -f -- "$private_log"
-  # A sanitizer that fails withholds the rest of the command's output and says so; the command's
-  # own status alone decides whether the preparation failed and its failure capture runs.
   if ((sanitizer_status != 0)); then
     printf 'Preparation command output sanitization failed (status %d); the rest of its output is withheld\n' "$sanitizer_status" >&2
   fi
@@ -367,14 +346,9 @@ export metadata storage out_prefix BUILD_BUCKET
 prepare_active=true
 prepare_commit=$BASE_COMMIT
 LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT prepare_command bash "$stack" setup
-# A local test key, not a credential for a remote service.
 stub_key=replay-local-stub
 printf '%s\n' "$stub_key" >"$COMPARE_SCRATCH/stub.key"
 write_stub_env "$LOADTEST_DISPATCH_ENV" "$COMPARE_SCRATCH/stub.pem" 1000000
-# The prepare drains the seed's embedding backlog, which it does not measure. At 1,000,000 tokens a
-# minute the base build had embedded 52,416 texts in 37 minutes and still owed more at the drain's
-# 1,800 s bound, so the prepare runs Dispatch with a quota that does not pace it and a stub that
-# answers at once; the measured steps keep the quota above.
 write_stub_env "$LOADTEST_PREPARE_DISPATCH_ENV" "$COMPARE_SCRATCH/stub-prepare.pem" 100000000
 if $prepare_only; then
   start_stub "$COMPARE_SCRATCH/stub-prepare.pem" 0s >"$COMPARE_SCRATCH/stub-private.log" 2>&1
@@ -383,7 +357,6 @@ else
 fi
 LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1} prepare_template
 if $prepare_only; then
-  # This is not a failed-state capture. Success preserves metadata only, without SQL or an archive.
   prepare_active=false
   result_dir=$COMPARE_SCRATCH/prepare-result
   metadata_status=0
@@ -412,11 +385,7 @@ if ! $calibrate; then
   prepare_active=false
 fi
 
-# The steps reuse the prepared templates. If one is missing, refuse to start its prepare
-# instead of draining the seed against the delayed stub.
 rm -- "$LOADTEST_PREPARE_DISPATCH_ENV"
-# Dispatch includes the endpoint's host and port in the model identity. Keep them so the
-# measured steps use the seed vectors rather than discarding and re-embedding them.
 start_step_stub() {
   stop_stub
   rm -f -- "$COMPARE_SCRATCH/stub.pem"
@@ -462,7 +431,6 @@ if $calibrate; then
     signal_paths+=("$completed_step/load-signal.json")
   done
   bound=$("$LOADTEST_ROOT/bin/loadgen" load-signal-bound "${signal_paths[@]}")
-  # The percentile is the observed count at rank ceil(p * n), starting at one.
   jq -es --arg latency "$stub_latency" --arg rate "$REPLAY_RATE" --arg rng_seed "$REPLAY_RNG_SEED" \
     --arg gomaxprocs "$REPLAY_GOMAXPROCS" --argjson bound "$bound" '
       def rank($p): .[((length * $p | ceil) - 1)];

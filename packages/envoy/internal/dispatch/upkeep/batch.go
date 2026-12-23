@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// AppliedMessage is the message of the line the worker logs for each batch it commits, which
-// loadgen upkeep-applied sums.
 const AppliedMessage = "dispatch upkeep: applied"
 
 type mark struct {
@@ -20,9 +18,6 @@ type mark struct {
 	key    *string
 }
 
-// Class is a row's key in search_upkeep_counts: its kind, the model of the vector that holds its
-// current text (the empty string where none does), whether one does, and whether its queue row is
-// dead.
 type Class struct {
 	Kind, Model   string
 	Matched, Dead bool
@@ -58,7 +53,6 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		selected = len(marks)
 		if selected == 0 {
-			// A truncate can leave preserved text without an outstanding mark.
 			deleted, err := deleteMarkTexts(ctx, tx)
 			if err == nil && deleted == 0 && expired.RowsAffected() == 0 {
 				return errNoBatchWrites
@@ -67,10 +61,6 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		first, last = marks[0].id, marks[selected-1].id
 
-		// A truncate can replace a group's base and remove its marks. Take its input
-		// tables' relation locks before applying, then only count marks still present.
-		// Take these before issue slots too: a cascading truncate takes the relations
-		// before it touches slots to preserve the markdown of outstanding issue marks.
 		if _, err := tx.Exec(ctx, lockUpkeepInputs); err != nil {
 			return err
 		}
@@ -106,7 +96,6 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			if err := applyIssueClasses(ctx, tx, keys, deltas); err != nil {
 				return err
 			}
-			// The classes already include the queue writes this batch made.
 			if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1)
 				and source = 'issue_item' and key = any($2) and xid = pg_current_xact_id()`, OwnSources, keys); err != nil {
 				return err
@@ -122,8 +111,6 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if err := deleteMarks(ctx, tx, ids); err != nil {
 			return err
 		}
-		// Hold the state row through commit. Registration of the release before can
-		// turn marking off while a batch reads its inputs, but cannot pass this check.
 		active, err := LockActiveState(ctx, tx)
 		if err != nil {
 			return err
@@ -136,10 +123,6 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		return nil
 	})
-	// superseded_marks are the batch's issue_text marks that a later mark of the same issue
-	// followed, and superseded_markdown_bytes the markdown the batch read for them (both reads of
-	// a mark whose kept markdown won): the load test's comparison reports them (loadgen
-	// upkeep-applied).
 	if err == nil && selected != 0 {
 		r.Logger.Info(AppliedMessage, "first_id", first, "last_id", last,
 			"numeric_marks", numeric, "issues", issues, "queued", applied.queued,
@@ -183,9 +166,6 @@ func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[Cla
 	return n, rows.Err()
 }
 
-// AddCounts adds each class's delta to its row of search_upkeep_counts, in class order, and
-// writes nothing for a delta of 0. The worker's batch and the upkeep recount both add to the counts
-// through it.
 func AddCounts(ctx context.Context, tx pgx.Tx, deltas map[Class]int64) error {
 	if len(deltas) == 0 {
 		return nil

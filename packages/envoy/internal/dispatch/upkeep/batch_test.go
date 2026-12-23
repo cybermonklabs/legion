@@ -99,10 +99,6 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 	}
 }
 
-// One batch applies many issues' marks as it applies each issue alone: an enqueue
-// record for each owed write under its own transaction, each issue's queue row, the
-// counts and the batch's tallies, from starts that queue, find their text stored,
-// requeue a dead row, repair a write that left no mark, and clear a deleted issue.
 func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 	f := openFixture(t, true)
 	f.api(t)
@@ -115,7 +111,6 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 		title := fmt.Sprintf("Issue %d", i)
 		issues = append(issues, issue{f.create(t, title, "").Key, title, starts[i%len(starts)]})
 	}
-	// An issue with no artifacts can be deleted without generating other text marks.
 	exec(t, f.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('UP-10000', 'UP', 10000, 'Deleted issue', '{"kind":"user","id":"alice"}', 'A')`)
 	issues = append(issues, issue{"UP-10000", "Deleted issue", "deleted"})
@@ -156,7 +151,6 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 			exec(t, f.Pool, `delete from issues where key = $1`, is.key)
 		}
 	}
-	// A write while marking is off leaves no mark, so the batch repairs the text it left.
 	exec(t, f.Pool, `update search_upkeep_state set marking = false where id`)
 	for _, is := range issues {
 		if is.start == "repair" {
@@ -174,7 +168,6 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 	}
 	requireNoMarkLeft(t, f)
 
-	// Each issue's records in the order of its writes: a mark's written_at, then the batch's own.
 	rows, err := f.Pool.Query(t.Context(), `select coalesce(write_xid::text, ''), id, content_hash, outcome
 		from search_upkeep_enqueues order by written_at, ctid`)
 	must(t, err)
@@ -231,20 +224,15 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 	}
 }
 
-// The applied line counts the batch's issue_text marks that a later mark of the same issue
-// followed in that batch, and the markdown the batch read for them in bytes, not characters:
-// both reads of a mark whose kept markdown won over its version's.
 func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 	f := openFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
-	// The store keeps a document's markdown with a final newline, so each one here ends with one.
 	const ySpec = "La spécification de Y — 日本語.\n"
 	x, y := f.create(t, "X", "La spécification de X.\n"), f.create(t, "Y", ySpec)
 	drain(t, w, f)
 
-	// upload writes a version of X's primary document and checks that it holds markdown as given.
 	upload := func(markdown string) {
 		t.Helper()
 		f.upload(t, x.Key, "spec.md", markdown)
@@ -259,7 +247,6 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 			t.Fatalf("%s has %d issue_text marks waiting, want %d", key, n, want)
 		}
 	}
-	// requireApplied runs one batch, which applies every mark, and checks its applied line.
 	requireApplied := func(textMarks, superseded, bytes int) {
 		t.Helper()
 		var logged logtest.Recorder
@@ -294,8 +281,6 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 		}
 	}
 
-	// Three versions of X, whose markdowns hold multibyte characters, and one title of Y: X's first
-	// two marks are superseded, and the bytes are their markdowns' octets, not their characters.
 	versions := []string{"Première version — é.\n", "Deuxième version — 日本語.\n", "Troisième version — ü.\n"}
 	for _, markdown := range versions {
 		upload(markdown)
@@ -309,14 +294,11 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 	}
 	requireApplied(4, 2, bytes)
 
-	// One mark of each issue: nothing is superseded.
 	const xMarkdown = "Quatrième version — ö.\n"
 	upload(xMarkdown)
 	f.title(t, y.Key, "Y edited again")
 	requireApplied(2, 0, 0)
 
-	// Two marks of each of two issues: one superseded mark each, and their bytes add up, each the
-	// markdown of its issue's latest version, which a title's mark reads.
 	if got := latestMarkdown(t, f, y.PrimaryArtifactID); got != ySpec {
 		t.Fatalf("Y's document holds %q, want its spec %q", got, ySpec)
 	}
@@ -326,9 +308,6 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 	f.title(t, y.Key, "Y twice")
 	requireApplied(4, 2, len(xMarkdown)+len(ySpec))
 
-	// A version of 40 bytes leaves X's first mark; an update by SQL replaces its markdown in place
-	// with 100 bytes, keeping the 40 for the first mark, and leaves X's second mark. The first mark
-	// reads the version's 100 bytes and its kept 40, which win: 140 bytes for one superseded mark.
 	upload(strings.Repeat("a", 39) + "\n")
 	exec(t, f.Pool, `update artifact_versions set markdown = $2
 		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)`,
@@ -341,7 +320,6 @@ func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
 	requireApplied(2, 1, 140)
 }
 
-// latestMarkdown is the markdown of a document's latest version.
 func latestMarkdown(t *testing.T, f *fixture, artifactID string) string {
 	t.Helper()
 	return textAt(t, f, `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, artifactID)
@@ -463,12 +441,6 @@ func TestAStoppedWorkerResumesWithoutLossOrDouble(t *testing.T) {
 	}
 }
 
-// TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback ends search upkeep's context at the
-// entry of its read-only batch's rollback, before pgx sends it (storetest.StatementGate), with
-// each connection of its lease pool crossing a link frozen there, as a database that stops
-// answering while the process stops. Run must return within the rollback's bound and its hold
-// release's bound. A rollback on a context nothing ends waits at the freeze until the test ends,
-// so a worker that rolls back so fails at the wait for Run.
 func TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback(t *testing.T) {
 	t.Parallel()
 	f := openFixture(t, true)
@@ -483,7 +455,6 @@ func TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback(t *testing.T) {
 	cfg := upkeep.Config{Leases: storetest.RawLeases(t, through.Pool), ReleaseTimeout: 100 * time.Millisecond}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// Written on the worker's goroutine at its rollback, and read once reached is closed.
 	var endedAt time.Time
 	reached := make(chan struct{})
 	gate.Arm(storetest.IsRollback, func(context.Context, *pgx.Conn) {
@@ -497,8 +468,6 @@ func TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback(t *testing.T) {
 		defer close(done)
 		upkeep.Run(ctx, cfg)
 	}()
-	// Before the pools close (cleanups run last registered first): the restore lets a rollback
-	// still waiting at the freeze reach the database, so a Run that never returned returns.
 	t.Cleanup(func() {
 		link.Restore()
 		testwait.Receive(t, "search upkeep to stop once the link was restored", done)

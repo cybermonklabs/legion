@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
-// registrationSchemaCase is one database shape the registration tests run on: a fresh head
-// database, or one that ran main's original column-adding text of the excerpt registration
-// (upgraded) and, where keywordColumn is set, of the keyword registration too.
 type registrationSchemaCase struct {
 	name          string
 	upgraded      bool
@@ -31,17 +28,12 @@ type registrationSchemaCase struct {
 	open          func(t *testing.T) *store.Store
 }
 
-// upgradedSharedPrefixTemplate is this build's migrations from empty through 20261202061244, the
-// schema both upgraded-from-main templates copy, built once per test binary for both.
 var upgradedSharedPrefixTemplate = storetest.Built{
 	Key:   processestest.SharedPrefix20261202061244Key,
 	From:  storetest.Template1,
 	Build: processestest.MigrateThrough20261202061244,
 }
 
-// upgradedFromMain8684184eTemplate and upgradedFromMain8e961bebTemplate are the two
-// upgraded-from-main databases, each a copy of the shared prefix that its Finish brings on. The
-// package's TestMain makes both before the tests (storetest.MainEagerBuilt).
 var (
 	upgradedFromMain8684184eTemplate = storetest.Built{
 		Key:   processestest.UpgradedFromMain8684184eKey,
@@ -85,8 +77,6 @@ func registrationSchemaCases() []registrationSchemaCase {
 	}
 }
 
-// hnswIndexesOfEmbeddings is the name of each HNSW index of embeddings in database, valid or not,
-// in order.
 func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var names []string
@@ -98,12 +88,6 @@ func hnswIndexesOfEmbeddings(t *testing.T, database *store.Store) []string {
 	return names
 }
 
-// Every registration schema, storetest's fresh head (Open) and the upgraded databases
-// processestest builds, ends without the indexes this release retires, as a booted server leaves a
-// database once it serves: migration 0072 builds embeddings_cosine on each, and the harness drops
-// it after its migrations (store.Store.RetireIndexes). The HNSW indexes of embeddings are the three
-// per-kind graphs alone. The control rebuilds the graph on another copy of the same template, as a
-// rollback's rebuild does, and reads it there, so a reading that could not see the graph fails.
 func TestEveryRegistrationSchemaHoldsNoRetiredIndex(t *testing.T) {
 	t.Parallel()
 	perKind := []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
@@ -133,10 +117,6 @@ func TestEveryRegistrationSchemaHoldsNoRetiredIndex(t *testing.T) {
 	}
 }
 
-// assertSchemaInvariants checks which old columns exist, the original identities where their text
-// ran, the carry's identity, and main's unchanged column values without backfilled registrations.
-// The fixture is unchanged here, before registrations or transitions begin, so these reads share
-// one batch.
 func assertSchemaInvariants(t *testing.T, database *store.Store, sc registrationSchemaCase) {
 	t.Helper()
 	columns := []struct {
@@ -163,8 +143,6 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 		if sc.keywordColumn {
 			batch.Queue(recordedMigrationSQL, processestest.OriginalKeywordMigrationVersion)
 		}
-		// Inspect old values through the row's JSON so this check also runs where the keyword
-		// column does not exist. No serving reader uses either old column.
 		batch.Queue(`
 			select (to_jsonb(p)->>'excerpts_owed_by_document')::boolean,
 				(to_jsonb(p)->>'keyword_spec_vectors')::integer
@@ -245,8 +223,6 @@ func assertSchemaInvariants(t *testing.T, database *store.Store, sc registration
 	}
 }
 
-// insertEarlierBuildProcess inserts a server_processes row as an earlier build writes it (no row
-// in any registration table), with heartbeat_at aged by age before now().
 func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Duration) string {
 	t.Helper()
 	var id string
@@ -262,8 +238,6 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports in one read whether the process and each of the four registration tables
-// this test reads (excerpts, keyword, search upkeep, version forms) hold id.
 func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, upkeep, forms bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
@@ -278,9 +252,6 @@ func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, k
 	return process, excerpt, keyword, upkeep, forms
 }
 
-// rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
-// when change fails the test. It returns only once the rollback ran, so what the caller reads
-// after it is the committed state.
 func rolledBack(t *testing.T, database *store.Store, change func(tx pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
@@ -295,9 +266,6 @@ func rolledBack(t *testing.T, database *store.Store, change func(tx pgx.Tx)) {
 	}
 }
 
-// TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas checks Live and
-// ExcerptsOwedByRow on a fresh head database and databases upgraded from main 8684184e and
-// 8e961beb, where main registered a process before the carry migration ran.
 func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -389,10 +357,6 @@ func TestExcerptRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 	}
 }
 
-// TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll checks, on fresh and
-// upgraded schemas, that rolled-back admission, deregistration and prune leave the process's
-// server_processes row and its excerpt, keyword, search upkeep and version forms rows as they
-// were, and a committed change writes or deletes them all.
 func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -427,7 +391,6 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			})
 			requireRows(database.Pool, rolledBackID, "rolled-back admit", false)
 
-			// A held clock keeps heartbeats from racing the aged row below.
 			heldClock := clocktest.New(time.Now())
 			procA := mustRegisterHolding(t, database, "head-a", processestest.MainProcessSigningKey, heldClock)
 			procB := mustRegisterHolding(t, database, "head-b", processestest.MainProcessSigningKey, heldClock)
@@ -466,8 +429,6 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 	}
 }
 
-// runRegistrationCheck runs scripts/excerpt-writes.sh --registration-check on databaseURL and
-// answers the script's exit code and its output, standard error included.
 func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
 	t.Helper()
 	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
@@ -483,9 +444,6 @@ func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
 	return exitErr.ExitCode(), string(out)
 }
 
-// TestExcerptWritesRegistrationCheckScript runs scripts/excerpt-writes.sh --registration-check
-// against fresh head, both upgraded main schemas with their pre-upgrade process, and base
-// schemas that predate the registration table (skip).
 func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -550,14 +508,6 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 	})
 }
 
-// TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase runs scripts/excerpt-writes.sh
-// --registration-check with psql on a socket directory that does not exist, so psql reaches no
-// server and exits 2: the check refuses with exit 1 and its diagnostic after psql's own error,
-// and says neither that it passed nor that it skipped.
-//
-// It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set (storetest.SkipWithoutDatabase). A run without a test database need not have
-// psql, and without psql the script exits with "psql is required" before the check runs.
 func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
 	t.Parallel()
 	storetest.SkipWithoutDatabase(t)
@@ -571,7 +521,6 @@ func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) 
 	if !slices.Contains(strings.Split(out, "\n"), refusal) {
 		t.Fatalf("output holds no line %q; output:\n%s", refusal, out)
 	}
-	// psql's own error names the socket it tried, which is under socketDir.
 	if !strings.Contains(out, socketDir) {
 		t.Fatalf("output names no socket under %s, so psql's own error is missing; output:\n%s", socketDir, out)
 	}

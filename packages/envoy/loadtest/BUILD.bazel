@@ -2,8 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
-# The rows that read the replay reader's PostgreSQL (DISPATCH_TEST_DATABASE_URL), which
-# loadtest_postgres_test runs with the server its services start.
 # keep
 POSTGRES = [
     "TestTheHeadsPendingWorkCountsTheItemsTheWorkerWouldQueue",
@@ -370,7 +368,6 @@ go_test(
         "upkeepapplied_test.go",
         "windowstatement_test.go",
     ],
-    # It starts no server: POSTGRES runs in loadtest_postgres_test.
     args = [
         "-test.skip",
         anchored(POSTGRES),
@@ -393,7 +390,6 @@ go_test(
     ],
 )
 
-# The rows of POSTGRES, with the PostgreSQL its services start.
 # keep
 go_test_part(
     name = "loadtest_postgres_test",
@@ -405,8 +401,6 @@ go_test_part(
     services = ["postgres"],
 )
 
-# Job test-x86_64: the comparison Job's preparation, jobs/compare-replay.sh --prepare-only and
-# jobs/prepare-diagnostics.sh, with stand-ins for the stack, psql and storage (no stack).
 # keep
 tool_harness_test(
     name = "compare_prepare_test",

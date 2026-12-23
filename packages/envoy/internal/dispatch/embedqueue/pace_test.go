@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A wrapper of the embedder (metrics, tracing) given to Paced sits inside the pace and sees every
-// call. The wait still paces calls, and a canary that meets an outage backs it off.
 func TestAWrappedEmbedderIsStillPaced(t *testing.T) {
 	t.Parallel()
 	paced := func(deps Deps, inner embed.Embedder) (Deps, *passThrough) {
@@ -39,8 +37,6 @@ func TestAWrappedEmbedderIsStillPaced(t *testing.T) {
 	t.Run("a canary that meets an outage backs the pace off", func(t *testing.T) {
 		database := storetest.Open(t)
 		seedIssue(t, database, "WRAP", "WRAP-1", "Title of WRAP-1")
-		// The pace's wait before the canary runs on the queue's clock (Deps.Clock), which the row
-		// moves through it (runOnQueueClock).
 		queueClock := newQueueClock(t, database)
 		deps, wrapper := paced(Deps{Store: database, Clock: queueClock}, &fakeEmbedder{err: simulatedOutage{}})
 		pace := deps.pace.Interval()
@@ -57,9 +53,6 @@ func TestAWrappedEmbedderIsStillPaced(t *testing.T) {
 	})
 }
 
-// backOffPace makes deps' pace hold its next call interval, as failing canaries back it off: a
-// first call, which deps' embedder must answer at once, takes the pace's one token, and the pace
-// is backed off to interval.
 func backOffPace(t *testing.T, deps Deps, interval time.Duration) {
 	t.Helper()
 	if _, err := deps.embedDocuments(context.Background(), []string{"first"}); err != nil {
@@ -73,8 +66,6 @@ func backOffPace(t *testing.T, deps Deps, interval time.Duration) {
 	}
 }
 
-// passThrough wraps an embedder as a metrics or tracing wrapper would, counting the calls that
-// reach it.
 type passThrough struct {
 	embed.Embedder
 	calls int
@@ -85,7 +76,6 @@ func (p *passThrough) Embed(ctx context.Context, texts []string, inputType embed
 	return p.Embedder.Embed(ctx, texts, inputType)
 }
 
-// simulatedOutage is an embedder's error marked as an outage (embed.IsOutage), as Azure's 500 is.
 type simulatedOutage struct{}
 
 func (simulatedOutage) Error() string { return "simulated: the model service failed" }

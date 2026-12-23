@@ -35,7 +35,6 @@ func checkIssueQueuePlan(t *testing.T, f *fixture, queue string, stored bool, se
 	}
 	var key, artifactID string
 	if sequence == "deleted" {
-		// An issue with no artifacts can be deleted without generating other text marks.
 		key = fmt.Sprintf("UP-%d", bareNumber)
 		exec(t, f.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
 			values ($1, 'UP', $2, $3, '{"kind":"user","id":"alice"}', 'A')`, key, bareNumber, aTitle)

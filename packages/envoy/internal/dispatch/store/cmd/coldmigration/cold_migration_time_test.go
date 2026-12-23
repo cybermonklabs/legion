@@ -10,20 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-// coldMigrationBound is the most shared-buffer blocks a cold migration of the whole set may hit or
-// read. A cold migration from the schema baseline runs 300 migrations and hits or reads 704,123
-// blocks (build-cluster run 20261223T013543Z-e8c820663af7-a3de), so the bound leaves room for
-// about 195,000 more blocks of work on an empty database; past it, a migration does more than a
-// cold start of the store's tests should pay.
 const coldMigrationBound = 900_000
 
-// A cold migration of Dispatch's whole set, on an empty database the command makes from
-// template1, hits or reads at most coldMigrationBound shared-buffer blocks. The count is the
-// migration's work, which a loaded machine leaves about as it is, so the test runs beside others.
-// Its log prints the count of migrations, the blocks and the bound.
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {

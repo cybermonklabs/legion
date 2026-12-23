@@ -157,13 +157,6 @@ not_run_step_ours=false not_run_dispatch_up=false
 not_run_sampler_pids=()
 not_run_sampler_stop=$not_run_attempt/samplers-stop
 
-# start_sampler COMMAND [ARGS...]: `loadgen COMMAND` on the step in the background, with its ready
-# and stop files and ARGS, once it has taken its first reading. A sampler that exits before that
-# fails the step, but for pg-statements' refusal at its start (exit 3: the database holds no
-# pg_stat_statements, or a view it cannot read), which the step records in
-# pg-statements-refused.json, the exit status and the first line of the collector's output (the
-# step's pg-statements.log), and goes on without. stop_samplers stops them all by the stop file,
-# with no signal, and waits for each: the pid is the stack.sh wrapper's, whose status is loadgen's.
 start_sampler() {
   local command=$1 ready=$not_run_attempt/$1-ready pid status=0 line
   shift
@@ -394,10 +387,6 @@ if $replay; then
   if jq -e '.prepared.comparison' "$out/last-reset.json" >/dev/null; then
     comparison=true
     "$stack" loadgen pg-counters -phase start -step "$out"
-    # The window statement's collector (README.md, Measuring a change) runs in the comparison's own
-    # steps, which LOADTEST_COMPARISON_REPORTS=1 names (jobs/compare-replay.sh), and in no
-    # calibration step, whose load signal counts each transaction, as its reads of pg_locks are.
-    # It reads Postgres directly, not through the latency proxy.
     if [ "${LOADTEST_COMPARISON_REPORTS:-}" = 1 ]; then
       reports=true
       pg_port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "step $name: $ROOT/stack.json records no Postgres port"
@@ -433,12 +422,9 @@ stop_samplers || sampler_rc=$?
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
 if $comparison && ((rc == 0)); then
-  # Closing the Dispatch connections flushes their cumulative statistics to Postgres.
   "$stack" loadgen pg-counters -phase end -step "$out"
   "$stack" loadgen enqueue-lag -step "$out"
   if $reports; then
-    # The comparison's two reports, from files the step now holds whole: the collector's file
-    # (or its refusal) and Dispatch's log.
     "$stack" loadgen window-statement -step "$out"
     "$stack" loadgen upkeep-applied -step "$out"
   fi

@@ -139,7 +139,6 @@ func dispatchTriggers() []triggerListing {
 	for _, event := range []string{"inserted", "updated", "deleted"} {
 		add("events", "events_issue_sessions_"+event, "events_issue_sessions_"+event, "events")
 	}
-	// The question map's revisions: each table's triggers, by the events it writes on.
 	for table, events := range map[string][]string{
 		"artifact_deletions": {"changed", "written"},
 		"artifact_versions":  {"changed", "written"},
@@ -184,8 +183,6 @@ func dispatchTriggers() []triggerListing {
 		}
 		add(relation, table+"_search_term_queue", table+"_search_term_queue", "keyword")
 	}
-	// The search table's queue (20261201082432_search_items_queue): one row of search_items_queue
-	// for each write of a searchable item, which the search upkeep worker does not read.
 	for _, table := range []string{"artifacts", "asks", "comments"} {
 		add(table, table+"_search_items_queue", "search_items_queue_by_id", "keyword")
 	}
@@ -196,9 +193,6 @@ func dispatchTriggers() []triggerListing {
 	for _, table := range []string{"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "delivery_session_groups", "delivery_settings"} {
 		add(table, table+"_changed", table+"_changed", "delivery")
 	}
-	// The meaning-vector copies (migrations 20261212052521 to 20261212052526): each write of a
-	// vector row of embeddings syncs its copy in meaning_vectors, and each write of an owner that
-	// moves its project queues the owner's repair.
 	add("embeddings", "meaning_vectors_insert", "meaning_vectors_embedding_insert", "meaning vectors")
 	add("embeddings", "meaning_vectors_update", "meaning_vectors_embedding_update", "meaning vectors")
 	add("embeddings", "meaning_vectors_relabel", "meaning_vectors_embedding_update", "meaning vectors")
@@ -210,12 +204,7 @@ func dispatchTriggers() []triggerListing {
 			add(table, "meaning_vectors_"+owner+"_"+event, "meaning_vectors_owner_changed", "meaning vectors")
 		}
 	}
-	// The meaning vector fill's progress time (migration 20261221001222): it sets progress_at on the
-	// fill's own row and writes no upkeep input.
 	add("meaning_vectors_fill", "meaning_vectors_fill_progress", "meaning_vectors_fill_progress", "meaning vectors")
-	// The kept backlink counts (migrations 20261221015400 to 20261221015412): each write of a table
-	// a backlink count reads marks the counts refs.KeptCounts folds, and the guards keep the count
-	// tables to their writers. None writes an upkeep input.
 	for _, table := range []string{"backlink_marks", "backlink_pending", "backlink_counts", "backlink_count_epochs"} {
 		add(table, table+"_guard", "backlink_counts_guard", "backlink counts")
 	}
@@ -226,7 +215,6 @@ func dispatchTriggers() []triggerListing {
 		}
 		add(table, "backlink_mark_"+table+"_truncate", "backlink_mark_truncate", "backlink counts")
 	}
-	// The check states owed (migrations 20261206090017 to 20261206090024 and 20261216210824).
 	add("check_results", "check_states_owe_check_results", "check_states_owe_result", "check states")
 	add("check_result_retractions", "check_states_owe_check_result_retractions", "check_states_owe_retraction", "check states")
 	add("check_states_owed", "check_states_owed_notify_later", "check_states_owed_notify_later", "check states")
@@ -239,48 +227,38 @@ func dispatchTriggers() []triggerListing {
 	add("issues", "check_states_owe_issue_tree", "check_states_owe_issue_tree", "check states")
 	add("projects", "check_states_owe_project", "check_states_owe_project", "check states")
 	add("pull_request_former_heads", "check_states_owe_former_head", "check_states_owe_former_head", "check states")
-	// The pull request heads' lifetime (migrations 20261206090013 to 20261206090015).
 	add("pull_request_heads", "pull_request_heads_ci_record_expiry", "pull_request_heads_ci_record_expiry", "GitHub")
 	add("pull_request_heads", "pull_request_heads_closed_at", "pull_request_heads_closed_at", "GitHub")
 	add("pull_request_heads", "pull_request_former_heads_close", "pull_request_former_heads_close", "GitHub")
-	// The delivery rank's revisions (migrations 20261212070505 to 20261212092902).
 	add("issues", "delivery_rank_issue_revision", "delivery_rank_issue_revision", "delivery")
 	add("issue_links", "delivery_rank_link_revision", "delivery_rank_link_revision", "delivery")
 	add("project_rank_orders", "delivery_rank_setting_revision", "delivery_rank_setting_revision", "delivery")
 	add("projects", "delivery_rank_visibility_revision", "delivery_rank_visibility_revision", "delivery")
-	// The comment list's guards (migration 20261213074229).
 	add("comment_watermarks", "comment_watermarks_guard", "comment_watermarks_guard", "inbox")
 	add("comment_list_marks", "comment_list_marks_guard", "comment_list_marks_guard", "inbox")
 	add("people", "people_signin_epoch_advance", "people_signin_epoch_advance", "access")
 	add("request_keys", "request_keys_wire_answer", "request_keys_wire_answer", "keyed writes")
 	add("merge_bot_stagings", "merge_bot_staging_prefix_index", "merge_bot_index_staging_prefixes", "merge bot")
 	add("merge_bot_tells", "merge_bot_notice_told", "merge_bot_mark_notice_told", "merge bot")
-	// The version counts (migration 20261203071001).
 	add("artifact_versions", "artifact_versions_version_count_insert", "artifact_versions_version_count", "version counts")
 	add("artifact_versions", "artifact_versions_version_count_delete", "artifact_versions_version_count", "version counts")
-	// The merge window's unread causes and checks versions (migrations 20261212195151 and 20261213070000).
 	add("pull_request_window_facts", "pull_request_window_unread_causes", "pull_request_window_unread_causes", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_version", "pull_request_window_checks_version", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_cause_insert", "pull_request_window_checks_cause", "delivery")
 	add("pull_request_window_checks", "pull_request_window_checks_cause_update", "pull_request_window_checks_cause", "delivery")
-	// The merge window's events (migration 20261217165232).
 	add("merge_window_events", "merge_window_events_notify", "merge_window_notify", "delivery")
 	add("merge_window_dispatch_changes", "merge_window_dispatch_changes_notify", "merge_window_notify", "delivery")
 	add("events", "merge_window_event_rows", "merge_window_event_rows", "delivery")
 	add("design_gate_changes", "merge_window_design_gate_rows", "merge_window_design_gate_rows", "delivery")
 	add("workflow_nodes", "merge_window_workflow_rows", "merge_window_workflow_rows", "delivery")
 	add("merge_bot_stagings", "merge_window_group_rows", "merge_window_group_rows", "delivery")
-	// The pull request moves owed, each a head whose key, url or reader names another repository.
 	add("pull_request_heads", "pull_request_moves_owe_insert", "pull_request_moves_owe", "GitHub")
 	add("pull_request_heads", "pull_request_moves_owe_update", "pull_request_moves_owe", "GitHub")
-	// The GitHub rate limit's own write stamps its shared deadline and revision.
 	add("github_rate_limits", "github_rate_limits_write", "github_rate_limits_write", "GitHub")
-	// The wakes of the registry's members, the build announcer and the search items worker.
 	add("server_processes", "server_processes_joined", "server_processes_membership_notify", "fleet")
 	add("server_processes", "server_processes_left", "server_processes_membership_notify", "fleet")
 	add("server_build_announcements", "server_build_announcements_notify", "server_build_announcements_notify", "fleet")
 	add("search_items_queue", "search_items_queue_notify", "search_items_queue_notify", "keyword")
-	// The task progress owed: a new issue or a new version of its primary document can owe its count.
 	add("artifact_versions", "task_progress_owe_versions", "task_progress_owe", "task progress")
 	add("issues", "task_progress_owe_issues", "task_progress_owe", "task progress")
 	return list
@@ -304,8 +282,6 @@ func TestEveryTriggerOfTheSchemaIsListed(t *testing.T) {
 	compareCatalogLists(t, catalogList(t, ctx, db, dispatchTriggerQuery), want)
 }
 
-// Apart from triggers, kepttriggers/drop.sql drops these objects. Child objects
-// owned by a dropped table (for example, its primary key index) go with it.
 var droppedObjects = []string{
 	"function embeddings_enqueue_issue()",
 	"function embeddings_enqueue_issue_spec()",
@@ -390,8 +366,6 @@ func TestTheDropScriptIsSectionThreesList(t *testing.T) {
 func TestTheUpkeepTriggersAreCaAfterCommitsList(t *testing.T) {
 	t.Parallel()
 	ctx, db := migratedTriggerSchema(t)
-	// ca-after-commit finds trigger functions that enqueue, refresh an issue, or write
-	// the kept deltas. The DELETE in the kept truncate function writes the deltas too.
 	const query = dispatchTriggerQuery + ` and p.prosrc ~* '\m(embeddings_enqueue|search_coverage_issue_refresh)\s*\(|\m(insert\s+into|update|delete\s+from|truncate(\s+table)?)\s+(public\.)?search_coverage_deltas\M'`
 	var want []string
 	for _, trigger := range dispatchTriggers() {

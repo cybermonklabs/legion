@@ -266,7 +266,7 @@ type replayAction struct {
 	Kind                                    string
 	Write                                   bool
 	EventID                                 int64
-	Index                                   int // position among this event's planned actions (reads, then write)
+	Index                                   int
 	Doc                                     string
 	Stages                                  [][]*replayReq
 	QuoteSub, EditDiff, EditSub, ContentSub bool
