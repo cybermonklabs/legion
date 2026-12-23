@@ -35,7 +35,7 @@ replace github.com/sjawhar/envoy => ../packages/envoy
 // ci-test-results, reads only this one; ci-test-results reaches ygo through dispatchbody. Keep it
 // equal to envoy's: the root go.work refuses conflicting replacements of ygo, and overriding in
 // go.work would leave this line stale under GOWORK=off.
-replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.32
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for a build
 // of this module with no workspace.

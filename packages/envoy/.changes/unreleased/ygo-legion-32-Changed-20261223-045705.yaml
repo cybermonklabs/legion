@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.32` in place of `v1.55.1-legion.26`.
+  A room's update log records no base, so the first commit after a room loads, an agent's edit
+  among them, no longer encodes the document's whole state. The release adds the reads a room
+  needs to find what changed since a stored version without reading the document's content: a
+  fragment's child items with the clocks each spans (`YXmlFragment.EachChildItem`), the children
+  a set of IDs changes (`YXmlFragment.ChildrenHolding`), the delete set inside a transaction or a
+  view (`Transaction.DeleteSet`, `ApplyView.DeleteSet`), and a state vector's encoding without
+  the document lock (`EncodeStateVector`). Each does work per item, not per clock. The releases
+  between also add websocket options Dispatch does not set (`Server.StateAnswerStateless`,
+  `ConnectionConfig.AuthenticatedStateless`), and a refusal message that goes ahead of held
+  messages when `Server.OnPeerSend` is set, which Dispatch does not set either. No other module
+  version changes.
+time: 2026-12-23T04:57:05Z
+custom:
+  Issue: INFRA-7430

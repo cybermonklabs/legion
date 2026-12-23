@@ -201,7 +201,7 @@ func TestCarryInputsAccountForLeadingMarkVariants(t *testing.T) {
 	}
 	variants, least := 0, 0
 	for _, block := range units {
-		if variant := block.unit.leading; variant != nil {
+		if variant := block.unit.extra().leading; variant != nil {
 			variants++
 			if len(variant.text) < len(words) || len(variant.escapes) != references {
 				t.Fatalf("leading variant has %d text bytes and %d escapes, want at least %d bytes and %d escapes",

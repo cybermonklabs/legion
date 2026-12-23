@@ -134,7 +134,7 @@ func TestMeasureBlocksWritesEachBlockOnce(t *testing.T) {
 	}
 	escapes, flips := map[int32]int{}, map[int32]int{}
 	for _, held := range units {
-		escapes[held.block], flips[held.block] = len(held.unit.escapes), len(held.unit.flip)
+		escapes[held.block], flips[held.block] = len(held.unit.extra().escapes), len(held.unit.flip)
 	}
 	if escapes[0] != 1 || flips[1] != 2 || flips[2] != 2 {
 		t.Fatalf("the carry units hold escapes %v and item markers %v, want the paragraph's one escape and each list's two markers", escapes, flips)
@@ -204,7 +204,7 @@ func TestCarryStreamAnswersAPanicAsErrPanic(t *testing.T) {
 		t.Fatalf("an empty text on a layout of two blocks answers %v (panic %v), want that the layout does not describe it", streamErr, panicked)
 	}
 	units, _ := layout.carryUnits()
-	if len(units) == 0 || units[0].unit.record == nil {
+	if len(units) == 0 || units[0].unit.extra().record == nil {
 		t.Fatalf("the fixture's quote holds no carry record: %d units", len(units))
 	}
 	if panicked, streamErr := stream(markdown); streamErr != nil || panicked != nil {
@@ -219,7 +219,7 @@ func TestCarryStreamAnswersAPanicAsErrPanic(t *testing.T) {
 			breakLeaves(child)
 		}
 	}
-	breakLeaves(units[0].unit.record)
+	breakLeaves(units[0].unit.extra().record)
 	panicked, streamErr := stream(markdown)
 	if panicked != nil {
 		t.Fatalf("CarryStream let a panic out of pmdoc: %v", panicked)
