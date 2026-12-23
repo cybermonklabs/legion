@@ -311,6 +311,12 @@ filegroup(
 # This package's go_files and its aggregates (bazel/go/defs.bzl, all_files).
 all_files()
 
+# keep
+exports_files(
+    ["testdata/approval-readers.json"],
+    visibility = ["//packages/envoy/internal/lint/approvalreaders:__pkg__"],
+)
+
 # The default artifact and review answers replayed by the daemon and compared with real routes.
 # keep
 exports_files(
