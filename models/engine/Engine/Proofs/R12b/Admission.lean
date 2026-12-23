@@ -145,7 +145,7 @@ theorem nativeAdmissionKeepsHistory {s t : Admission.State} {p e}
   case release =>
     refine ⟨Nat.le_trans (List.length_filter_le ..) capacity, ?_, fun _ _ present => present⟩
     intro res held
-    exact heldRequests res (List.mem_of_mem_filter held)
+    exact heldRequests res (List.mem_filter.mp held).1
 
 #print axioms nativeAdmissionKeepsHistory
 
