@@ -26,10 +26,10 @@ With the block the daemon adds two things to each microVM pod, an issue pod or t
 
 Before it starts any role's generation, the controller's included, the launcher listens at `127.0.0.1:8169`.
 That is the pod's loopback, which every role of an issue pod shares, since a role has no network namespace of its own.
-Once it listens, it sets `GCE_METADATA_HOST` and `GCE_METADATA_IP` to that address in its own environment, so its own Google clients read the endpoint, the session database's proxy under `cloudsql-iam` among them ([Selecting the store](selecting-the-store.md#selecting-the-store)).
-It also sets both on every role generation it starts, over any value the generation's start command carried, so a role is told only the address its own launcher serves.
-Go's `cloud.google.com/go/compute/metadata` and Python's `google-auth` read `GCE_METADATA_HOST`, and Node's `gcp-metadata` reads `GCE_METADATA_IP` before it.
-So `runtime.kubernetes.pod.env` must not set either variable while the endpoint is on (the refusal in [Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+Once it listens, the launcher sets `GCE_METADATA_HOST`, `GCE_METADATA_IP`, and `GCE_METADATA_ROOT` in its own environment and every role's environment. The Cloud SDK uses `GCE_METADATA_ROOT` to detect the endpoint; Google auth libraries use HOST or IP.
+
+For Cloud SDK discovery, set `LEGION_METADATA_PROJECT_NUMBER` in `runtime.kubernetes.pod.env` to the cluster project's numeric ID. Supply `LEGION_METADATA_INSTANCE_ID` or `LEGION_METADATA_INSTANCE_ZONE` only where the deployment knows the actual instance values (the full `projects/<number>/zones/<zone>` for zone). The launcher leaves an endpoint absent rather than substituting a cluster location or a pod identifier.
+Do not set the three `GCE_METADATA_*` overrides in `runtime.kubernetes.pod.env` while the endpoint is on; the launcher sets them to its own listener.
 A launcher that serves no endpoint leaves each generation's environment as it is.
 
 The endpoint answers each path below as GKE's server answered it from a Legion issue pod: the status, the `Metadata-Flavor: Google` header where GKE's carries it, the `Content-Type` (`application/text`, or `application/json` for a JSON body), the `Location` of a 301, and the body.

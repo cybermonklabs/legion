@@ -36,10 +36,8 @@ import (
 // MetadataAddress is where a pod's endpoint listens (MetadataConfig.listenAddress): on the
 // container's loopback, which every role of an issue pod shares, since a role has no network
 // namespace of its own (role-init), and at a port above 1024, since the pod runs as no root.
-// MetadataHostVariable and MetadataIPVariable are where Google's clients look for it: Go's
-// compute/metadata and Python's google-auth read the first, Node's gcp-metadata the second before
-// the first. The launcher sets both, to the address it listens at, in its own environment and on
-// every generation it starts (metadataEnv).
+// Google's clients use different overrides for the same endpoint: the Cloud SDK uses
+// GCE_METADATA_ROOT for residency detection, while Google auth libraries use HOST or IP.
 // WorkloadIdentityDirName is the directory in which the daemon mounts the projected token the
 // endpoint exchanges, and WorkloadIdentityTokenFile the token's file in it (Config.servedMetadata).
 // An issue pod mounts it under the roles directory, which every role's namespace covers
@@ -51,6 +49,7 @@ const (
 	MetadataAddress           = "127.0.0.1:8169"
 	MetadataHostVariable      = "GCE_METADATA_HOST"
 	MetadataIPVariable        = "GCE_METADATA_IP"
+	MetadataRootVariable      = "GCE_METADATA_ROOT"
 	WorkloadIdentityDirName   = "workload-identity"
 	WorkloadIdentityTokenFile = "token"
 )
@@ -69,9 +68,10 @@ const (
 // as a pod makes it (newMetadataServer). A test listens on a port of its own (`127.0.0.1:0`), so no
 // test holds the pod's, and names bounds short enough to wait out.
 type MetadataConfig struct {
-	WorkloadPool, IdentityProvider string
-	address, tokenFile, tokenURL   string
-	readTimeout, idleTimeout       time.Duration
+	WorkloadPool, IdentityProvider          string
+	projectNumber, instanceID, instanceZone string
+	address, tokenFile, tokenURL            string
+	readTimeout, idleTimeout                time.Duration
 	// tlsTimeouts is a test's Stderr, StampDir, Curl and Bound of the exchange's record: its Client
 	// is always legion, its Start always the launcher's, and its Stderr, where unset, the
 	// launcher's standard error.
@@ -92,7 +92,19 @@ func (c Config) servedMetadata() MetadataConfig {
 		dir = FixedRoot
 	}
 	metadata.tokenFile = cmp.Or(metadata.tokenFile, filepath.Join(dir, WorkloadIdentityDirName, WorkloadIdentityTokenFile))
+	metadata.projectNumber = numericMetadata(os.Getenv("LEGION_METADATA_PROJECT_NUMBER"))
+	metadata.instanceID = numericMetadata(os.Getenv("LEGION_METADATA_INSTANCE_ID"))
+	metadata.instanceZone = os.Getenv("LEGION_METADATA_INSTANCE_ZONE")
 	return metadata
+}
+
+func numericMetadata(value string) string {
+	for i := range len(value) {
+		if value[i] < '0' || value[i] > '9' {
+			return ""
+		}
+	}
+	return value
 }
 
 // httpServer is the endpoint's HTTP server over handler, with a bound on each way a client could
@@ -166,7 +178,7 @@ func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, log
 		return nil, ""
 	}
 	address := listener.Addr().String()
-	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
+	for _, name := range []string{MetadataHostVariable, MetadataIPVariable, MetadataRootVariable} {
 		// A listener's address: Setenv refuses only a name or value holding '=' or NUL.
 		_ = os.Setenv(name, address)
 	}
@@ -187,16 +199,12 @@ func serveMetadata(ctx context.Context, cfg Config, start procgroup.Starter, log
 }
 
 // metadataEnv is what a generation of this launcher is told about the pod-local metadata endpoint:
-// when this launcher serves it (address, which serveMetadata answers), MetadataHostVariable and
-// MetadataIPVariable are that address, over whatever value the start command carried, so a role
-// is told only the address its own launcher serves; when it serves none (address "") the
-// environment is left exactly as it is, neither added to nor taken from, so a gVisor pod's roles
-// see what they saw before the endpoint existed.
+// When it serves no endpoint, leave the environment untouched.
 func metadataEnv(env []string, address string) []string {
 	if address == "" {
 		return env
 	}
-	return mergeEnv(env, []string{MetadataHostVariable + "=" + address, MetadataIPVariable + "=" + address})
+	return mergeEnv(env, []string{MetadataHostVariable + "=" + address, MetadataIPVariable + "=" + address, MetadataRootVariable + "=" + address})
 }
 
 // metadataServer answers the endpoint's requests. Its token sources, one per scope set, each
@@ -231,6 +239,7 @@ type metadataAnswers struct {
 	// accounts is instance/service-accounts/) and its two values.
 	root, computeMetadata, api, project, instance, accounts, universe metadataAnswer
 	projectID, universeDomain                                         metadataAnswer
+	projectNumber, instanceID, instanceZone                           metadataAnswer
 	// The pod's one account's, the same under both of its names (account): its directory, its
 	// value, its two list values and its answer to `?recursive=true`, which has the JSON form
 	// alone.
@@ -266,6 +275,17 @@ func metadataJSON(v any) []byte {
 func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.Starter, logf func(format string, args ...any)) *metadataServer {
 	accounts := []string{"default/", cfg.WorkloadPool + "/"}
 	slices.Sort(accounts)
+	project := []string{"project-id"}
+	if cfg.projectNumber != "" {
+		project = append([]string{"numeric-project-id"}, project...)
+	}
+	instance := []string{"service-accounts/"}
+	if cfg.instanceID != "" {
+		instance = append([]string{"id"}, instance...)
+	}
+	if cfg.instanceZone != "" {
+		instance = append(instance, "zone")
+	}
 	record := cfg.tlsTimeouts
 	record.Client, record.Start = "legion", start
 	if record.Stderr == nil {
@@ -281,9 +301,12 @@ func newMetadataServer(ctx context.Context, cfg MetadataConfig, start procgroup.
 			root:            metadataList("computeMetadata/"),
 			computeMetadata: metadataList("v1/"),
 			api:             metadataList("instance/", "project/", "universe/"),
-			project:         metadataList("project-id"),
+			project:         metadataList(project...),
+			projectNumber:   optionalMetadataValue(cfg.projectNumber),
 			projectID:       metadataValue(strings.TrimSuffix(cfg.WorkloadPool, workloadPoolSuffix)),
-			instance:        metadataList("service-accounts/"),
+			instance:        metadataList(instance...),
+			instanceID:      optionalMetadataValue(cfg.instanceID),
+			instanceZone:    optionalMetadataValue(cfg.instanceZone),
 			accounts:        metadataList(accounts...),
 			universe:        metadataList("universe-domain", "universe_domain"),
 			universeDomain:  metadataValue("googleapis.com"),
@@ -338,10 +361,16 @@ func (s *metadataServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.listing(w, r, s.answers.project)
 	case "project/project-id":
 		s.answers.projectID.serve(w, r.URL.Query())
+	case "project/numeric-project-id":
+		s.optional(w, r, s.answers.projectNumber)
 	case "instance", "instance/service-accounts":
 		redirectToDirectory(w, r)
 	case "instance/":
 		s.listing(w, r, s.answers.instance)
+	case "instance/id":
+		s.optional(w, r, s.answers.instanceID)
+	case "instance/zone":
+		s.optional(w, r, s.answers.instanceZone)
 	case "instance/service-accounts/":
 		s.listing(w, r, s.answers.accounts)
 	case "universe/":
@@ -351,6 +380,21 @@ func (s *metadataServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.account(w, r, rest)
 	}
+}
+
+func optionalMetadataValue(value string) metadataAnswer {
+	if value == "" {
+		return metadataAnswer{}
+	}
+	return metadataValue(value)
+}
+
+func (s *metadataServer) optional(w http.ResponseWriter, r *http.Request, answer metadataAnswer) {
+	if len(answer.text) == 0 {
+		s.notFound(w, r.URL.EscapedPath())
+		return
+	}
+	answer.serve(w, r.URL.Query())
 }
 
 // account answers the paths of the pod's one account, which GKE's server lists twice: as
