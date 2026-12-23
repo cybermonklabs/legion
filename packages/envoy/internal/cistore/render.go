@@ -186,11 +186,12 @@ func (u VerificationUpdate) ReadConclusion(conclusion string, hasDatedCopy bool)
 	return conclusion
 }
 
-// CompareInRecord orders copies of the same run from the same physical record. At the same
-// generation a usable GitHub time replaces a missing one, as the recorder accepts the update.
-// Across records use Compare instead; their generations have no common meaning.
+// CompareInRecord orders copies of one run from the same physical record. Within a
+// generation the recorder's monotone stamp identifies the latest write. Dated copies
+// win over undated copies when stamps tie, including legacy records without a stamp.
+// Across records use Compare instead; neither generations nor stamps are a write order there.
 func (u VerificationUpdate) CompareInRecord(v VerificationUpdate, conclusion, heldConclusion string) int {
-	if order := cmp.Compare(u.Generation, v.Generation); order != 0 {
+	if order := cmp.Or(cmp.Compare(u.Generation, v.Generation), cmp.Compare(u.UpdatedAt, v.UpdatedAt)); order != 0 {
 		return order
 	}
 	at, heldAt := verificationResultTime(u.ObservedAt), verificationResultTime(v.ObservedAt)

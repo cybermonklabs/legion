@@ -321,7 +321,7 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 	})
 	t.Run("same_generation_dated_correction", func(t *testing.T) {
 		undated := record("R", "failure", "", 1, 30)
-		corrected := record("R", "failure", "2026-11-22T00:10:00Z", 1, 12)
+		corrected := record("R", "failure", "2026-11-22T00:10:00Z", 1, 31)
 		later := record("r", "success", "2026-11-22T00:20:00Z", 1, 22)
 		for _, states := range [][3]cistore.State{
 			{undated, corrected, later}, {undated, later, corrected},
@@ -329,6 +329,28 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 			{later, undated, corrected}, {later, corrected, undated},
 		} {
 			check(t, "success", "o/r", states[:]...)
+		}
+	})
+	t.Run("undated_failure_under_claim", func(t *testing.T) {
+		passed := record("R", "success", "2026-11-22T00:10:00Z", 1, 20)
+		failed := record("R", "failure", "", 1, 30)
+		view := reduceWindowChecks(nil, cistore.SummaryOf(passed, true))
+		view = reduceWindowChecks(&view, cistore.SummaryOf(failed, true))
+		if got := windowPullRequestCheckRuns(view); len(got) != 1 || got[0].Conclusion == "success" {
+			t.Errorf("the same-generation undated failure left the pinned check passing: %+v", got)
+		}
+		if got := cistore.MergeStates(passed, failed).Checks[name].Conclusion; got == "success" {
+			t.Error("the case-folded store still exposes the outdated pass")
+		}
+		// The same stored failure publishes again once the claim re-arms the record.
+		failed.Generation++
+		view = reduceWindowChecks(&view, cistore.SummaryOf(failed, true))
+		order := view.VerificationUpdates[200]
+		if order.Generation != failed.Generation || order.ObservedAt != "" {
+			t.Fatalf("the next generation did not take the undated failure: %+v", order)
+		}
+		if got := windowPullRequestCheckRuns(view); len(got) != 1 || got[0].Conclusion == "success" {
+			t.Errorf("the next generation left the pinned check passing: %+v", got)
 		}
 	})
 	t.Run("same_generation_pass_does_not_clear_failure", func(t *testing.T) {

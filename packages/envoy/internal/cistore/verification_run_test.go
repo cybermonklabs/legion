@@ -877,6 +877,53 @@ func TestAnUndatedMarkedFailureReplacesADatedPass(t *testing.T) {
 	}
 }
 
+func TestAnUndatedMarkedFailureIsVisibleBeforeTheClaimAdvances(t *testing.T) {
+	h := claimVerificationHead(t, WithVerificationApps([]string{windowApp}))
+	run := verificationObservation(3, "completed", "success", "2026-11-22T00:10:00Z", windowApp)
+	h.observe(t, run)
+	before, _ := recordRunsStored(t, h.s)
+	// Do not advance the clock: the second committed write must still get a larger stamp.
+	run.Conclusion, run.ObservedAt = "failure", ""
+	h.observe(t, run)
+	failed, revision := recordRunsStored(t, h.s)
+	stamp := failed.Checks[verificationName].VerificationUpdatedAt
+	if failed.Claim == nil || failed.Generation != before.Generation ||
+		stamp != before.Checks[verificationName].VerificationUpdatedAt+1 {
+		t.Fatalf("same-generation failure did not advance its stamp by one: before=%+v, after=%+v", before, failed)
+	}
+	h.observe(t, run)
+	if _, replayRevision := recordRunsStored(t, h.s); replayRevision != revision {
+		t.Fatalf("duplicate failure changed record revision from %d to %d", revision, replayRevision)
+	}
+	for _, copies := range [][2]State{{before, failed}, {failed, before}} {
+		if got := MergeStates(copies[:]...).Checks[verificationName]; verificationMayPass(got.Conclusion) || got.VerificationUpdatedAt != stamp {
+			t.Fatalf("same-generation fold did not keep the failure's stamp: %+v", got)
+		}
+	}
+	h.answer(t, h.request, h.ciOK, h.window, run)
+	h.pass()
+	next, _ := recordRunsStored(t, h.s)
+	check := func(generation uint64) {
+		t.Helper()
+		summary := h.settlement(t)
+		ref := CheckRunRef{Name: verificationName, ID: 3, AppID: 5341305, Conclusion: "failure"}
+		if summary.Generation != generation || summary.VerificationUpdates[3].UpdatedAt != stamp ||
+			!slices.Contains(summary.CheckRuns, ref) {
+			t.Fatalf("want failure with the same stamp at generation %d: %+v", generation, summary)
+		}
+	}
+	check(before.Generation)
+	if next.Generation <= before.Generation {
+		t.Fatalf("the first publication did not re-arm: %+v", next)
+	}
+	waitHeadCached(t, func(st State) bool { return st.Generation == next.Generation }, h.s)
+	h.pass()
+	check(next.Generation)
+	if rev, held := heldRequest(t, h.s); held || h.pub.count() != 2 {
+		t.Fatalf("verification request %d present=%v, got %d settlements", rev, held, h.pub.count())
+	}
+}
+
 func TestASecondaryMarkedVerificationRunRepublishesWithoutAnotherRequest(t *testing.T) {
 	for _, timing := range []string{"after_settlement", "during_publication"} {
 		t.Run(timing, func(t *testing.T) {
