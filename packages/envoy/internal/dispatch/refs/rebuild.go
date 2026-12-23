@@ -172,8 +172,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 // document already holds keeps its time and keeps the higher of its rule and $1, so a mark of a
 // higher rule stays that rule's to drain; where no mark stands the row takes $1, whatever rule a
 // mark cleared before left on it, since the rule is read only where a mark stands (OwedRuleKept).
-// It is a named statement so the test that holds the marking rule to its statements reads it
-// (TestTheMarkingRuleNamesTheStatementsItMarksWith).
 var RebuildMarkStatement = `
 	insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule)
 	select id, now(), $1::integer from artifacts where kind = 'doc'

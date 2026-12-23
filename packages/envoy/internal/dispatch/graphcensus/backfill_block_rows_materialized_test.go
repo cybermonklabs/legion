@@ -29,14 +29,14 @@ const (
 )
 
 // TestTheBlockBatchAnswersTheSameRowsWithItsLookupsMaterializedOrNot holds BlockRowsStatement's
-// `caused as materialized (` to changing its plan and not its rows: the word is one of the marking
-// statements' (docs' markingStatementDigests), and refs.BlockIndexMarkingRule stays at the rule it
-// was because the rows the backfill selects, and so the documents it marks, are the same with it
-// or without it. The seed (the constants above) is walked whole from the empty address, as the
-// backfill walks it, in batches of 7, which splits a document's version across batches, and of
-// backfillBatch, under each plan-cache mode, by the statement as it stands and by the same
-// statement with the word taken out: every batch of the two must answer the same rows, in the same
-// order, and each walk must answer every seeded block once, a third of them with the sentinel. The
+// `caused as materialized (` to changing its plan and not its rows: BlockRowsStatement decides what
+// the backfill marks, and the word needs no new marking rule (refs.BlockIndexMarkingRule) because
+// the rows the backfill selects, and so the documents it marks, are the same with it or without
+// it. The seed (the constants above) is walked whole from the empty address, as the backfill walks
+// it, in batches of 7, which splits a document's version across batches, and of backfillBatch,
+// under each plan-cache mode, by the statement as it stands and by the same statement with the
+// word taken out: every batch of the two must answer the same rows, in the same order, and each
+// walk must answer every seeded block once, a third of them with the sentinel. The
 // control is the statement with its lookup reversed to the oldest event of a version, which
 // answers other rows for version 2: the comparison must see it differ, so it can tell two
 // statements that answer differently apart.
