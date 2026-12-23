@@ -86,7 +86,7 @@ func TestWaitValidationAndForeignSessionsLeaveNoDeclarationOrTimer(t *testing.T)
 	}{
 		{name: "empty text", text: "  ", code: "WAIT_TEXT_REQUIRED", status: http.StatusBadRequest},
 		{name: "invalid time", text: "the check", wake: "tomorrow", code: "WAIT_TIME_INVALID", status: http.StatusBadRequest},
-		{name: "too far", text: "the check", wake: time.Now().UTC().Add(24*time.Hour + time.Minute).Format(time.RFC3339), code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
+		{name: "too far", text: "the check", wake: time.Now().UTC().Add(48 * time.Hour).Format(time.RFC3339), code: "WAIT_TOO_FAR", status: http.StatusBadRequest},
 		{name: "another session", text: "the check", session: "another-session", message: claim.SameAgentRefusal.Message, status: claim.SameAgentRefusal.Status},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
