@@ -191,7 +191,7 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 			t.Fatalf("the controller stall notices of %s = %q, want none", root, reasons)
 		}
-		assertDesignReportOverdue(t, pool, root, 0, "the fill already marked the slow arm")
+		assertDesignGateOverdue(t, pool, root, 0, "the fill already marked the slow arm")
 		marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
 		if !slices.Equal(marks, upgradeMarks) {
 			t.Fatalf("the arms %s is marked told for = %v, want the first and the third the fill wrote", root, marks)
@@ -386,10 +386,10 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 
 	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheGate))
 	assertNoArchitectWakes(t, pool, root)
-	assertDesignReportOverdue(t, pool, root, 0, "the re-admitted root is inside its own bound")
+	assertDesignGateOverdue(t, pool, root, 0, "the re-admitted root is inside its own bound")
 	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
 
-	assertDesignReportOverdue(t, pool, root, 1, "the new run has stood at admitted without reporting design complete for its own ninety minutes")
+	assertDesignGateOverdue(t, pool, root, 1, "the new run has stood at admitted without reporting design complete for its own ninety minutes")
 	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
 		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
 	}

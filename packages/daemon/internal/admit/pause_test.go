@@ -224,7 +224,7 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 				"of the run from waking anybody", root, marks)
 		}
 	}
-	assertDesignReportOverdue(t, pool, slow, 0, "no time has passed since the pause ended")
+	assertDesignGateOverdue(t, pool, slow, 0, "no time has passed since the pause ended")
 
 	floor := fmt.Sprintf("counted from the end of pause %d at %s", pause, ended.UTC().Format(time.RFC3339))
 	assertArm := func(root string, want record.ArchitectStallArm) {
@@ -244,11 +244,11 @@ func TestTheArchitectStalledArmsCountNoTimeAPauseHeldTheProject(t *testing.T) {
 	assertArm(unclaimed, record.ArchitectClaimUnreachable)
 	assertArm(failed, record.ArchitectClaimUnreachable)
 	assertNoArchitectWakes(t, pool, slow)
-	assertDesignReportOverdue(t, pool, slow, 0, "only eleven minutes have passed since the pause ended")
+	assertDesignGateOverdue(t, pool, slow, 0, "only eleven minutes have passed since the pause ended")
 
 	now = ended.Add(pastTheGate)
 	applySweep(t, pool, admission, "after-the-pause-2")
-	notices := assertDesignReportOverdue(t, pool, slow, 1, "the root has registered no design-gate step and is past the bound since the pause ended")
+	notices := assertDesignGateOverdue(t, pool, slow, 1, "the root has registered no design-gate step and is past the bound since the pause ended")
 	if reason := notices[0].Reason; !strings.Contains(reason, floor) {
 		t.Errorf("the notice of %s = %q, want it to say it was %s", slow, reason, floor)
 	}
@@ -419,7 +419,7 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 			}
 			applySweep(t, pool, admission, "gate-let-out-1")
 			assertNoArchitectWakes(t, pool, root)
-			assertDesignReportOverdue(t, pool, root, 0, tc.why)
+			assertDesignGateOverdue(t, pool, root, 0, tc.why)
 			if marks := architectWakeMarks(t, pool, root, architectWakeGeneration); len(marks) != 0 {
 				t.Fatalf("the arms %s is marked told for 91 minutes after the pause's end = %v, want none: %s", root, marks, tc.why)
 			}
@@ -430,7 +430,7 @@ func TestTheGateArmCountsNoTimeBeforeTheArchitectsLetOut(t *testing.T) {
 				t.Fatalf("the state's reading of %s 91 minutes after %s names the arms %v, want %v: %s", root, tc.from, arms, want, tc.why)
 			}
 			applySweep(t, pool, admission, "gate-let-out-2")
-			notices := assertDesignReportOverdue(t, pool, root, 1, tc.why)
+			notices := assertDesignGateOverdue(t, pool, root, 1, tc.why)
 			if from := tc.from.UTC().Format(time.RFC3339); !strings.Contains(notices[0].Reason, from) {
 				t.Fatalf("the notice of %s = %q, want it to name %s, the moment the arm counted from", root, notices[0].Reason, from)
 			}
@@ -474,7 +474,7 @@ func TestTheGateArmTellsOfAnEntryNoTurnOfTheArchitectConfirmed(t *testing.T) {
 		t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
 	}
 	applySweep(t, pool, admission, "unconfirmed-gate")
-	assertDesignReportOverdue(t, pool, root, 1, why)
+	assertDesignGateOverdue(t, pool, root, 1, why)
 }
 
 // A paused project owes no entry work (decision 11 of dispatch://INFRA-3759): the pass promotes

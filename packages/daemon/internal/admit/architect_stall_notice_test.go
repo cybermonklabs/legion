@@ -50,12 +50,12 @@ func TestArchitectDesignReminderDoesNotRequireAController(t *testing.T) {
 	applySweep(t, pool, admission, "overdue-design-1")
 	applySweep(t, pool, admission, "overdue-design-2")
 
-	notices := gateNotices(t, pool, root, "design-report-overdue")
+	notices := gateNotices(t, pool, root, "design-gate-overdue")
 	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
-		t.Fatalf("notices for %s = %+v, want one overdue design reminder for its architect", root, notices)
+		t.Fatalf("notices for %s = %+v, want one overdue design gate reminder for its architect", root, notices)
 	}
-	if !strings.Contains(notices[0].Reason, root+" has stood at admitted since "+since.UTC().Format(time.RFC3339)) {
-		t.Errorf("reminder reason for %s = %q, want the admission time", root, notices[0].Reason)
+	if !strings.HasPrefix(notices[0].Reason, "It is more than 90 minutes since "+since.UTC().Format(time.RFC3339)+", and "+root+" has no step") {
+		t.Errorf("reminder reason for %s = %q, want the admission time and the root", root, notices[0].Reason)
 	}
 	if entrySweepGateOpens(t, pool, admission) {
 		t.Error("the entry sweep still opens after the reminder was queued")

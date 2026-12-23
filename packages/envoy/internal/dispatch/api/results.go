@@ -492,7 +492,7 @@ func (s *server) recordResultWithFreshWords(
 				checkWordsChanged := basisUnderOwnerLocks.Version != check.Version && basisUnderOwnerLocks.SHA256 != check.SHA256
 				if checkWordsChanged {
 					moved := errorf(apicode.CheckContended,
-						"the approved wording of check %s changed while recording the result, so nothing was recorded: read the check and retry",
+						"the approved text of check %s changed during this write, so nothing was recorded: read the check again and retry",
 						check.BlockID)
 					moved.retryAfter = checkContendedRetryAfter
 					return checkResolution{}, moved

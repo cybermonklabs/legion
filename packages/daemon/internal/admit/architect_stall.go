@@ -263,13 +263,13 @@ func (a *Admission) remindOverdueDesigns(ctx context.Context, tx pgx.Tx, stalls 
 		if !told[i] {
 			continue
 		}
-		reason := stall.arm.Words() + ": " + stall.why
-		payload := record.Notice{Kind: record.DesignReportOverdueNotice, Role: claim.RoleArchitect, Reason: reason}
+		reason := stall.why
+		payload := record.Notice{Kind: record.DesignGateOverdueNotice, Role: claim.RoleArchitect, Reason: reason}
 		if err := a.enqueue(ctx, tx, stall.root.Key, payload, stall.at); err != nil {
 			return err
 		}
 		pg.OnCommit(ctx, func() {
-			a.log.Warn("admission: queued an overdue design report reminder",
+			a.log.Warn("admission: queued an overdue design gate reminder",
 				"issue", stall.root.Key, "phase", stall.root.Phase, "generation", stall.root.TreeRun(), "reason", reason)
 		})
 	}
@@ -468,19 +468,18 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	if since.IsZero() {
 		return ""
 	}
-	from, counted := floor.count(since)
+	from, _ := floor.count(since)
 	if letOut.After(from) {
-		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the wake pacing let out its architect's launch, which pause %d held.",
-			letOut.UTC().Format(time.RFC3339), floor.pause)
+		from = letOut
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&
 		held.Handshake.Generation == root.TreeRun() && held.Handshake.ConfirmedAt.After(from) {
-		from, counted = held.Handshake.ConfirmedAt, fmt.Sprintf(" That time is counted from %s, when a turn of its architect first confirmed a task of phase entry %d.",
-			held.Handshake.ConfirmedAt.UTC().Format(time.RFC3339), row.Entry)
+		from = held.Handshake.ConfirmedAt
 	}
 	if now.Sub(from) <= workflow.ArchitectGateWake {
 		return ""
 	}
-	return fmt.Sprintf("%s has stood at admitted since %s with no step of its design gate registered, which is more than %s.%s",
-		root.Key, since.UTC().Format(time.RFC3339), workflow.ArchitectGateWake, counted)
+	return fmt.Sprintf("It is more than %d minutes since %s, and %s has no step of its design gate registered, so its work cannot start. "+
+		"If the person has approved the spec and the Verification document, register each gated step with register_gate; if not, ask for their approval with dispatch request-approval.",
+		int(workflow.ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339), root.Key)
 }
