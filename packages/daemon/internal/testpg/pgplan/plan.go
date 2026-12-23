@@ -226,18 +226,6 @@ func LossyScans(t testing.TB, plan json.RawMessage, relation string) []Node {
 	return lossy
 }
 
-// ParallelNodes is each Gather or Gather Merge node of plan, with its Workers Launched.
-func ParallelNodes(t testing.TB, plan json.RawMessage) []Node {
-	t.Helper()
-	var gathers []Node
-	for _, node := range Nodes(t, plan) {
-		if node.Type == "Gather" || node.Type == "Gather Merge" {
-			gathers = append(gathers, node)
-		}
-	}
-	return gathers
-}
-
 // ConflictArbiters is the Conflict Arbiter Indexes of each ModifyTable node of plan that inserts
 // with `on conflict`, in the order the plan lists them.
 func ConflictArbiters(t testing.TB, plan json.RawMessage) []string {
