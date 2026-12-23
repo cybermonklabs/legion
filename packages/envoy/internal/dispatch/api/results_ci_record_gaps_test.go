@@ -345,7 +345,7 @@ func TestARunStoredBeforeItsPullRequestServesOnceTheHeadExists(t *testing.T) {
 // with the kind of CI read it is (githubtest.Counter, its client probed so the counter is known to
 // see it) settles ACME-1 and publishes k3 at H1 unknown for read_failed. The settle sends GitHub no
 // check-run, check-suite, status, rollup or workflow-run request.
-func TestTheSettlerSendsNoCIReadForAnIncompleteHead(t *testing.T) {
+func TestTheSettlerSetsNoListingRequest(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
 	options, github := resultsGitHubCountedOptions(t, map[string]bool{ciJobRepository: true}, nil, "main",

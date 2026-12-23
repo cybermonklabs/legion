@@ -2356,14 +2356,25 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		return err
 	}
 	if !event {
-		state, known, err := r.legacyCI.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
+		var state cistore.State
+		var known bool
+		askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
+			state, known, err = r.legacyCI.Head(asked, repo.owner, repo.name, strconv.Itoa(number), head)
+			return nil, 0, nil, err
+		})
 		if err == nil && known {
 			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
 			})
 			return err
 		}
-		return r.keepChecksFailure(ctx, repo, number, head, held, "legacy CI record unread")
+		cause := "no CI record of the head"
+		if err != nil {
+			cause = fmt.Sprintf("the read of its head's CI record failed: %v", err)
+		}
+		cost.checksUnread++
+		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
+		return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 	}
 	view, known, err := readWindowView(ctx, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && known {

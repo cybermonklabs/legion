@@ -148,7 +148,7 @@ When the copies are to carry every delivery again:
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation. Heads with older facts stay held (`head_before_activation`) until a full run covers them. Run it again until its last line shows `0 heads still not whole` and `0 open heads still held`, with a nonempty scope.
 
-5. Before switching readers, verify that every webhook receiver runs the listener's suite-completeness guard, that `listener-ci-repairs` is bound and has folded applicable backfill answers, and that every serving listener has `ENVOY_CI_VERIFY` off. Keep verification on until the guarded listener is deployed: the legacy verification loop cannot answer after the switch, and an unguarded listener can otherwise announce an incomplete head.
+5. Verify every Dispatch replica runs the release that supports `ci-lane serve`. Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off. Keep verification on until the guarded listener is deployed: the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered. This switches the results endpoints, check-state settling, and merge decisions to the stored evidence, and stops both legacy CI polling loops without deploying a release. A new activation does not inherit the switch. Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies.
 
