@@ -9,6 +9,7 @@ import (
 )
 
 func TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	checked := []PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "checker"}}
 	at := func(place TaskPlace, steps []PlanStep) *StoredPlan {

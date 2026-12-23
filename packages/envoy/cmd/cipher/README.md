@@ -209,9 +209,15 @@ takes its broker identity from the first of four sources that has one for the ca
 this order, and needs no registered agent session:
 
 1. `key-dir`: the `key.pem` and `enrollment` a launcher put in `AGENT_SECRETS_KEY_DIR` (default
-   `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`; a `key.pem`
-   that does not parse, one with no `enrollment`, or a fresh `enrollment.pending` still without
-   `key.pem` after `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), stops the command.
+   `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`, unless the
+   directory `AGENT_SECRETS_KEY_DIR` names shows a launcher's enrollment that did not finish: a
+   stale `enrollment.pending`, the launcher's `enrollment.error`, an `enrollment` with no
+   `key.pem`, or a `key.pem` that cannot be read; an entry of one of those names counts whatever it
+   is, a link to nothing among them. That stops the command, as do a `key.pem` that does not
+   parse, one with no `enrollment`, and a fresh `enrollment.pending` still without `key.pem` after
+   `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), and a directory `AGENT_SECRETS_KEY_DIR`
+   names that cannot be looked in. The default directory is never read that way, since a launcher
+   always names the directory it enrolls.
    While it waits on a fresh `enrollment.pending`, the command says so on stderr, naming the files
    it waits for, and again once `key.pem` is there and `enrollment` is not.
 2. `sign-in`: a person's `agent-secrets login` on this machine. Absent when nobody signed in, and
@@ -698,6 +704,14 @@ session's grants. For a secret behind the airlock, its placeholder goes in each 
 declares and in the variable of its own name where that name is a shell name. An AWS key pair
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
+
+`agent-secrets status` shows an invalid stored session name as a Go-quoted ASCII string.
+Its JSON response marks that case with `session_id_escaped: true`.
+If you compare session IDs, decode the string only when that flag is present; a valid ID can
+itself look like an escaped string.
+A `REQUEST_PENDING` refusal names the pending request's session and reason.
+It also shows the printable title reported with that request, from `ENVOY_SESSION_TITLE` or the matching Oh My Pi session's Dispatch title file.
+The broker does not look up a title from the claimed ID.
 
 From your own shell (outside every agent session), under this machine's login:
 

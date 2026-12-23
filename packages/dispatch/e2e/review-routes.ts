@@ -34,6 +34,7 @@ export type ReviewRoute =
       readonly path: (seed: ReviewSeed) => string;
       readonly ready: (page: Page) => readonly Locator[];
       readonly layers: readonly ReviewLayer[];
+      readonly phoneCapture?: "scroll";
     }
   | {
       readonly kind: "excluded";
@@ -293,6 +294,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     kind: "reviewed",
     layers: [...bothLayers, "shoot-phone"],
     name: "priority",
+    phoneCapture: "scroll",
     path: (seed) => `/priorities/${seed.priority}`,
     pattern: "/priorities/:id",
     ready: (page) => [
@@ -318,6 +320,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     path: (seed) => `/projects/${seed.project}/documents`,
     pattern: "/projects/:key/documents",
     ready: (page) => [page.locator("#project-documents-panel").getByRole("listitem").first()],
+  },
+  {
+    kind: "reviewed",
+    layers: ["scan"],
+    name: "project-access",
+    path: (seed) => `/projects/${seed.project}/access`,
+    pattern: "/projects/:key/access",
+    ready: (page) => [page.getByRole("heading", { name: "People on the access list" })],
   },
   {
     kind: "reviewed",

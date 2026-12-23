@@ -136,6 +136,7 @@ func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string 
 }
 
 func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 	registerIntakeController(t, st, "LEGION")
@@ -166,6 +167,7 @@ func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
 }
 
 func TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 	registerIntakeController(t, st, "LEGION")
@@ -196,6 +198,7 @@ func TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext(t *testing.T) {
 }
 
 func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -253,6 +256,7 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 }
 
 func TestANoticeNamesAtMostAHundredGiveUps(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -284,6 +288,7 @@ func TestANoticeNamesAtMostAHundredGiveUps(t *testing.T) {
 }
 
 func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -370,6 +375,7 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 }
 
 func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 
@@ -396,6 +402,7 @@ func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
 }
 
 func TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
+	t.Parallel()
 	if class, classed := ControllerNoticeClass(IntakeGaveUpNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", IntakeGaveUpNotice, class, classed)
 	}

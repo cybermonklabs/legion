@@ -139,26 +139,19 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	return text
 }
 
-func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
+func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if pr == nil {
-		return "", nil
+		return ""
 	}
 	var text string
 	if at == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return "", err
-		}
-		text += findingsClause(topic)
-	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
 		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
 			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text, nil
+	return text
 }
 
 func sentence(s string) string {
@@ -221,49 +214,62 @@ func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string
 }
 
 func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
-	work, err := e.resumeTaskOn(ctx, tx, s, rows, taskPull{})
+	work, _, err := e.resumeTaskNamingFrom(ctx, tx, s, rows)
+	return work, err
+}
+
+func (e *Engine) resumeTaskNamingFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, string, error) {
+	work, head, err := e.resumeTaskNaming(ctx, tx, s, rows, taskPull{})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	work, err = e.withBaseMergeRun(ctx, tx, s.issue, s.workPhase(), work)
+	return work, head, err
 }
 
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, error) {
+	task, _, err := e.resumeTaskNaming(ctx, tx, s, rows, read)
+	return task, err
+}
+
+func (e *Engine) resumeTaskNaming(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, read taskPull) (string, string, error) {
 	if s.walk.Version.Source == record.PlanSourceDefault {
 		at, err := taskWorkingCopy(s.issue, s.workPhase(), s.walk.Branch, e.cfg.WorkspaceDir)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		read, err := e.readTaskPull(ctx, tx, s, read)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		pull, links, err := e.pullRequestText(ctx, tx, s, read.row)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		at.pull = pull
 		at.links = links
-		return resumeText(s.issue, at), nil
+		return resumeText(s.issue, at), "", nil
 	}
 	place, found := s.walk.placeIn(s.workPhase())
 	hasPrevious := s.walk.Stored && found && place.Kind == record.PlaceStep && place.Position > 1
 	if hasPrevious && rows == nil {
 		var err error
 		if rows, err = e.store.Phases(ctx, tx, s.issue.Key); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	at, err := e.standingPart(ctx, tx, s, rows, read)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	var head string
 	if hasPrevious {
 		step := s.walk.Steps[place.Position-2]
 		report, _ := record.StepRowOf(rows, record.PlaceRole(record.PlaceStep, step), s.Task(), place.Position-1)
 		at.lines += startReport(s.issue, report, at.reports)
+		head = report.HandoffCommit
 	}
-	return resumeText(s.issue, at), nil
+	return resumeText(s.issue, at), head, nil
 }
 
 const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."

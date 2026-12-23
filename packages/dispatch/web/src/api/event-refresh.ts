@@ -16,6 +16,7 @@ import {
   inboxThreadsKey,
   myAsksKey,
   myRepliesKey,
+  projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
   projectsQuery,
@@ -768,6 +769,7 @@ function issueWriteTargets(
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
+      targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
     }
     targets.push(...issueMapTargets(ancestors, key));
   }
@@ -1233,7 +1235,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+  if (event.type === "project.access_changed") {
+    const project = payloadString(event, "project") ?? event.project;
+    return project === undefined
+      ? []
+      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+  }
+  if (event.type === "access_group.changed") {
     return [];
   }
   if (event.type === "github_repository.invalidated") {
@@ -1290,6 +1298,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const issueReference = buildDispatchReference({ key, kind: "issue" });
   const targets: RefreshTarget[] = [
     { exact: true, queryKey: ["issue", key] },
+    { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
@@ -1578,6 +1587,7 @@ function changedReferenceTargets(event: DispatchEvent): RefreshTarget[] {
     if (target.kind === "issue") {
       targets.push(
         { exact: true, queryKey: ["issue", target.id] },
+        { exact: true, queryKey: ["issue", target.id, "full"] },
         { exact: true, queryKey: ["issue", target.id, "references"] },
         referencePanel(buildDispatchReference({ key: target.id, kind: "issue" }))
       );

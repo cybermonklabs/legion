@@ -37,17 +37,17 @@ func (f *fakePersons) Rostered(issuer, subject string) bool {
 	return f.accounts[issuer+" "+subject]
 }
 
-func (f *fakePersons) PersonOfPod(_ context.Context, token string, pod identity.PodClaims) (string, error) {
+func (f *fakePersons) PersonOfPodForExchange(_ context.Context, token string, pod identity.PodClaims) (string, identity.SandboxAssignment, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, token+" "+pod.Issuer+" "+pod.Subject+" "+pod.PodUID)
 	if f.err != nil {
-		return "", f.err
+		return "", identity.SandboxAssignment{}, f.err
 	}
 	if person, ok := f.persons[token]; ok {
-		return person, nil
+		return person, identity.SandboxAssignment{}, nil
 	}
-	return "", podperson.ErrPodGone
+	return "", identity.SandboxAssignment{}, podperson.ErrPodGone
 }
 
 func (f *fakePersons) questions() []string {

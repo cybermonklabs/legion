@@ -57,6 +57,7 @@ type refusedWrite struct {
 }
 
 func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
@@ -112,6 +113,7 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 }
 
 func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
@@ -172,6 +174,7 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 }
 
 func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -214,6 +217,7 @@ func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
 }
 
 func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -282,6 +286,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 }
 
 func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -315,6 +320,7 @@ func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
 }
 
 func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -372,6 +378,7 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 }
 
 func TestTheRunningStepsComeInByteOrderOfTheirTasks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
