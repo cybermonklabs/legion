@@ -217,6 +217,31 @@ func TestReadinessFenceAppliesRulesetRefConditionsBeforeComparingAppPins(t *test
 	}
 }
 
+// TestReadinessFenceDoesNotTreatUnreadRefSyntaxAsNonApplying refuses to infer
+// that a ruleset did not apply if any of its ref patterns could not be read.
+func TestReadinessFenceDoesNotTreatUnreadRefSyntaxAsNonApplying(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		exclude string
+		matches bool
+	}{
+		{"refs/heads/main", true},
+		{"refs/heads/other", true},
+		{"refs/heads/[", false},
+	} {
+		var policy windowReadinessPolicy
+		body := fmt.Sprintf(`{"id":71,"target":"branch","enforcement":"active",
+			"conditions":{"ref_name":{"include":["refs/heads/release"],"exclude":[%q]}},
+			"rules":[{"type":"required_status_checks"}]}`, tc.exclude)
+		if err := json.Unmarshal([]byte(body), &policy); err != nil {
+			t.Fatal(err)
+		}
+		if got := policy.matches("main", nil); got != tc.matches {
+			t.Errorf("excluding %q with no effective rule: verified = %t, want %t", tc.exclude, got, tc.matches)
+		}
+	}
+}
+
 // TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified retains check
 // events while it cannot yet determine which new runs the rules require.
 func TestReadinessFenceKeepsNewRequiredRunsUntilPolicyIsVerified(t *testing.T) {

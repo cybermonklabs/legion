@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -24,7 +25,7 @@ func requiring(checks ...string) *rulesetState {
 		rule.Parameters.RequiredChecks = append(rule.Parameters.RequiredChecks, requiredCheck{Context: check})
 	}
 	return &rulesetState{Target: "branch", Enforcement: "active", Rules: []branchRule{rule},
-		Conditions: rulesetConditions{RefName: &nameCondition{Include: []string{"~DEFAULT_BRANCH"}}}}
+		Conditions: rulesetConditions{RefName: &githubapp.RulesetRefNameCondition{Include: []string{"~DEFAULT_BRANCH"}}}}
 }
 
 func contexts(required requiredSet) []string {
@@ -127,8 +128,8 @@ func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 // rules hold on main of acme/widgets, and refuses the ones it cannot apply.
 func TestOnMainAppliesTheConditions(t *testing.T) {
 	t.Parallel()
-	refs := func(include, exclude []string) *nameCondition {
-		return &nameCondition{Include: include, Exclude: exclude}
+	refs := func(include, exclude []string) *githubapp.RulesetRefNameCondition {
+		return &githubapp.RulesetRefNameCondition{Include: include, Exclude: exclude}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -146,14 +147,17 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 		{"evaluate", rulesetState{Enforcement: "evaluate", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
 		{"disabled", rulesetState{Enforcement: "disabled", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
 		{"tags", rulesetState{Enforcement: "active", Target: "tag", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil)}}, false, ""},
-		{"the repository by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"wid*"}, nil)}}, true, ""},
-		{"another repository", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: refs([]string{"gadgets"}, nil)}}, false, ""},
+		{"the repository by name", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: &repositoryNameCondition{Include: []string{"wid*"}}}}, true, ""},
+		{"another repository", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryName: &repositoryNameCondition{Include: []string{"gadgets"}}}}, false, ""},
 		{"repository properties", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"~ALL"}, nil), RepositoryProperty: json.RawMessage(`{"include":[]}`)}}, false,
 			"its conditions name repository ids or properties, which the check cannot apply"},
 		{"a pattern the check cannot read", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/["}, nil)}}, false,
-			`its pattern "refs/heads/[" is one the check cannot read`},
-		{"a pattern across path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, false,
-			`its pattern "refs/heads/**/*" is one the check cannot read`},
+			`unsupported ruleset ref pattern "refs/heads/["`},
+		{"zero intervening path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, true, ""},
+		{"a terminal double star does not cross a slash", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/**"}, nil)}}, false, ""},
+		{"a negated character set", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!z]ain"}, nil)}}, true, ""},
+		{"an unread exclusion is not a non-match", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/release"}, []string{"refs/heads/["})}}, false,
+			`unsupported ruleset ref pattern "refs/heads/["`},
 	} {
 		on, err := tc.state.onMain("acme/widgets")
 		if on != tc.on || errorText(err) != tc.err {

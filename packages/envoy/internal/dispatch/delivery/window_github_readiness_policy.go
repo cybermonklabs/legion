@@ -5,12 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -85,14 +82,12 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 		return false
 	}
 	if ref := p.Conditions.RefName; ref != nil {
-		full := "refs/heads/" + branch
-		excluded, excludesKnown := matchesReadinessRefPatterns(ref.Exclude, full)
-		included, includesKnown := matchesReadinessRefPatterns(ref.Include, full)
-		if excluded || ref.Include != nil && includesKnown && !included {
-			return len(effective) == 0
-		}
-		if !excludesKnown || !includesKnown {
+		applies, err := ref.MatchesBranch(branch, true)
+		if err != nil {
 			return false
+		}
+		if !applies {
+			return len(effective) == 0
 		}
 	}
 	if len(effective) != len(p.Rules) {
@@ -101,111 +96,6 @@ func (p windowReadinessPolicy) matches(branch string, effective []githubapp.Bran
 	want := readinessRuleValues(p.Rules)
 	got := readinessRuleValues(effective)
 	return want != nil && got != nil && slices.Equal(want, got)
-}
-
-// matchesReadinessRefPatterns reports a conclusive match even if another pattern is unsupported;
-// without a match it reports whether every pattern could be read.
-func matchesReadinessRefPatterns(patterns []string, ref string) (matched, known bool) {
-	known = true
-	for _, pattern := range patterns {
-		hit, valid := matchesReadinessRefPattern(pattern, ref)
-		if hit {
-			return true, true
-		}
-		known = known && valid
-	}
-	return false, known
-}
-
-// matchesReadinessRefPattern applies the GitHub branch pattern to ref, which is on the default
-// branch. A whole **/ segment spans directories; an ordinary * cannot cross a slash.
-// known is false when this reader cannot interpret the pattern.
-func matchesReadinessRefPattern(pattern, ref string) (matched, known bool) {
-	switch pattern {
-	case "~ALL", "~DEFAULT_BRANCH":
-		return true, true
-	}
-	if strings.HasPrefix(pattern, "~") || strings.ContainsAny(pattern, `\`) || strings.Contains(pattern, "[^") {
-		return false, false
-	}
-	hasSets := strings.Contains(pattern, "[")
-	if hasSets {
-		var valid bool
-		if pattern, valid = readinessRefSetsForPath(pattern); !valid {
-			return false, false
-		}
-	}
-	if !hasSets && !strings.HasPrefix(pattern, "**/") && !strings.Contains(pattern, "/**/") {
-		hit, err := path.Match(pattern, ref)
-		return hit, err == nil
-	}
-	if _, err := path.Match(pattern, ""); err != nil {
-		return false, false
-	}
-	fallbackPattern, fallbackRef := "", ""
-	for {
-		p, patternTail, patternSlash := strings.Cut(pattern, "/")
-		if p == "**" && patternSlash {
-			pattern, fallbackPattern, fallbackRef = patternTail, patternTail, ref
-			continue
-		}
-		part, refTail, refSlash := strings.Cut(ref, "/")
-		if hit, _ := path.Match(p, part); hit && patternSlash == refSlash {
-			if !patternSlash {
-				return true, true
-			}
-			pattern, ref = patternTail, refTail
-			continue
-		}
-		_, tail, more := strings.Cut(fallbackRef, "/")
-		if !more {
-			return false, true
-		}
-		pattern, ref, fallbackRef = fallbackPattern, tail, tail
-	}
-}
-
-// readinessRefSetsForPath translates GitHub's ! negation to Go's character-set syntax.
-func readinessRefSetsForPath(pattern string) (string, bool) {
-	var normalized strings.Builder
-	normalized.Grow(len(pattern))
-	for {
-		prefix, after, hasSet := strings.Cut(pattern, "[")
-		normalized.WriteString(prefix)
-		if !hasSet {
-			return normalized.String(), true
-		}
-		set, rest, closed := strings.Cut(after, "]")
-		if !closed || strings.ContainsAny(set, "/[") {
-			return "", false
-		}
-		normalized.WriteByte('[')
-		if positive, negated := strings.CutPrefix(set, "!"); negated {
-			normalized.WriteByte('^')
-			set = positive
-		}
-		writeMember := func(r rune) {
-			if r == '-' {
-				normalized.WriteByte('\\')
-			}
-			normalized.WriteRune(r)
-		}
-		for set != "" {
-			lo, n := utf8.DecodeRuneInString(set)
-			writeMember(lo)
-			set = set[n:]
-			if len(set) > 1 && set[0] == '-' {
-				hi, n := utf8.DecodeRuneInString(set[1:])
-				if lo <= hi {
-					normalized.WriteByte('-')
-				}
-				writeMember(hi)
-				set = set[1+n:]
-			}
-		}
-		normalized.WriteByte(']')
-		pattern = rest
-	}
 }
 
 // readinessRuleValues normalizes each rule for an order-independent comparison.

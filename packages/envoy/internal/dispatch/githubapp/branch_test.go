@@ -77,6 +77,67 @@ func TestBranchRulesetRequiresTheRequestedBranchRevision(t *testing.T) {
 	}
 }
 
+// TestRulesetRefNameMatchesGitHubPatterns holds the shared matcher to GitHub's
+// pathname glob syntax and distinguishes an unsupported pattern from a non-match.
+func TestRulesetRefNameMatchesGitHubPatterns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		pattern, branch         string
+		isDefault, match, wrong bool
+	}{
+		{"~ALL", "topic/nested", false, true, false},
+		{"~DEFAULT_BRANCH", "trunk", true, true, false},
+		{"~DEFAULT_BRANCH", "main", false, false, false},
+		{"refs/heads/qa/*", "qa/a", false, true, false},
+		{"refs/heads/qa/*", "qa/a/b", false, false, false},
+		{"refs/heads/qa/**", "qa/a/b", false, false, false},
+		{"refs/heads/qa/**/*", "qa/a", false, true, false},
+		{"refs/heads/qa/**/*", "qa/a/b/c", false, true, false},
+		{"refs/heads/qa**/**/*", "quality/a/b", false, false, false},
+		{"refs/heads/qa**/**/*", "qa-team/a/b", false, true, false},
+		{"refs/heads/**/fix/**/x", "nested/fix/a/b/x", false, true, false},
+		{"refs/heads/qa/?", "qa/a/b", false, false, false},
+		{"refs/heads/[ab]?", "az", false, true, false},
+		{"refs/heads/[a/]x", "ax", false, true, false},
+		{"refs/heads/[a/]x", "a/x", false, false, false},
+		{"refs/heads/[!a]?", "bz", false, true, false},
+		{"refs/heads/[!a]?", "az", false, false, false},
+		{"refs/heads/[z-m]ain", "main", false, true, false},
+		{"refs/heads/{a,b}", "a", false, false, false},
+		{"refs/heads/{a,b}", "{a,b}", false, true, false},
+		{"refs/heads/[^a]", "b", false, false, true},
+		{`refs/heads/\*`, "main", true, false, true},
+		{"refs/heads/[", "main", true, false, true},
+		{"~UNRECOGNIZED", "main", true, false, true},
+	} {
+		c := RulesetRefNameCondition{Include: []string{tc.pattern}}
+		got, err := c.MatchesBranch(tc.branch, tc.isDefault)
+		if got != tc.match || (err != nil) != tc.wrong {
+			t.Errorf("%q against %q: matched = %t, error = %v; want %t, error = %t", tc.pattern, tc.branch, got, err, tc.match, tc.wrong)
+		}
+	}
+}
+
+// TestRulesetRefNameExclusionsCannotHideAnUnreadPattern checks that exclusions
+// override a match, but an unread pattern in either list does not yield a result.
+func TestRulesetRefNameExclusionsCannotHideAnUnreadPattern(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		include, exclude []string
+		wrong            bool
+	}{
+		{[]string{"~ALL"}, []string{"refs/heads/release/*"}, false},
+		{[]string{"~ALL", "~UNKNOWN"}, []string{"refs/heads/release/*"}, true},
+		{[]string{"refs/heads/main"}, []string{"refs/heads/["}, true},
+	} {
+		c := RulesetRefNameCondition{Include: tc.include, Exclude: tc.exclude}
+		got, err := c.MatchesBranch("release/v2", false)
+		if got || (err != nil) != tc.wrong {
+			t.Errorf("%+v: got %t, error = %v; want no match, error = %t", c, got, err, tc.wrong)
+		}
+	}
+}
+
 // GitHub's exact read answers 404 for a name that is no branch's (a SHA, `main~1`, `HEAD`,
 // `refs/heads/main`, a prefix of a branch's name), 409 for an empty repository, and 422 for a
 // name it refuses; each is ErrNoBranch naming the branch and the repository, and no SHA.
