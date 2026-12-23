@@ -612,6 +612,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
     The way back is the migration's down file, which leaves the schema a reader reads as `20261222135742` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261222142100` from `schema_migrations` in one transaction.
     A rollback of the image alone also serves: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 24 creates `pull_request`, `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
+
+  - The raise to 23 for linked images, its rollback and its roll.
     [Migration `20261222150000`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222150000_graph_supertags_linked_images.up.sql) follows `20261222142100`: it moves every block type from 22 to 23, the version that reads and creates the image's `link` and `linkTitle`, and, as an unrelated raise, moves the creation of `pull_request` from 23 to 24, beside the three already there.
     A rollback is the image alone: the nodes, their tuples and the migration records stay.
     A build of 19 to 22 keeps all five elements creatable, but reads and edits a linked image as a plain image and drops `link` and `linkTitle` on its next write.
