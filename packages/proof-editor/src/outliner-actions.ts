@@ -9,13 +9,14 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { gfm, wrapInTaskListInputRule } from "@milkdown/preset-gfm";
 import { toggleTaskAtPos } from "proof-sdk-upstream/src/editor/plugins/task-checkboxes";
-import { type BlockSchema, creatable } from "./block-schema";
+import type { BlockSchema } from "./block-schema";
 import { type LinkRange, linkAddress, openLinkBox, writeLink } from "./link-box";
 import { foldAtSelection, toggleFold, visibleSiblings } from "./outliner-folds";
 import { hasMod, isMac, moveDirection } from "./outliner-keys";
 import { itemAt, moveSelectedOutline } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
 import { dispatchAsOwnUndoStep, separateUndoStep } from "./shared-undo";
+import { creatable } from "./typed-block-attributes";
 
 // Replace only the preset's unguarded task rule, which made a task on any Enter after a box, with
 // a modifier held too, and where the manifest lets the editor make no list item. A space typed

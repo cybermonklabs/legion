@@ -13,6 +13,8 @@ import { heldWords } from "./held-text";
 import { cachedReferenceNames } from "./held-text-references";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { resetMermaidDiagrams } from "./mermaid-diagrams";
+import type { MermaidReply, MermaidRequest } from "./mermaid-render.worker";
 import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(async () => {
@@ -26,9 +28,11 @@ const BLOCKS: Record<string, true> = {
   BLOCKQUOTE: true,
   BR: true,
   DD: true,
+  DETAILS: true,
   DIV: true,
   DL: true,
   DT: true,
+  FIGURE: true,
   H1: true,
   H2: true,
   H3: true,
@@ -42,6 +46,7 @@ const BLOCKS: Record<string, true> = {
   P: true,
   PRE: true,
   SECTION: true,
+  SUMMARY: true,
   TABLE: true,
   TD: true,
   TH: true,
@@ -62,10 +67,11 @@ function wordsOf(text: string): string[] {
 }
 
 /** The words the full form shows for `markdown`: Dispatch's renderer with a turn's text props
- *  (`MarkdownText`). Without `cache` its references are unread (`resolveReferences: false`), so
- *  a reference reads as its written words, as it does in the held text with no lookup; with
- *  `cache` they resolve against what it holds, as a settled turn's do. */
-async function fullWords(markdown: string, cache?: QueryClient): Promise<string[]> {
+ *  (`MarkdownText`), once it has drawn `figures` Mermaid figures. Without `cache` its references
+ *  are unread (`resolveReferences: false`), so a reference reads as its written words, as it does
+ *  in the held text with no lookup; with `cache` they resolve against what it holds, as a settled
+ *  turn's do. */
+async function fullWords(markdown: string, cache?: QueryClient, figures = 0): Promise<string[]> {
   const view = renderWithQueries(
     createElement(MarkdownBody, {
       markdown,
@@ -88,7 +94,10 @@ async function fullWords(markdown: string, cache?: QueryClient): Promise<string[
   );
   try {
     const body = view.container.firstElementChild as HTMLElement;
-    await waitFor(() => expect(body.hasAttribute("data-markdown-pending")).toBe(false));
+    await waitFor(() => {
+      expect(body.hasAttribute("data-markdown-pending")).toBe(false);
+      expect(body.querySelectorAll("figure.dispatch-mermaid")).toHaveLength(figures);
+    });
     expect(body.hasAttribute("data-markdown-source")).toBe(false);
     return wordsOf(drawnText(body));
   } finally {
@@ -283,6 +292,10 @@ const CASES: readonly (readonly [string, string])[] = [
     "inline HTML draws as its characters, and the marks inside a tag stay",
     'plain <b>bold</b> and <a href="*x*">l</a> <br> here',
   ],
+  [
+    "an inline processing instruction, declaration and CDATA section draw as their characters, the marks inside them kept",
+    "a <?x *a* ?> b <!X *b*> c <![CDATA[ *c* ]]> d <?y\n**e** ?> f",
+  ],
   ["front matter draws its lines as written", "---\ntitle: x\n- a\n---\n\nBody"],
   ["a `---` never closed is a rule, not front matter", "---\ntitle: x\n\nbody"],
   ["an unknown typed block draws its lines as written", ':::test_case{title="Fast"}\nbody\n:::'],
@@ -294,8 +307,24 @@ const CASES: readonly (readonly [string, string])[] = [
     ':::check{when="after_merge" surface=cli #c-1}\nran\n:::\n\n:::callout{kind="warning" title="Heads up"}\nsee\n:::',
   ],
   [
-    "a Mermaid fence draws what its figure and its source show",
-    "Flow:\n\n```mermaid\ngraph TD\n  A --> B\n```\n\nafter",
+    "a typed block's `block[]` attribute draws its name and the short form of each block it points at",
+    ':::check{serves="dispatch://CORE-1/spec#b-r1 dispatch://DEMO/artifact/handbook#b-x"}\nran\n:::\n\n:::decision{shaped="dispatch://CORE-1/spec#b-q1"}\nDecided.\n:::',
+  ],
+  [
+    "a plan role draws its id as its name, beside its type",
+    ':::plan_role{#reviewer type="agent"}\nReviews each change.\n:::',
+  ],
+  [
+    "a typed block whose opener the schema refuses draws its fence lines as written",
+    ':::check{when="bogus"}\nran\n:::\n\n:::decision{shaped="#q1"}\nDecided.\n:::\n\n:::callout{.wide}\nsee\n:::\n\n:::check{colour="red"}\nran\n:::\n\n:::ask{state="bogus"}\nWhich?\n:::',
+  ],
+  [
+    "a typed block's attribute draws the characters its character references name",
+    ':::callout{title="Ship &amp; tell"}\nsee\n:::',
+  ],
+  [
+    "a typed block whose content breaks its rule draws its fence lines, and the block holding it stays typed",
+    "::::callout\n:::check\n# Ran\n:::\n::::",
   ],
   ["CRLF line ends are line ends", "a\r\n**b**\r\n\r\n- c\r\n```\r\n**d**\r\n```"],
   ["tabs indent code and part words", "\tcode **tab**\n\npara\twith **tab**\n-\titem"],
@@ -347,6 +376,104 @@ const CASES: readonly (readonly [string, string])[] = [
 for (const [name, markdown] of CASES) {
   test(`held text shows the words of the full form: ${name}`, async () => {
     expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown));
+  });
+}
+
+/** Typed blocks whose content breaks their type's content rule, which the full form draws as
+ *  text, and the held text they draw: their fence lines as written around their words. */
+const REFUSED_CONTENT: readonly (readonly [string, string, string])[] = [
+  ["a heading in a block of paragraphs", ":::check\n# Ran\n:::", ":::check\nRan\n:::"],
+  ["a list in a block of paragraphs", ":::check\n- ran\n:::", ":::check\nran\n:::"],
+  [
+    "a fence in a block of paragraphs",
+    ":::requirement\n```\nmake test\n```\n:::",
+    ":::requirement\nmake test\n:::",
+  ],
+  ["a quote in a block of paragraphs", ":::plan_task\n> quoted\n:::", ":::plan_task\nquoted\n:::"],
+  [
+    "a table in a block of paragraphs",
+    ":::check\n| a | b |\n|---|---|\n| c | d |\n:::",
+    ":::check\na b\nc d\n:::",
+  ],
+  ["a rule in a block of paragraphs", ":::check\nran\n\n---\n:::", ":::check\nran\n\n\n:::"],
+  [
+    "a paragraph after an ask's list",
+    ":::ask\nWhich?\n\n- A\n- B\n\nMore.\n:::",
+    ":::ask\nWhich?\n\nA\nB\n\nMore.\n:::",
+  ],
+  [
+    "a second list in an ask, opened by another marker",
+    ":::ask\nWhich?\n\n- A\n* B\n:::",
+    ":::ask\nWhich?\n\nA\nB\n:::",
+  ],
+  ["a heading in a block the text leaves open", ":::check\n# Ran", ":::check\nRan"],
+];
+
+for (const [name, markdown, held] of REFUSED_CONTENT) {
+  test(`a typed block whose content breaks its rule draws its fence lines as written: ${name}`, () => {
+    expect(heldWords(markdown)).toBe(held);
+  });
+}
+
+/** A drawing the diagram renderer could make of any source. */
+const DRAWN_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+
+/** Stands in for the diagram renderer's worker, which happy-dom has none of: ready once made, it
+ *  answers each source with one drawing, so the full form draws each figure it would in a
+ *  browser. Like a worker's messages, each arrives after the call that caused it returns. */
+class DrawingWorker {
+  private readonly listeners: ((event: { data: MermaidReply }) => void)[] = [];
+
+  constructor() {
+    queueMicrotask(() => this.emit({ ready: true }));
+  }
+
+  addEventListener(type: string, listener: (event: { data: MermaidReply }) => void): void {
+    if (type === "message") this.listeners.push(listener);
+  }
+
+  postMessage({ id }: MermaidRequest): void {
+    queueMicrotask(() => this.emit({ id, markup: DRAWN_SVG }));
+  }
+
+  terminate(): void {}
+
+  private emit(data: MermaidReply): void {
+    for (const listener of this.listeners) listener({ data });
+  }
+}
+
+/** Texts with Mermaid fences, and how many figures the full form draws of them. */
+const MERMAID: readonly (readonly [string, string, number])[] = [
+  [
+    "a Mermaid fence draws its source under the figure's summary",
+    "Flow:\n\n```mermaid\ngraph TD\n  A --> B\n```\n\nafter",
+    1,
+  ],
+  [
+    "a Mermaid fence in a list item draws its source under the figure's summary",
+    "- Flow:\n  ```mermaid\n  graph TD\n    A --> B\n  ```\n- after",
+    1,
+  ],
+  [
+    "a Mermaid fence still open at the body's end draws its source alone, as it is no figure yet",
+    "Flow:\n\n```mermaid\ngraph TD\n  A --> B",
+    0,
+  ],
+];
+
+for (const [name, markdown, figures] of MERMAID) {
+  test(`held text shows the words of the full form: ${name}`, async () => {
+    const pageWorker = globalThis.Worker;
+    globalThis.Worker = DrawingWorker as unknown as typeof Worker;
+    resetMermaidDiagrams();
+    try {
+      expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown, undefined, figures));
+    } finally {
+      resetMermaidDiagrams();
+      globalThis.Worker = pageWorker;
+    }
   });
 }
 

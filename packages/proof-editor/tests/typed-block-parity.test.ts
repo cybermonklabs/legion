@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { findBlock } from "../src/block-pointers.js";
+import { findBlock } from "../src/block-pointer-targets.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { readingDigest, serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";

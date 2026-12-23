@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import {
   type CSSProperties,
   createContext,
@@ -18,7 +17,7 @@ import { type NearCards, NO_NEAR_CARDS, useCardNear } from "../../lib/near-cards
 import { rumTracking } from "../../lib/rum";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { heldWords } from "../refs/held-text";
-import { cachedReferenceNames } from "../refs/held-text-references";
+import { useCachedReferenceNames } from "../refs/held-text-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -186,7 +185,8 @@ export function useReaderLeaves(
  *
  * A transcript opens every part it replays at once, a hundred and more, so a part draws its words
  * as plain text without their Markdown marks, each reference the page's cache names drawn by that
- * name (`heldWords`, `cachedReferenceNames`), as a far turn's held form draws them,
+ * name (`heldWords`, `useCachedReferenceNames`), as a far turn's held form draws them, and again
+ * as a read a name came from answers anew,
  * line breaks kept, in a block that says its formatting is owed
  * (`data-markdown-pending`, `data-markdown-held`), until its turn comes near the reader
  * (`useCardNear`) or is one of the newest screenful, drawn near where the view places a reader
@@ -222,7 +222,7 @@ export function ReasoningBody({
   const { turns, width } = useContext(ReasoningThread);
   const turnHoldsTheLine = useContext(TurnHoldsTheLine);
   const hold = useLineHold();
-  const client = useQueryClient();
+  const names = useCachedReferenceNames(!running);
   const block = useRef<HTMLDivElement>(null);
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
@@ -281,7 +281,7 @@ export function ReasoningBody({
   }, [waitsForTheScroll]);
   drawnHeld.current = (!near || waitsForTheScroll) && !readerIn && !running;
   if (drawnHeld.current) {
-    const words = heldWords(markdown, running ? undefined : cachedReferenceNames(client));
+    const words = heldWords(markdown, names);
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width
         ? `${drawn.height}px`

@@ -1,9 +1,14 @@
+import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
+import { typedBlockRefusal } from "@legion/proof-editor/typed-block-attributes";
+import { contentFits } from "@legion/proof-editor/typed-block-content";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 
 import { compiledBlockSchema } from "../doc/schema";
-import { CLOSE_TAG, labelKey, OPEN_TAG } from "./held-text-characters";
+import { NAMED_BY_IDENTITY, pointerWords } from "../doc/typed-block-drawing";
+import { CLOSE_TAG, characterReference, labelKey, OPEN_TAG } from "./held-text-characters";
 import { inlineWords } from "./held-text-inline";
 import type { ReferenceNameLookup, ReferenceNaming } from "./markdown-engine";
+import { isMermaidLanguage, MERMAID_SOURCE_SUMMARY } from "./mermaid-diagrams";
 
 /**
  * The words of a Markdown text as a held turn draws them (`HeldTurn`): every word its formatted
@@ -18,10 +23,11 @@ import type { ReferenceNameLookup, ReferenceNaming } from "./markdown-engine";
  *
  * Code, a block of HTML and front matter keep their lines as written, the HTML without its
  * comments; a fence, a rule, a heading's underline, a link's definition and a picture draw no
- * words; a footnote draws its label where it is called and beside its note; a table's cells stand a
- * space apart; a typed block the renderer draws typed draws its header in place of its fence
- * lines, and any other directive's block its fence lines as written. A mark that opens nothing
- * stays, as the formatted body draws it.
+ * words; a Mermaid fence draws its figure's summary above its code, as the renderer draws a
+ * closed one; a footnote draws its label where it is called and beside its note; a table's cells
+ * stand a space apart; a typed block the renderer draws typed draws its header in place of its
+ * fence lines, and any other directive's block its fence lines as written. A mark that opens
+ * nothing stays, as the formatted body draws it.
  *
  * `names` names the references the text holds, as a settled turn's full form names them once
  * their reads answer (`cachedReferenceNames`): a reference it names draws as that name, and every
@@ -73,18 +79,63 @@ function withoutTabs(line: string): string {
  *  footnote's note by their indent, and a directive's block by every line but its closing fence.
  *  An item opened with nothing after its marker is `bare` until a line goes on in it, and `ended`
  *  once a blank line follows it so: no line after that is its own. A directive is `drawn` where
- *  the renderer draws its block typed, its fence lines no words. */
+ *  the renderer may draw its block typed, its fence lines no words, which it does once its
+ *  `children` fit its type's content rule; it keeps its `opening` line as written and the index
+ *  of the held line that stands for it (`line`), the node types of the blocks it holds directly,
+ *  in order, as the renderer's parse makes them (`children`), and the marker of the list they end
+ *  with (`list`), whose next item is no child of its own. */
 type Container =
   | { kind: "quote" }
   | { kind: "item"; indent: number; bare: boolean; ended: boolean }
   | { kind: "note" }
-  | { kind: "directive"; fence: number; indent: number; name: string; drawn: boolean };
+  | {
+      kind: "directive";
+      fence: number;
+      indent: number;
+      name: string;
+      drawn: boolean;
+      opening: string;
+      line: number;
+      children: string[];
+      list: string | undefined;
+    };
 
 const NOTE_INDENT = 4;
 
 /** What a line of the held text is until the inline scan reads it: its words as written, the
  *  text of a paragraph or a heading, or a table row. */
 type LineKind = "written" | "inline" | "row";
+
+/** The leaf block open at the line last read, with what each kind keeps while it is open. A
+ *  paragraph keeps its lines, and whether it opens its list item, where a task's box may start it
+ *  (`boxed`). A fence keeps its mark and its indent, and a Mermaid fence the line its figure's
+ *  summary stands on (`summary`, -1 for any other fence), which one still open at the text's end
+ *  draws none of: the renderer draws such a fence as code. Indented code keeps whether it opened
+ *  on a line some container did not reach and no line of its own has gone on in it (`lazy`): the
+ *  renderer's parser then holds the line that ends it to no rule for interrupting it. A block of
+ *  HTML keeps the closer that ends it, whether a comment is open in it, and its words before that
+ *  comment (`head`), which the words after the comment join, the comment and its line ends drawn
+ *  as nothing. */
+type Leaf =
+  | { readonly kind: "none" }
+  | { readonly kind: "paragraph"; readonly lines: string[]; readonly boxed: boolean }
+  | {
+      readonly kind: "fence";
+      readonly mark: string;
+      readonly indent: number;
+      readonly summary: number;
+    }
+  | { readonly kind: "indented"; lazy: boolean }
+  | { readonly kind: "html"; readonly end: RegExp | undefined; inComment: boolean; head: string }
+  | { readonly kind: "table" };
+
+const NO_LEAF: Leaf = { kind: "none" };
+const TABLE: Leaf = { kind: "table" };
+
+/** What the open leaf block does with a line (`continueLeaf`): takes it, or leaves it to be read
+ *  on, `after code` where the line ended indented code that was not `lazy`, which holds the
+ *  containers the line opens to the rule for interrupting a paragraph. */
+type LeafStep = "took" | "on" | "after code";
 
 /** How a block of HTML ends: on a line holding its closer, or on a blank line. */
 const HTML_BLOCKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
@@ -112,6 +163,8 @@ const DIRECTIVE_ATTRIBUTE = /([#.]?)([^\s#.="'}]+)(?:=(?:"([^"]*)"|'([^']*)'|([^
 const TAG_LINE = new RegExp(`^(?:${OPEN_TAG}|${CLOSE_TAG})[ \\t]*$`);
 
 const FENCE_OPEN = /`{3,}(?=[^`]*$)|~{3,}/y;
+/** A fence's language: the first word of its info string. */
+const FENCE_LANGUAGE = /[^ \t]+/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const SETEXT_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
@@ -148,31 +201,20 @@ function indentAt(line: string, from: number): number {
 
 /** The block pass: each line read inside the containers the lines above it opened, into the held
  *  text's lines, the text of each paragraph, heading and table row kept for the inline scan,
- *  which waits for every definition and footnote the text holds, wherever they are. */
+ *  which waits for every definition and footnote the text holds, wherever they are. A line is
+ *  read in phases: into the open containers (`reachContainers`), on in the open leaf block
+ *  (`continueLeaf`), past the containers it does not reach, into the containers it opens
+ *  (`openContainers`), and then as its text (`readText`). */
 class HeldBlocks {
   private readonly lines: string[] = [];
   private readonly kinds: LineKind[] = [];
   private readonly containers: Container[] = [];
   private readonly links = new Set<string>();
   private readonly notes = new Set<string>();
-  private leaf: "none" | "paragraph" | "fence" | "indented" | "html" | "table" = "none";
-  private paragraph: string[] = [];
-  private fenceMark = "";
-  private fenceIndent = 0;
-  private htmlEnd: RegExp | undefined;
-  private inComment = false;
-  /** A line of a block of HTML before a comment it leaves open: the words after the comment
-   *  closes join it, the comment and its line ends drawn as nothing. */
-  private commentHead = "";
-  /** Whether the open paragraph opens its list item, where a task's box may start it. */
-  private boxed = false;
+  private leaf: Leaf = NO_LEAF;
   /** Whether the last line opened an item with nothing after its marker, so this line may hold
    *  the item's first words. */
   private bareItem = false;
-  /** Whether the open indented code opened on a line some container did not reach and no line
-   *  of its own has gone on in it: the renderer's parser then holds the line that ends it to no
-   *  rule for interrupting it. */
-  private lazyCode = false;
 
   constructor(
     private readonly naming: ReferenceNaming | undefined,
@@ -187,6 +229,51 @@ class HeldBlocks {
   read(line: string): void {
     const bareItem = this.bareItem;
     this.bareItem = false;
+    const reached = this.reachContainers(line);
+    if (reached === undefined) return;
+    const { matched, pos } = reached;
+    const all = matched === this.containers.length;
+    const indent = indentAt(line, pos);
+    const blank = pos + indent >= line.length;
+    const step = this.continueLeaf(line, all, pos, indent, blank);
+    if (step === "took") return;
+    if (!all) {
+      const leaf = this.leaf;
+      if (leaf.kind === "paragraph" && !blank && !this.interrupts(line, pos, indent, false)) {
+        leaf.lines.push(line.slice(pos));
+        return;
+      }
+      this.closeParagraph();
+      this.containers.length = matched;
+    }
+    if (blank) {
+      this.closeParagraph();
+      this.push("", "written");
+      return;
+    }
+    // The renderer's parser holds every container a line opens to the rule for one that interrupts
+    // what was open before the line, however many it opens.
+    const opened = this.openContainers(
+      line,
+      pos,
+      this.leaf.kind === "paragraph" || step === "after code"
+    );
+    if (opened === undefined) return;
+    // A task's box stands at the start of its item's first content, which an item opened bare
+    // holds on the line after its marker.
+    this.readText(
+      line,
+      opened.pos,
+      all,
+      opened.item,
+      opened.item || (bareItem && all && !opened.any)
+    );
+  }
+
+  /** How far `line` reaches into the open containers: how many it goes on in, and where its text
+   *  starts past their markers; undefined where it is a directive's closing fence, which closes
+   *  that directive's block. */
+  private reachContainers(line: string): { matched: number; pos: number } | undefined {
     let pos = 0;
     let matched = 0;
     for (; matched < this.containers.length; matched += 1) {
@@ -201,7 +288,7 @@ class HeldBlocks {
         const close = DIRECTIVE_CLOSE.exec(line);
         if (close !== null && close[1].length >= container.fence) {
           this.closeDirective(matched, close[1]);
-          return;
+          return undefined;
         }
         pos += Math.min(indent, container.indent);
       } else if (pos + indent >= line.length) {
@@ -215,143 +302,161 @@ class HeldBlocks {
         pos += NOTE_INDENT;
       }
     }
-    const all = matched === this.containers.length;
-    const indent = indentAt(line, pos);
-    const blank = pos + indent >= line.length;
-    // The renderer's parser holds indented code open past blank lines, so a list item that ends it
-    // is held to the rule for one that interrupts a paragraph.
-    let afterCode = false;
+    return { matched, pos };
+  }
 
-    if (this.leaf === "fence") {
-      if (all) {
+  /** `line` read on in the open leaf block, which takes it where it goes on there: `all` says the
+   *  line reached every open container, `pos` where its text starts past their markers, `indent`
+   *  its spaces there, and `blank` that nothing follows them. A fence, a block of HTML, indented
+   *  code or a table the line does not go on in ends before it. */
+  private continueLeaf(
+    line: string,
+    all: boolean,
+    pos: number,
+    indent: number,
+    blank: boolean
+  ): LeafStep {
+    const leaf = this.leaf;
+    switch (leaf.kind) {
+      case "fence": {
+        if (!all) break;
         const close = FENCE_CLOSE.exec(line.slice(pos))?.[1];
-        if (
-          close !== undefined &&
-          close[0] === this.fenceMark[0] &&
-          close.length >= this.fenceMark.length
-        ) {
-          this.leaf = "none";
+        if (close !== undefined && close[0] === leaf.mark[0] && close.length >= leaf.mark.length) {
+          this.leaf = NO_LEAF;
         } else {
-          this.push(line.slice(pos + Math.min(indent, this.fenceIndent)), "written");
+          this.push(line.slice(pos + Math.min(indent, leaf.indent)), "written");
         }
-        return;
+        return "took";
       }
-      this.leaf = "none";
-    } else if (this.leaf === "html") {
-      if (all) {
-        if (this.htmlEnd === undefined && blank) {
-          this.endHtml();
+      case "html":
+        if (!all) {
+          this.endHtml(leaf);
+          return "on";
+        }
+        if (leaf.end === undefined && blank) {
+          this.endHtml(leaf);
           this.push("", "written");
         } else {
-          this.html(line.slice(pos));
+          this.html(line.slice(pos), leaf);
         }
-        return;
-      }
-      this.endHtml();
-    } else if (this.leaf === "indented") {
-      if (all && (blank || indent >= 4)) {
-        if (!blank) this.lazyCode = false;
-        this.push(blank ? "" : line.slice(pos + 4), "written");
-        return;
-      }
-      this.leaf = "none";
-      afterCode = !this.lazyCode;
-    } else if (this.leaf === "table") {
-      if (all && !blank && !this.interrupts(line, pos, indent, false)) {
-        this.push(line.slice(pos), "row");
-        return;
-      }
-      this.leaf = "none";
+        return "took";
+      case "indented":
+        if (all && (blank || indent >= 4)) {
+          if (!blank) leaf.lazy = false;
+          this.push(blank ? "" : line.slice(pos + 4), "written");
+          return "took";
+        }
+        // The renderer's parser holds indented code open past blank lines, so a list item that
+        // ends it is held to the rule for one that interrupts a paragraph.
+        this.leaf = NO_LEAF;
+        return leaf.lazy ? "on" : "after code";
+      case "table":
+        if (all && !blank && !this.interrupts(line, pos, indent, false)) {
+          this.push(line.slice(pos), "row");
+          return "took";
+        }
+        break;
+      default:
+        return "on";
     }
+    this.leaf = NO_LEAF;
+    return "on";
+  }
 
-    if (!all) {
-      if (this.leaf === "paragraph" && !blank && !this.interrupts(line, pos, indent, false)) {
-        this.paragraph.push(line.slice(pos));
-        return;
-      }
-      this.closeParagraph();
-      this.containers.length = matched;
-    }
-    if (blank) {
-      this.closeParagraph();
-      this.push("", "written");
-      return;
-    }
-
-    // The renderer's parser holds every container a line opens to the rule for one that interrupts
-    // what was open before the line, however many it opens.
-    const interrupting = this.leaf === "paragraph" || afterCode;
-    let itemOpened = false;
-    let opened = false;
+  /** Opens each container `line` opens from `pos`, `interrupting` where they interrupt what was
+   *  open before the line: where its text starts past their markers, whether the last it opened
+   *  is a list item, and whether it opened any; undefined where it opened a directive's block,
+   *  whose opening fence holds nothing more. */
+  private openContainers(
+    line: string,
+    from: number,
+    interrupting: boolean
+  ): { pos: number; item: boolean; any: boolean } | undefined {
+    let pos = from;
+    let item = false;
+    let any = false;
     while (this.opensContainers) {
       const at = pos + indentAt(line, pos);
       if (at - pos > 3) break;
       if (line[at] === ">") {
         this.closeParagraph();
+        this.child("blockquote");
         this.containers.push({ kind: "quote" });
         pos = at + 1;
         if (line[pos] === " ") pos += 1;
-        itemOpened = false;
-        opened = true;
+        item = false;
+        any = true;
         continue;
       }
       NOTE_LABEL.lastIndex = at;
       const note = NOTE_LABEL.exec(line);
       if (note !== null) {
         this.closeParagraph();
+        this.child("footnote_definition");
         this.containers.push({ kind: "note" });
         this.notes.add(labelKey(note[1]));
         this.push(note[1], "written");
         pos = at + note[0].length;
         pos += indentAt(line, pos);
-        itemOpened = false;
-        opened = true;
+        item = false;
+        any = true;
         continue;
       }
       DIRECTIVE_OPEN.lastIndex = at;
       const directive = line[at] === ":" ? DIRECTIVE_OPEN.exec(line) : null;
       if (directive !== null) {
         this.openDirective(directive, at - pos, line.slice(at));
-        return;
+        return undefined;
       }
-      const item = this.listItem(line, at, interrupting);
-      if (item === 0) break;
+      const width = this.listItem(line, at, interrupting);
+      if (width === 0) break;
       this.closeParagraph();
-      const width = at - pos + item;
-      pos = Math.min(at + item, line.length);
+      // The marker `listItem` read: a bullet's character, or an ordered item's delimiter, names
+      // the list, which another marker ends.
+      LIST_MARKER.lastIndex = at;
+      const marker = LIST_MARKER.exec(line)?.[0] ?? "";
+      this.child(marker.length > 1 ? "ordered_list" : "bullet_list", marker.at(-1));
+      const indent = at - pos + width;
+      pos = Math.min(at + width, line.length);
       const bare = pos + indentAt(line, pos) >= line.length;
-      this.containers.push({ kind: "item", indent: width, bare, ended: false });
-      itemOpened = true;
-      opened = true;
+      this.containers.push({ kind: "item", indent, bare, ended: false });
+      item = true;
+      any = true;
     }
+    return { any, item, pos };
+  }
+
+  /** `line`'s text from `pos`, past every container's marker it carries: a blank rest, a line of
+   *  the open paragraph or what ends it, or the leaf block it opens. `all` says the line reached
+   *  every container open before it, `item` that it opened a list item, and `boxed` that a
+   *  paragraph it opens may start with a task's box. */
+  private readText(line: string, pos: number, all: boolean, item: boolean, boxed: boolean): void {
     const at = pos + indentAt(line, pos);
     if (at >= line.length) {
       this.closeParagraph();
       this.push("", "written");
-      this.bareItem = itemOpened;
+      this.bareItem = item;
       return;
     }
-
-    if (this.leaf === "paragraph") {
+    const leaf = this.leaf;
+    if (leaf.kind === "paragraph") {
       if (at - pos <= 3 && this.paragraphEnds(line, pos, at)) return;
       if (!this.interrupts(line, pos, at - pos, true)) {
-        this.paragraph.push(line.slice(pos));
+        leaf.lines.push(line.slice(pos));
         return;
       }
       this.closeParagraph();
     }
     if (at - pos >= 4) {
-      this.leaf = "indented";
-      this.lazyCode = !all;
+      this.leaf = { kind: "indented", lazy: !all };
+      this.child("code_block");
       this.push(line.slice(pos + 4), "written");
       return;
     }
     FENCE_OPEN.lastIndex = at;
     const fence = FENCE_OPEN.exec(line);
     if (fence !== null) {
-      this.leaf = "fence";
-      this.fenceMark = fence[0];
-      this.fenceIndent = at - pos;
+      this.openFence(fence[0], at - pos, line.slice(FENCE_OPEN.lastIndex));
       return;
     }
     HEADING.lastIndex = at;
@@ -361,11 +466,13 @@ class HeldBlocks {
         .slice(at + heading[0].length)
         .trim()
         .replace(HEADING_CLOSE, "");
+      this.child("heading");
       this.push(words, "inline");
       return;
     }
     const first = line[at];
     if ((first === "-" || first === "*" || first === "_") && RULE.test(line.slice(pos))) {
+      this.child("hr");
       this.push("", "written");
       return;
     }
@@ -373,47 +480,100 @@ class HeldBlocks {
       const rest = line.slice(at);
       const html = HTML_BLOCKS.find(([start]) => start.test(rest));
       if (html !== undefined || TAG_LINE.test(rest)) {
-        this.leaf = "html";
-        this.htmlEnd = html?.[1];
-        this.inComment = false;
-        this.html(line.slice(pos));
+        // The renderer's parse wraps a block of HTML in a paragraph (`remarkHtmlBlockParagraphs`).
+        const block: Leaf = { end: html?.[1], head: "", inComment: false, kind: "html" };
+        this.child("paragraph");
+        this.leaf = block;
+        this.html(line.slice(pos), block);
         return;
       }
     }
-    this.leaf = "paragraph";
-    // A task's box stands at the start of its item's first content, which an item opened bare
-    // holds on the line after its marker.
-    this.boxed = itemOpened || (bareItem && all && !opened);
-    this.paragraph.push(line.slice(pos));
+    this.leaf = { boxed, kind: "paragraph", lines: [line.slice(pos)] };
+  }
+
+  /** Opens a fence of `mark`, `indent` spaces in, whose info string is `info`: a Mermaid one,
+   *  whose language is the info string's first word, draws its figure's summary first. */
+  private openFence(mark: string, indent: number, info: string): void {
+    const language = FENCE_LANGUAGE.exec(info)?.[0];
+    const summary = isMermaidLanguage(language) ? this.lines.length : -1;
+    if (summary >= 0) this.push(MERMAID_SOURCE_SUMMARY, "written");
+    this.child("code_block");
+    this.leaf = { indent, kind: "fence", mark, summary };
   }
 
   /** Opens the directive block `open` reads, `indent` spaces in, on its opening fence `opening`:
    *  drawn as a typed block, by its header, or none for an ask, whose card draws only its words,
-   *  where its type stands on its own or in the drawn block of a parent it names; otherwise as
-   *  its fence lines around its words, as the renderer draws a block the schema refuses. */
+   *  where the schema takes its opener (`typedBlockRefusal`) and its type stands on its own or in
+   *  the drawn block of a parent it names, until its content proves to break its rule
+   *  (`endDirective`); otherwise as its fence lines around its words, as the renderer draws a
+   *  block the schema refuses. A label is a paragraph the block holds first. */
   private openDirective(open: RegExpExecArray, indent: number, opening: string): void {
     this.closeParagraph();
     const name = open[2];
     const parent = this.containers.at(-1);
     const type = BLOCK_TYPES.get(name);
+    const attributes = directiveAttributes(open[4] ?? "");
     const drawn =
       type !== undefined &&
       (type.parents === undefined ||
-        (parent?.kind === "directive" && parent.drawn && type.parents.includes(parent.name)));
-    this.containers.push({ kind: "directive", fence: open[1].length, indent, name, drawn });
-    const words = !drawn ? opening : type.name === "ask" ? "" : typedHeader(type, open[4] ?? "");
+        (parent?.kind === "directive" && parent.drawn && type.parents.includes(parent.name))) &&
+      typedBlockRefusal(compiledBlockSchema, { attributes, name }) === undefined;
+    this.containers.push({
+      children: open[3] === undefined ? [] : ["paragraph"],
+      drawn,
+      fence: open[1].length,
+      indent,
+      kind: "directive",
+      line: this.lines.length,
+      list: undefined,
+      name,
+      opening,
+    });
+    const words = !drawn ? opening : type.name === "ask" ? "" : typedHeader(type, attributes);
     this.push(words, "written");
   }
 
   /** Ends the directive block at `index` in the containers, and each block inside it, on its
-   *  closing fence `fence`, which draws its colons where the block draws its fence lines. */
+   *  closing fence `fence`. */
   private closeDirective(index: number, fence: string): void {
-    const directive = this.containers[index];
-    if (this.leaf === "html") this.endHtml();
+    if (this.leaf.kind === "html") this.endHtml(this.leaf);
     this.closeParagraph();
-    this.leaf = "none";
+    this.leaf = NO_LEAF;
+    for (let at = this.containers.length - 1; at > index; at -= 1) this.endDirective(at, undefined);
+    this.endDirective(index, fence);
     this.containers.length = index;
-    this.push(directive.kind === "directive" && !directive.drawn ? fence : "", "written");
+  }
+
+  /** Ends the directive block at `index` in the containers, on its closing fence `fence` or with
+   *  none, as one the text leaves open ends: one drawn as a typed block stays so where the blocks
+   *  it holds fit its type's content rule (`contentFits`), as the renderer checks a block before
+   *  it builds it, and draws its fence lines as written otherwise, its opening line in place of
+   *  its header, as the renderer draws such a block. A directive block it stands in directly then
+   *  holds it, or the paragraphs of its fence lines around the blocks it held. */
+  private endDirective(index: number, fence: string | undefined): void {
+    const directive = this.containers[index];
+    if (directive.kind !== "directive") return;
+    const typed =
+      directive.drawn && contentFits(compiledBlockSchema, directive.name, directive.children);
+    if (directive.drawn && !typed) this.lines[directive.line] = directive.opening;
+    if (fence !== undefined) this.push(typed ? "" : fence, "written");
+    const parent = this.containers[index - 1];
+    if (parent?.kind !== "directive") return;
+    parent.list = undefined;
+    if (typed) parent.children.push(directive.name);
+    else {
+      parent.children.push("paragraph", ...directive.children);
+      if (fence !== undefined) parent.children.push("paragraph");
+    }
+  }
+
+  /** Notes a block of the node type `type` as the next the directive block it stands in directly
+   *  holds, where it stands in one; an item of the list `marker` names that list once. */
+  private child(type: string, marker?: string): void {
+    const parent = this.containers.at(-1);
+    if (parent?.kind !== "directive" || (marker !== undefined && parent.list === marker)) return;
+    parent.children.push(type);
+    parent.list = marker;
   }
 
   /** The width of the list item's marker at `at` in `line` and the spaces its words stand past,
@@ -481,30 +641,32 @@ class HeldBlocks {
       this.closeParagraph(true);
       return true;
     }
-    if (!DELIMITER_ROW.test(rest) || !/[|:]/.test(rest)) return false;
-    const head = this.paragraph[this.paragraph.length - 1];
+    const leaf = this.leaf;
+    if (leaf.kind !== "paragraph" || !DELIMITER_ROW.test(rest) || !/[|:]/.test(rest)) return false;
+    const head = leaf.lines[leaf.lines.length - 1];
     if (rowCells(head).length !== rowCells(rest).length) return false;
-    this.paragraph.pop();
+    leaf.lines.pop();
     this.closeParagraph();
+    this.child("table");
     this.push(head, "row");
-    this.leaf = "table";
+    this.leaf = TABLE;
     return true;
   }
 
-  /** A line of a block of HTML, as the renderer draws it: its characters, less each comment and
-   *  all of a comment left open, the words on either side of a comment one; the block ends where
-   *  its closer stands. */
-  private html(line: string): void {
-    if (this.htmlEnd?.test(line)) this.leaf = "none";
-    let kept = this.commentHead;
-    this.commentHead = "";
+  /** A line of the block of HTML `block`, as the renderer draws it: its characters, less each
+   *  comment and all of a comment left open, the words on either side of a comment one; the block
+   *  ends where its closer stands. */
+  private html(line: string, block: Extract<Leaf, { kind: "html" }>): void {
+    if (block.end?.test(line)) this.leaf = NO_LEAF;
+    let kept = block.head;
+    block.head = "";
     let from = 0;
     for (;;) {
-      if (this.inComment) {
+      if (block.inComment) {
         const close = commentClose(line, from);
         if (close < 0) break;
         from = close;
-        this.inComment = false;
+        block.inComment = false;
       }
       const open = line.indexOf("<!--", from);
       if (open < 0) {
@@ -513,36 +675,36 @@ class HeldBlocks {
       }
       kept += line.slice(from, open);
       from = open + 4;
-      this.inComment = true;
+      block.inComment = true;
       if (line[from] === ">") {
         from += 1;
-        this.inComment = false;
+        block.inComment = false;
       } else if (line.startsWith("->", from)) {
         from += 2;
-        this.inComment = false;
+        block.inComment = false;
       }
     }
-    if (this.inComment && this.leaf === "html") {
-      this.commentHead = kept;
+    if (block.inComment && this.leaf === block) {
+      block.head = kept;
     } else if (kept.trim() !== "" || line.trim() === "") {
       this.push(kept, "written");
     }
   }
 
-  /** Ends the open block of HTML, with the words before a comment it leaves open. */
-  private endHtml(): void {
-    if (this.commentHead !== "") this.push(this.commentHead, "written");
-    this.commentHead = "";
-    this.leaf = "none";
+  /** Ends the block of HTML `block`, with its words before a comment it leaves open. */
+  private endHtml(block: Extract<Leaf, { kind: "html" }>): void {
+    if (block.head !== "") this.push(block.head, "written");
+    block.head = "";
+    this.leaf = NO_LEAF;
   }
 
   /** Keeps the open paragraph's text for the inline scan, less the definitions it opens with and
    *  a task's box it opens with, which no `heading` it underlines opens with. */
   private closeParagraph(heading = false): void {
-    if (this.leaf !== "paragraph") return;
-    this.leaf = "none";
-    const text = this.paragraph.join("\n");
-    this.paragraph = [];
+    const leaf = this.leaf;
+    if (leaf.kind !== "paragraph") return;
+    this.leaf = NO_LEAF;
+    const text = leaf.lines.join("\n");
     let from = 0;
     for (;;) {
       DEFINITION.lastIndex = from;
@@ -557,15 +719,23 @@ class HeldBlocks {
       this.links.add(labelKey(definition[1]));
       from = DEFINITION.lastIndex;
     }
-    if (this.boxed && !heading && from === 0) from = TASK_BOX.exec(text)?.[0].length ?? 0;
-    this.boxed = false;
-    if (from < text.length) this.push(text.slice(from), "inline");
+    if (leaf.boxed && !heading && from === 0) from = TASK_BOX.exec(text)?.[0].length ?? 0;
+    if (from < text.length) {
+      this.child(heading ? "heading" : "paragraph");
+      this.push(text.slice(from), "inline");
+    }
   }
 
   words(): string {
-    if (this.leaf === "html") this.endHtml();
+    const leaf = this.leaf;
+    if (leaf.kind === "html") this.endHtml(leaf);
     this.closeParagraph();
+    for (let at = this.containers.length - 1; at >= 0; at -= 1) this.endDirective(at, undefined);
     const { kinds, lines } = this;
+    if (leaf.kind === "fence" && leaf.summary >= 0) {
+      lines.splice(leaf.summary, 1);
+      kinds.splice(leaf.summary, 1);
+    }
     for (let at = 0; at < lines.length; at += 1) {
       if (kinds[at] === "inline") {
         lines[at] = inlineWords(lines[at], this.links, this.notes, this.naming);
@@ -579,33 +749,70 @@ class HeldBlocks {
   }
 }
 
-/** The words a typed block's header draws (`renderTypedBlock`): its name with its kind and its
- *  title against it, then each other attribute's name and value in the schema's order, the
- *  schema's default where the opener writes none, never one the server owns or one that points
- *  at blocks. */
-function typedHeader(type: (typeof compiledBlockSchema.types)[number], written: string): string {
-  const values = new Map<string, string>();
+/** The attributes a directive's opener writes between its braces, as the renderer's parser reads
+ *  them (`mdast-util-directive`): each name to its value, its character references decoded, its
+ *  last `#` as `id`, and its `.` classes joined as `class`. */
+function directiveAttributes(written: string): Record<string, string> {
+  const attributes: Record<string, string> = {};
   for (const [, prefix, name, double, single, bare] of written.matchAll(DIRECTIVE_ATTRIBUTE)) {
-    if (prefix === "") values.set(name, double ?? single ?? bare ?? "");
+    if (prefix === "#") attributes.id = decoded(name);
+    else if (prefix === ".") {
+      attributes.class =
+        attributes.class === undefined ? decoded(name) : `${attributes.class} ${decoded(name)}`;
+    } else attributes[name] = decoded(double ?? single ?? bare ?? "");
   }
+  return attributes;
+}
+
+/** `text` with each character reference it holds as the character it names. */
+function decoded(text: string): string {
+  if (!text.includes("&")) return text;
+  let words = "";
+  let from = 0;
+  for (let at = text.indexOf("&"); at >= 0; at = text.indexOf("&", at + 1)) {
+    const reference = characterReference(text, at);
+    if (reference === undefined) continue;
+    words += text.slice(from, at) + reference[0];
+    from = reference[1];
+    at = from - 1;
+  }
+  return words + text.slice(from);
+}
+
+/** The words a typed block's header draws (`renderTypedBlock`) for the `attributes` its opener
+ *  writes (`directiveAttributes`): its name, with its id against it where its type is named by its
+ *  id (`NAMED_BY_IDENTITY`), then its kind and its title, then each other attribute's name and
+ *  value in the schema's order, the schema's default where the opener writes none, and an
+ *  attribute that points at blocks by the words of each pointer (`pointerWords`), never one the
+ *  server owns, and nothing for an empty one. */
+function typedHeader(
+  type: (typeof compiledBlockSchema.types)[number],
+  attributes: Readonly<Record<string, string>>
+): string {
   let kind = "";
   let title = "";
   const others: string[] = [];
   for (const [name, attribute] of Object.entries(type.attributes)) {
     const fallback = attribute.default;
     const value =
-      values.get(name) ??
+      attributes[name] ??
       (fallback === undefined
         ? ""
         : Array.isArray(fallback)
           ? JSON.stringify(fallback)
           : String(fallback));
-    if (attribute.server === true || attribute.kind === "block[]" || value === "") continue;
-    if (name === "kind") kind = value;
+    if (attribute.server === true || value === "") continue;
+    if (attribute.kind === "block[]") {
+      const pointers = parseBlockPointerValue(value) ?? [];
+      if (pointers.length > 0) {
+        others.push(`${name} ${pointers.map((pointer) => pointerWords(pointer)).join(" ")}`);
+      }
+    } else if (name === "kind") kind = value;
     else if (name === "title") title = value;
     else others.push(`${name} ${value}`);
   }
-  return [`${type.name.replaceAll("_", " ")}${kind}${title}`, ...others].join(" ");
+  const naming = NAMED_BY_IDENTITY[type.name] === true ? (attributes.id ?? "") : "";
+  return [`${type.name.replaceAll("_", " ")}${naming}${kind}${title}`, ...others].join(" ");
 }
 
 /** Where the HTML comment open before `from` in `text` ends: past its `-->`, or the `--!>` a

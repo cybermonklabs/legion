@@ -1,11 +1,13 @@
 import type { Schema } from "@milkdown/prose/model";
-import { type BlockSchema, typedBlockRefusal, validateBlockSchema } from "./block-schema.js";
+import { type BlockSchema, validateBlockSchema } from "./block-schema.js";
+import { typedBlockRefusal } from "./typed-block-attributes.js";
 import { type MdastNode, remarkDecideTypedBlocks } from "./typed-block-drawing.js";
 
 /**
  * `node`'s attributes without those its block type marks `server` in `blockSchema`, so the parse
  * reads the block without them: a server attribute has no default in the editor's schema
- * (`writtenDefault` in ./block-schema). The block id and the client-owned attributes are kept.
+ * (`writtenDefault` in ./typed-block-attributes). The block id and the client-owned attributes are
+ * kept.
  * Throws when `blockSchema` has no type of `node`'s name, which `typedBlockRefusal` refuses first.
  */
 function clientAttributes(

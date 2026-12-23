@@ -10,7 +10,12 @@ import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../..
 import { askBlockTint, askUrgencyAccent, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { URGENCY_LABELS } from "../inbox/ask-urgency";
-import { parseNodeReference, referenceHref, shortForm } from "../refs/routes";
+import {
+  type DispatchReferenceRoute,
+  parseNodeReference,
+  referenceHref,
+  shortForm,
+} from "../refs/routes";
 
 /**
  * `blockId` is the block's own identity rather than one of its schema attributes, so it is the
@@ -27,30 +32,35 @@ export const TYPED_BLOCK_TYPE_ATTRIBUTE = "data-proof-block-type";
  * own text: a plan role's id is the role's name, the word a plan task's `steps` names it by. Every
  * other type's identity is an address, which the header hides.
  */
-const NAMED_BY_IDENTITY: Readonly<Record<string, true>> = { plan_role: true };
+export const NAMED_BY_IDENTITY: Readonly<Record<string, true>> = { plan_role: true };
 
 function attributeValue(value: unknown): string {
   return Array.isArray(value) ? JSON.stringify(value) : String(value);
 }
 
+/** The words a pointer to the block `reference`, whose route is `route`, reads as: the
+ *  reference's short form, or the reference itself where it names nothing. */
+export function pointerWords(
+  reference: string,
+  route: DispatchReferenceRoute | undefined = parseNodeReference(reference)
+): string {
+  return route === undefined ? reference : shortForm(route);
+}
+
 /**
- * One block a pointer names, as a link to it: the reference's short form as its words, the app
- * path as its `href`, and the reference itself as `data-dispatch-href`, which is how a link
- * drawn inside a document reaches the router and the hover card (`ProofDocument`'s click
- * handler and `RefPreview`'s trigger, the same pair `pictureView` writes for). A pointer that
- * names nothing, or names something with no page of this dashboard - a person (R5) - is the
- * text it is.
+ * One block a pointer names, as a link to it: its words (`pointerWords`), the app path as its
+ * `href`, and the reference itself as `data-dispatch-href`, which is how a link drawn inside a
+ * document reaches the router and the hover card (`ProofDocument`'s click handler and
+ * `RefPreview`'s trigger, the same pair `pictureView` writes for). A pointer that names nothing,
+ * or names something with no page of this dashboard - a person (R5) - is the text it is.
  */
 function pointerLink(reference: string): DOMOutputSpec {
   const route = parseNodeReference(reference);
-  if (route === undefined) {
-    return ["span", {}, reference];
-  }
-  const href = referenceHref(route);
-  if (href === undefined) {
-    return ["span", {}, shortForm(route)];
-  }
-  return ["a", { "data-dispatch-href": reference, href }, shortForm(route)];
+  const words = pointerWords(reference, route);
+  const href = route === undefined ? undefined : referenceHref(route);
+  return href === undefined
+    ? ["span", {}, words]
+    : ["a", { "data-dispatch-href": reference, href }, words];
 }
 
 /** One attribute the header draws: its name, and the children its value draws as - a spec per

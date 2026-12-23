@@ -31,6 +31,7 @@ import { routeUrl } from "../../api/paths";
 import {
   issueCollaboratorsQuery,
   issueQuery,
+  type ReferenceTargetsAnswer,
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
@@ -50,11 +51,15 @@ import type {
   ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { useAgentText } from "./AgentName";
+import { type AgentText, useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import {
+  type MarkdownHeadline,
+  type ReferenceNaming,
+  useMarkdownHeadline,
+} from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
@@ -229,7 +234,7 @@ type ShownTarget = Omit<
  *  a name resolves nothing, would put another node's whole title inside this one's, and would
  *  change the title's words when a background read lands. One shared value, so the projection
  *  keeps one identity across renders. */
-const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
+export const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
 /** Whether Dispatch answered that a read's target does not exist: a 404 of the route that read
  *  it. A build that serves no such route (`isNoRoute`, and `isNotOfferedYet` once the client's
@@ -932,6 +937,18 @@ export function resolvedPrefixItems(
   return id === "" ? {} : { [id]: reference };
 }
 
+/** `route` with every id it writes short written whole by `answer`, the graph read of its
+ *  `prefix` (`useWholeRouteRead`): `route` as it stands where it writes each id whole. */
+export function wholeRouteOf(
+  route: DispatchReferenceRoute | undefined,
+  prefix: string | undefined,
+  answer: GraphReferences | undefined
+): DispatchReferenceRoute | undefined {
+  return route === undefined || prefix === undefined
+    ? route
+    : routeWithWholeIds(route, resolvedPrefixItems(answer));
+}
+
 /** `useWholeRouteRead`'s answer: the route with its short ids replaced, the reference its graph
  *  read was keyed by (undefined for a route that writes every id whole, which reads nothing),
  *  and that read, for a caller that also shows what an ambiguous prefix matched. */
@@ -972,14 +989,7 @@ export function useWholeRouteRead(
     subscribed: !held,
   });
   useHoldReadsTogether(!held && answerStillOut(resolution));
-  return {
-    prefix,
-    resolution,
-    route:
-      route === undefined || prefix === undefined
-        ? route
-        : routeWithWholeIds(route, resolvedPrefixItems(resolution.data)),
-  };
+  return { prefix, resolution, route: wholeRouteOf(route, prefix, resolution.data) };
 }
 
 /** Whether a read failed because Dispatch answered that its record does not exist. */
@@ -987,20 +997,58 @@ export function answeredNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404;
 }
 
-/** Every read behind one drawn reference, each made through `useReferenceQuery`, since each
- *  waits on something the reference may not have at mount: a short id's whole id, a document's
- *  id, the registry's answer. */
-export function useReferenceData(
+/** A read behind a drawn reference as it stands: its answer and its last error, which a hook's
+ *  result of the read and the query cache's state of it both hold. */
+export interface ReadAnswer<T> {
+  readonly data: T | undefined;
+  readonly error: unknown;
+}
+
+/** The read of an agent conversation's artifact a reference to it makes, which it reads as a
+ *  `ReferenceArtifact`. */
+const sessionArtifactQuery = (session: string, slug: string) =>
+  queryOptions({ ...agentArtifactQuery(session, slug), select: agentReferenceArtifact });
+
+/** The reads behind one drawn reference that its route decides (`referenceReads`), each a
+ *  query's options or undefined where the reference makes none, with what of the route decides
+ *  the reads an answer makes later (`postReads`, `deletionRead`) and what the answers mean
+ *  (`referenceData`). */
+export interface ReferenceReads {
+  /** The route with every id it writes whole. */
+  readonly route: DispatchReferenceRoute | undefined;
+  /** The record the route names, read on its own: none for a block of a comment or a message,
+   *  which is read from its graph node alone. */
+  readonly record: DispatchReferenceRoute | undefined;
+  readonly blockItem: ReturnType<typeof itemOfBlock>;
+  /** The project document a reference to the whole document names. */
+  readonly document: Extract<DispatchReferenceRoute, { kind: "document" }> | undefined;
+  readonly component: Extract<DispatchReferenceRoute, { kind: "component" }> | undefined;
+  /** Whether the route as the reference writes it names a block of a document. */
+  readonly documentBlock: boolean;
+  /** Whether the route names a block of a comment or a message (`goneBlockPost`). */
+  readonly postBlock: boolean;
+  /** The version a reference to a document pins. */
+  readonly version: number | undefined;
+  readonly block: ReturnType<typeof blockQuery> | undefined;
+  readonly issue: ReturnType<typeof issueSummaryQuery> | undefined;
+  readonly projectDocument: ReturnType<typeof documentSummaryQuery> | undefined;
+  readonly sessionArtifact: ReturnType<typeof sessionArtifactQuery> | undefined;
+  readonly ask: ReturnType<typeof askReferenceQuery> | undefined;
+  readonly architecture: ReturnType<typeof architectureQuery> | undefined;
+  readonly people: ReturnType<typeof usersQuery> | undefined;
+}
+
+/** The reads behind a reference to `route`, every id it writes whole, that the route decides,
+ *  `given` the route as the reference writes it. */
+export function referenceReads(
   given: DispatchReferenceRoute | undefined,
-  options: ReferenceReadOptions
-): ReferenceData {
-  const whole = useWholeRouteRead(given, REFERENCE_READ);
-  const route = whole.route;
+  route: DispatchReferenceRoute | undefined
+): ReferenceReads {
   const blockReference = blockReferenceOf(route);
   const blockItem = route === undefined ? undefined : itemOfBlock(route);
   // A block of a comment or message is read from its graph node alone, which carries its text:
   // no issue, document, ask, comment or message read behind it, save the post's own read where
-  // the block read answers that the block is gone (below).
+  // the block read answers that the block is gone (`goneBlockPost`).
   const record = blockItem !== undefined ? undefined : route;
   const issueRoute =
     route === undefined || !("key" in route) || blockReference !== undefined ? undefined : route;
@@ -1017,140 +1065,205 @@ export function useReferenceData(
     route?.kind === "document" && route.item === undefined && blockReference === undefined
       ? route
       : undefined;
-  const agentArtifact = route?.kind === "agent-artifact" ? route : undefined;
-  const block = useReferenceQuery(
-    blockReference === undefined ? undefined : blockQuery(blockReference)
-  );
-  // A 404 or a document-delete refusal replaces any cached block text. If the address was
-  // short, its graph read can refuse the deleted document before giving back the whole id.
-  const blockNotFound =
-    block?.error instanceof ApiError &&
-    block.error.status === 404 &&
-    block.error.code === "NOT_FOUND";
-  const documentBlock = isDocumentBlock(given);
-  const prefixError = whole.resolution.error;
-  const blockError = documentBlock && isArtifactDeleted(prefixError) ? prefixError : block?.error;
-  const blockOfDeletedDocument = isArtifactDeleted(blockError);
-  const documentBlockDeletion =
-    documentBlock && blockOfDeletedDocument && blockError instanceof ApiError
-      ? postDeletion({ deleted_at: blockError.deletedAt, deleted_by: blockError.deletedBy })
-      : null;
-  // A delete clears every block its post held, so a block of a deleted comment or message is gone
-  // and its read carries no mark. The post's own read carries it (`deleted_at`, `deleted_by`), and
-  // that mark, not the refusal, says whether the post is deleted: a post that stands, or one that
-  // cannot be read, leaves the block merely gone. The post is read only on that 404, so a block
-  // whose read answers still reads its node alone, and never for a part of an ask, which no
-  // delete marks, nor for a block of a deleted document, whose 410 no post's mark decides.
-  const postBlock = blockItem !== undefined && blockItem.kind !== "ask";
-  const goneBlockPost = blockNotFound && postBlock ? blockItem : undefined;
-  // On a page that gathers its reads, that post read is one the block read's answer makes, so
-  // the reader of a block of a comment or a message holds the page's last request while its block
-  // read is out, and the post read, made in the render the 404 lands in, joins the request the
-  // hold kept back (`useHoldReadsTogether`). A block read that answers releases it
-  // with no post read at all.
-  const held = useContext(ReferenceReadsHeld);
-  useHoldReadsTogether(!held && postBlock && answerStillOut(block));
-  const message =
-    record?.kind === "message"
-      ? record
-      : goneBlockPost?.kind === "message" && route?.kind === "message"
-        ? route
-        : undefined;
-  const version =
-    route?.kind === "artifact" || route?.kind === "document" || route?.kind === "agent-artifact"
-      ? route.version
-      : undefined;
   const askId =
     record?.kind === "ask"
       ? record.id
       : record?.kind === "document" && record.item?.kind === "ask"
         ? record.item.id
         : undefined;
+  const component = route?.kind === "component" ? route : undefined;
+  return {
+    architecture: component === undefined ? undefined : architectureQuery(component.project),
+    ask: askId === undefined ? undefined : askReferenceQuery(askId),
+    block: blockReference === undefined ? undefined : blockQuery(blockReference),
+    blockItem,
+    component,
+    document,
+    documentBlock: isDocumentBlock(given),
+    issue: summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey),
+    // A person is named by their login, which their address holds, once Dispatch knows the login:
+    // the one read of everyone who has signed in, shared with every other person reference and
+    // with the pickers that list them, and made only for a person reference.
+    people: route?.kind === "person" ? usersQuery() : undefined,
+    postBlock: blockItem !== undefined && blockItem.kind !== "ask",
+    projectDocument:
+      document === undefined ? undefined : documentSummaryQuery(document.project, document.slug),
+    record,
+    route,
+    sessionArtifact:
+      route?.kind === "agent-artifact"
+        ? sessionArtifactQuery(route.session, route.slug)
+        : undefined,
+    version:
+      route?.kind === "artifact" || route?.kind === "document" || route?.kind === "agent-artifact"
+        ? route.version
+        : undefined,
+  };
+}
+
+/** Whether a block's read answered that the block is gone, rather than its document deleted. */
+function blockGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.code === "NOT_FOUND";
+}
+
+/**
+ * The comment or message whose block a reference names, where the block's read answered that
+ * the block is gone. A delete clears every block its post held, so a block of a deleted comment
+ * or message is gone and its read carries no mark. The post's own read carries it (`deleted_at`,
+ * `deleted_by`), and that mark, not the refusal, says whether the post is deleted: a post that
+ * stands, or one that cannot be read, leaves the block merely gone. The post is read only on that
+ * 404, so a block whose read answers still reads its node alone, and never for a part of an ask,
+ * which no delete marks, nor for a block of a deleted document, whose 410 no post's mark decides.
+ */
+export function goneBlockPost(
+  reads: ReferenceReads,
+  block: ReadAnswer<GraphReferences> | undefined
+): ReferenceReads["blockItem"] {
+  return reads.postBlock && blockGone(block?.error) ? reads.blockItem : undefined;
+}
+
+/** The read of the message and the comment a reference names, or of the post whose block is gone
+ *  (`goneBlockPost`), each a query's options or undefined where it makes none. */
+export function postReads(
+  reads: ReferenceReads,
+  gone: ReferenceReads["blockItem"]
+): {
+  readonly comment: ReturnType<typeof commentReferenceQuery> | undefined;
+  readonly message: ReturnType<typeof messageReferenceQuery> | undefined;
+} {
+  const { record, route } = reads;
+  const message =
+    record?.kind === "message"
+      ? record
+      : gone?.kind === "message" && route?.kind === "message"
+        ? route
+        : undefined;
   const commentId =
     record?.kind === "comment"
       ? record.id
       : record?.kind === "document" && record.item?.kind === "comment"
         ? record.item.id
-        : goneBlockPost?.kind === "comment"
-          ? goneBlockPost.id
+        : gone?.kind === "comment"
+          ? gone.id
           : undefined;
-  const issueSummary = summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey);
-  const issue = useReferenceQuery(issueSummary);
-  const messageQueryResult = useReferenceQuery(
-    message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
-  );
-  const documentSummary =
-    document === undefined ? undefined : documentSummaryQuery(document.project, document.slug);
-  const projectDocument = useReferenceQuery(documentSummary);
-  const sessionArtifact = useReferenceQuery(
-    agentArtifact === undefined
-      ? undefined
-      : {
-          ...agentArtifactQuery(agentArtifact.session, agentArtifact.slug),
-          select: agentReferenceArtifact,
-        }
-  );
-  const artifact: ReferenceArtifact | undefined =
-    document !== undefined
-      ? projectDocument?.data
-      : agentArtifact !== undefined
-        ? sessionArtifact?.data
-        : route?.kind === "artifact"
-          ? artifactAtAddress(issue?.data?.documents, route.slug)
-          : undefined;
-  // A whole document its issue's summary leaves out, or whose project summary answers
-  // `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
-  // it: neither summary carries a deleted document, and the names read answers its mark
-  // (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
-  // unpinned, since the mark is the document's whatever version a link pins, and kept fresh by
-  // events as the summaries are (`EVENT_FRESH`): `artifact.removed` and `artifact.restored`
-  // refresh it. The issue's summary that leaves the document out is the answer that it does not
-  // exist, so the link reads missing while this read is out, after it fails and when it answers
-  // the address gone; only its answer naming the document with a delete's mark makes the link a
-  // deleted document's (`missing` below).
-  const absentDocument =
+  return {
+    comment: commentId === undefined ? undefined : commentReferenceQuery(commentId),
+    message: message === undefined ? undefined : messageReferenceQuery(message.key, message.id),
+  };
+}
+
+/** The document a reference to a whole document names, from the read that lists it: a project
+ *  document's summary, an agent conversation's artifact, or an issue's summary's document at the
+ *  address. */
+export function referencedDocumentOf(
+  reads: ReferenceReads,
+  issue: ReadAnswer<IssueReferenceSummary> | undefined,
+  projectDocument: ReadAnswer<ReferenceArtifact> | undefined,
+  sessionArtifact: ReadAnswer<ReferenceArtifact> | undefined
+): ReferenceArtifact | undefined {
+  const { route } = reads;
+  if (reads.document !== undefined) return projectDocument?.data;
+  if (reads.sessionArtifact !== undefined) return sessionArtifact?.data;
+  return route?.kind === "artifact"
+    ? artifactAtAddress(issue?.data?.documents, route.slug)
+    : undefined;
+}
+
+/**
+ * The names read of a whole document the read that lists it leaves out, or undefined. A whole
+ * document its issue's summary leaves out, or whose project summary answers
+ * `410 ARTIFACT_DELETED`, may be one a delete marked, which keeps its address and every link to
+ * it: neither summary carries a deleted document, and the names read answers its mark
+ * (`ReferenceTarget.deleted_at`, `deleted_by`). It is read only then, for that one address,
+ * unpinned, since the mark is the document's whatever version a link pins, and kept fresh by
+ * events as the summaries are (`EVENT_FRESH`): `artifact.removed` and `artifact.restored`
+ * refresh it. The issue's summary that leaves the document out is the answer that it does not
+ * exist, so the link reads missing while this read is out, after it fails and when it answers
+ * the address gone; only its answer naming the document with a delete's mark makes the link a
+ * deleted document's (`ReferenceData.missing`).
+ */
+export function deletionRead(
+  reads: ReferenceReads,
+  issue: ReadAnswer<IssueReferenceSummary> | undefined,
+  projectDocument: ReadAnswer<ReferenceArtifact> | undefined,
+  artifact: ReferenceArtifact | undefined
+) {
+  const { document, route } = reads;
+  const absent =
     route?.kind === "artifact" && issue?.data !== undefined && artifact === undefined
       ? route
       : document !== undefined && isArtifactDeleted(projectDocument?.error)
         ? document
         : undefined;
-  // On a page that gathers its reads, the names read is one a summary's answer makes, so the
-  // reader of an issue's document holds the page's last request while the issue's summary is out,
-  // and the reader of a project document while the document's summary is, and the names read,
-  // made in the render that answer lands in, joins the request the hold kept back. The hold names
-  // that summary as the read it waits on, which then leads the request it goes in rather than
-  // wait in the one held for it. A summary that lists the document, or that fails other than with
-  // the delete's 410, releases it with no names read.
-  const awaitedSummary = (route?.kind === "artifact" ? issueSummary : documentSummary)?.meta
-    ?.referenceRead;
-  useHoldReadsTogether(
-    !held &&
-      ((route?.kind === "artifact" && answerStillOut(issue)) || answerStillOut(projectDocument)),
-    typeof awaitedSummary === "string" ? awaitedSummary : undefined
-  );
-  const absentAddress =
-    absentDocument === undefined
-      ? undefined
-      : buildDispatchReference({ ...absentDocument, version: undefined });
-  const names = useReferenceQuery(
-    absentAddress === undefined
-      ? undefined
-      : {
-          ...referenceTargetsQuery([absentAddress]),
-          ...singleRead("/api/v1/reference-targets", {}, { ref: absentAddress }),
-          ...EVENT_FRESH,
-        }
+  if (absent === undefined) return undefined;
+  const address = buildDispatchReference({ ...absent, version: undefined });
+  return queryOptions({
+    ...referenceTargetsQuery([address]),
+    ...singleRead("/api/v1/reference-targets", {}, { ref: address }),
+    ...EVENT_FRESH,
+  });
+}
+
+/** What the agent registry and Dispatch's record of sessions say of a session or a role
+ *  reference (`useReferenceData`): its title and whether it is known (`ReferenceData`), and
+ *  whether that says it does not exist. */
+export interface PartyFacts {
+  readonly missing: boolean;
+  readonly roleKnown: boolean;
+  readonly sessionKnown: boolean;
+  readonly sessionTitle: string | undefined;
+}
+
+/** The answers of the reads behind one reference, each undefined where it makes none: those its
+ *  route decides (`referenceReads`), the posts' (`postReads`), the names read
+ *  (`deletionRead`) and the document's text, and `prefix`, the graph read that writes the
+ *  route's short ids whole, undefined for a route that writes each whole. */
+export interface ReferenceAnswers {
+  readonly prefix: ReadAnswer<GraphReferences> | undefined;
+  readonly block: ReadAnswer<GraphReferences> | undefined;
+  readonly issue: ReadAnswer<IssueReferenceSummary> | undefined;
+  readonly message: ReadAnswer<MessageRead> | undefined;
+  readonly projectDocument: ReadAnswer<ReferenceArtifact> | undefined;
+  readonly sessionArtifact: ReadAnswer<ReferenceArtifact> | undefined;
+  readonly names: ReadAnswer<ReferenceTargetsAnswer> | undefined;
+  readonly text: ReadAnswer<ArtifactText | ArtifactVersionContent> | undefined;
+  readonly ask: ReadAnswer<AskRead> | undefined;
+  readonly comment: ReadAnswer<CommentRead> | undefined;
+  readonly architecture:
+    | ReadAnswer<{ readonly components: readonly ArchitectureComponentRead[] | null }>
+    | undefined;
+  readonly people: ReadAnswer<readonly { readonly login: string }[]> | undefined;
+}
+
+/** What the reads behind a reference say of its target (`ReferenceData`), from their answers and
+ *  what the registry says of a party (`parties`). */
+export function referenceData(
+  reads: ReferenceReads,
+  answers: ReferenceAnswers,
+  parties: PartyFacts
+): ReferenceData {
+  const { ask, architecture, block, comment, issue, message, names, people, text } = answers;
+  const { route } = reads;
+  // A 404 or a document-delete refusal replaces any cached block text. If the address was
+  // short, its graph read can refuse the deleted document before giving back the whole id.
+  const prefixError = answers.prefix?.error;
+  const blockError =
+    reads.documentBlock && isArtifactDeleted(prefixError) ? prefixError : block?.error;
+  const blockOfDeletedDocument = isArtifactDeleted(blockError);
+  const documentBlockDeletion =
+    reads.documentBlock && blockOfDeletedDocument && blockError instanceof ApiError
+      ? postDeletion({ deleted_at: blockError.deletedAt, deleted_by: blockError.deletedBy })
+      : null;
+  const gone = goneBlockPost(reads, block);
+  const artifact = referencedDocumentOf(
+    reads,
+    issue,
+    answers.projectDocument,
+    answers.sessionArtifact
   );
   const namedDocument = names?.data?.targets[0];
   const documentDeletion =
     namedDocument?.kind === "artifact" && !namedDocument.gone ? postDeletion(namedDocument) : null;
-  const text = useReferenceQuery(
-    options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
-  );
-  const ask = useReferenceQuery(askId === undefined ? undefined : askReferenceQuery(askId));
-  const comment = useReferenceQuery(
-    commentId === undefined ? undefined : commentReferenceQuery(commentId)
-  );
   // TanStack keeps a query's last data through a failed refetch, so a link or card open when an
   // edit deletes its block, or a delete marks its document, would go on showing text its document
   // or item no longer holds. The read answers 404 `NOT_FOUND` for the one block and 410
@@ -1158,14 +1271,117 @@ export function useReferenceData(
   // then read as a freshly loaded page reads the same link. A pinned reference to a removed block
   // answers 200 with the pin's `removed` state and keeps its pinned text; any other failure (a
   // dropped connection, a 5xx) leaves the last data shown.
-  const blockData = blockNotFound || blockOfDeletedDocument ? undefined : block?.data;
-  const componentRoute = route?.kind === "component" ? route : undefined;
-  const architecture = useReferenceQuery(
-    componentRoute === undefined ? undefined : architectureQuery(componentRoute.project)
-  );
+  const blockData = blockGone(block?.error) || blockOfDeletedDocument ? undefined : block?.data;
   const component = (architecture?.data?.components ?? []).find(
-    (candidate) => candidate.id === componentRoute?.id
+    (candidate) => candidate.id === reads.component?.id
   );
+  const personKnown =
+    route?.kind === "person" && (people?.data ?? []).some((person) => person.login === route.login);
+  const textRead = text?.data;
+  const post =
+    gone === undefined
+      ? undefined
+      : gone.kind === "comment"
+        ? comment?.data?.comment
+        : message?.data?.message;
+  const blockDeletion =
+    documentBlockDeletion ??
+    (gone === undefined ? postDeletion(blockData?.node) : postDeletion(post));
+  // A block of a deleted document is not missing. A gone block of a post is missing only
+  // when the post's own read says the post stands; a missing document block still answers 404.
+  const blockMissing =
+    (blockOfDeletedDocument && documentBlockDeletion === null) ||
+    (answeredNotFound(block?.error) &&
+      (gone === undefined || (post !== undefined && blockDeletion === null)));
+  return {
+    issue: issue?.data,
+    artifact,
+    markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
+    markdownTree:
+      textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
+    ask: ask?.data,
+    comment: comment?.data,
+    message: message?.data,
+    component,
+    sessionTitle: parties.sessionTitle,
+    sessionKnown: parties.sessionKnown,
+    personKnown,
+    roleKnown: parties.roleKnown,
+    missing:
+      parties.missing ||
+      blockMissing ||
+      [
+        issue,
+        message,
+        answers.projectDocument,
+        answers.sessionArtifact,
+        ask,
+        comment,
+        architecture,
+      ].some((read) => answeredNotFound(read?.error)) ||
+      (reads.component !== undefined &&
+        architecture?.data !== undefined &&
+        component === undefined) ||
+      (route?.kind === "artifact" &&
+        issue?.data !== undefined &&
+        artifact === undefined &&
+        documentDeletion === null),
+    block: blockData,
+    blockDeletion,
+    documentDeletion,
+    refused:
+      isRefusal(answers.prefix?.error) ||
+      [block, ask, comment, message].some((read) => isRefusal(read?.error)),
+  };
+}
+
+/** Every read behind one drawn reference, each made through `useReferenceQuery`, since each
+ *  waits on something the reference may not have at mount: a short id's whole id, a document's
+ *  id, the registry's answer. */
+export function useReferenceData(
+  given: DispatchReferenceRoute | undefined,
+  options: ReferenceReadOptions
+): ReferenceData {
+  const whole = useWholeRouteRead(given, REFERENCE_READ);
+  const reads = referenceReads(given, whole.route);
+  const route = reads.route;
+  const block = useReferenceQuery(reads.block);
+  // On a page that gathers its reads, the post read of a gone block is one the block read's
+  // answer makes, so the reader of a block of a comment or a message holds the page's last request
+  // while its block read is out, and the post read, made in the render the 404 lands in, joins the
+  // request the hold kept back (`useHoldReadsTogether`). A block read that answers releases it
+  // with no post read at all.
+  const held = useContext(ReferenceReadsHeld);
+  useHoldReadsTogether(!held && reads.postBlock && answerStillOut(block));
+  const posts = postReads(reads, goneBlockPost(reads, block));
+  const issue = useReferenceQuery(reads.issue);
+  const message = useReferenceQuery(posts.message);
+  const projectDocument = useReferenceQuery(reads.projectDocument);
+  const sessionArtifact = useReferenceQuery(reads.sessionArtifact);
+  const artifact = referencedDocumentOf(reads, issue, projectDocument, sessionArtifact);
+  // On a page that gathers its reads, the names read is one a summary's answer makes, so the
+  // reader of an issue's document holds the page's last request while the issue's summary is out,
+  // and the reader of a project document while the document's summary is, and the names read,
+  // made in the render that answer lands in, joins the request the hold kept back. The hold names
+  // that summary as the read it waits on, which then leads the request it goes in rather than
+  // wait in the one held for it. A summary that lists the document, or that fails other than with
+  // the delete's 410, releases it with no names read.
+  const awaitedSummary = (route?.kind === "artifact" ? reads.issue : reads.projectDocument)?.meta
+    ?.referenceRead;
+  useHoldReadsTogether(
+    !held &&
+      ((route?.kind === "artifact" && answerStillOut(issue)) || answerStillOut(projectDocument)),
+    typeof awaitedSummary === "string" ? awaitedSummary : undefined
+  );
+  const names = useReferenceQuery(deletionRead(reads, issue, projectDocument, artifact));
+  const text = useReferenceQuery(
+    options.text && artifact?.kind === "doc"
+      ? artifactTextQuery(artifact.id, reads.version)
+      : undefined
+  );
+  const ask = useReferenceQuery(reads.ask);
+  const comment = useReferenceQuery(posts.comment);
+  const architecture = useReferenceQuery(reads.architecture);
   // A session is a target while Dispatch holds any record of it: listed by the registry's read of
   // its state, or, for one no registry row lists, answered by the one batched read of the page's
   // unlisted sessions. An ended session keeps its conversation, so it stays a link; an id no agent
@@ -1217,71 +1433,30 @@ export function useReferenceData(
     (collaborators === undefined ||
       collaborators.data?.legion_registry === "ok" ||
       answeredNotFound(collaborators.error));
-  // A person is named by their login, which their address holds, once Dispatch knows the login:
-  // the one read of everyone who has signed in, shared with every other person reference and
-  // with the pickers that list them, and made only for a person reference.
-  const personRoute = route?.kind === "person" ? route : undefined;
-  const people = useReferenceQuery(personRoute === undefined ? undefined : usersQuery());
-  const personKnown =
-    personRoute !== undefined &&
-    (people?.data ?? []).some((person) => person.login === personRoute.login);
-  const textRead = text?.data;
-  const post =
-    goneBlockPost === undefined
-      ? undefined
-      : goneBlockPost.kind === "comment"
-        ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
-  const blockDeletion =
-    documentBlockDeletion ??
-    (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
-  // A block of a deleted document is not missing. A gone block of a post is missing only
-  // when the post's own read says the post stands; a missing document block still answers 404.
-  const blockMissing =
-    (blockOfDeletedDocument && documentBlockDeletion === null) ||
-    (answeredNotFound(block?.error) &&
-      (goneBlockPost === undefined || (post !== undefined && blockDeletion === null)));
-  return {
-    issue: issue?.data,
-    artifact,
-    markdown: textRead !== undefined && "markdown" in textRead ? textRead.markdown : undefined,
-    markdownTree:
-      textRead !== undefined && "markdown_tree" in textRead ? textRead.markdown_tree : undefined,
-    ask: ask?.data,
-    comment: comment?.data,
-    message: messageQueryResult?.data,
-    component,
-    sessionTitle: listedTitle ?? recorded?.data?.title,
-    sessionKnown: listed !== undefined || recorded?.data?.known === true,
-    personKnown,
-    roleKnown,
-    missing:
-      (unlisted && recorded?.data?.known === false) ||
-      roleUnknown ||
-      blockMissing ||
-      [
-        issue,
-        messageQueryResult,
-        projectDocument,
-        sessionArtifact,
-        ask,
-        comment,
-        architecture,
-      ].some((read) => answeredNotFound(read?.error)) ||
-      (componentRoute !== undefined &&
-        architecture?.data !== undefined &&
-        component === undefined) ||
-      (route?.kind === "artifact" &&
-        issue?.data !== undefined &&
-        artifact === undefined &&
-        documentDeletion === null),
-    block: blockData,
-    blockDeletion,
-    documentDeletion,
-    refused:
-      (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
-      [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
-  };
+  const people = useReferenceQuery(reads.people);
+  return referenceData(
+    reads,
+    {
+      architecture,
+      ask,
+      block,
+      comment,
+      issue,
+      message,
+      names,
+      people,
+      prefix: whole.prefix === undefined ? undefined : whole.resolution,
+      projectDocument,
+      sessionArtifact,
+      text,
+    },
+    {
+      missing: (unlisted && recorded?.data?.known === false) || roleUnknown,
+      roleKnown,
+      sessionKnown: listed !== undefined || recorded?.data?.known === true,
+      sessionTitle: listedTitle ?? recorded?.data?.title,
+    }
+  );
 }
 
 /** The document a block reference names, as the hover card shows it: the spec or the issue
@@ -1363,6 +1538,65 @@ export function useReferenceTarget(
   route: DispatchReferenceRoute | undefined,
   options: ReferenceReadOptions
 ): ReferenceTarget {
+  const data = useReferenceData(route, options);
+  const own = authoredText(route, data);
+  // The tree is the reading Go made of this text, and where there is one nothing here parses
+  // markdown. An answer that carries none still has a title: a server that has not rolled yet,
+  // or any caller that did not ask for trees, answers the markdown alone, and a deploy serving
+  // two builds has a dashboard reading both at once. `useMarkdownHeadline` reads the fallback
+  // only where `tree` is undefined, so a stored text that came with its tree is still parsed
+  // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
+  // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
+  const headline = useMarkdownHeadline(
+    own.tree,
+    linkTitleMax(route),
+    WHOLE_TEXT,
+    own.text,
+    TITLE_NAMING
+  );
+  return referenceTarget(route, data, own, headline);
+}
+
+/** A target's own text, as its author wrote it (Markdown), and the reading Go made of it. */
+export interface AuthoredText {
+  readonly text: string | undefined;
+  readonly tree: DisplayTree | undefined;
+}
+
+const NO_AUTHORED_TEXT: AuthoredText = { text: undefined, tree: undefined };
+
+/** The text the target of a reference to `route` is named by the head of, as `data` reads it:
+ *  an ask's question, a comment's or a message's body, a block's text (`blockText`); none for
+ *  any other target. */
+export function authoredText(
+  route: DispatchReferenceRoute | undefined,
+  { ask, block, comment, message }: ReferenceData
+): AuthoredText {
+  switch (route === undefined ? undefined : referenceTargetKind(route)) {
+    case "ask":
+      return { text: ask?.ask.question, tree: ask?.ask.question_tree };
+    case "comment":
+      return { text: comment?.comment.body, tree: comment?.comment.body_tree };
+    case "block":
+      return block === undefined
+        ? NO_AUTHORED_TEXT
+        : { text: blockText(block.node), tree: blockTextTree(block.node) };
+    case "message":
+      return { text: message?.message.body, tree: message?.message.body_tree };
+    default:
+      return NO_AUTHORED_TEXT;
+  }
+}
+
+/** What the target of a reference to `route` shows of itself (`useReferenceTarget`), from what
+ *  its reads say (`referenceData`), its own text (`authoredText`) and the headline cut from that
+ *  text, undefined until it is cut. */
+export function referenceTarget(
+  route: DispatchReferenceRoute | undefined,
+  data: ReferenceData,
+  own: AuthoredText,
+  headline: MarkdownHeadline | undefined
+): ReferenceTarget {
   const {
     artifact,
     ask,
@@ -1381,42 +1615,8 @@ export function useReferenceTarget(
     roleKnown,
     sessionKnown,
     sessionTitle,
-  } = useReferenceData(route, options);
+  } = data;
   const kind = route === undefined ? undefined : referenceTargetKind(route);
-  let authored: string | undefined;
-  let authoredTree: DisplayTree | undefined;
-  switch (kind) {
-    case "ask":
-      authored = ask?.ask.question;
-      authoredTree = ask?.ask.question_tree;
-      break;
-    case "comment":
-      authored = comment?.comment.body;
-      authoredTree = comment?.comment.body_tree;
-      break;
-    case "block":
-      authored = block === undefined ? undefined : blockText(block.node);
-      authoredTree = block === undefined ? undefined : blockTextTree(block.node);
-      break;
-    case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
-      break;
-  }
-  // The tree is the reading Go made of this text, and where there is one nothing here parses
-  // markdown. An answer that carries none still has a title: a server that has not rolled yet,
-  // or any caller that did not ask for trees, answers the markdown alone, and a deploy serving
-  // two builds has a dashboard reading both at once. `useMarkdownHeadline` reads the fallback
-  // only where `tree` is undefined, so a stored text that came with its tree is still parsed
-  // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
-  // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
-  const headline = useMarkdownHeadline(
-    authoredTree,
-    linkTitleMax(route),
-    WHOLE_TEXT,
-    authored,
-    TITLE_NAMING
-  );
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =
@@ -1461,8 +1661,8 @@ export function useReferenceTarget(
   } else if (kind === "ask" || kind === "comment" || kind === "block") {
     shown = {
       title: headline?.text,
-      description: headline?.cut === true ? authored : undefined,
-      descriptionTree: headline?.cut === true ? authoredTree : undefined,
+      description: headline?.cut === true ? own.text : undefined,
+      descriptionTree: headline?.cut === true ? own.tree : undefined,
       picture: undefined,
     };
   } else if (route?.kind === "role") {
@@ -1522,19 +1722,51 @@ function useCitedPost(
   route: DispatchReferenceRoute | undefined,
   cited: Pick<CitedPost, "author"> | undefined
 ): CitedPost {
+  const reads = citedPostReads(route);
+  const ask = useReferenceQuery(reads.ask);
+  const summary = useReferenceQuery(reads.summary);
+  return citedPost(route, cited, ask?.data, summary?.data);
+}
+
+/** The part of an ask `route` cites, by the ask's id and the part's block id. */
+function citedAskPart(
+  route: DispatchReferenceRoute | undefined
+): { readonly ask: string; readonly id: string } | undefined {
   const item = route === undefined ? undefined : itemOfBlock(route);
-  const part =
-    route !== undefined && "block" in route && route.block !== undefined && item?.kind === "ask"
-      ? { ask: item.id, id: route.block.id }
-      : undefined;
+  return route !== undefined &&
+    "block" in route &&
+    route.block !== undefined &&
+    item?.kind === "ask"
+    ? { ask: item.id, id: route.block.id }
+    : undefined;
+}
+
+/** The reads a citation of the post `route` makes beside the post's own (`useCitedPost`): the
+ *  ask's, for a part of an ask, and the summary of the project document an item is on. */
+export function citedPostReads(route: DispatchReferenceRoute | undefined): {
+  readonly ask: ReturnType<typeof askReferenceQuery> | undefined;
+  readonly summary: ReturnType<typeof documentSummaryQuery> | undefined;
+} {
+  const part = citedAskPart(route);
   const owner = route?.kind === "document" && route.item !== undefined ? route : undefined;
-  const ask = useReferenceQuery(part === undefined ? undefined : askReferenceQuery(part.ask));
-  const summary = useReferenceQuery(
-    owner === undefined ? undefined : documentSummaryQuery(owner.project, owner.slug)
-  );
-  const askPart = part === undefined ? undefined : askPartType(ask?.data, part.id);
+  return {
+    ask: part === undefined ? undefined : askReferenceQuery(part.ask),
+    summary: owner === undefined ? undefined : documentSummaryQuery(owner.project, owner.slug),
+  };
+}
+
+/** What a citation names the post `route` by (`useCitedPost`), from its maker as the post's own
+ *  read gives it (`cited`) and the answers of the citation's own reads (`citedPostReads`). */
+export function citedPost(
+  route: DispatchReferenceRoute | undefined,
+  cited: Pick<CitedPost, "author"> | undefined,
+  ask: AskRead | undefined,
+  summary: Pick<ReferenceArtifact, "name"> | undefined
+): CitedPost {
+  const part = citedAskPart(route);
+  const askPart = part === undefined ? undefined : askPartType(ask, part.id);
   const author = part !== undefined && askPart === undefined ? undefined : cited?.author;
-  const documentName = summary?.data?.name;
+  const documentName = summary?.name;
   return {
     ...(author === undefined ? {} : { author }),
     ...(askPart === undefined ? {} : { askPart }),
@@ -1623,13 +1855,26 @@ export function useReferenceLabel(
     cites,
     kind
   );
-  if (route !== undefined && cites) {
+  return referenceLabel(route, target, cited, agentText, address);
+}
+
+/** What a link to a reference to `route` says (`useReferenceLabel`), from its target, its
+ *  citation (`citedPost`) and the words `text` names an actor by. */
+export function referenceLabel(
+  route: DispatchReferenceRoute | undefined,
+  target: Pick<ReferenceTarget, "deleted" | "edited" | "missing" | "refused" | "title">,
+  cited: CitedPost,
+  text: Pick<AgentText, "author" | "label">,
+  address: boolean
+): ReferenceLabel {
+  const kind = route === undefined ? undefined : referenceTargetKind(route);
+  if (route !== undefined && address && citesPost(route)) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
       return { deleted: false, text: undefined };
     }
     return {
       deleted: target.deleted !== null,
-      text: citedPostName(route, cited, agentText, {
+      text: citedPostName(route, cited, text, {
         deleted: target.deleted,
         edited: target.edited !== null,
       }),
@@ -1637,7 +1882,7 @@ export function useReferenceLabel(
   }
   if (target.deleted !== null) {
     return kind === "comment" || kind === "message" || kind === "document" || isDocumentBlock(route)
-      ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
+      ? { deleted: true, text: deletedLineText(target.deleted, text) }
       : { deleted: false, text: undefined };
   }
   const title = target.title === "" ? undefined : target.title;

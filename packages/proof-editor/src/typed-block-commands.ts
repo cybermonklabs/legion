@@ -3,21 +3,17 @@ import { blockPointersProblem, parentProblem } from "@legion/contracts/dispatch-
 import type { NodeType, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 
-import {
-  assertScalarReference,
-  blockPointerRefusal,
-  findBlock,
-  otherIssueRefusal,
-} from "./block-pointers.js";
+import { blockPointerRefusal, findBlock } from "./block-pointer-targets.js";
+import { assertScalarReference, otherIssueRefusal } from "./block-pointers.js";
 import {
   type BlockAttributeSchema,
   type BlockSchema,
   type BlockTypeSchema,
-  creatable,
   creatableValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
 import { minutesValue } from "./minutes-attribute.js";
+import { creatable } from "./typed-block-attributes.js";
 
 export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;

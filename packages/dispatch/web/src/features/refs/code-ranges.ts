@@ -873,8 +873,9 @@ const UNQUOTED_VALUE_ENDS = new Set(Array.from(" \t\n\r\"'=<>`", (symbol) => sym
 
 /**
  * What reads the inline raw HTML and the autolinks of a text's paragraphs, as CommonMark 0.31
- * defines them (sections 6.5 and 6.6), for the code span reader (`appendParagraphSpans`): where
- * the construct a `<` opens ends, so that no backtick inside it opens a span. It reads exactly
+ * defines them (sections 6.5 and 6.6), for the code span reader (`appendParagraphSpans`) and the
+ * held text's inline scan (`held-text-inline.ts`): where the construct a `<` opens ends, so that
+ * no backtick inside it opens a span and no mark inside it formats. It reads exactly
  * what the server's `htmlReader` reads (`packages/envoy/internal/dispatch/text/code.go`), whose
  * doc comment says how each parser measured reads each kind. The kinds:
  *
@@ -902,9 +903,9 @@ const UNQUOTED_VALUE_ENDS = new Set(Array.from(" \t\n\r\"'=<>`", (symbol) => sym
  * Each closer is searched for at most once over any character: a search answers every later one
  * from an offset no further than what it found, and one that found none answers every later
  * one, so a text of many `<!--` that no `-->` closes is read in linear time. The offsets it is
- * asked about only grow, since the code span reader reads the text once from its start.
+ * asked about only grow, since each reader reads its text once from its start.
  */
-interface HTMLReader {
+export interface HTMLReader {
   readonly text: string;
   readonly quoted: readonly QuotedLine[];
   /** Where each closer's last search started, -1 before the first (`closer`). */
@@ -912,6 +913,16 @@ interface HTMLReader {
   /** The first closer each closer's last search found at or after where it started, -1 where
    *  the text holds none from there on. */
   readonly found: number[];
+}
+
+/** A reader of `text`, one paragraph's text whose lines carry no container's marker. */
+export function paragraphHTMLReader(text: string): HTMLReader {
+  return {
+    found: HTML_CLOSERS.map(() => -1),
+    quoted: [],
+    searchedFrom: HTML_CLOSERS.map(() => -1),
+    text,
+  };
 }
 
 function isASCIILetter(character: number): boolean {
@@ -924,7 +935,7 @@ function isASCIIAlphanumeric(character: number): boolean {
 
 /** Where the autolink or the inline raw HTML the `<` at `at` opens ends, inside the paragraph
  *  that ends at `to`: past its last character, or -1 where the `<` opens neither. */
-function constructEnd(html: HTMLReader, at: number, to: number): number {
+export function constructEnd(html: HTMLReader, at: number, to: number): number {
   const { text } = html;
   const autolink = autolinkEnd(text, at, to);
   if (autolink >= 0) {
@@ -1129,7 +1140,7 @@ function isQuoteMarker(html: HTMLReader, offset: number): boolean {
 /** Where the autolink the `<` at `at` opens ends, within `[at, to)`: past the `>` after a URI or
  *  an email address (`HTMLReader`), or -1 where none ends there. Neither holds a space, a
  *  control character, `<` or `>`, so the read stops at the first of those. */
-function autolinkEnd(text: string, at: number, to: number): number {
+export function autolinkEnd(text: string, at: number, to: number): number {
   let end = at + 1;
   while (end < to) {
     const character = text.charCodeAt(end);

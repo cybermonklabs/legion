@@ -10,11 +10,12 @@ import { StepMap } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { markAsTyped } from "./authored-tracker";
-import { type BlockSchema, creatable, elementVersions } from "./block-schema";
+import { type BlockSchema, elementVersions } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
 import { blockWithId } from "./record-mark-retype";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
+import { creatable } from "./typed-block-attributes";
 
 /** The text a link goes on. An empty range is a caret, where the link's text is its address. */
 export interface LinkRange {

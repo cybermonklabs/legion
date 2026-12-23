@@ -51,6 +51,8 @@ const REQUIRED_ENTRIES = [
   "./textarea-history",
   "./pending-store",
   "./indexed-db",
+  "./typed-block-attributes",
+  "./typed-block-content",
 ];
 
 /** The collaboration stack the display entry must not load: a package name, or a scope. */
@@ -61,6 +63,11 @@ const COLLABORATION = [
   "@hocuspocus/",
   "@milkdown/plugin-collab",
 ];
+
+/** A module of the editor stack, by its resolved path: Milkdown, ProseMirror, Yjs, Hocuspocus or
+ *  the fork. */
+const EDITOR_STACK =
+  /node_modules\/(?:@milkdown\/|prosemirror-|yjs\/|y-prosemirror\/|y-protocols\/|@hocuspocus\/)|proof-sdk-upstream/;
 
 /** The collaboration package `name` - a resolved path or an import specifier - belongs to. */
 function collaborationPackage(name: string): string | undefined {
@@ -222,6 +229,17 @@ test("pending-store entry runtime module graph holds no collaboration module", a
   expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
   expect(collaborationModules(inputs)).toEqual([]);
 });
+
+// The web app's held text reads each typed block's opener and its content rule through these
+// entries, and the web app reaches the editor stack only through the editor's own entries, so
+// these load none of it.
+for (const entry of ["typed-block-attributes", "typed-block-content"]) {
+  test(`${entry} entry runtime module graph holds no editor stack module`, async () => {
+    const inputs = await moduleGraph(`@legion/proof-editor/${entry}`);
+    expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(inputs).filter((path) => EDITOR_STACK.test(path))).toEqual([]);
+  });
+}
 
 test("editing entry (.) runtime module graph reaches yjs, y-prosemirror, and @milkdown/plugin-collab", async () => {
   const inputs = await moduleGraph("@legion/proof-editor");

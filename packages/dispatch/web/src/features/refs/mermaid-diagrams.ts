@@ -121,9 +121,12 @@ function recover(): void {
 
 /** Upstream's `isMermaidCodeBlockLanguage` rule, restated so the page imports none of the
  *  renderer. */
-function isMermaidLanguage(language: unknown): boolean {
+export function isMermaidLanguage(language: unknown): boolean {
   return typeof language === "string" && language.trim().toLowerCase() === "mermaid";
 }
+
+/** The words of the disclosure a drawn figure holds its source in. */
+export const MERMAID_SOURCE_SUMMARY = "Mermaid source";
 
 /** The document's last leaf block: its last block, followed down through containers (a quote, a
  *  list, a list item) to the block that holds text or nothing. */
@@ -270,7 +273,7 @@ function drawBlock(
   const details = document.createElement("details");
   details.className = "dispatch-mermaid-source";
   const summary = document.createElement("summary");
-  summary.textContent = "Mermaid source";
+  summary.textContent = MERMAID_SOURCE_SUMMARY;
   if ("svg" in drawn) {
     const preview = document.createElement("div");
     preview.className = "dispatch-mermaid-preview";

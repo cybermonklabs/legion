@@ -611,6 +611,53 @@ test("a held part draws each reference the page's query cache names by that name
   }
 });
 
+test("a held part draws a reference by its read's new answer once the read answers anew, while it stays held", async () => {
+  const worker = installFakeParseWorker();
+  const cards = nearCardsStore();
+  const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const handbook = (name: string) => ({
+    id: "artifact-1",
+    kind: "doc",
+    latest_version: 2,
+    name,
+    slug: "oncall-handbook",
+  });
+  cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], handbook("On-call handbook"));
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={() => () => {}}
+      messages={[
+        {
+          content: [
+            { text: "Read dispatch://DEMO/artifact/oncall-handbook first.", type: "reasoning" },
+          ],
+          id: "held",
+          role: "assistant",
+        },
+        ...MESSAGES.slice(1),
+      ]}
+    />,
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={cache}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    const held = () => view.container.querySelector("[data-markdown-held]")?.textContent;
+    expect(held()).toBe("Read On-call handbook first.");
+    act(() => {
+      cache.setQueryData(["doc-summary", "DEMO", "oncall-handbook"], handbook("Runbook"));
+    });
+    expect(held()).toBe("Read Runbook first.");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a finished open part marks its words for the display record, in its held block and in its formatted body", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const worker = installFakeParseWorker();

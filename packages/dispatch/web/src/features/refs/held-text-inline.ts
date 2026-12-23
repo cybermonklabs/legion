@@ -1,12 +1,11 @@
+import { autolinkEnd, constructEnd, type HTMLReader, paragraphHTMLReader } from "./code-ranges";
 import {
   bareAddressEnd,
-  CLOSE_TAG,
   characterReference,
   isAsciiPunctuation,
   isPunctuation,
   isWhiteSpace,
   labelKey,
-  OPEN_TAG,
 } from "./held-text-characters";
 import { linkDrawn, nameReferences, type ReferenceNaming } from "./markdown-engine";
 
@@ -76,10 +75,6 @@ function isStop(code: number, addresses: boolean): boolean {
 
 /** The marks of emphasis and strikethrough runs. */
 const RUN_MARKS = "*_~";
-const AUTOLINK = /<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>/y;
-const EMAIL =
-  /<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/y;
-const TAG = new RegExp(`${OPEN_TAG}|${CLOSE_TAG}`, "y");
 const NOTE_CALL = /\[\^((?:[^\][\\\s]|\\.)+)\]/y;
 const LABEL = /\[((?:[^\\[\]]|\\.){0,999})\]/y;
 /** Link words that carry markup of their own, which the renderer reads as the author's words
@@ -98,7 +93,8 @@ class InlineScan {
   private from = 0;
   /** The backtick runs with no closer of their length past where they were looked for. */
   private unclosedTicks: Set<number> | undefined;
-  private commentsClosed = true;
+  /** The reader of the raw HTML and autolinks the text's `<`s open, made at its first `<`. */
+  private html: HTMLReader | undefined;
   /** The pieces no reference is read in: code, a tag, a footnote's label, a link's words. */
   private readonly fixed = new Set<number>();
 
@@ -227,34 +223,20 @@ class InlineScan {
     return end;
   }
 
-  /** A `<`: an autolink, a comment, or a tag, each drawn as its characters but the comment. */
+  /** A `<`: an autolink, drawn as its address; a comment, drawn as nothing; or any other inline
+   *  raw HTML, drawn as its characters. */
   private angle(at: number): number {
     const { text } = this;
-    if (text.startsWith("<!--", at)) {
-      const open = at + 4;
-      let close = -1;
-      if (text[open] === ">") close = open + 1;
-      else if (text.startsWith("->", open)) close = open + 2;
-      else if (this.commentsClosed) {
-        const end = text.indexOf("-->", open);
-        if (end < 0) this.commentsClosed = false;
-        else close = end + 3;
-      }
-      return close < 0 ? at + 1 : this.replace(at, close, "");
+    const autolink = autolinkEnd(text, at, text.length);
+    if (autolink >= 0) {
+      const address = text.slice(at + 1, autolink - 1);
+      return this.replace(at, autolink, this.linkName(address, address) ?? address, true);
     }
-    for (const link of [AUTOLINK, EMAIL]) {
-      link.lastIndex = at;
-      const address = link.exec(text);
-      if (address !== null) {
-        const drawn = this.linkName(address[1], address[1]);
-        return this.replace(at, link.lastIndex, drawn ?? address[1], true);
-      }
-    }
-    TAG.lastIndex = at;
-    if (TAG.test(text)) {
-      return this.replace(at, TAG.lastIndex, text.slice(at, TAG.lastIndex), true);
-    }
-    return at + 1;
+    this.html ??= paragraphHTMLReader(text);
+    const end = constructEnd(this.html, at, text.length);
+    if (end < 0) return at + 1;
+    if (text.startsWith("<!--", at)) return this.replace(at, end, "");
+    return this.replace(at, end, text.slice(at, end), true);
   }
 
   private delimiterRun(at: number): number {

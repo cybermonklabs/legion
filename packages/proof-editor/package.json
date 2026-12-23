@@ -93,6 +93,8 @@
     "./task-check-outside-item": "./src/task-check-outside-item.ts",
     "./task-form-comment": "./src/task-form-comment.ts",
     "./textarea-history": "./src/textarea-history.ts",
+    "./typed-block-attributes": "./src/typed-block-attributes.ts",
+    "./typed-block-content": "./src/typed-block-content.ts",
     "./style.css": "./src/lib.css"
   },
   "main": "src/lib.ts",

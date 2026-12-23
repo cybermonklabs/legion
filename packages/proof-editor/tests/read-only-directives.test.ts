@@ -6,9 +6,11 @@
  */
 
 import { expect, test } from "bun:test";
+import type { NodeType, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof, type SoftBreaks } from "../src/lib-headless.js";
 import { remarkReadOnlyDirectives } from "../src/read-only-directives.js";
+import { BLOCK_GROUP_NODES, contentFits } from "../src/typed-block-content.js";
 import { blocks, runs, serverBlockSchema } from "./block-schema-fixture";
 
 const blockSchema: BlockSchema = {
@@ -440,4 +442,54 @@ test("read-only still draws a typed block whose forged server attribute the sche
       ["paragraph", ":::"],
     ]);
   }
+});
+
+/** The editor's schema the read-only parse builds from the server's block schema. */
+async function serverSchema(): Promise<Schema> {
+  return (await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true })).schema;
+}
+
+test("the block group the content rules read as data is the group of the schema the parse builds", async () => {
+  const schema = await serverSchema();
+  const typed = new Set(serverBlockSchema.types.map(({ name }) => name));
+  const group = Object.values(schema.nodes)
+    .filter((type) => type.isInGroup("block") && !typed.has(type.name))
+    .map((type) => type.name);
+  expect(group.sort()).toEqual([...BLOCK_GROUP_NODES].sort());
+});
+
+test("a typed block's content rule as data takes exactly the children the schema builds the block around", async () => {
+  const schema = await serverSchema();
+  const defaults = (type: NodeType) =>
+    Object.fromEntries(
+      Object.entries(type.spec.attrs ?? {}).map(([key, attr]) => [key, attr.default ?? null])
+    );
+  const kinds = [...BLOCK_GROUP_NODES, ...serverBlockSchema.types.map(({ name }) => name)];
+  const nodes = new Map(
+    kinds.map((kind) => {
+      const type = schema.nodes[kind];
+      return [kind, type.createAndFill(defaults(type))] as const;
+    })
+  );
+  const sequences: string[][] = [[]];
+  for (let length = 1; length <= 3; length += 1) {
+    for (const sequence of sequences.filter((each) => each.length === length - 1)) {
+      for (const kind of kinds) sequences.push([...sequence, kind]);
+    }
+  }
+  const disagreements: string[] = [];
+  for (const { name } of serverBlockSchema.types) {
+    const type = schema.nodes[name];
+    for (const sequence of sequences) {
+      const children = sequence.map((kind) => nodes.get(kind));
+      if (children.some((child) => child === null || child === undefined)) continue;
+      const built = type.createAndFill(defaults(type), children as ProseMirrorNode[]) !== null;
+      if (contentFits(serverBlockSchema, name, sequence) !== built) {
+        disagreements.push(
+          `${name} [${sequence.join(", ")}]: the schema ${built ? "builds" : "refuses"} it`
+        );
+      }
+    }
+  }
+  expect(disagreements).toEqual([]);
 });
