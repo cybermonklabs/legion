@@ -2652,6 +2652,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	case stored.Stored:
 		count := stored.Count
 		read.referencedByCount, countSource = &count, accesslog.CountSourceStored
+		time.Sleep(300 * time.Millisecond)
 	case liveFirst || queueLive != nil:
 		count := issueCounts[read.issue.Key]
 		read.referencedByCount, countSource = &count, accesslog.CountSourceLive
