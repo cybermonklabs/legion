@@ -50,22 +50,38 @@ func (c *checkerWaitClock) Now() time.Time { return time.Now().Add(time.Duration
 // A queued start or a message mark cannot satisfy the receiver assertions.
 func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
 	t.Parallel()
-	names := []string{"running-tree"}
+	testWaitingProductionChecker(t, "done")
+}
+
+func TestALingeringProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
+	t.Parallel()
+	testWaitingProductionChecker(t, "lingering")
+}
+
+func TestAVerifyingProductionCheckerReceivesMessagesAndKeepsItsPod(t *testing.T) {
+	t.Parallel()
+	testWaitingProductionChecker(t, "verifying")
+}
+
+func testWaitingProductionChecker(t *testing.T, standing string) {
+	t.Helper()
+	var names []string
 	plans := map[string]idleRigPlan{}
 	parents := map[string]string{}
-	for _, standing := range []string{"verifying", "done", "lingering"} {
-		for _, ending := range []string{"pending", "pass", "fail"} {
-			name := standing + "-" + ending
-			names = append(names, name)
-			plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
-			if standing == "done" {
-				parents[name] = "running-tree"
-			}
+	if standing == "done" {
+		names = append(names, "running-tree")
+	}
+	for _, ending := range []string{"pending", "pass", "fail"} {
+		name := standing + "-" + ending
+		names = append(names, name)
+		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
+		if standing == "done" {
+			parents[name] = "running-tree"
 		}
 	}
 	clock := &checkerWaitClock{}
 	var board *scratchDispatch
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: clock, Parents: parents, parallelStarts: true, outboxSweep: idleRigTick, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 		r.cfg.ProductionCheckBound = 2 * time.Hour
 		board = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.natsURL, env: []string{"ENVOY_URL=" + r.listener.url}})
@@ -82,6 +98,10 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 			}
 		}
 	}}, plans, names...)
+	cases := rig.issues
+	if standing == "done" {
+		cases = cases[1:]
+	}
 
 	// Each case is one issue: its own pod, role, checks and Dispatch thread, and each of its waits
 	// reads only that issue's rows, pod and messages. The idle rule decides a pod from its own issue
@@ -96,9 +116,9 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	// agent wait or the hold at all.
 	var waited atomic.Int32
 	run, wait := subtestsAtOnce(t)
-	for _, issue := range rig.issues[1:] {
+	for _, issue := range cases {
 		run(issue.name, func(t *testing.T) {
-			standing, ending, _ := strings.Cut(issue.name, "-")
+			ending := strings.TrimPrefix(issue.name, standing+"-")
 			checkerWaitStanding(t, rig, issue, standing)
 			first := checkerWaitOpen(t, rig, issue, 1)
 			var second record.ProductionCheck
@@ -191,34 +211,39 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 		})
 	}
 	wait()
-	if !t.Failed() && waited.Load() == 0 {
-		t.Fatalf("the listener held back none of the %d released dispatch messages on its first delivery: each was refused a slot by its cap, so no case checked the agent wait or the hold for the session's consumer", len(rig.issues)-1)
+	if standing != "verifying" && !t.Failed() && waited.Load() == 0 {
+		t.Fatalf("the listener held back none of the %d released dispatch messages on its first delivery: each was refused a slot by its cap, so no case checked the agent wait or the hold for the session's consumer", len(cases))
 	}
 
 	// Two scheduled checks share one role. Their named looks come due together and compete for
 	// that role's one turn (checkerWaitCompetingLooks). Every other check's named look, and then
 	// every check's last look at its bound, is delivered after its own timer, and the shared role's
 	// two last looks one at a time.
-	issue := rig.issues[1]
-	extra := checkerWaitOpen(t, rig, issue, 3)
-	wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
-	checkerWaitReport(t, rig, issue, extra, "pending", &wake)
-	checks["extra"] = readCheckOpenedAt(t, rig.pool, rig.records, extra)
+	var competing idleRigIssue
+	if standing == "verifying" {
+		competing = cases[0]
+		extra := checkerWaitOpen(t, rig, competing, 3)
+		wake := clock.Now().Add(time.Hour).Truncate(time.Microsecond)
+		checkerWaitReport(t, rig, competing, extra, "pending", &wake)
+		checks["extra"] = readCheckOpenedAt(t, rig.pool, rig.records, extra)
+	}
 	clock.ahead.Store(int64(61 * time.Minute))
 	looked := map[string]record.ProductionCheck{}
 	if !t.Run("named-looks", func(t *testing.T) {
 		run, wait := subtestsAtOnce(t)
-		run(issue.name, func(t *testing.T) {
-			first, second := checkerWaitCompetingLooks(t, rig, issue, checks[issue.key], checks["extra"])
-			checkerWaitReport(t, rig, issue, first, "pending", &first.BoundAt)
-			checkerWaitReport(t, rig, issue, second, "pending", &second.BoundAt)
-			first, second = readCheckOpenedAt(t, rig.pool, rig.records, first), readCheckOpenedAt(t, rig.pool, rig.records, second)
-			checksMu.Lock()
-			looked[issue.key], looked["extra"] = first, second
-			checksMu.Unlock()
-		})
+		if competing.key != "" {
+			run(competing.name, func(t *testing.T) {
+				first, second := checkerWaitCompetingLooks(t, rig, competing, checks[competing.key], checks["extra"])
+				checkerWaitReport(t, rig, competing, first, "pending", &first.BoundAt)
+				checkerWaitReport(t, rig, competing, second, "pending", &second.BoundAt)
+				first, second = readCheckOpenedAt(t, rig.pool, rig.records, first), readCheckOpenedAt(t, rig.pool, rig.records, second)
+				checksMu.Lock()
+				looked[competing.key], looked["extra"] = first, second
+				checksMu.Unlock()
+			})
+		}
 		for key, check := range checks {
-			if check.Issue == issue.key {
+			if check.Issue == competing.key {
 				continue
 			}
 			owner := checkerWaitIssue(rig, check.Issue)
@@ -241,7 +266,7 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	clock.ahead.Store(int64(3 * time.Hour))
 	if !t.Run("bounds", func(t *testing.T) {
 		run, wait := subtestsAtOnce(t)
-		for _, owner := range rig.issues[1:] {
+		for _, owner := range cases {
 			var owned []record.ProductionCheck
 			for _, check := range checks {
 				if check.Issue == owner.key {
@@ -270,7 +295,7 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	}
 	if !t.Run("closes", func(t *testing.T) {
 		run, wait := subtestsAtOnce(t)
-		for _, issue := range rig.issues[1:] {
+		for _, issue := range cases {
 			run(issue.name, func(t *testing.T) {
 				if turns := rig.agents.role(issue.key, string(issue.role)).Turns; len(turns)%2 != 0 {
 					t.Fatalf("%s has an unfinished role turn: %+v", issue.key, turns)
