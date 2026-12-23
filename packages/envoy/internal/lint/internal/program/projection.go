@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
-// ProjectionWriteHead matches the head of every statement that writes a projected table: an
-// insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
-// that is already there. Its first group is the verb, its second the table.
 var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
 	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
 
@@ -30,10 +27,6 @@ func literalAlternation(words []string) string {
 
 var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
 
-// How a statement's text goes on past its table, by its verb's first word: an update's alias and
-// set (UpdateGoesOn, which ends at the set), a delete's alias and where, using or returning or
-// nothing more, an insert's column list or rows. A head followed by anything else (`update %s:
-// %w`, or a write step's description, `"update " + table + " anchor"`) is prose and no statement.
 var (
 	UpdateGoesOn = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)
 	deleteGoesOn = regexp.MustCompile(`(?is)^(?:\s+(?:as\s+)?\w+)?\s*(?:$|;|\b(?:where|using|returning)\b)`)
@@ -52,7 +45,6 @@ func goesOn(verb, rest string) bool {
 	return false
 }
 
-// VerbOf is the verb a head's match spells, lower-cased, its words one space apart.
 func VerbOf(text string) string {
 	return strings.ToLower(strings.Join(strings.Fields(text), " "))
 }

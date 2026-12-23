@@ -162,14 +162,8 @@ import {
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
-  readSessionAnswers,
-  recoverSessionAnswersSnapshot,
-  sessionAnswersFailureLine,
-} from "@legion/envoy-client/session-answers";
-import {
   sessionConfigFile,
   sessionDispatchSettings,
-  sessionDispatchUrl,
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
@@ -225,6 +219,7 @@ import {
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
   liveContext,
   transcriptPictures,
@@ -279,7 +274,6 @@ import {
   hostAgentRoster,
   type LiveAgentSession,
   liveAgentSession,
-  liveSessionCompacting,
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
@@ -334,6 +328,7 @@ import {
   replaySnapshot,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
+import { registrationProofStore } from "../src/registration-proof";
 import {
   createRegistrationState,
   type DialLimit,
@@ -344,15 +339,6 @@ import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
 import { bindServiceRequester } from "../src/service-requester";
-import {
-  ANSWERS_SENT_ENTRY,
-  type CarriedAnswers,
-  carriedAnswers,
-  isPrivateContextRequest,
-  LEGACY_OMISSIONS,
-  withoutSessionAnswers,
-  withSessionAnswers,
-} from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
 import {
   deregisterAndDrain,
@@ -409,14 +395,7 @@ import {
   shellCommandShutdownReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
-import {
-  MESSAGE_TAKEN_ENTRY,
-  messageTaken,
-  NO_TAKES,
-  readTakesAhead,
-  type SessionTakes,
-  sessionTakes,
-} from "../src/untaken-messages";
+import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
 import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
@@ -925,6 +904,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let stopInboundKeeper = (): void => {};
   let sessionDirectory = "";
   let sessionID = "";
+  const registrationProof = registrationProofStore();
   let recordedSessionKey: string | undefined;
   const recordOwner = {};
   let heartbeatRegistered = false;
@@ -4962,6 +4942,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registeringFor = sessionID;
     const visit = registrations.visit();
     let carried: readonly string[] = [];
+    let proof: string | undefined;
+    try {
+      proof = registrationProof.current(registeringFor);
+    } catch {
+      logger.warn("envoy: could not read the session's registration proof file");
+    }
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
     const role = registrationState.heldRole();
@@ -4987,6 +4973,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         return send({
           sessionID: registeringFor,
           directory: sessionDirectory,
+          ...(proof === undefined ? {} : { registrationProof: proof }),
           topics,
           exactTopics: hasRelayedSubagentTopics,
           port: 0,
@@ -5004,6 +4991,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
       },
       answered: (result) => {
+        if (
+          result.registrationProofOrder !== undefined &&
+          !shuttingDown &&
+          registeringFor === sessionID &&
+          registeringFor === activeSessionContext?.sessionManager.getSessionId() &&
+          result.session_id === registeringFor
+        ) {
+          try {
+            registrationProof.record(
+              registeringFor,
+              result.registrationProof,
+              result.registrationProofOrder
+            );
+          } catch {
+            logger.warn("envoy: could not update the session's registration proof file");
+          }
+        }
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
         settlePendingFollows(visit, carried);
       },
@@ -6495,77 +6499,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
 
-  const sessionAnswersText = async (session: string): Promise<CarriedAnswers | undefined> => {
-    if (session === "") return undefined;
-    try {
-      const read = await readSessionAnswers({
-        session,
-        dispatch: (
-          await sessionDispatchSettings(CONFIG_FILE, process.env, {
-            cwd: process.cwd(),
-            commands: "kept",
-            session: currentSessionID,
-          })
-        ).dispatch,
-        env: process.env,
-        userAgent: PI_ENVOY_USER_AGENT,
-        includeSnapshot: true,
-      });
-      if (read.notice !== undefined) logger.warn(`envoy: ${read.notice}`);
-      return carriedAnswers(read);
-    } catch (error) {
-      const reason = messageFor(error);
-      return { text: sessionAnswersFailureLine(reason), reason };
-    }
-  };
-
-  const answersRecord = (
-    session: string,
-    own: SessionContext["sessionManager"]
-  ): readonly unknown[] | undefined => {
-    if (own.getSessionId() !== session) return undefined;
-    const entries: unknown = own.getEntries();
-    return Array.isArray(entries) ? entries : undefined;
-  };
-
-  const takesUnread = new Set<string>();
-  const answersTakes = (session: string, own: SessionContext["sessionManager"]): SessionTakes => {
-    if (session === "") return NO_TAKES;
-    let unread = "the host moved to another session while the request waited on the read";
-    try {
-      const entries = answersRecord(session, own);
-      if (entries !== undefined) {
-        const takes = sessionTakes(entries, session);
-        takesUnread.delete(session);
-        return takes;
-      }
-    } catch (error) {
-      unread = messageFor(error);
-    }
-    if (!takesUnread.has(session)) {
-      takesUnread.add(session);
-      logger.warn(
-        `envoy: the people's Dispatch messages session ${session} took could not be read (${unread}); targeted messages need a posted final command outcome, and every other item stays`
-      );
-    }
-    return NO_TAKES;
-  };
-
-  const readAnswersTakes = async (
-    session: string,
-    own: SessionContext["sessionManager"]
-  ): Promise<void> => {
-    if (session === "") return;
-    try {
-      const entries = answersRecord(session, own);
-      if (entries !== undefined) await readTakesAhead(entries);
-    } catch {}
-  };
-
   if (atStart.dispatch.enabled || inbound) {
     pi.on("context", async (event, context) => {
       const id = context.sessionManager.getSessionId();
-      const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
+      const mainContext =
+        sessionID !== "" &&
+        id !== "" &&
+        !isSideTurn(event.messages) &&
+        !isHandoffPrompt(event.messages);
       let branch: readonly unknown[] | undefined;
       const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
       if (mainContext) recordStreamBranchEvents(id, context, readBranch);
@@ -6573,70 +6514,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
       if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
-      if (await isSubagent(context)) {
-        const clean = withoutSessionAnswers(withSkill ?? aged ?? event.messages, readBranch());
-        const result = clean ?? withSkill ?? aged;
-        return result === undefined ? undefined : { messages: result };
-      }
-      const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
-        branch: () =>
-          context.sessionManager.getSessionId() === id
-            ? (context.sessionManager.getBranch?.() ?? [])
-            : undefined,
-        session: context.sessionManager,
-        id,
-        compacting: () => liveSessionCompacting(id),
-        read: async () => sessionAnswersText(id),
-        takes: () => answersTakes(id, context.sessionManager),
-        readTakes: () => readAnswersTakes(id, context.sessionManager),
-        legacySnapshot: async (text, reason) => {
-          const url = await sessionDispatchUrl(CONFIG_FILE, process.env, { cwd: process.cwd() });
-          if (url === undefined || id === "") return undefined;
-          return recoverSessionAnswersSnapshot(text, {
-            session: id,
-            url,
-            env: process.env,
-            reason,
-          });
-        },
-        legacyFallback: (source) =>
-          logger.warn(
-            source === "cache"
-              ? "envoy: rebuilding an older extension copy's answers list from its exact matching local cache"
-              : "envoy: no local cache matches the older extension copy's answers list; using the ordinary bounded ordered read",
-            { sessionID: id }
-          ),
-        legacyOmitted: (cause) =>
-          logger.warn(
-            `envoy: ${LEGACY_OMISSIONS[cause].log}. This request omits only that list and keeps the current list, the omission notice or the failure line.`,
-            { sessionID: id }
-          ),
-        record: (entry) => {
-          if (context.sessionManager.getSessionId() !== id) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
-            );
-            return;
-          }
-          try {
-            pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
-          } catch (error) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent could not be recorded in the session file",
-              { error: messageFor(error) }
-            );
-            return;
-          }
-          if (mainContext) recordStreamBranchEvents(id, context);
-        },
-        readFailed: (reason, shown) =>
-          logger.warn(
-            shown
-              ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
-              : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
-          ),
-      });
-      const result = messages ?? withSkill ?? aged;
+      const result = withSkill ?? aged;
       return result === undefined ? undefined : { messages: result };
     });
   }

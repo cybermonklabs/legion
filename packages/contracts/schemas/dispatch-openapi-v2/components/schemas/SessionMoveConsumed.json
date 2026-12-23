@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "person": {
+      "description": "The person who owns the assigned session.",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "The session id assigned to the Sandbox.",
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "session_id",
+    "person"
+  ],
+  "type": "object"
+}

@@ -1,25 +1,10 @@
-/** The two trees of the map rows (`e2e/issue-map.e2e.ts`), as their checks state them. The
- *  server decides what the map draws of each: which
- *  children are lanes and which cards stand in the lane with no head, the column of each card by
- *  the blocked-by links of its lane, the arrows it lifts from the links of the whole subtree to the
- *  drawn cards above their two ends, the loop of lifted arrows it draws as one group in one column,
- *  the outside issue a card waits on, and each card's count of its subtree. This module writes each
- *  tree through the routes a person writes through (`createIssue`, `patchIssue`) and reads it back,
- *  so a row that fails fails on the tree it meant to draw. */
-
 import { createIssue, createProject, getIssue, patchIssue } from "./api";
 
-/** One issue a seed wrote: its key and its title, which the rows find on the map. */
 export interface SeededIssue {
   readonly key: string;
   readonly title: string;
 }
 
-/**
- * The seed. R has three children: A in `todo`, B in `in_progress` and C in `backlog`. B has two
- * children: B1 in `done` and B2 in `in_progress`. B2 has one child, B2a. C has one child, C1 in
- * `todo`. B2 waits on B1. C1 waits on B2a. A waits on X, an issue of another tree, in `todo`.
- */
 export interface MapSeed {
   readonly r: SeededIssue;
   readonly a: SeededIssue;
@@ -32,12 +17,6 @@ export interface MapSeed {
   readonly x: SeededIssue;
 }
 
-/**
- * The loop seed. R2 has one child, L. L has three children: P, Q and S, each with two children of
- * its own (p1 and p2, q1 and q2, s1 and s2). p1 waits on q1, q2 waits on s1, s2 waits on p2, and q2
- * also waits on p1: no issue waits on itself through them, so Dispatch takes every link, and lifted
- * to the drawn cards they run from Q to P, from P to Q, from S to Q and from P to S.
- */
 export interface LoopSeed {
   readonly r2: SeededIssue;
   readonly l: SeededIssue;
@@ -48,11 +27,8 @@ export interface LoopSeed {
 
 const MAP_PROJECT = "MAP";
 
-/** The loop seed's project: a project of its own numbers P, Q and S 3, 4 and 5, so the order of
- *  their keys is the order they were written in, which is the order a group names them in. */
 const LOOP_PROJECT = "LOOP";
 
-/** What a seed reads back of one issue it wrote: its status, its parent and what it waits on. */
 interface Written {
   readonly issue: SeededIssue;
   readonly status: string;
@@ -65,9 +41,6 @@ async function write(project: string, title: string, parent?: SeededIssue): Prom
   return { key: created.key, title: created.title };
 }
 
-/** Fails naming each issue whose status, parent or links differ from what the seed wrote. A
- *  server that moved a parent with its child, or refused a link, would otherwise draw another
- *  tree than the rows read. */
 async function expectWritten(written: readonly Written[]): Promise<void> {
   const wrong: string[] = [];
   for (const want of written) {
@@ -93,8 +66,6 @@ async function expectWritten(written: readonly Written[]): Promise<void> {
   }
 }
 
-/** Writes the seed. R's children are written A, B, C, so the board ranks them in that order and B's
- *  lane stands before C's. */
 export async function seedMap(): Promise<MapSeed> {
   await createProject({ key: MAP_PROJECT, name: "Map" });
   const r = await write(MAP_PROJECT, "Ship the release");
@@ -110,8 +81,6 @@ export async function seedMap(): Promise<MapSeed> {
   await patchIssue(b2.key, { blocked_by: [b1.key] });
   await patchIssue(c1.key, { blocked_by: [b2a.key] });
   await patchIssue(a.key, { blocked_by: [x.key] });
-  // The leaves first and each parent after its children, so a parent's own status is the last
-  // write it takes.
   await patchIssue(b1.key, { status: "done" });
   await patchIssue(b2.key, { status: "in_progress" });
   await patchIssue(c1.key, { status: "todo" });
@@ -132,7 +101,6 @@ export async function seedMap(): Promise<MapSeed> {
   return { a, b, b1, b2, b2a, c, c1, r, x };
 }
 
-/** Writes the loop seed, P, Q and S in that order. */
 export async function seedLoop(): Promise<LoopSeed> {
   await createProject({ key: LOOP_PROJECT, name: "Loop" });
   const r2 = await write(LOOP_PROJECT, "Run the migration");

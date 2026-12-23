@@ -18,20 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A root that waits on a person before its first step stands in awaiting_person, where the
-// record holds no hold (the issues table's issues_held_from_check and issues_awaiting_shape), so
-// stop_task cannot stop its task there. The route and the daemon's own workflow answer the stop
-// 409 TASK_AWAITING_PERSON, naming what the owner can do, and write nothing: the root still waits
-// on its person, holds no hold, and its plan stands as it did, none for a root whose owner gave
-// none (the stop settles no plan) and the owner's task still waiting where it gave one.
 func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
+	t.Parallel()
 	const root, task = "LEGION-208", "a"
 	for _, tc := range []struct {
-		name string
-		// task is the task the stop names: the task default of the project's default steps that the
-		// first step would take where the owner gave no plan, or the owner's task a.
-		task string
-		// gives says whether the owner gives its plan through register_plan before the stop.
+		name  string
+		task  string
 		gives bool
 	}{
 		{name: "with no plan given", task: "default"},
@@ -70,8 +62,6 @@ func TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused(t *testing.T) {
 	}
 }
 
-// planTaskStates is the state of each task of key's plan at generation 1, by task, as the
-// daemon's store holds them: empty where it holds no plan rows.
 func planTaskStates(t *testing.T, h *harness, key string) map[string]record.TaskState {
 	t.Helper()
 	states := map[string]record.TaskState{}
