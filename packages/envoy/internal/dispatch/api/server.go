@@ -2681,6 +2681,11 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if credential := resolvedCredential(r.Context()); credential.Holds(legionRuntimeScope) &&
+			name != "GET /api/v2/me" && name != "GET /api/v2/issues/{key}/work-record" &&
+			name != "GET /api/v2/runtime-handles/{handle}" {
+			return apicode.ReadOnlyToken, "the runtime credential reads only work records and runtime handles", true
+		}
 		if introspection {
 			return
 		}

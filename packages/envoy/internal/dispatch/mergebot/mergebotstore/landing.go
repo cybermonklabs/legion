@@ -11,7 +11,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var _ mergebot.LandStore = (*Store)(nil)
@@ -83,16 +85,52 @@ func (s *Store) ConfirmMerge(ctx context.Context, id int64, layers []mergebot.Me
 	if found {
 		action = mergebot.MergeFoundDone
 	}
-	return s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, encoded string) error {
+	var finalized []model.Event
+	err := s.updateMerge(ctx, id, layers, func(tx pgx.Tx, a mergebot.MergeAction, encoded string) error {
 		if !a.ConfirmedAt.IsZero() {
 			if slices.Equal(commitsOf(a.Layers), commits) {
 				return nil
 			}
 			return fmt.Errorf("merge %d is confirmed with other commits", id)
 		}
-		_, err := tx.Exec(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1`, id, action, encoded)
-		return err
+		var repo string
+		if err := tx.QueryRow(ctx, `update merge_bot_merges set confirmed_at=clock_timestamp(),action=$2,layers=$3::jsonb where id=$1 returning repo`, id, action, encoded).Scan(&repo); err != nil {
+			return err
+		}
+		if len(a.Layers) > 1 {
+			// A webhook locks its pull request before its issue; a stack may share that issue.
+			numbers := make([]int, len(a.Layers))
+			for i, layer := range a.Layers {
+				numbers[i] = layer.Number
+			}
+			slices.Sort(numbers)
+			for _, number := range numbers {
+				if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
+					return err
+				}
+			}
+		}
+		for i, stored := range a.Layers {
+			layer := layers[i]
+			base := ""
+			if stored.Number == layer.Number && stored.Head == layer.Head {
+				base = layer.BaseRef
+			}
+			written, err := delivery.FinalizeConfirmedMerge(ctx, tx, s.broker, repo, stored.Number, stored.Head, layer.Commit, base, layer.LandedAt)
+			if err != nil {
+				return fmt.Errorf("finalize confirmed merge %s#%d: %w", repo, stored.Number, err)
+			}
+			finalized = append(finalized, written...)
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for _, event := range finalized {
+		s.broker.Publish(event)
+	}
+	return nil
 }
 
 // RefuseMerge records the refusal of row id's merge, of kind, one of mergebot.RefusalKinds, and

@@ -776,6 +776,7 @@ export async function runDispatchCli(
   const wholeJson =
     parsed.tool === "dispatch_delivery_rank" ||
     parsed.tool === "dispatch_engine_events" ||
+    parsed.tool.startsWith("dispatch_work_") ||
     printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);

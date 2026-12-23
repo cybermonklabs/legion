@@ -1,0 +1,31 @@
+{
+  "properties": {
+    "authority_epoch": {},
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "work_record_revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

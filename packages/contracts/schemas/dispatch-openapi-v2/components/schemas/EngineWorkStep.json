@@ -1,0 +1,59 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "current_attempt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_report": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineWorkLastReport"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_session_state": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "request_state": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "step_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "step_id",
+    "role",
+    "agent_key",
+    "request_id",
+    "request_state",
+    "current_attempt",
+    "last_session_state",
+    "last_report"
+  ],
+  "type": "object"
+}

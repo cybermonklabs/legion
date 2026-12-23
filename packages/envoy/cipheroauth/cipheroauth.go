@@ -18,6 +18,11 @@ import (
 // session name a Legion daemon writes its project's issues under, legion-daemon:<PROJECT>.
 const LegionDaemonSessionPrefix = oauthwire.LegionDaemonSessionPrefix
 
+const (
+	ScopeLegionRuntime = oauthwire.ScopeLegionRuntime
+	LegionRuntimeSessionPrefix = oauthwire.LegionRuntimeSessionPrefix
+)
+
 // Refuses forwards to internal/oauthrefusal.Refuses: whether status is one a token endpoint
 // refuses a request with, any 4xx that is no outage (internal/oauthrefusal.Outage).
 func Refuses(status int) bool { return oauthrefusal.Refuses(status) }

@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "delivers": {
+      "type": "string"
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineDeliveryPullRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "verification_version": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "record_revision",
+    "verification_version",
+    "delivers",
+    "pull_requests"
+  ],
+  "type": "object"
+}
