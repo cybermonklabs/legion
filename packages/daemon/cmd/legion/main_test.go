@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -24,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -145,8 +146,8 @@ const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
 // testHeldLinesEnv names, to this package's test binary run as `legion` (TestMain), a Go duration:
 // with it set, the run holds its Log's output, stands in daemon.Run and takes that duration as its
-// stop window, stopWindow (startWithItsLinesHeld). Only this test binary reads the variable; the
-// legion binary has none.
+// pod's grace after a SIGTERM (startWithItsLinesHeld). Only this test binary reads the variable;
+// the legion binary has none.
 const testHeldLinesEnv = "LEGION_TEST_HELD_LINES"
 
 func TestMain(m *testing.M) {
@@ -685,124 +686,153 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 	return command.ProcessState.ExitCode(), stderr.String()
 }
 
-// A start that a signal stops exits inside its stop window, though its Log's output takes nothing:
-// the Log's drain ends exitAfterLines before stopWindow has passed since the stop began, not at a
-// wait of its own after the daemon's stop. The run as `legion` holds its Log's output from the
-// Log's start, stands daemon.Run in with a run that returns once its context ends, and has a stop
-// window of ten seconds (startWithItsLinesHeld), at least six more than that stand-in's stop takes,
-// so eventline.Stop's five-second write after the stop would exit before the window's last half
-// second.
+// A start whose Log's output takes nothing exits inside its stop window. The run as `legion` holds
+// the Log's writer from the Log's start, takes the test's window as its pod's grace, and stands
+// daemon.Run in with a run whose stop takes standInStop once its context ends and queues lines
+// behind the held writer as it goes (startWithItsLinesHeld). A SIGTERM, to a serving daemon or to
+// one whose start is held reading its configuration from a FIFO, exits from half a second before
+// the window has passed since the SIGTERM until then: the kill is stamped as the SIGTERM arrives
+// (killAfterSIGTERM), and the Log's write ends half a second before it (eventline.StopBefore). A
+// SIGINT, which no runtime's kill follows, exits as eventline.Stop's five seconds after the stop.
+// The window is six seconds more than the stand-in's stop, so a write of five seconds after the
+// stop, or a kill stamped as the stop ends, exits outside it.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T) {
-	legionState(t)
-	const window = 10 * time.Second
-	command := exec.Command(legionCopy(t), "start", "--config", legionConfig(t, "LEGION", 13370))
-	command.Env = append(os.Environ(), testMainEnv+"=1", testHeldLinesEnv+"="+window.String())
-	var logs testlog.Buffer
-	command.Stdout, command.Stderr = &logs, &logs
-	if err := command.Start(); err != nil {
-		t.Fatalf("start legion: %v", err)
-	}
-	exited := make(chan struct{})
-	go func() {
-		_ = command.Wait()
-		close(exited)
-	}()
-	t.Cleanup(func() {
-		_ = command.Process.Kill()
-		<-exited
-	})
-	serving := testwait.Until(t, "legion start to serve, or to exit", func() (bool, bool) {
-		select {
-		case <-exited:
-			return false, true
-		default:
-			return true, strings.Contains(logs.String(), standInServes)
-		}
-	})
-	if !serving {
-		t.Fatalf("legion start exited before it served: %s", logs.String())
-	}
-	signalled := time.Now()
-	if err := command.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatalf("SIGTERM legion start: %v", err)
-	}
-	testwait.Receive(t, "legion start to exit after its SIGTERM", exited)
-	took := time.Since(signalled)
-	if code := command.ProcessState.ExitCode(); code != 0 {
-		t.Fatalf("legion start exited %d after its SIGTERM, want 0: %s", code, logs.String())
-	}
-	// The drain waits for the held output until exitAfterLines before the window ends, so the
-	// exit comes no sooner, and the window is the exit's limit.
-	if from := window - exitAfterLines; took < from || took >= window {
-		t.Fatalf("legion start exited %s after its SIGTERM, want from %s to %s: %s", took, from, window, logs.String())
+	const (
+		window    = standInStop + 7*time.Second
+		heldStart = 3 * time.Second
+		exitAfter = 500 * time.Millisecond
+	)
+	for _, row := range []struct {
+		name     string
+		signal   syscall.Signal
+		held     bool
+		from, to time.Duration
+	}{
+		{name: "a SIGTERM to a serving daemon", signal: syscall.SIGTERM, from: window - exitAfter, to: window},
+		{name: "a SIGINT to a serving daemon", signal: syscall.SIGINT, from: standInStop + 5*time.Second - exitAfter, to: standInStop + 5*time.Second + exitAfter},
+		{name: "a SIGTERM while its start reads its configuration", signal: syscall.SIGTERM, held: true, from: window - exitAfter, to: window},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			legionState(t)
+			config := legionConfig(t, "LEGION", 13370)
+			body, err := os.ReadFile(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.held {
+				config = filepath.Join(filepath.Dir(config), "legion-fifo.yaml")
+				if err := syscall.Mkfifo(config, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := exec.Command(legionCopy(t), "start", "--config", config)
+			command.Env = append(os.Environ(), testMainEnv+"=1", testHeldLinesEnv+"="+window.String())
+			var logs testlog.Buffer
+			command.Stdout, command.Stderr = &logs, &logs
+			if err := command.Start(); err != nil {
+				t.Fatalf("start legion: %v", err)
+			}
+			exited := make(chan struct{})
+			go func() {
+				_ = command.Wait()
+				close(exited)
+			}()
+			t.Cleanup(func() {
+				_ = command.Process.Kill()
+				<-exited
+			})
+			running := func() bool {
+				select {
+				case <-exited:
+					t.Fatalf("legion start exited before its signal: %s", logs.String())
+				default:
+				}
+				return true
+			}
+			var writer *os.File
+			if row.held {
+				// A FIFO opened to write without blocking opens only once a reader has it open.
+				writer = testwait.Until(t, "legion start to open its configuration's FIFO", func() (*os.File, bool) {
+					file, err := os.OpenFile(config, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+					return file, running() && err == nil
+				})
+			} else {
+				testwait.Eventually(t, "legion start to serve", func() bool { return running() && strings.Contains(logs.String(), standInServes) })
+			}
+			signalled := time.Now()
+			if err := command.Process.Signal(row.signal); err != nil {
+				t.Fatalf("signal legion start: %v", err)
+			}
+			if row.held {
+				testwait.Eventually(t, "the start held past its signal", func() bool { return time.Since(signalled) >= heldStart })
+				if _, err := writer.Write(body); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testwait.Receive(t, "legion start to exit after its signal", exited)
+			took := time.Since(signalled)
+			if code := command.ProcessState.ExitCode(); code != 0 {
+				t.Fatalf("legion start exited %d after its %s, want 0: %s", code, row.signal, logs.String())
+			}
+			if took < row.from || took >= row.to {
+				t.Fatalf("legion start exited %s after its %s, want from %s to %s: %s", took, row.signal, row.from, row.to, logs.String())
+			}
+		})
 	}
 }
 
-// standInServes is the line daemon.Run's stand-in logs once it serves (startWithItsLinesHeld).
-const standInServes = "legion daemon stand-in serves until its stop"
+// standInServes is the line daemon.Run's stand-in logs once it serves, and standInStop how long
+// its stop takes once its context ends (startWithItsLinesHeld).
+const (
+	standInServes = "legion daemon stand-in serves until its stop"
+	standInStop   = 3 * time.Second
+)
 
 // startWithItsLinesHeld runs this binary as `legion`, as main does, with its Log's output held:
 // os.Stderr, which eventline.Start writes the Log to, is a pipe that is full and that nothing
 // reads, so the Log's writer waits in its first mark's write from the start, and the run's own log
-// goes to the process's standard error, which the test reads. daemon.Run's stand-in serves until
-// its context ends, and the stop window is window, a Go duration.
+// goes to the process's standard error, which the test reads. The pod's grace is window, a Go
+// duration, and daemon.Run's stand-in serves until its context ends, then stops in standInStop,
+// writing a line every tenth of a second, which the held writer queues.
 func startWithItsLinesHeld(window string) int {
 	logs := os.Stderr
-	var err error
-	if stopWindow, err = time.ParseDuration(window); err != nil || stopWindow <= exitAfterLines {
-		fmt.Fprintf(logs, "TestMain: %s is %q, which is no duration past %s\n", testHeldLinesEnv, window, exitAfterLines)
+	grace, err := time.ParseDuration(window)
+	if err != nil || grace <= 0 {
+		fmt.Fprintf(logs, "TestMain: %s is %q, which is no duration\n", testHeldLinesEnv, window)
 		return 2
 	}
 	runDaemon = func(ctx context.Context, _ configpkg.Config, log *slog.Logger, _ net.Listener, _ string) error {
 		log.Info(standInServes)
 		<-ctx.Done()
-		return nil
+		lines := time.NewTicker(100 * time.Millisecond)
+		defer lines.Stop()
+		stopped := time.After(standInStop)
+		for {
+			select {
+			case <-stopped:
+				return nil
+			case <-lines.C:
+				eventline.APIErrorCode("standInStop", "CONSUMER.INFO", 10014)
+			}
+		}
 	}
-	read, held, err := fullPipe()
+	read, held, err := eventlinetest.FullPipe()
 	if err != nil {
 		fmt.Fprintln(logs, "TestMain: hold the Log's output:", err)
 		return 2
 	}
 	os.Stderr = held
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	stopKill = killAfterSIGTERM(ctx, grace)
 	code := run(ctx, os.Args, os.Stdout, logs)
 	stop()
 	runtime.KeepAlive(read)
 	return code
-}
-
-// fullPipe is a pipe whose write end holds as many bytes as the pipe takes, so each later write to
-// it waits while its read end, which the caller keeps open, is not read.
-func fullPipe() (read, write *os.File, err error) {
-	if read, write, err = os.Pipe(); err != nil {
-		return nil, nil, err
-	}
-	raw, err := write.SyscallConn()
-	if err != nil {
-		return nil, nil, err
-	}
-	fill := make([]byte, 1<<20)
-	var failed error
-	// os.Pipe's ends do not block, so a write the pipe has no room for fails with EAGAIN. Writes
-	// of one byte take the room a larger write's last page left.
-	if err := raw.Control(func(fd uintptr) {
-		for _, size := range []int{len(fill), 1} {
-			for failed == nil {
-				_, err := syscall.Write(int(fd), fill[:size])
-				if errors.Is(err, syscall.EAGAIN) {
-					break
-				}
-				if err != nil && !errors.Is(err, syscall.EINTR) {
-					failed = err
-				}
-			}
-		}
-	}); err != nil {
-		return nil, nil, err
-	}
-	return read, write, failed
 }
 
 // appendTo appends text to the file at path.

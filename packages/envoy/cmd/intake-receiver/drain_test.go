@@ -1,25 +1,28 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
@@ -46,33 +49,49 @@ func TestBuiltReceiverStopsAtItsDeadlineWhenNATSIsSilent(t *testing.T) {
 }
 
 // With its Log's output taking nothing, a receiver stopped by a signal exits from half a second
-// before Cloud Run's kill until the kill, whether its drain ends in time or at its limit: the Log
-// writes its queue until then (stopGrace, exitAfterLines) and no longer. The receiver runs in a
-// copy of this test binary with the Log's writer blocked (receiverWithItsLinesHeld).
+// before Cloud Run's kill until the kill, 10 seconds after the signal, whether its drain ends in
+// time or at its limit, and whether the signal came while it served or while its start read its
+// settings: the kill is stamped as the signal arrives (killAfter), and the Log's write ends half a
+// second before it (eventline.StopBefore). The receiver runs in a copy of this test binary with the
+// Log's writer blocked (receiverWithItsLinesHeld). A start is held in its settings read by a FIFO
+// as its GitHub secret's file, which the row writes heldStart after the signal.
 //
-//nolint:paralleltest // it asserts a real process's exit against Cloud Run's kill.
+//nolint:paralleltest // it asserts real processes' exits against Cloud Run's kill, so it runs beside no other test; its rows, each with its own NATS server and process, run beside each other.
 func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
+	const heldStart = 3 * time.Second
 	for _, row := range []struct {
 		name   string
 		silent bool
+		held   bool
 	}{
 		{name: "a drain that ends in time"},
 		{name: "a drain that ends at its limit", silent: true},
+		{name: "a signal while its start reads its settings", held: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			server, url := testnats.Start(t)
-			conn := testnats.Connect(t, url)
-			intaketest.MakeStores(t, conn)
-			process, _, observations := receiverProcessOf(t, receiverCopy(t), url, false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
-			awaitCLIHealth(t, process, observations, "/readyz", 200)
-			if row.silent {
-				resume := server.Freeze(t)
-				defer resume()
+			intaketest.MakeStores(t, testnats.Connect(t, url))
+			var process *cmdtest.Process
+			var at time.Time
+			if row.held {
+				process, at = signalWhileSettingsRead(t, url, heldStart)
+			} else {
+				var public, observations string
+				process, public, observations = receiverProcessOf(t, receiverCopy(t), url, false, heldLinesEnv+"=1", "GORACE="+copyGORACE())
+				awaitCLIHealth(t, process, observations, "/readyz", 200)
+				// Its envoy.webhook line queues behind the held writer, beside the marks.
+				require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, public+"/webhook/github", "push", "held-over-stop", []byte(`{}`), nil)))
+				if row.silent {
+					resume := server.Freeze(t)
+					defer resume()
+				}
+				at = process.Terminate(t)
 			}
-			at := process.Terminate(t)
 			testwait.Receive(t, "the receiver to exit after its signal", process.Exited)
 			took := time.Since(at)
-			if from := stopGrace - exitAfterLines; took < from || took >= stopGrace {
+			// eventline.StopBefore keeps half a second of the grace for the exit.
+			if from := stopGrace - 500*time.Millisecond; took < from || took >= stopGrace {
 				t.Fatalf("receiver exited %s after its signal, want from %s to %s: %s", took, from, stopGrace, process.Output.String())
 			}
 			if row.silent {
@@ -80,10 +99,44 @@ func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
 				require.Contains(t, process.Output.String(), "receiver stop failed")
 			} else {
 				require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-				require.Contains(t, process.Output.String(), "intake receiver stopped")
+				require.Contains(t, process.Output.String(), receiver.StoppedLine)
 			}
 		})
 	}
+}
+
+// signalWhileSettingsRead starts the receiver's copy with its GitHub secret's file a FIFO, sends it
+// SIGTERM once its settings read has opened the FIFO, and writes the secret held after the signal,
+// which lets the start go on to its stop. It answers the process and when the signal was sent.
+func signalWhileSettingsRead(t *testing.T, url string, held time.Duration) (*cmdtest.Process, time.Time) {
+	t.Helper()
+	fifo := filepath.Join(t.TempDir(), "github-secret")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	host, ports, err := testport.LoopbackPorts(2)
+	require.NoError(t, err)
+	command := exec.Command(receiverCopy(t))
+	command.Env = []string{
+		heldLinesEnv + "=1", "GORACE=" + copyGORACE(),
+		"ENVOY_GITHUB_WEBHOOK_SECRET_FILE=" + fifo, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret, "NATS_URLS=" + url,
+		"ENVOY_INTAKE_LISTEN=" + net.JoinHostPort(host, strconv.Itoa(ports[0])), "ENVOY_INTAKE_METRICS_LISTEN=" + net.JoinHostPort(host, strconv.Itoa(ports[1])),
+	}
+	process := cmdtest.Start(t, name, command)
+	// A FIFO opened to write without blocking opens only once a reader has it open.
+	secret := testwait.Until(t, "the receiver's settings read to open its secret's FIFO", func() (*os.File, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("receiver exited before it read its settings: %s", process.Output.String())
+		default:
+		}
+		file, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		return file, err == nil
+	})
+	at := process.Terminate(t)
+	testwait.Span(t, held, "the start must stay held past the signal by more than the window's half second, so a kill stamped when the start ends would show, and the receiver marks no moment of it")
+	_, err = secret.WriteString(intaketest.GitHubSecret)
+	require.NoError(t, err)
+	require.NoError(t, secret.Close())
+	return process, at
 }
 
 // receiverCopy is this test binary, which a test starts with heldLinesEnv set to run the receiver
@@ -119,60 +172,28 @@ func copyGORACE() string {
 	return strings.Join(options, " ")
 }
 
-// receiverWithItsLinesHeld runs the receiver as main does, in a copy of this test binary, with the
-// Log's output held: os.Stderr, which eventline.Start writes the Log to, is a pipe that is full and
-// that nothing reads, so the Log's writer waits in its first mark's write from the start. The
+// receiverWithItsLinesHeld runs the receiver as main does (serve), in a copy of this test binary,
+// with the Log's output held: os.Stderr, which eventline.Start writes the Log to, is a pipe that is
+// full and that nothing reads, so the Log's writer waits in its first mark's write from the start,
+// and every line after it, a mark every tenth of a second among them, queues behind it. The
 // receiver's own log goes to the copy's standard error, which the test reads.
 func receiverWithItsLinesHeld() int {
 	logs := os.Stderr
-	read, held, err := fullPipe()
+	read, held, err := eventlinetest.FullPipe()
 	if err != nil {
 		fmt.Fprintln(logs, "hold the Log's output:", err)
 		return 2
 	}
 	os.Stderr = held
+	eventMarkIntervalBuild = "100ms"
 	// The receiver refuses a setting it does not own, and these two are the copy's, not its.
 	environ := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		key, _, _ := strings.Cut(entry, "=")
 		return key == heldLinesEnv || key == "GORACE"
 	})
-	ctx, stop := serviceboot.SignalContext(context.Background())
-	code := run(ctx, nil, environ, os.Stdout, logs)
-	stop()
+	code := serve(nil, environ, os.Stdout, logs)
 	runtime.KeepAlive(read)
 	return code
-}
-
-// fullPipe is a pipe whose write end holds as many bytes as the pipe takes, so each later write to
-// it waits while its read end, which the caller keeps open, is not read.
-func fullPipe() (read, write *os.File, err error) {
-	if read, write, err = os.Pipe(); err != nil {
-		return nil, nil, err
-	}
-	raw, err := write.SyscallConn()
-	if err != nil {
-		return nil, nil, err
-	}
-	fill := make([]byte, 1<<20)
-	var failed error
-	// os.Pipe's ends do not block, so a write the pipe has no room for fails with EAGAIN. Writes
-	// of one byte take the room a larger write's last page left.
-	if err := raw.Control(func(fd uintptr) {
-		for _, size := range []int{len(fill), 1} {
-			for failed == nil {
-				_, err := syscall.Write(int(fd), fill[:size])
-				if errors.Is(err, syscall.EAGAIN) {
-					break
-				}
-				if err != nil && !errors.Is(err, syscall.EINTR) {
-					failed = err
-				}
-			}
-		}
-	}); err != nil {
-		return nil, nil, err
-	}
-	return read, write, failed
 }
 
 func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {

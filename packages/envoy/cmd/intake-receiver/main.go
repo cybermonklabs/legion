@@ -26,14 +26,9 @@ import (
 
 const name = "envoy-intake-receiver"
 
-const (
-	// stopGrace is how long after its stop signal Cloud Run kills the receiver, two seconds past
-	// the drain's limit (receiver.DrainLimit).
-	stopGrace = 10 * time.Second
-	// exitAfterLines is how long before stopGrace has passed since the stop began the Log's drain
-	// ends (run), so the exit still comes before the kill.
-	exitAfterLines = 500 * time.Millisecond
-)
+// stopGrace is how long after its stop signal Cloud Run kills the receiver, two seconds past the
+// drain's limit (receiver.DrainLimit).
+const stopGrace = 10 * time.Second
 
 // eventMarkIntervalBuild is a test build's interval between the marks of the process's Log
 // (eventline.MarkEvery), a duration, which the receiver's line test sets with -ldflags -X
@@ -72,13 +67,38 @@ func buildDuration(name, value string, otherwise time.Duration) time.Duration {
 }
 
 func main() {
-	ctx, stop := serviceboot.SignalContext(context.Background())
-	code := run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr)
-	stop()
-	os.Exit(code)
+	os.Exit(serve(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
 }
 
-func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
+// serve runs the receiver under its signal context, with the kill that a signal stamps as it
+// arrives (killAfter).
+func serve(args, environ []string, stdout, stderr io.Writer) int {
+	// Register before settings, listeners or a NATS connection can hold boot.
+	ctx, stop := serviceboot.SignalContext(context.Background())
+	defer stop()
+	return run(ctx, killAfter(ctx), args, environ, stdout, stderr)
+}
+
+// killAfter answers when Cloud Run kills the receiver: stopGrace after the signal that ended
+// signalled, stamped as it arrives, whatever the receiver was doing then, a settings read, a start
+// or a drain that a failure began among them; zero while no signal has come.
+func killAfter(signalled context.Context) func() time.Time {
+	var kill time.Time
+	stamped := make(chan struct{})
+	context.AfterFunc(signalled, func() {
+		kill = time.Now().Add(stopGrace)
+		close(stamped)
+	})
+	return func() time.Time {
+		if signalled.Err() == nil {
+			return time.Time{}
+		}
+		<-stamped
+		return kill
+	}
+}
+
+func run(parent context.Context, kill func() time.Time, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	slog.SetDefault(logger)
 	var flagOutput bytes.Buffer
@@ -149,22 +169,14 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		failed = true
 		cancel()
 	}
-	// ctx is done, so the stop begins here. After a signal, the Log writes what it holds queued
-	// until exitAfterLines before stopGrace from now, whether the drain ends in time or at its
-	// limit, since writing the queue waits on no part of the drain: a standard error that takes
-	// nothing holds the exit no later than that. An exit no signal began has no kill behind it,
-	// and writes as long as eventline.Stop does.
-	signalled := parent.Err() != nil
-	linesBy := time.Now().Add(stopGrace - exitAfterLines)
 	err = serviceboot.Run(ctx, buildDuration("drainLimitBuild", drainLimitBuild, receiver.DrainLimit), server.Stop)
 	if err != nil {
 		logger.Error("receiver stop failed", "error", err)
 	}
-	if signalled {
-		eventline.StopBy(linesBy)
-	} else {
-		eventline.Stop()
-	}
+	// The Log's write of what it holds queued ends before the kill, whether the drain ended in
+	// time or at its limit, since it waits on no part of the drain; with no signal, as
+	// eventline.Stop's does.
+	eventline.StopBefore(kill())
 	if err != nil || failed {
 		return 1
 	}

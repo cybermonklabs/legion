@@ -50,15 +50,11 @@ const (
 	// Once it is ready, the daemon's own stop takes at most 26 s after the signal: its stop budget,
 	// the close of the workflow's NATS connection, the boot's stamp, the store's close and, last,
 	// the release of the project's hold (the daemon package's stopBudget and lockReleaseTimeout).
-	// Its Log's drain then ends exitAfterLines before stopTimeout has passed since the signal
-	// (start), so the process exits within that. A signal before then waits out the boot step
-	// under way first, each bounded by the boot's own 30 s, and then the stamp of a boot it
-	// recorded already (the daemon package's Run).
+	// Its Log's write of what it holds queued then ends half a second before stopTimeout has
+	// passed since the SIGTERM (stopKill, eventline.StopBefore). A signal before then waits out
+	// the boot step under way first, each bounded by the boot's own 30 s, and then the stamp of a
+	// boot it recorded already (the daemon package's Run).
 	stopTimeout = 30 * time.Second
-	// exitAfterLines is how long before stopWindow has passed since the daemon's stop began its
-	// Log's drain ends (start), so the exit still comes before a pod's kill and before `legion
-	// stop` and `legion restart` give up on it.
-	exitAfterLines = 500 * time.Millisecond
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
 )
@@ -610,18 +606,10 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	// Start in one process panics. The replica is the project, which every line the daemon logs
 	// about itself names, since one daemon serves a project.
 	eventline.Start(eventline.Daemon, cfg.Project)
-	// ctx ends when the daemon's stop begins (daemon.Run). The Log writes what it holds queued
-	// until exitAfterLines before stopWindow after that: a standard error that takes nothing holds
-	// the exit no later than that. An exit no end of ctx began has no kill behind it, and waits as
-	// long as eventline.Stop does.
-	stopBegan := make(chan time.Time, 1)
-	unwatch := context.AfterFunc(ctx, func() { stopBegan <- time.Now() })
 	err = runDaemon(ctx, cfg, log, inherited, dispatchRelease())
-	if unwatch() {
-		eventline.Stop()
-	} else {
-		eventline.StopBy((<-stopBegan).Add(stopWindow - exitAfterLines))
-	}
+	// The Log's write of what it holds queued ends before the kill a SIGTERM stamped; with no
+	// SIGTERM, as eventline.Stop's does.
+	eventline.StopBefore(stopKill())
 	if err != nil {
 		printRefusal(stderr, "legion start", err)
 		return 1
@@ -629,13 +617,37 @@ func start(ctx context.Context, configPath string, stderr io.Writer) int {
 	return 0
 }
 
-// stopWindow is how long after the daemon's stop begins it has exited, stopTimeout, and runDaemon
-// runs the daemon, daemon.Run. A test of this package shortens the one and stands in the other in
-// a run of its binary as `legion` (TestMain), so the Log's drain's end shows within seconds.
+// runDaemon runs the daemon, daemon.Run, and stopKill answers when the runtime kills this process
+// (killAfterSIGTERM), zero where main did not stamp it, as in a test's in-process run. A test of
+// this package stands in the one and stamps the other with a grace of its own in a run of its
+// binary as `legion` (TestMain).
 var (
-	stopWindow = stopTimeout
-	runDaemon  = daemon.Run
+	runDaemon = daemon.Run
+	stopKill  = func() time.Time { return time.Time{} }
 )
+
+// killAfterSIGTERM stamps, as the signal that ends ctx arrives, grace after it where that signal
+// is SIGTERM, a pod's stop and `legion stop`'s, wherever the process is then, `legion restart`'s
+// wait for the old daemon among them, and answers it once ctx has ended. A SIGINT, a Ctrl-C to a
+// foreground daemon that no runtime kills, answers zero, and so does ctx while it has not ended.
+func killAfterSIGTERM(ctx context.Context, grace time.Duration) func() time.Time {
+	var kill time.Time
+	stamped := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		at := time.Now()
+		if status, ok := signalled(ctx); ok && status == 128+int(syscall.SIGTERM) {
+			kill = at.Add(grace)
+		}
+		close(stamped)
+	})
+	return func() time.Time {
+		if ctx.Err() == nil {
+			return time.Time{}
+		}
+		<-stamped
+		return kill
+	}
+}
 
 // printRefusal writes prefix, ": ", err's text through the URL rule (redact.URLCredentials) and a
 // newline to stderr. Every command's stderr passes the rule already (newRoot) but the three that
@@ -2173,5 +2185,6 @@ func environmentOf(environ []string) map[string]string {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	stopKill = killAfterSIGTERM(ctx, stopTimeout)
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }
