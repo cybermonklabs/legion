@@ -82,15 +82,16 @@ private theorem rankMove {rules : Rules} {w w' : World} {p e now later}
     unfold RuleRunner.NativeState.captureFleet
     rw [captured]
     simp only [configured, ite_true, drain]
+    have metered : NativeTiming.meters s.fleet s.native.spent t.fleet.now = t.native.spent := by
+      funext id
+      simp [NativeTiming.meters, s, t, rankSnapshot, noWorkers]
     cases label <;> simp [RuleRunner.NativeState.afterFleet, s, t, rankSnapshot, NativeDuties.State.captureFleet]
-    all_goals first
-    | (refine ⟨?_, rfl, rfl⟩; funext id; simp [NativeTiming.meters, noWorkers])
-    | (refine ⟨?_, rfl⟩; funext id; simp [NativeTiming.meters, noWorkers])
-    | (funext id; simp [NativeTiming.meters, noWorkers])
+    all_goals first | exact metered | exact ⟨metered, rfl, rfl, rfl⟩
   let output : RuleRunner.State := { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet }
   have actual : RuleRunner.Step rules s p (.fleet e) output :=
     .fleet _ move (by intro _ missing; cases missing) rfl (by cases label <;> trivial)
-      (Or.inr (by cases label <;> simp [TimedFleet.ParentCapacityControls.removedRule])) allowed permits
+      (Or.inr (by cases rules.parent <;> cases label <;> simp [TimedFleet.ParentCapacityControls.removedRule]))
+      allowed permits
   have exactOutput : output = t := by
     change { s with fleet := t.fleet, native := s.native.captureFleet s.fleet e t.fleet } = t
     rw [native] <;> rfl
@@ -153,7 +154,9 @@ private def rankRun (bad : Bool) : Runner (rankPolicy bad) where
   valid n := by
     have empty : (rankState n).native.pendingInput = none := by rcases n with _ | (_ | (_ | n)) <;> rfl
     simp only [Nat.not_lt_zero, ite_false]
-    exact ⟨rankStep bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))⟩
+    refine ⟨rankStep bad n, rfl, ?_⟩
+    unfold RuleRunner.NativeUrgency.permits
+    cases bad <;> exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, empty]))
 
 private theorem rankBoot (bad : Bool) : Boots (rankRun bad) := by
   refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
