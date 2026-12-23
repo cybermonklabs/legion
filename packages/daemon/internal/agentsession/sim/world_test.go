@@ -513,14 +513,23 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 // start opens an executor over the machine's directory, which resumes every call its records hold.
 func (m *machine) start() {
 	m.t.Helper()
+	const executorID = "sim-executor"
 	ex, err := executor.New(executor.Config{
-		ID: "sim-executor", Dir: m.dir, Toolwrap: m.toolwrap,
+		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap,
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {
 		m.t.Fatal(err)
 	}
+	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Executor{
+		ID: executorID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		_ = ex.Close()
+		m.t.Fatal(err)
+	}
+	ex.BindRegistration(incarnation)
 	m.mu.Lock()
 	m.ex = ex
 	m.mu.Unlock()

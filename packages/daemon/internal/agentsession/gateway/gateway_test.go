@@ -641,6 +641,17 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	c := r.dialStdio()
 	c.initialize()
 	sid := c.newSession()
+	head, err := r.log.Load(r.ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := head.Head.Spec.Workspace
+	incarnation, err := r.log.RegisterExecutor(r.ctx, sessionlog.Executor{
+		ID: ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	p := c.prompt(sid, "list files", "d-1")
 	seq := r.waitInput(sid, "d-1")
@@ -651,7 +662,9 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 	r.g.Delta(sid, 1, 1, false, "look.")
 	r.reply(sid, 1, 1, "Let me look.")
 	r.write(sid, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(`{"command":"ls"}`), Placement: event.PlacementExecutor}))
-	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: "call-1", ExecutorID: "local", PID: 7, PGID: 7}))
+	r.write(sid, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
+		CallID: "call-1", ExecutorID: ws.ExecutorID, WorkspaceDir: ws.Dir, ExecutorIncarnation: incarnation.String(), PID: 7, PGID: 7,
+	}))
 	r.write(sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "call-1", Status: event.StatusOK, Result: event.TextResult("a.txt\n", false)}))
 	r.endTurn(sid, 1, event.CodeDone, seq)
 	p.wait(t)

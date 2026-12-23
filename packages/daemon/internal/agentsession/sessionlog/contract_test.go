@@ -45,6 +45,76 @@ func mustWrite(t *testing.T, l *PG, sid uuid.UUID, epoch int64, evs ...event.Eve
 	return seqs
 }
 
+func registeredToolWorkspace(t *testing.T, l *PG, id string) (uuid.UUID, event.ToolStarted) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	dir, err := canonicalDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := &event.WorkspaceRef{ExecutorID: id, Dir: dir}
+	sid, err := l.Create(ctx, testOwner, SessionSpec{Agent: "implementer", Workspace: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incarnation, err := l.RegisterExecutor(ctx, Executor{ID: id, URL: "http://127.0.0.1:1", Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sid, event.ToolStarted{ExecutorID: id, WorkspaceDir: dir, ExecutorIncarnation: incarnation.String()}
+}
+
+func TestExecutorStartRequiresLiveRegistrationAndClaimedWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, valid := registeredToolWorkspace(t, l, "claimed")
+	_, other := registeredToolWorkspace(t, l, "other")
+	epoch := acquire(t, l, sid, "driver")
+	valid.CallID = "tool"
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: valid.CallID, Name: "bash", Placement: event.PlacementExecutor}))
+
+	refuse := func(t *testing.T, b event.ToolStarted, reason string) {
+		t.Helper()
+		_, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, b))
+		if !errors.Is(err, ErrWriter) || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("tool start %+v: %v, want ErrWriter naming %q", b, err, reason)
+		}
+	}
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*event.ToolStarted)
+	}{
+		{"omitted incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = "" }},
+		{"malformed incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = "not-a-uuid" }},
+		{"unknown incarnation", "registration", func(b *event.ToolStarted) { b.ExecutorIncarnation = uuid.NewString() }},
+		{"wrong directory", "workspace", func(b *event.ToolStarted) { b.WorkspaceDir = other.WorkspaceDir }},
+		{"wrong executor", "workspace", func(b *event.ToolStarted) {
+			b.ExecutorID, b.ExecutorIncarnation = other.ExecutorID, other.ExecutorIncarnation
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := valid
+			tc.change(&b)
+			refuse(t, b, tc.reason)
+		})
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`update executors set expires_at = '-infinity' where id = $1`, valid.ExecutorID))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refuse(t, valid, "registration")
+	next, err := l.RegisterExecutor(ctx, Executor{ID: valid.ExecutorID, URL: "http://127.0.0.1:1", Token: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid.ExecutorIncarnation = next.String()
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolStarted, event.AuthorExecutor, valid))
+}
+
 func isPermissionDenied(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "42501"
@@ -539,13 +609,18 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, registered := registeredToolWorkspace(t, l, "placement")
 	epoch := acquire(t, l, sid, "driver")
 	plan := func(call string, placement event.Placement) event.Event {
 		return mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: call, Name: "task", Placement: placement})
 	}
 	start := func(call string, author event.Author) event.Event {
-		return mustEvent(t, event.KindToolStarted, author, event.ToolStarted{CallID: call})
+		body := event.ToolStarted{CallID: call}
+		if author == event.AuthorExecutor {
+			body = registered
+			body.CallID = call
+		}
+		return mustEvent(t, event.KindToolStarted, author, body)
 	}
 	mustWrite(t, l, sid, epoch, plan("in-driver", event.PlacementDriver), plan("in-executor", event.PlacementExecutor))
 	if _, err := l.Write(ctx, sid, epoch, start("in-executor", event.AuthorDriver)); !errors.Is(err, ErrWriter) {
@@ -603,21 +678,20 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)
-	sid := newSession(t, l)
+	sid, registered := registeredToolWorkspace(t, l, "exec-1")
 	epoch := acquire(t, l, sid, "driver")
-	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}
-	first, err := l.RegisterExecutor(ctx, endpoint)
-	if err != nil {
-		t.Fatal(err)
-	}
+	first := uuid.MustParse(registered.ExecutorIncarnation)
+	endpoint := Executor{ID: registered.ExecutorID, URL: "http://127.0.0.1:1", Token: "secret"}
 	start := func(turn int, calls ...string) {
 		t.Helper()
 		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn}))
 		for _, call := range calls {
+			body := registered
+			body.CallID = call
 			mustWrite(t, l, sid, epoch,
 				mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
 					event.ToolPlanned{Turn: turn, CallID: call, Name: "bash", Placement: event.PlacementExecutor}),
-				mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: call, ExecutorID: endpoint.ID}))
+				mustEvent(t, event.KindToolStarted, event.AuthorExecutor, body))
 		}
 	}
 	mayHaveRun := func(call string) event.Event {
@@ -646,13 +720,11 @@ func TestExecutorStopSurvivesTerminalResultAndRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	epoch = acquire(t, l, sid, "next-driver")
-	if err := l.RetireExecutor(ctx, endpoint.ID, first); err != nil {
-		t.Fatal(err)
-	}
 	current, err := l.RegisterExecutor(ctx, endpoint)
 	if err != nil || current == first {
 		t.Fatalf("replacement incarnation: %s, %v", current, err)
 	}
+	registered.ExecutorIncarnation = current.String()
 	stop := ExecutorStop{Session: sid, Call: "cancelled", Epoch: epoch}
 	checkStops(first)
 	if err := l.FinishExecutorStop(ctx, endpoint.ID, first, stop); !errors.Is(err, ErrNoExecutor) {

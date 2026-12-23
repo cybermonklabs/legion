@@ -75,7 +75,7 @@ type options struct {
 	compressiblePrefix    bool
 }
 
-func run(ctx context.Context, o options) (uuid.UUID, error) {
+func run(ctx context.Context, o options) (_ uuid.UUID, retErr error) {
 	if o.dsnFile == "" {
 		return uuid.Nil, errors.New("--dsn-file names no file")
 	}
@@ -104,15 +104,49 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	if _, err := log.Migrate(ctx); err != nil {
 		return uuid.Nil, err
 	}
-	sid, err := log.Create(ctx, owner, sessionlog.SessionSpec{Agent: o.agent, Workspace: o.workspace})
+	// Seed executor-authored history without publishing over the real workspace's route.
+	fixture := event.WorkspaceRef{ExecutorID: "historyfixture-" + uuid.NewString(), Dir: os.TempDir()}
+	if o.workspace != nil {
+		fixture.Dir = o.workspace.Dir
+	}
+	sid, err := log.Create(ctx, owner, sessionlog.SessionSpec{Agent: o.agent, Workspace: &fixture})
 	if err != nil {
 		return uuid.Nil, err
+	}
+	snapshot, err := log.Load(ctx, sid)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	fixture = *snapshot.Head.Spec.Workspace
+	incarnation, err := log.RegisterExecutor(ctx, sessionlog.Executor{
+		ID: fixture.ExecutorID, URL: "http://127.0.0.1:1", Token: uuid.NewString(),
+	})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := log.RemoveExecutor(cleanup, fixture.ExecutorID); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("remove seed registration: %w", err))
+		}
+	}()
+	renewed := time.Now()
+	keepRegistered := func() error {
+		if time.Since(renewed) < sessionlog.ExecutorLease/2 {
+			return nil
+		}
+		renewed = time.Now()
+		return log.RenewExecutor(ctx, fixture.ExecutorID, incarnation)
 	}
 	epoch, err := log.Acquire(ctx, sid, "historyfixture")
 	if err != nil {
 		return uuid.Nil, err
 	}
 	w := &writer{ctx: ctx, log: log, sid: sid, owner: owner, epoch: epoch, rng: rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))}
+	w.start = event.ToolStarted{
+		ExecutorID: fixture.ExecutorID, WorkspaceDir: fixture.Dir, ExecutorIncarnation: incarnation.String(),
+	}
 	w.fillPools()
 	if o.compressiblePrefix {
 		// Preserve the payload lengths while making their physical database copies cheap.
@@ -127,6 +161,9 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 	var sinceCheckpoint int64
 	checkpoints := 0
 	for w.bytes < o.target {
+		if err := keepRegistered(); err != nil {
+			return uuid.Nil, err
+		}
 		before := w.bytes
 		if err := w.turn(); err != nil {
 			return uuid.Nil, err
@@ -145,14 +182,25 @@ func run(ctx context.Context, o options) (uuid.UUID, error) {
 		w.rng = rand.New(rand.NewPCG(o.seed, o.seed^0x9e3779b97f4a7c15))
 		w.fillPools()
 	}
+	if err := keepRegistered(); err != nil {
+		return uuid.Nil, err
+	}
 	if err := w.turn(); err != nil {
 		return uuid.Nil, err
 	}
+	restore := newEvent(event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "historyfixture-workspace", Workspace: o.workspace, Reason: event.WorkspacePause,
+	})
+	head, _, err := log.AppendInput(ctx, sid, owner, restore, sessionlog.AppendOpts{IfIdle: true})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	w.count([]event.Event{restore})
 	if err := log.Release(ctx, sid, epoch); err != nil {
 		return uuid.Nil, err
 	}
 	fmt.Fprintf(os.Stderr, "historyfixture: session %s: %d bytes of events to seq %d in %d turns, %d checkpoints, the newest covering to seq %d, in %s\n",
-		sid, w.bytes, w.state.Seq, w.state.Turn, checkpoints, w.state.Floor, time.Since(started).Round(time.Millisecond))
+		sid, w.bytes, head, w.state.Turn, checkpoints, w.state.Floor, time.Since(started).Round(time.Millisecond))
 	return sid, nil
 }
 
@@ -182,6 +230,7 @@ type writer struct {
 	bytes int64
 	text  []byte
 	raw   []byte
+	start event.ToolStarted
 }
 
 func (w *writer) fillPools() {
@@ -292,9 +341,9 @@ func (w *writer) turn() error {
 	if _, err := effect[core.RunTool](w.feed(core.ToolPlanned{Seq: seqs[0], Call: plan.Call}), "tool_planned"); err != nil {
 		return err
 	}
-	if seqs, err = w.write(newEvent(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
-		CallID: callID, ExecutorID: "historyfixture", PID: 1000 + int(n), PGID: 1000 + int(n),
-	})); err != nil {
+	started := w.start
+	started.CallID, started.PID, started.PGID = callID, 1000+int(n), 1000+int(n)
+	if seqs, err = w.write(newEvent(event.KindToolStarted, event.AuthorExecutor, started)); err != nil {
 		return err
 	}
 	w.feed(core.ToolStarted{Seq: seqs[0], Call: plan.Call})

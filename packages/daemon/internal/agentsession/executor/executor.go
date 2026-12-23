@@ -179,7 +179,7 @@ type Executor struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
-	incarnation  string // set before publishing the executor; empty for an unregistered embedding
+	incarnation  string // set before publishing the executor; required by Postgres for every start
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*session

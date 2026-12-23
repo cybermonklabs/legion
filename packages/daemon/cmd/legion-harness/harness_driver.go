@@ -698,7 +698,9 @@ type executorRegistration struct {
 }
 
 // serveExecutor registers the actual endpoint before any driver or gateway can use it.
-// A registration lives only while its process renews it, and shutdown never removes a successor.
+// Shutdown closes the endpoint but leaves the registration to expire. Until then
+// drivers see an unreachable executor, not a missing one, so a restart with the
+// same records can recover its running calls.
 func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executor, id, addr, token, url string, logger *slog.Logger) (executorRegistration, error) {
 	handler, err := executor.Handler(ex, token)
 	if err != nil {
@@ -772,14 +774,7 @@ func serveExecutor(ctx context.Context, log *sessionlog.PG, ex *executor.Executo
 		finish()
 		<-renewed
 		<-stopped
-		base := context.WithoutCancel(ctx)
-		retiring, cancelRetire := context.WithTimeout(base, 5*time.Second)
-		err := log.RetireExecutor(retiring, id, incarnation)
-		cancelRetire()
-		if err != nil {
-			logger.Warn("executor could not retire its registration", "id", id, "error", err)
-		}
-		bound, cancel := context.WithTimeout(base, 5*time.Second)
+		bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(bound); err != nil {
 			_ = srv.Close()

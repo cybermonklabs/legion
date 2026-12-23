@@ -105,6 +105,8 @@ type rigOptions struct {
 	operators []string
 	// poll is how often the executor reads a running call's record.
 	poll time.Duration
+	// deferRegistration lets a test register its own HTTP endpoint before the driver starts.
+	deferRegistration bool
 }
 
 func newRig(t *testing.T, opts rigOptions) *rig {
@@ -132,6 +134,9 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 	}
 	r.openExecutor()
 	t.Cleanup(func() { _ = r.exec.Close() })
+	if !opts.deferRegistration {
+		r.registerExecutor("http://127.0.0.1:1", "token")
+	}
 	return r
 }
 
@@ -142,6 +147,17 @@ func (r *rig) openExecutor() {
 		r.t.Fatal(err)
 	}
 	r.exec = ex
+}
+
+func (r *rig) registerExecutor(url, token string) {
+	r.t.Helper()
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: r.ws.ExecutorID, URL: url, Token: token,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.exec.BindRegistration(incarnation)
 }
 
 // agent adds a definition file whose role prompt is prompt, calling models in order.

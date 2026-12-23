@@ -54,6 +54,8 @@ And `step` takes `stepWeighted`'s branches with its weights.
 
 `replyWith` observes one ordered reply-and-plan transition; it does not model intermediate request builds or separate plan commits. In Go, the driver can commit the reply and its first plan together when the head still matches the request. An intervening commit leaves the existing ordered writes in place, and later plans still commit separately.
 
+The model treats an unreadable executor record as missing: the driver cannot establish the result from corrupted bytes, even when a file still exists.
+
 The bounds are 2 drivers, 2 deliveries, 2 tool calls, 1 checkpoint, 1 cancel, 2 lease epochs (`MAX_EPOCH`) and 2 crashes of any part in one run (`MAX_CRASHES`).
 A crash can happen at every step, and a lease can run out at every step of its holder.
 

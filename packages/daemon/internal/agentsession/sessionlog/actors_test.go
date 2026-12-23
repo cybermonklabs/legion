@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -536,6 +537,52 @@ func TestWorkspaceAliasesShareOneClaim(t *testing.T) {
 	})
 	if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrForbidden) {
 		t.Errorf("switch to a second owner's directory: %v; want ErrForbidden", err)
+	}
+	t.Run("relative-directory", func(t *testing.T) {
+		relative := &event.WorkspaceRef{ExecutorID: "one", Dir: "relative"}
+		if _, err := l.Create(ctx, b, SessionSpec{Workspace: relative}); !errors.Is(err, ErrWriter) {
+			t.Errorf("create with a relative workspace directory: %v; want ErrWriter", err)
+		}
+		before := actorHead(t, l, other).HeadSeq
+		ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+			DeliveryID: "relative", Workspace: relative, Reason: event.WorkspacePause,
+		})
+		if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrWriter) {
+			t.Errorf("set a relative workspace directory: %v; want ErrWriter", err)
+		}
+		if h := actorHead(t, l, other); h.HeadSeq != before || h.Spec.Workspace != nil {
+			t.Errorf("refused workspace change advanced the head or set the workspace: %+v", h)
+		}
+	})
+}
+
+func TestWorkspaceClaimsLookUpEventsByCall(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	var raw []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Observe(`set local enable_seqscan = off`)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, pg.Read(`explain (format json) `+directoryClaimsSQL,
+			"one", uuid.Nil, event.Person("b@example.com").String(), uuid.Nil)).Scan(&raw)
+	})
+	if err != nil {
+		t.Fatalf("explain workspace claims: %v", err)
+	}
+	plan := pgplan.OnePlan(t, raw)
+	if scans := pgplan.SeqScans(t, plan, "events"); len(scans) != 0 {
+		t.Fatalf("workspace claims scan events sequentially: %v\n%s", scans, raw)
+	}
+	scans := pgplan.IndexScans(t, plan, "events")
+	if len(scans) == 0 {
+		t.Fatalf("workspace claims plan has no events lookup:\n%s", raw)
+	}
+	for _, scan := range scans {
+		if !strings.Contains(scan.IndexCond, "call_id =") {
+			t.Errorf("workspace claims scan an events index without a call ID lookup: %s\n%s", scan, raw)
+		}
 	}
 }
 

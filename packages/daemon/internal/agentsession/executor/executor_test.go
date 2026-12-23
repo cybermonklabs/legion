@@ -372,8 +372,12 @@ func newRig(t *testing.T) *rig {
 // newRigIn is a rig whose tools run in work as user, nil for the executor's own.
 func newRigIn(t *testing.T, work string, user *toolwrap.Identity) *rig {
 	t.Helper()
+	work, err := filepath.EvalSymlinks(work)
+	if err != nil {
+		t.Fatal(err)
+	}
 	log := newTestLog(t)
-	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t), epoch: 1, user: user}
+	r := &rig{t: t, log: log, dir: t.TempDir(), work: work, sid: log.session(t, work), epoch: 1, user: user}
 	r.e = r.open()
 	return r
 }
@@ -402,6 +406,13 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		r.t.Fatal(err)
 	}
 	r.t.Cleanup(func() { _ = e.Close() })
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test",
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	e.BindRegistration(incarnation)
 	return e
 }
 
@@ -796,8 +807,8 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 
 func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	t.Parallel()
-	r := newRig(t)
-	dir := t.TempDir()
+	r := newRigIn(t, t.TempDir(), nil)
+	dir := r.work
 	ctx := testwait.Context(t)
 	command := func(call, name, cwd string, args json.RawMessage) Run {
 		r.log.plan(t, r.sid, call)
@@ -822,15 +833,16 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	if res := r.result(write.Call); res.Status != event.StatusOK {
 		t.Fatalf("file write: %+v", res)
 	}
-	sh := command("read-session-file", "sh", dir, json.RawMessage(`{"command":"cat marker"}`))
+	marker := filepath.Join(dir, "marker")
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "session" {
+		t.Fatalf("write at %s: %q, %v; want session", marker, data, err)
+	}
+	sh := command("read-session-file", "sh", dir, json.RawMessage(`{"command":"pwd -P; cat marker"}`))
 	if err := r.e.Run(ctx, sh); err != nil {
 		t.Fatal(err)
 	}
-	if got := text(r.result(sh.Call)); got != "session" {
-		t.Errorf("session command read %q, want session", got)
-	}
-	if _, err := os.Stat(r.file("marker")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("relative write reached the executor's default directory: %v", err)
+	if got, want := text(r.result(sh.Call)), dir+"\nsession"; got != want {
+		t.Errorf("session command output %q, want %q", got, want)
 	}
 	missing := filepath.Join(dir, "no-directory")
 	bad := command("missing-directory", "sh", missing, json.RawMessage(`{"command":"touch unexpected"}`))
@@ -839,6 +851,30 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	}
 	if _, ok := r.log.started(t, r.sid, bad.Call); ok {
 		t.Error("invalid-directory call committed a start")
+	}
+}
+
+func TestReconcileOneMalformedRecordDoesNotHideARunningCall(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("running", waitForGo)
+	r.stopRunningToolAtCleanup(r.record("running"))
+	path := recordPath(r.dir, r.sid, "malformed")
+	if err := os.WriteFile(path, []byte(`{"state":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.e.Reconcile(testwait.Context(t), Reconcile{
+		Session: r.sid, Epoch: r.epoch, Calls: []string{"malformed", "running"},
+	})
+	if err != nil || len(got.Missing) != 1 || got.Missing[0] != "malformed" ||
+		len(got.Live) != 1 || got.Live[0] != "running" || len(got.Exited) != 0 {
+		t.Fatalf("Reconcile answered %+v, %v; want malformed missing and running live", got, err)
+	}
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("running"); res.Status != event.StatusOK || text(res) != "done\n" {
+		t.Fatalf("the running call returned %+v; want its successful result", res)
 	}
 }
 

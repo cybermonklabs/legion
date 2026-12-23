@@ -21,17 +21,12 @@ func canonicalDirectory(dir string) (string, error) {
 	if dir == "" {
 		return "", fmt.Errorf("workspace directory is empty: %w", ErrWriter)
 	}
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("workspace directory %q is not absolute: %w", dir, ErrWriter)
+	}
 	// EvalSymlinks walks dot-dot after following the preceding link, unlike
 	// filepath.Abs and Join, which first clean the string.
-	raw := dir
-	if !filepath.IsAbs(raw) {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		raw = cwd + string(os.PathSeparator) + raw
-	}
-	canonical, err := resolveDirectory(raw)
+	canonical, err := resolveDirectory(dir)
 	if err == nil {
 		return canonical, nil
 	}
@@ -66,6 +61,35 @@ func resolveDirectory(dir string) (string, error) {
 	return resolved, nil
 }
 
+// A start exists at most once per call. LIMIT keeps its lookup correlated to
+// the bounded set of open calls and owed stops, even on a new database.
+const directoryClaimsSQL = `with claims as (
+	select id, owner, root_id, workspace ->> 'dir' as dir from sessions
+		where state = 'open' and workspace ->> 'executor_id' = $1
+	union
+	select s.id, s.owner, s.root_id, started.dir from sessions s
+		cross join lateral unnest(s.open_calls) as open(call_id)
+		cross join lateral (
+			select e.body ->> 'workspace_dir' as dir from events e
+			where e.session_id = s.id and e.call_id = open.call_id and e.kind = 'tool_started'
+				and e.body ->> 'executor_id' = $1 and e.body ? 'workspace_dir'
+			limit 1
+		) started
+		where s.unfinished
+	union
+	select s.id, s.owner, s.root_id, started.dir from executor_stops stop
+		join sessions s on s.id = stop.session_id
+		cross join lateral (
+			select e.body ->> 'workspace_dir' as dir from events e
+			where e.session_id = stop.session_id and e.call_id = stop.call_id and e.kind = 'tool_started'
+				and e.body ->> 'executor_id' = $1 and e.body ? 'workspace_dir'
+			limit 1
+		) started
+		where stop.executor_id = $1
+	)
+	select id, owner, dir from claims where id <> $2
+	  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`
+
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, root uuid.UUID, operator bool, except uuid.UUID) error {
 	// Take the lock in a separate statement so ReadCommitted sees commits made while waiting.
 	// The scan takes no row locks; FK key-share locks are compatible with the append's no-key-update lock.
@@ -88,19 +112,7 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 		owner string
 	}
 	var indirect []claim
-	rows, err := tx.Query(ctx, pg.Read(`with claims as (
-		select id, owner, root_id, workspace ->> 'dir' as dir from sessions
-			where state = 'open' and workspace ->> 'executor_id' = $1
-		union
-		select s.id, s.owner, s.root_id, e.body ->> 'workspace_dir' from sessions s
-			join events e on e.session_id = s.id
-			where e.kind = 'tool_started' and e.body ->> 'executor_id' = $1 and e.body ? 'workspace_dir'
-			  and (e.call_id = any(s.open_calls) or exists (
-				select from executor_stops stop where stop.executor_id = $1
-				  and stop.session_id = s.id and stop.call_id = e.call_id))
-	)
-	select id, owner, dir from claims where id <> $2
-	  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
+	rows, err := tx.Query(ctx, pg.Read(directoryClaimsSQL, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
 	if err != nil {
 		return err
 	}
