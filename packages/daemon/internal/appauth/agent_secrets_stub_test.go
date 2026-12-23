@@ -2,65 +2,12 @@ package appauth
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
-
-// deploymentDoc is the runbook that gives each role's token_command and the profiles those
-// commands name (docs/deployment.md, "The `legion-implementer` and `legion-reviewer` Apps").
-var deploymentDoc = filepath.Join("..", "..", "..", "..", "docs", "deployment.md")
-
-// fencedBlock is the body of the first fence of lang in the deployment doc whose body opens with
-// opening.
-func fencedBlock(t *testing.T, lang, opening string) string {
-	t.Helper()
-	doc, err := os.ReadFile(deploymentDoc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rest := string(doc); ; {
-		_, after, found := strings.Cut(rest, "\n```"+lang+"\n")
-		if !found {
-			t.Fatalf("%s holds no ```%s block that opens with %q", deploymentDoc, lang, opening)
-		}
-		body, next, closed := strings.Cut(after, "\n```\n")
-		if !closed {
-			t.Fatalf("%s: a ```%s block is not closed", deploymentDoc, lang)
-		}
-		if strings.HasPrefix(body, opening) {
-			return body
-		}
-		rest = next
-	}
-}
-
-// deploymentDocTokenCommands is the token_command of each role in the doc's github_apps block.
-func deploymentDocTokenCommands(t *testing.T) map[AppRole]string {
-	t.Helper()
-	var block struct {
-		GitHubApps map[AppRole]struct {
-			TokenCommand string `yaml:"token_command"`
-		} `yaml:"github_apps"`
-	}
-	if err := yaml.Unmarshal([]byte(fencedBlock(t, "yaml", "github_apps:")), &block); err != nil {
-		t.Fatalf("the github_apps block of %s: %v", deploymentDoc, err)
-	}
-	commands := map[AppRole]string{}
-	for role, app := range block.GitHubApps {
-		commands[role] = app.TokenCommand
-	}
-	if !slices.Equal(slices.Sorted(maps.Keys(commands)), []AppRole{Implement, Review}) {
-		t.Fatalf("the github_apps block of %s names the roles %v, want implement and review", deploymentDoc, slices.Sorted(maps.Keys(commands)))
-	}
-	return commands
-}
 
 // stubAgentSecrets puts an `agent-secrets` first on PATH that answers as the secrets broker
 // answers a profile of `"value": "installations"`: it appends its arguments to the file it returns,
