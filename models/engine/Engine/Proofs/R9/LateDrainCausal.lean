@@ -214,7 +214,7 @@ private theorem latePrefixCarriesRelease {rules side : Rules} (p : Prefix rules 
 
 theorem growingIsSingleFault : SingleFault growing := by
   unfold SingleFault
-  repeat (first | (apply Or.inr; exact And.intro (fun h => h rfl) ?_))
+  repeat (first | (apply Or.inr; refine ⟨fun h => h rfl, ?_⟩))
   refine Or.inl ⟨by decide, ?_⟩
   intro q member
   simp only [List.mem_cons, List.not_mem_nil, or_false] at member
@@ -225,8 +225,8 @@ take the same external input, match through the triggering sample, and are
 fair on the common recurrence-level schedule. The late duty cannot strand
 the Original's held reservation, but strands the very same issue in the
 single-fault arm. -/
-theorem pairedFrozenLateDutyControl (merge : OpaqueMerge.State) :
-    SingleFault growing ∧ ∃ (good : Runner Original) (bad : Runner growing),
+def FrozenLateDutyPair (mutant : Rules) : Prop :=
+    SingleFault mutant ∧ ∃ (good : Runner Original) (bad : Runner mutant),
       Boots good ∧ Boots bad ∧ CausalInputs good frozenLateInputs ∧ CausalInputs bad frozenLateInputs ∧
       bad.originalUntil = 0 ∧ MatchedArrivals frozenLateInputs frozenLateInputs 4 true ∧
       CausalArrivals good bad frozenLateInputs frozenLateInputs ∧
@@ -234,7 +234,9 @@ theorem pairedFrozenLateDutyControl (merge : OpaqueMerge.State) :
       (∀ m < 4, good.owner m = bad.owner m ∧ good.event m = bad.event m ∧ good.senderEvent m = bad.senderEvent m) ∧
       Temporal good ∧ Temporal bad ∧
       good.event 4 = .drain (.fence 0 .a1) ∧ bad.event 4 = .drain (.fence 0 .a1) ∧
-      CutoverOwed good 11 ⟨0, 0⟩ ∧ ¬ r9B bad (project bad frozenLateInputs) := by
+      CutoverOwed good 11 ⟨0, 0⟩ ∧ ¬ r9B bad (project bad frozenLateInputs)
+
+theorem pairedFrozenLateDutyControl (merge : OpaqueMerge.State) : FrozenLateDutyPair growing := by
   obtain ⟨p, senderGood, stateGood, senderJoinGood, bootGood, blankGood, prefixStateGood, prefixSenderGood,
       ownerGood, eventGood, sendsGood, durableGood, storedGood, wiresGood⟩ := fixedLateReceiptPrefix merge
   obtain ⟨q, senderBad, stateBad, senderJoinBad, bootBad, blankBad, prefixStateBad, prefixSenderBad,
@@ -293,5 +295,62 @@ theorem pairedFrozenLateDutyControl (merge : OpaqueMerge.State) :
     · exact q.joinEventAtTail b rfl stateBad.symm senderJoinBad.symm
 
 #print axioms pairedFrozenLateDutyControl
+
+/-- The pre-fence issue was outside both switch arms at its own cut. This
+trace isolates the old classifier gap from the actual frozen-cut repair. -/
+theorem originalFrozenTapeRefutesOldR9B (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r frozenLateInputs ∧
+      r.event 4 = .drain (.fence 0 .a1) ∧ CutoverOwed r 11 ⟨0, 0⟩ ∧
+      ¬ r9B r (project r frozenLateInputs) := by
+  obtain ⟨p, sender, joinState, joinSender, boot, blank, prefixState, _, owner, event, sends, durable, _, _⟩ :=
+    fixedLateReceiptPrefix merge
+  let tail := fixedLateTail merge sender
+  let r := p.join tail rfl joinState.symm joinSender.symm
+  have prefix := p.joinBefore tail rfl joinState.symm joinSender.symm
+  have ⟨booted, causal⟩ := joinedCausal merge p tail rfl joinState.symm joinSender.symm boot blank
+    owner event sends durable (fixedTailFitsSample merge sender)
+  have stateFour : r.state 4 = RuleRunner.grantLaunchState merge 4 :=
+    (prefix.1 4 (by decide)).1.trans (prefixState 4)
+  have facts (m : Nat) (later : 4 ≤ m) :
+      (∃ x, (world (r.state m)).dispatch.issues 0 = some x ∧ x.key 0 = ⟨0, 0⟩ ∧
+        x.closed = none ∧ x.stopped = none) ∧
+      (∀ id, (r.state m).fleet.starts id = none) ∧ (world (r.state m)).daemon.personWaits 0 = none ∧
+      (∀ ep, (fleet (r.state m)).release ≠ .active ep) ∧ (r.state m).gap = none ∧
+      ((r.state m).native.drain.ledger (r.state m).fleet 0).process ≠ .crashed := by
+    by_cases early : m < 11
+    · rw [(prefix.1 m (by omega)).1, prefixState]
+      rcases m with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | extra <;> try omega
+      all_goals exact ⟨⟨_, rfl, rfl, rfl, rfl⟩, (fun _ => rfl), rfl, (fun _ h => by cases h), rfl, (fun h => by cases h)⟩
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.ge_of_not_lt early)
+      rw [p.joinStateAtTail tail rfl joinState.symm joinSender.symm]
+      exact fixedTailNoArchitectExit merge sender k
+  have joint : JointLaunchAvailability r (project r frozenLateInputs) (.architect ⟨0, 0⟩) := by
+    intro n recurring k later
+    obtain ⟨m, past, runnable⟩ := recurring (max k 4) (by omega)
+    have reached := facts m (by omega)
+    exact ⟨m, by omega, runnable, (fun cursor found => by rw [reached.2.2.2.2.1] at found; cases found),
+      reached.2.2.2.2.2⟩
+  refine ⟨r, booted, causal, (prefix.2 4 (by decide)).2.1.trans (event 4), ?_, ?_⟩
+  · exact fixedLateCutoverOwed merge r 11 (p.joinStateAtTail tail rfl joinState.symm joinSender.symm 0)
+      (p.joinStateAtTail tail rfl joinState.symm joinSender.symm 1)
+      (p.joinOwnerAtTail tail rfl joinState.symm joinSender.symm 0)
+      (p.joinEventAtTail tail rfl joinState.symm joinSender.symm 0)
+  · apply originalPreFenceMisclassified merge r (project r frozenLateInputs) stateFour joint
+    · intro m later replaced
+      obtain ⟨x, found, key, closed, stopped⟩ := (facts m later).1
+      obtain ⟨other, present, why⟩ := replaced
+      have identity := Option.some.inj (found.symm.trans present)
+      subst other
+      rcases why with completed | ⟨_, ended, _⟩ | changed
+      · rw [closed] at completed
+        cases completed
+      · rw [stopped] at ended
+        cases ended
+      · exact changed key.symm
+    · exact fun m later => (facts m later).2.2.2.1
+    · exact fun m later => (facts m later).2.2.1
+    · exact fun m later => (facts m later).2.1
+
+#print axioms originalFrozenTapeRefutesOldR9B
 
 end Engine.V7.Contracts.Proofs.R9

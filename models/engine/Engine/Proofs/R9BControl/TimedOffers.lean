@@ -50,8 +50,9 @@ private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
     case release =>
       cases move
       cases ‹Admission.Step _ _ _ _›
-      obtain ⟨noRefusal, rowLive⟩ := quiet.occupiedLive _ (by assumption)
-      rcases ‹(∃ why, _ = some (.refused why)) ∨ _› with ⟨why, refused⟩ | ⟨row, found, reason⟩
+      rename_i r held canRelease
+      obtain ⟨noRefusal, rowLive⟩ := quiet.occupiedLive r held
+      rcases canRelease with ⟨why, refused⟩ | ⟨row, found, reason⟩
       · exact noRefusal why refused
       · obtain ⟨epoch, status⟩ := rowLive row found
         simp [epoch, status] at reason
@@ -73,14 +74,15 @@ private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
     cases move
     cases ‹TerminalStep _ _ _ _› <;> exact noRow (quiet.terminal _) (by assumption)
   | engine a =>
-    cases a <;> try (simp [RequiredTimed, DaemonHandler, DispatchHandler] at need)
+    cases a
     case engine e =>
-      cases e <;> simp [RequiredTimed, DaemonHandler, DispatchHandler] at need
+      cases e <;> try (simp [RequiredTimed, DaemonHandler, DispatchHandler] at need)
       all_goals cases move; cases ‹V7.Step _ _ _ _›; cases ‹Move _ _ _ _›
       all_goals first
         | exact noRow (quiet.asks _) (by assumption)
         | exact noRow (quiet.waits _) (by assumption)
         | exact noRow (quiet.attempts _) (by assumption)
+    all_goals try (simp [RequiredTimed, DaemonHandler, DispatchHandler] at need)
     all_goals cases move; cases ‹V7.Step _ _ _ _›
     all_goals first
       | exact noRow (quiet.parentPending _) (by assumption)
@@ -96,18 +98,19 @@ private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
 private theorem noTimedRaw {s : RuleRunner.State} (quiet : TimedOffersQuiet s) {grows : Bool}
     {p e t} (need : RequiredTimed e) (move : TimedFleet.Step s.fleet p e t)
     (native : ({ growsDutyCut := grows } : Rules).permitsNativeFleet s e t) : False := by
-  cases move <;> try (simp [RequiredTimed, DaemonHandler, DispatchHandler] at need)
+  cases move
   case base => exact noTimedBase quiet (by assumption) need
-  case start key =>
+  case start =>
     rw [RuleRunner.Rules.permitsNativeFleet, quiet.limits] at native
-    exact native.2.2.2.1.elim (quiet.noOwner key) (by intro h; cases h)
-  case worker key =>
+    exact native.2.2.2.1.elim (quiet.noOwner _) (by intro h; cases h)
+  case worker =>
     rw [RuleRunner.Rules.permitsNativeFleet, quiet.limits] at native
-    exact native.2.2.2.1.elim (quiet.noOwner key) (by intro h; cases h)
-  case send id | timeout id | retire id => exact noRow (quiet.starts id) (‹s.fleet.pending id _›.1)
+    exact native.2.2.2.1.elim (quiet.noOwner _) (by intro h; cases h)
+  case send | timeout | retire => exact noRow (quiet.starts _) (‹s.fleet.pending _ _›.1)
   case finishRelease ep =>
     cases ‹Fleet.Step _ _ _ _›
     exact quiet.release _ (by assumption)
+  all_goals simp [RequiredTimed, DaemonHandler, DispatchHandler] at need
 
 theorem TimedOffersQuiet.noPlain {s : RuleRunner.State} (quiet : TimedOffersQuiet s) {grows : Bool}
     (p : Part) (e : TimedFleet.Event) (t : RuleRunner.State) (need : RequiredTimed e)
