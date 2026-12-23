@@ -191,7 +191,8 @@ removal reports, or leaves the merge to the pull request's `closed` event where 
 For an issue in `merging`, or held from it but not for its children, a push to its base and the
 daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
 Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
-A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
+A cancelled run of a [watched workflow](#legionyaml) triggers a read of the workflow's newest runs on its branch.
+The daemon reads them once more if the first read succeeds but finds no replacement.
 Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
 The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
 A launch reads the branch's head first, and the file at it, until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
@@ -878,7 +879,7 @@ GitHub release; for a `sha-` or release-version worker-image tag,
 tags are `sha-<the commit's first 12 hex digits>` for every build that pushes and `<legion version>` for a
 release. The package also currently holds `sha256-<image digest hex>` OCI referrer indexes from
 earlier proof runs; they hold attestations, not worker images, so inspecting one does not print a
-worker-image digest. A merge group's build probes the image and pushes nothing. A tag does not say
+worker-image digest. A tag does not say
 which build published it, and a branch's dispatched build publishes a `sha-` tag too. Every build
 that pushes, except a release build on `main` that links a plugin version which did not reach npm,
 carries a GitHub artifact attestation, and
@@ -1198,10 +1199,13 @@ What each part is for:
   run that ends after a successful run of the workflow.
   The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
   opens a new alert.
-  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
-  the entry names, started before it ended: that newer run's own end decides. The daemon reads the
-  workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
-  alerts anyway, naming the read it did not make.
+  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event the entry names, started before it ended.
+  The daemon decides whether to alert on the newer run when that run ends.
+  The daemon reads the workflow's newest runs from GitHub as the implement App.
+  GitHub can list the newer run after it reports the cancellation.
+  If the first read succeeds but finds no replacement, the daemon waits eight seconds and reads the list once more.
+  Both reads and the wait share a 20-second limit.
+  If the daemon cannot finish checking for a replacement, it still alerts and includes the reason.
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
   it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).

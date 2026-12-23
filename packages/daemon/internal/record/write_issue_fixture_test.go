@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// writeIssue writes issue through records.PutStanding with the copy of its phase and hold the record
-// already holds, and an issue the record does not hold yet at admitted with no hold: the write of a
-// test that sets an issue's own fields and makes no move of it (recordtest.WriteIssue, which this
-// package's own tests cannot import).
 func writeIssue(ctx context.Context, tx pgx.Tx, records Store, issue Issue) error {
 	var at string
 	var from, reason *string

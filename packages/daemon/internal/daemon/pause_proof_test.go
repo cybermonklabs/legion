@@ -70,12 +70,6 @@ func TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof(t *testing.T) {
 	}
 }
 
-// A confirmation authorizes an unread pod, not a clean read of every head. Both replacement
-// last words must keep a pod covered by a recorded or owed pause stop without using that
-// confirmation. A clean all-head read still replaces it, and an unused hold alone still permits
-// replacement by confirmation. A recorded stop's row lands after the confirmation, as the row of
-// a stop its machine owed lands once a later decision repairs the write. A repeat then warns and
-// keeps the original record, without weakening either replacement fence.
 func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 	t.Parallel()
 	for _, route := range []string{"through_a_process", "by_issue"} {
@@ -161,10 +155,6 @@ func TestNoReaderConfirmationCannotReplaceAPauseStoppedPod(t *testing.T) {
 	}
 }
 
-// A no-reader keep already told the controller about a held pod whose launch waits on it.
-// Once a recorded pause stop covers that pod, confirmation must not reopen the round on each
-// sweep: its unread disk still cannot satisfy the stop's clean-all-head requirement. The person
-// confirms first and the stop's row lands after it; a repeat returns the same record with a warning.
 func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 	t.Parallel()
 	rig := heldWaitingLaunchRig(t, readsNoReader)
@@ -192,24 +182,6 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound(t *testing.T) {
 	wantUnused(t, rig.st, podUpdateIssue, confirmed.ID)
 }
 
-// A round over P, or a launch into the round's pod, whose read of every head of P's disk finds no
-// reader while a recorded stop of a project's pause covers P and a person's confirmation of P
-// holds, keeps P by the round's own keep (keepPodForRound): only a clean read of every head lets
-// such a pod go, so the confirmation decides nothing. The person confirms first, over the round's
-// earlier keep of P (the round) or a decline of P that no path can read (a launch), and the stop's
-// row lands after the confirmation, as the row of a stop its machine owed lands once a later
-// decision repairs the write. A repeat warns and keeps the original record. The keep writes the
-// decline of P again, logs the keep of a stopped pod that no path can read, and ends the round; the
-// confirmation stays unused, and no replacement is recorded, fenced or asked of the runtime. The
-// notices of P were queued once, at the first read of P (store's recordNoReader), so this keep
-// queues none and its notices' case is not read here.
-//
-// control:_no_stop: the round's replacement, and the launch's, goes on by the confirmation, which
-// reads used by the update round.
-//
-// Where a confirmation that holds skips the keep over a pod a stop covers, nothing records or logs
-// the keep: the round's replacement record reads the stop and is fenced, and the round stays open;
-// the launch keeps the pod for the refusal of its read again alone.
 func TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds(t *testing.T) {
 	t.Parallel()
 	for _, at := range []string{"the round", "a launch"} {
@@ -230,12 +202,6 @@ func TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds(t *testing.T)
 	}
 }
 
-// roundOverAConfirmedPodAStopCovers is the round of TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds:
-// the controller's round over P, live in the implementer and the tester, keeps P over its read
-// that found no reader (controllersRoundOverRead); the implementer's turn ends that keep's
-// decline, so the next round's ask reaches its session, and a person confirms; with stop, a stop
-// of the tester in P is recorded after the confirmation. The controller then asks for the round
-// again, and both roles answer it.
 func roundOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	t.Helper()
 	const implementer, tester = claim.RoleImplementer, claim.RoleTester
@@ -268,12 +234,6 @@ func roundOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	rig.wantKeptOverAStopAndAConfirmation(version, confirmed.ID)
 }
 
-// launchOverAConfirmedPodAStopCovers is the launch of TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds:
-// the tester, which the daemon released before the controller's round over P asked it, is
-// launched into P, which no role process runs in (launchRoundOverRead's round), and the launch
-// reads the round (roundPodEndsAtLaunch). Before it, a decline of P that no path can read stands,
-// with its record, as a keep of P records it, and a person confirms; with stop, a stop of the
-// implementer in P is recorded after the confirmation.
 func launchOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	t.Helper()
 	const launching = claim.RoleTester
@@ -322,18 +282,10 @@ func launchOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 	rig.wantKeptOverAStopAndAConfirmation(version, confirmed.ID)
 }
 
-// replacementAsked is whether the runtime was asked to replace the round's pod, whatever it
-// answered: through a process, by issue, or at a launch, and refused by the last word or not.
 func (r *podUpdateRig) replacementAsked() bool {
 	return len(r.podDeletions())+len(r.rt.CallsOf("ReplacePodNotDue"))+len(r.byIssueAsks()) > 0
 }
 
-// wantKeptOverAStopAndAConfirmation holds the rig to the round's keep of P over its read that
-// found no reader, while a recorded stop covers P and the person's confirmation confirmed holds
-// (keepPodForRound): one keep line of a stopped pod that no path can read, naming P and the cause
-// pause_stopped_round_keep; the decline of P that no path can read written again since version,
-// with the one record of P's reads; no replacement recorded, fenced or asked of the runtime; and
-// the confirmation unused.
 func (r *podUpdateRig) wantKeptOverAStopAndAConfirmation(version string, confirmed int64) {
 	r.t.Helper()
 	if kept := loggedMessages(r.t, r.logs.String(), noReaderStoppedKeptLine); len(kept) != 1 || kept[0]["pod"] != podUpdatePod ||

@@ -14,26 +14,6 @@ import (
 
 const clientKind = "Client"
 
-// Connections is every client connection the server has taken since it last started, open and
-// closed, each once, in the order it took them: the server's own record of its connections, which
-// its monitoring endpoint lists at /connz?state=all, read once that record has settled.
-//
-// One read of that listing is no such record just after a client closed a connection. nats-server
-// v2.15.1 takes a closing connection off its list of open ones (closeConnection, client.go 6335)
-// while a goroutine of its own puts it on its list of closed ones (the saveClosedClient that
-// markConnAsClosed starts, client.go 2144, server.go 3660), and nothing orders the two: a read
-// between them finds the connection on neither list, or, the other way round, on both. The count
-// the server keeps of the connections it took is never out of step so: it counts a client
-// connection as it accepts it, before it reads the connection's CONNECT (createClientEx, server.go
-// 3344), and reports the count as varz's total_connections. So Connections reads the two lists
-// until they hold each connection of that count exactly once, the count the same before the read
-// and after it. Its one bound is the test binary's deadline less testwait's margin
-// (testwait.Until), a guard against a record that never settles; its failure names how many
-// connections the server took and how many it listed. The list of closed connections is a ring of
-// the server's last 10,000 (MaxClosedClients), so a test that makes more than that cannot read its
-// whole record here, and a server whose connections keep being made and closed has no settled
-// record at all: read it where the test's own connections are at rest. Each entry is the server's
-// own; a caller reads it and changes nothing.
 func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 	t.Helper()
 	srv := s.natsServer()
@@ -88,7 +68,6 @@ func (r connectionRecord) twice() []uint64 {
 	return ids
 }
 
-// String is what a wait that gave up prints of its last read.
 func (r connectionRecord) String() string {
 	return fmt.Sprintf("the server had taken %d client connections and listed %d, %v of them twice", r.taken, len(r.connections), r.twice())
 }

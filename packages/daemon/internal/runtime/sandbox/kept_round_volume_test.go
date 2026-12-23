@@ -12,19 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// When a kept pod goes before its update round is over, the issue is told that the work its roles
-// did not push is still on the kept volume, and that the next pod of the issue mounts the volume
-// (podWentMessage, from IssueKeepsVolume). That is true only where the issue's next launch keeps
-// the Sandbox. A launch into a Sandbox of another disk shape deletes it with its claim (R3, "a
-// launch into a Sandbox of the other disk shape"): after a change of keep_volume, of
-// microvm.storage_class or of issue_volume, each of which is also a reason for the round itself.
-// A Sandbox that carries the reset mark is deleted by the next launch too (R6). In each case
-// IssueKeepsVolume answers false, so the issue is told that the work its roles did not push is lost.
 func TestIssueKeepsVolumeIsFalseWhereTheNextLaunchReplacesTheVolume(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(childToken)
-	// launched is a kept rig with the child's first pod launched, and a time after its Sandbox was
-	// made, which is a time a round over that pod can have opened at.
 	launched := func(t *testing.T) (*rig, time.Time) {
 		t.Helper()
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
