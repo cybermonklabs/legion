@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -465,13 +466,19 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	const sourceRepo = "example/project"
 	const targetRepo = "example/receiving-team"
 	setDefaultRepository(t, rig.handler, "WORK", sourceRepo)
+	sourceAdvance := createTestPriority(t, rig.handler, map[string]any{
+		"id": "original-goal", "title": "Original goal", "owner": "alice",
+	}, "alice").ID
+	requireWorkEngineStatus(t, dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+parent,
+		map[string]any{"priority": 0, "advances": []string{sourceAdvance}}, "alice"), http.StatusOK)
 	issue := createChildIssue(t, rig.handler, "WORK", parent, "Keep the original record").Key
-	target := createChildIssue(t, rig.handler, "WORK", parent, "Receiving team").Key
-	targetPatch := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+target,
-		map[string]any{"repo": targetRepo}, "alice")
-	requireWorkEngineStatus(t, targetPatch, http.StatusOK)
-	if got := decodeBody[model.Issue](t, targetPatch).ResolvedRepo; got == nil || *got != targetRepo {
-		t.Fatalf("the receiving issue does not resolve to %q: %s", targetRepo, targetPatch.Body)
+	receiving := createAdvancingIssue(t, rig.handler, map[string]any{
+		"project": "WORK", "title": "Receiving team", "repo": targetRepo, "priority": 3,
+	}, "alice")
+	target := receiving.Key
+	if receiving.ResolvedRepo == nil || *receiving.ResolvedRepo != targetRepo ||
+		receiving.ResolvedPriority == nil || *receiving.ResolvedPriority != 3 {
+		t.Fatalf("the receiving issue needs a different repository and priority: %+v", receiving)
 	}
 	loadSource := func() model.Issue {
 		t.Helper()
@@ -483,6 +490,7 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	if before.Repo != nil || before.ResolvedRepo == nil || *before.ResolvedRepo != sourceRepo {
 		t.Fatalf("the source must inherit %q before handover: %+v", sourceRepo, before)
 	}
+	requireInheritedWorkMetadata(t, before, 0, sourceAdvance)
 	token := liveNamedToken(caller.jkt)
 	token.Session, token.Projects = "outgoing-owner", []string{"WORK"}
 	rig.broker.Says(token.Session, token)
@@ -515,6 +523,7 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	if got := *after.ResolvedRepo; got != sourceRepo {
 		t.Fatalf("handover changed resolved_repo from %q to %q", sourceRepo, got)
 	}
+	requireKeptWorkMetadata(t, before, after)
 	read := func(actor string) *httptest.ResponseRecorder {
 		return rig.serve(caller.presenting(t, http.MethodGet, path+"/work-record", actor, nil))
 	}
@@ -532,26 +541,58 @@ func TestAWorkingIssueChangesManagersOnlyAfterItsHolderAcknowledges(t *testing.T
 	}
 }
 
+func requireInheritedWorkMetadata(t *testing.T, issue model.Issue, priority int, advance string) {
+	t.Helper()
+	if issue.Priority != nil || issue.ResolvedPriority == nil || *issue.ResolvedPriority != priority ||
+		!slices.Contains(issue.Advances, model.IssueAdvance{ID: advance, Inherited: true}) {
+		t.Fatalf("the source must inherit priority %d and advances %q: %+v", priority, advance, issue)
+	}
+}
+
+func requireKeptWorkMetadata(t *testing.T, before, after model.Issue) {
+	t.Helper()
+	if after.ResolvedPriority == nil {
+		t.Errorf("adoption cleared the source's resolved priority %d", *before.ResolvedPriority)
+	} else if *after.ResolvedPriority != *before.ResolvedPriority {
+		t.Errorf("adoption changed resolved priority from %d to %d", *before.ResolvedPriority, *after.ResolvedPriority)
+	}
+	for _, advance := range before.Advances {
+		if !slices.ContainsFunc(after.Advances, func(got model.IssueAdvance) bool { return got.ID == advance.ID }) {
+			t.Errorf("adoption lost advances %q: got %+v", advance.ID, after.Advances)
+		}
+	}
+}
+
 func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 	t.Parallel()
 	rig, caller, parent, revision := newWorkLedgerRigOn(t, testServerOptions{parentStatusRuleProjects: []string{"WORK"}})
 	const sourceRepo = "example/project"
 	const parentRepo = "example/receiving-team"
 	setDefaultRepository(t, rig.handler, "WORK", sourceRepo)
+	sourceAdvance := createTestPriority(t, rig.handler, map[string]any{
+		"id": "source-goal", "title": "Source goal", "owner": "alice",
+	}, "alice").ID
+	parentAdvance := createTestPriority(t, rig.handler, map[string]any{
+		"id": "receiving-goal", "title": "Receiving goal", "owner": "alice",
+	}, "alice").ID
+	origin := createAdvancingIssue(t, rig.handler, map[string]any{
+		"project": "WORK", "title": "Source team", "priority": 2, "advances": []string{sourceAdvance},
+	}, "alice")
 	parentPatch := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+parent,
-		map[string]any{"repo": parentRepo, "labels": []string{"legion"}}, "alice")
+		map[string]any{"repo": parentRepo, "labels": []string{"legion"}, "priority": 3, "advances": []string{parentAdvance}}, "alice")
 	requireWorkEngineStatus(t, parentPatch, http.StatusOK)
 	if got := decodeBody[model.Issue](t, parentPatch).ResolvedRepo; got == nil || *got != parentRepo {
 		t.Fatalf("the receiving issue does not resolve to %q: %s", parentRepo, parentPatch.Body)
 	}
 	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "WORK", "title": "Unstarted work",
+		"project": "WORK", "title": "Unstarted work", "parent": origin.Key,
 	}, "alice")
 	requireWorkEngineStatus(t, created, http.StatusCreated)
 	before := decodeBody[model.Issue](t, created)
 	if before.Repo != nil || before.ResolvedRepo == nil || *before.ResolvedRepo != sourceRepo {
 		t.Fatalf("the source must inherit %q before take-in: %s", sourceRepo, created.Body)
 	}
+	requireInheritedWorkMetadata(t, before, 2, sourceAdvance)
 	child := before.Key
 	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode = 'a2',
 		status = case when key = $1 then 'triage' else 'in_progress' end where key in ($1, $2)`, child, parent); err != nil {
@@ -567,6 +608,9 @@ func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 		})), http.StatusOK)
 
 	childIssuePath := "/api/v1/issues/" + child
+	requireP0Refusal(t, rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{
+		"parent": parent, "priority": 0,
+	})))
 	moved := rig.serve(caller.presenting(t, http.MethodPatch, childIssuePath, "architect", map[string]any{"parent": parent}))
 	requireWorkEngineStatus(t, moved, http.StatusOK)
 	admissionInput := decodeBody[model.Issue](t, moved)
@@ -581,6 +625,10 @@ func TestTakeInLeavesTheChildFreeToStartAndReport(t *testing.T) {
 	}
 	if got := *admissionInput.ResolvedRepo; got != sourceRepo {
 		t.Fatalf("take-in changed resolved_repo from %q to %q", sourceRepo, got)
+	}
+	requireKeptWorkMetadata(t, before, admissionInput)
+	if !slices.Contains(admissionInput.Advances, model.IssueAdvance{ID: parentAdvance, Inherited: true}) {
+		t.Errorf("the child does not advance the receiving team's goal: %+v", admissionInput.Advances)
 	}
 
 	childPath := "/api/v2/issues/" + child

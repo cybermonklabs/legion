@@ -46,7 +46,7 @@ function attemptsByTask(record: EngineWorkRecord): Map<string, Map<string, WorkA
   return tasks;
 }
 
-function pendingProductionVerification(checks: readonly CheckBlock[]): ReactNode {
+function verificationNotPassed(checks: readonly CheckBlock[]): ReactNode {
   const rows: ReactNode[] = [];
   for (const check of checks) {
     if (check.when !== "after_merge" && check.when !== "default_branch") continue;
@@ -58,7 +58,7 @@ function pendingProductionVerification(checks: readonly CheckBlock[]): ReactNode
       </li>
     );
   }
-  return rows.length === 0 ? null : <ul aria-label="Pending production verification">{rows}</ul>;
+  return rows.length === 0 ? null : <ul aria-label="Verification not passed">{rows}</ul>;
 }
 
 export function EngineWorkTasks({
@@ -102,7 +102,7 @@ export function EngineWorkTasks({
       </p>
     );
   } else {
-    verification = pendingProductionVerification(results.data.checks ?? []);
+    verification = verificationNotPassed(results.data.checks ?? []);
   }
   const attempts = attemptsByTask(record);
   return (

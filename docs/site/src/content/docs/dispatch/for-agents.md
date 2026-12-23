@@ -169,11 +169,13 @@ If another issue holds the claim or the source is not ready, the start refusal n
 To take in an unclaimed issue, set its parent with `dispatch issue-update --issue CHILD --parent PARENT`.
 Changing the parent leaves the issue unclaimed.
 Its own architect claims it when it starts.
-Dispatch keeps the issue's resolved repository if it already has one.
 
 For a handover of live work, its current architect records `handover_acknowledge` with the receiving `parent_issue`.
 The receiving architect then changes the issue's parent with `dispatch issue-update`.
-Dispatch transfers the claim and keeps the issue's resolved repository, work record, and pull request bindings.
+Dispatch transfers the claim and keeps the issue's work record and pull request bindings.
+
+Taking in work or accepting a handover keeps the issue's existing resolved repository and priority.
+It also keeps the issue's existing `advances` relations.
 
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.
 If Dispatch refuses the close, it lists each unmet condition. A managing parent's architect

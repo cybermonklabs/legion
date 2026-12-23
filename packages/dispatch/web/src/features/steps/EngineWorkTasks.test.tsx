@@ -165,7 +165,7 @@ test("the parent plan and child steps show the same original attempts without gr
     expect(checks.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "integration: stale",
     ]);
-    const pending = within(view.getByRole("list", { name: "Pending production verification" }));
+    const pending = within(view.getByRole("list", { name: "Verification not passed" }));
     expect(pending.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Smoke test the production deployment: Cannot tell",
       "Verify the upgrade after merge: No result",

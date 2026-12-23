@@ -645,6 +645,17 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
+	parentChanged := parentProvided && !stringPointersEqual(before.Parent, parent)
+	var adoption workAdoption
+	if parentChanged && parent != nil && !closes {
+		adoption, err = readWorkAdoption(ctx, tx, call.writer, &before, *parent, move.after.priority, priorityProvided)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if adoption.priority != nil {
+			move.setAfter(passedDownPriority(key, adoption.priority, nil, nil))
+		}
+	}
 	// Check explicit P0 first against the issue's own priority, then moves and clears
 	// against the effective priority held still by the dependency lock. These are the
 	// first refusals that read the issue. Recheck a controller grant in the write phase.
@@ -754,11 +765,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		afterParent = parent
 	}
 	statusChanged := input.Status != nil && before.Status != status
-	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
-	var adoption workAdoption
-	if parentChanged && parent != nil && !closing {
-		adoption, err = adoptWork(ctx, tx, call.writer, before, *parent, repoProvided)
-		if err != nil {
+	if adoption.receiving && !closing {
+		if err := adoption.adoptWork(ctx, tx, call.writer.actor, &before, *parent, repoProvided); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -809,10 +817,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// writeIssueAdvances), so two writes of one issue decide the rule one after the other rather
 	// than together. Its read is a plain one, so the rule holds no transaction id.
 	var heldAdvances []string
-	if input.Advances != nil {
+	writeAdvances := input.Advances != nil || len(adoption.advances) != 0
+	if writeAdvances {
 		heldAdvances = ownAdvances(before.Advances)
-		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
-			return issueWriteResult{}, err
+		if input.Advances != nil {
+			if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
+				return issueWriteResult{}, err
+			}
+		} else {
+			advances = heldAdvances
+		}
+		for _, id := range adoption.advances {
+			if !slices.Contains(advances, id) {
+				advances = append(advances, id)
+			}
 		}
 	}
 	// The default assignee of the issue's project, for an assignee move that leaves one side
@@ -877,6 +895,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if priorityProvided {
 		set("priority", priority)
+	} else if adoption.priority != nil {
+		set("priority", adoption.priority)
 	}
 	if assigneeProvided {
 		set("assignee", assignee)
@@ -1046,7 +1066,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if input.Advances != nil {
+	if writeAdvances {
 		if err := writeIssueAdvances(ctx, tx, key, heldAdvances, advances, actor, s.clock().Now().UTC()); err != nil {
 			return issueWriteResult{}, err
 		}

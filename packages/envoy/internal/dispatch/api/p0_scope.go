@@ -209,22 +209,29 @@ func readPriorityMove(ctx context.Context, q queryer, key string, write p0Write)
 	if write.namesParent {
 		parent = write.parent
 	}
+	var after passedDown
 	if own != nil || parent == nil {
-		move.after = passedDownPriority(key, own, nil, nil)
+		after = passedDownPriority(key, own, nil, nil)
 	} else {
 		above, _, err := readIssuePriorityStanding(ctx, q, *parent)
 		if err != nil {
 			return priorityMove{}, err
 		}
-		move.after = passedDownPriority(*parent, above.own, above.resolved, above.from)
+		after = passedDownPriority(*parent, above.own, above.resolved, above.from)
 	}
+	move.setAfter(after)
+	return move, nil
+}
+
+func (move *priorityMove) setAfter(after passedDown) {
+	move.after = after
+	move.changed = move.changed[:0]
 	if !intPointersEqual(move.before.priority, move.after.priority) {
 		move.changed = append(move.changed, "resolved_priority")
 	}
 	if !stringPointersEqual(move.before.from, move.after.from) {
 		move.changed = append(move.changed, "priority_from")
 	}
-	return move, nil
 }
 
 // issuePriorityStanding is what the p0 checks read of one issue: its own priority, its parent, the
