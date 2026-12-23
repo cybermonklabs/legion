@@ -41,24 +41,16 @@ const (
 	// nativeClockShard names the importer packages a run builds (nativeClockShardOf); unset, it
 	// builds them all.
 	nativeClockShard = "NATIVE_CLOCK_SHARD"
-	// nativeClockCPUs is the CPUs the nested build runs on, the test target's cpu tag.
+	// nativeClockCPUs is the CPUs the nested build hands its actions, and the go commands' GOMAXPROCS.
 	nativeClockCPUs = "2"
 )
 
 // nativeClockShardOf is the shard that builds importer package pkg: each package is in exactly one,
-// so the shards together build every importer the scenario derives. The dispatch packages build
-// in two shards, split at the first letter of the path below internal/dispatch: in one, they take
-// most of a large test's 900 s on a CI runner.
+// so the shards together build every importer the scenario derives.
 func nativeClockShardOf(pkg string) string {
-	const dispatch = "packages/envoy/internal/dispatch"
-	if rest, under := strings.CutPrefix(pkg, dispatch+"/"); under || pkg == dispatch {
-		if rest < "g" {
-			return "dispatch-a-f"
-		}
-		return "dispatch-g-z"
-	}
 	for _, shard := range []struct{ name, dir string }{
 		{"cipher", "packages/envoy/internal/cipher"},
+		{"dispatch", "packages/envoy/internal/dispatch"},
 		{"infra", "packages/envoy/infra"},
 	} {
 		if pkg == shard.dir || strings.HasPrefix(pkg, shard.dir+"/") {

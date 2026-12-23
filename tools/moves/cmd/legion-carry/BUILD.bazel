@@ -128,10 +128,12 @@ go_module_proxy(
 # and together they build every Go target the scenario derives. Each declares every input its
 # nested Bazel reads: that Bazel, the fixture commit, the repository cache of the fixture's module
 # graph and the fixture's Go SDK, and its Go modules, so it runs in the sandbox with no network and
-# Bazel's cache answers it while none of them changes. Each reserves the peak memory, in MB, that
-# its process tree held in sizing run 51234190014 on an arm64 CI runner, and a tenth more, as
-# .bazelrc's local_resources note asks; the dispatch and infra shards' is more than a CI leg hands
-# out at once, so each of them runs alone.
+# Bazel's cache answers each test while none of them changes. Each reserves the larger peak memory,
+# in MB, that its process tree held in sizing runs 51234190014 and 51247578067 on an arm64 CI
+# runner, and a tenth more, as .bazelrc's local_resources note asks; the dispatch and infra
+# shards' is more than a CI leg hands out at once, so each of them runs alone. Each reserves four
+# CPUs: its nested build runs two actions at once, but the tree's CPU use, Bazel's server and
+# Gazelle beside those actions, reached 3.7 CPUs over 30 s in those runs.
 [
     go_test_part(
         name = "native_clock_%s_test" % shard,
@@ -166,15 +168,14 @@ go_module_proxy(
             "NATIVE_CLOCK_SHARD": shard,
         },
         tags = [
-            "cpu:2",
+            "cpu:4",
             "resources:memory:%d" % memory,
         ],
         tools = ["git"],
     )
     for shard, memory in [
         ("cipher", 6112),
-        ("dispatch-a-f", 11774),
-        ("dispatch-g-z", 11774),
+        ("dispatch", 11774),
         ("infra", 13681),
         ("other", 5922),
     ]
