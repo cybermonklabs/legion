@@ -885,14 +885,34 @@ local macro "prove_failure_points " n:Lean.Parser.Tactic.elimTarget "," b:Lean.P
 private theorem firstBootInputs (bad : Bool) (n : Nat) (early : n < 8) : BootInputPoint bad n := by
   prove_failure_points n, bad
 
-private theorem firstTrialInputs (bad : Bool) (n : Nat) (lower : 8 ≤ n) (upper : n < 18) : BootInputPoint bad n := by
+private theorem firstTrialBeforeTick (bad : Bool) (n : Nat) (lower : 8 ≤ n) (upper : n < 13) :
+    BootInputPoint bad n := by
   prove_failure_points n, bad
+
+private theorem secondTrialBeforeRetry (bad : Bool) (n : Nat) (lower : 13 ≤ n) (upper : n < 18) :
+    BootInputPoint bad n := by
+  prove_failure_points n, bad
+
+private theorem firstTrialInputs (bad : Bool) (n : Nat) (lower : 8 ≤ n) (upper : n < 18) : BootInputPoint bad n := by
+  by_cases first : n < 13
+  · exact firstTrialBeforeTick bad n lower first
+  · exact secondTrialBeforeRetry bad n (by omega) upper
 
 private theorem parentReadyInputs (bad : Bool) (n : Nat) (lower : 18 ≤ n) (upper : n < 26) : BootInputPoint bad n := by
   prove_failure_points n, bad
 
-private theorem childReadyInputs (bad : Bool) (n : Nat) (lower : 26 ≤ n) (upper : n < 34) : BootInputPoint bad n := by
+private theorem childConnectInputs (bad : Bool) (n : Nat) (lower : 26 ≤ n) (upper : n < 30) :
+    BootInputPoint bad n := by
   prove_failure_points n, bad
+
+private theorem childWaitInputs (bad : Bool) (n : Nat) (lower : 30 ≤ n) (upper : n < 34) :
+    BootInputPoint bad n := by
+  prove_failure_points n, bad
+
+private theorem childReadyInputs (bad : Bool) (n : Nat) (lower : 26 ≤ n) (upper : n < 34) : BootInputPoint bad n := by
+  by_cases connects : n < 30
+  · exact childConnectInputs bad n lower connects
+  · exact childWaitInputs bad n (by omega) upper
 
 private theorem grantNoticeInputs (bad : Bool) (n : Nat) (upper : n < 7) : NoticeInputPoint bad n := by
   prove_failure_points n, bad
@@ -1151,11 +1171,11 @@ private theorem enqueueWritesRaw {s t : TimedFleet.State} {key : ParentDutyKey}
     s.fleet.engine.pending key = none ∧ ∃ owed, t.fleet.engine.pending key = some owed := by
   cases raw
   cases ‹Fleet.Step _ _ (.engine (.enqueue _)) _›
-  cases ‹V7.Step _ _ (.enqueue _) _› with
-  | overdueChild _ now _ deadline _ _ _ _ _ _ fresh =>
-    exact ⟨fresh, ⟨now, deadline⟩, by simp [TimedFleet.State.afterBase, put]⟩
-  | reportRepeatedFailure now _ deadline _ _ _ _ _ fresh =>
-    exact ⟨fresh, ⟨now, deadline⟩, by simp [TimedFleet.State.afterBase, put]⟩
+  cases ‹V7.Step _ _ (.enqueue _) _›
+  all_goals
+    refine ⟨by assumption, ?_⟩
+    simp only [TimedFleet.State.afterBase, put, ite_eq_left rfl]
+    exact ⟨_, rfl⟩
 
 private theorem enqueueAccepted {rules : Rules} {s : RuleRunner.State} {after : TimedFleet.State} {key : ParentDutyKey}
     (cfg : s.native.limits = some {}) (raw : TimedFleet.Step s.fleet .daemon (enqueue key) after)
