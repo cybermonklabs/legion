@@ -1,7 +1,8 @@
 import Engine.Proofs.R9A.Reports
-import Engine.Proofs.R9A.SessionRecovery
+import Engine.Proofs.R9ARecovery.DecisionControl
 import Engine.Proofs.R9ARecovery.DecisionEffect
 import Engine.Proofs.R9ARecovery.FailureGate
+import Engine.Proofs.R9ARecovery.FailureHistory
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
