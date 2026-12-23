@@ -71,7 +71,8 @@ func holdIDOf(got *holdrecord.RouteError) string {
 // signing order disagree across histories, so each restore is refused, and the refusal names the
 // hand repair, since no held restore of the hold is admitted either. A refusal advises the held
 // restore only when the route admits it.
-func forkRows(t *testing.T) {
+func TestHoldJournalForkedHistory(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	stored := func(t *testing.T, r rig) (int64, string, string) {
 		t.Helper()

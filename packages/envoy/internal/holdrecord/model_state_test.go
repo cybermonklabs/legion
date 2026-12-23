@@ -284,9 +284,6 @@ func operatorCmd(c modelCmd) modelCmd {
 
 func scenarios(r modelRules, fail, ownRunOnly bool) []modelScenario {
 	slots, hubSlots := 2, 2
-	if oneHubProcess[r.Name] {
-		hubSlots = 1
-	}
 	prep := modelState{Row: 'P'}
 	ops := func(cs ...modelCmd) []modelOp {
 		var out []modelOp

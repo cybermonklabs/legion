@@ -53,7 +53,8 @@ func signedMove(t *testing.T, r rig, expectedGen uint64, phase natsgrant.Operato
 // a row signed further than it from the broker's clock, or further than it before the latest row
 // the broker took, is refused 409 clock_skew before it is written, so the table is unchanged and
 // no client is refused; a row within it is stored.
-func clockRows(t *testing.T) {
+func TestHoldJournalClockSkew(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	table := func(t *testing.T, r rig) (int64, string) {
 		t.Helper()

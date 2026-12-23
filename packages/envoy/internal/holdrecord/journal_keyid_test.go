@@ -18,7 +18,8 @@ import (
 // entry, the key id that signed it and the step-4 repair, not a fork or a cut log, and listing the
 // key again, verify-only, stores the restore. A journal the new key wrote last over a hold that
 // began under the old key is that journal when the old key leaves the list before step 4.
-func keyIDRows(t *testing.T) {
+func TestHoldJournalRemovedVerificationKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	newKey := func(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
 		t.Helper()

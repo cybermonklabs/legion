@@ -191,11 +191,9 @@ func last(t *testing.T, d holdrecord.Done) holdrecord.Operation {
 
 var twoDisks = map[string]string{"step1_disk_id.A": "1", "step1_disk_id.B": "2"}
 
-// The hold's client and its journal on the broker's own routes over Postgres: every command is
-// admitted and journaled as the hold's design states, every refusal is the one it names, and every
-// answer is verified. Each row runs on a schema of its own.
-func TestTheHoldJournal(t *testing.T) {
-	ctx := context.Background()
+func TestHoldJournalRoutes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	t.Run("DeleteCohort deletes the cohort in prepare and is refused in held", func(t *testing.T) {
 		r := newRig(t)
@@ -267,6 +265,12 @@ func TestTheHoldJournal(t *testing.T) {
 			t.Fatalf("MoveRow at a stale gen answered %v, want 409 gen_mismatch carrying the verified current row", err)
 		}
 	})
+
+}
+
+func TestHoldJournalAdmission(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	t.Run("Admit refuses a command its workflow does not admit and writes nothing", func(t *testing.T) {
 		r := newRig(t)
@@ -379,6 +383,12 @@ func TestTheHoldJournal(t *testing.T) {
 			release(t, c, holdID)
 		}
 	})
+
+}
+
+func TestHoldJournalCompletion(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	t.Run("AppendDone and AppendStop write at the record's gen and need the command's intent", func(t *testing.T) {
 		r := newRig(t)
@@ -532,6 +542,12 @@ func TestTheHoldJournal(t *testing.T) {
 		refused(t, "the rerun's Admit on the completed record", err, holdrecord.ErrAlreadyDone, "complete")
 	})
 
+}
+
+func TestHoldJournalRecordVerification(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
 	t.Run("Journal returns the verified record", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -591,6 +607,12 @@ func TestTheHoldJournal(t *testing.T) {
 			t.Fatalf("the row moved from %+v to %+v", current, after)
 		}
 	})
+
+}
+
+func TestHoldJournalRowRestore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	t.Run("a row restored held keeps a completed record complete, and hold release releases", func(t *testing.T) {
 		r := newRig(t)
@@ -705,6 +727,12 @@ func TestTheHoldJournal(t *testing.T) {
 		}
 	})
 
+}
+
+func TestHoldJournalBootstrapAndVerificationKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
 	// Bootstrap writes the first row, gen 1, released, no hold id, once. With the row there it
 	// answers row_exists; with the row deleted mid-hold, the log holds entries, and it answers the
 	// route's 409 as it is, a RestoreGenError naming restore_gen, writing nothing.
@@ -760,6 +788,12 @@ func TestTheHoldJournal(t *testing.T) {
 			t.Fatalf("VerifyKeys answered %v after the caller's change, want the rig's one key", again)
 		}
 	})
+
+}
+
+func TestHoldJournalHubRestore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	t.Run("in hub-restore the census needs a done prove", func(t *testing.T) {
 		r := newRig(t)
@@ -840,7 +874,11 @@ func TestTheHoldJournal(t *testing.T) {
 		}
 	})
 
-	hubAbortRows(t)
+}
+
+func TestHoldJournalCutoverRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	t.Run("a pending convert makes every other command busy until its rerun finishes", func(t *testing.T) {
 		r := newRig(t)
@@ -901,6 +939,12 @@ func TestTheHoldJournal(t *testing.T) {
 		}
 	})
 
+}
+
+func TestHoldJournalReleaseRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
 	t.Run("hold release killed after its admission runs again and releases", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
@@ -913,6 +957,12 @@ func TestTheHoldJournal(t *testing.T) {
 			t.Fatalf("the row is %s after the rerun", after.Phase)
 		}
 	})
+
+}
+
+func TestHoldJournalCompletedCommands(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
 
 	t.Run("after a complete cutover replay is already done", func(t *testing.T) {
 		r := newRig(t)
@@ -959,27 +1009,4 @@ func TestTheHoldJournal(t *testing.T) {
 		run(t, c, "h-oneclaim", cmd("streams census"), nil, nil)
 		release(t, c, "h-oneclaim")
 	})
-
-	wayOutRows(t)
-	answerRows(t)
-	replicaRows(t)
-	rowFloorRows(t)
-	prepareRestoreRows(t)
-	restoreLogRows(t)
-	readerRows(t)
-	prepareAbortRows(t)
-	historyRows(t)
-	clockRows(t)
-	restoreJournalRows(t)
-	endedHoldRows(t)
-	forkRows(t)
-	keyRotationRows(t)
-	repairRows(t)
-	strictEndRows(t)
-	residualRows(t)
-	keyIDRows(t)
-	journalBindingRows(t)
-	rotationRows(t)
-	normalEndRows(t)
-	everyEndingRows(t)
 }

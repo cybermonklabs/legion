@@ -47,7 +47,8 @@ func rowRead(req *http.Request) bool {
 // the error's class. An error is printed and logged, and a body the client cannot read may hold
 // anything, a record's value among it. Each fails while an error copies the body, the code it
 // does not know, json's decoder error or the row's signed_at into its text.
-func answerRows(t *testing.T) {
+func TestHoldJournalAnswerErrors(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("a refusal names its method, route, status and a known code, and quotes nothing of its body", func(t *testing.T) {

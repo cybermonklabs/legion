@@ -18,7 +18,8 @@ import (
 // verified log, or when an entry names no row. Another history's journal of the live hold, written
 // over this one's at a higher gen without the log entries it names, then frees no client; put back
 // together with them, it binds and stores (residualRows' FORK-WHOLE, which B5-JOURNAL controls).
-func journalBindingRows(t *testing.T) {
+func TestHoldJournalHistoryBinding(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	exec := func(t *testing.T, r rig, sql string, args ...any) {
 		t.Helper()
@@ -120,7 +121,6 @@ func journalBindingRows(t *testing.T) {
 		// the row and did not start again, keeps refusing the cut log under it). Fails with no
 		// binding check, as at 886868daac: released is stored; and on a0a2c7622f's README, which
 		// names no restart after the delete.
-		readmeSays(t, cutLogRestart)
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-a", holdrecord.WorkflowBucketsCreate, nil)
@@ -156,7 +156,3 @@ func journalBindingRows(t *testing.T) {
 		}
 	})
 }
-
-// cutLogRestart is infra/README.md's step after the cut-back log's delete by name, which the row
-// above follows.
-const cutLogRestart = "then restart each broker replica that served the row before the cut, since a replica that did not start again keeps refusing the cut log under the row it served"

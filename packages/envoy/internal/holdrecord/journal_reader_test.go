@@ -10,7 +10,8 @@ import (
 
 // readerRows are TestTheHoldJournal's rows of the journal's reader (Done.Latest, Entry.Left): what
 // the writers wrote reads back typed, so no caller reads the journal's strings itself.
-func readerRows(t *testing.T) {
+func TestHoldJournalRecordReader(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("each stop's record of what it left round-trips through the reader, LeftUnchanged included", func(t *testing.T) {

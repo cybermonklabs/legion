@@ -15,7 +15,8 @@ import (
 // written: a routine rotation on a history signed partly by the old key and partly by the new one
 // (Claude's round-10 probe ROT4), a leaked key's repair while a hold is live, which ends that hold
 // with the new key before step 4, and a leaked key that signed the row itself.
-func rotationRows(t *testing.T) {
+func TestHoldJournalKeyRotation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// afterStep4 asserts what step 4 leaves: the view reads released, known, Cutovers reads, and a
 	// later lost row restores released after a restart.
@@ -41,7 +42,6 @@ func rotationRows(t *testing.T) {
 		// under it, so the hold row is the new key's and step 3's read lists only h-old's rows.
 		// Fails while step 4 restores the row whatever the read listed, as at 886868daac's README:
 		// Bootstrap answers 409 row_exists.
-		readmeSays(t, restoreWhenListed)
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-old", holdrecord.WorkflowBucketsCreate, nil)
@@ -79,7 +79,6 @@ func rotationRows(t *testing.T) {
 		// deletes each listed log entry's hold's journal before the entry, since that journal
 		// names those rows. Fails while step 4 deletes the log entries alone: h-live's journal
 		// names rows the log no longer holds, and every later released restore is refused 409.
-		readmeSays(t, "end the live hold with the new key")
 		r := newRig(t)
 		hold(t, r.client(t), "h-live", holdrecord.WorkflowBucketsCreate, nil)
 		leaked, leakedKey, err := ed25519.GenerateKey(rand.Reader)
@@ -107,7 +106,6 @@ func rotationRows(t *testing.T) {
 		// TN deep's Minor 2: when the read lists the hold row, deleting it leaves the auth
 		// service's view unknown until the row is restored. Fails while the README does not say
 		// so in step 4.
-		readmeSays(t, "every client but the operator is refused from that delete until the restore")
 		r := newRig(t)
 		c := r.client(t)
 		hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)

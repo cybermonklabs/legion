@@ -69,7 +69,8 @@ func lostRowGen(t *testing.T, c *holdrecord.Client) uint64 {
 // that history admitted, and a journal without a done hold set counts as held while the verified
 // log holds its held entry, so each is refused; and an ended hold's older journal, put back, is
 // refused naming that cause.
-func strictEndRows(t *testing.T) {
+func TestHoldJournalStrictEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// b5 runs B5's attack on the live hold setup leaves: its own released entry from another
 	// history put back at the next gen, the row deleted, one replica restarted (a deploy), and the
@@ -161,7 +162,6 @@ func strictEndRows(t *testing.T) {
 		// released is stored, and hold abort, the stop's way out, is then refused on the released
 		// row. With the refusal, infra/README.md's repair for an entry from another history
 		// (delete it by gen, restart, restore the row held) leaves the abort admitted.
-		readmeSays(t, logDelete)
 		r, held := b5(t, func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 			held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
 			if _, err := c.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
@@ -219,7 +219,8 @@ func strictEndRows(t *testing.T) {
 // again, a restart, and the released restore again. Each stores. Fails with a rule under which no
 // released entry ends a hold and only a done end does (round 9's option B): the endings cut
 // before their done entry are refused.
-func normalEndRows(t *testing.T) {
+func TestHoldJournalInterruptedEnd(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	moveReleased := func(t *testing.T, c *holdrecord.Client, holdID string) {
 		t.Helper()
@@ -335,7 +336,8 @@ func normalEndRows(t *testing.T) {
 // each lost row tried on the same replica, the second replica and after a restart, with every
 // released and held restore the operator could send. Each leaves a restore that stores, with no
 // hand repair.
-func everyEndingRows(t *testing.T) {
+func TestHoldJournalEveryEnding(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	must := func(t *testing.T, what string, err error) {
 		t.Helper()

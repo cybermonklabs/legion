@@ -50,7 +50,8 @@ func putJournalBack(t *testing.T, r rig, holdID string, j savedJournal) {
 // entry naming it, at any gen, while the journal shows hold release's or hold abort's intent as
 // that command's latest entry and no other intent pending (strictEndRows); a later hold's prepare
 // shows nothing (forkRows). A hold_mismatch names only a hold a verified row or log entry names.
-func endedHoldRows(t *testing.T) {
+func TestHoldJournalEndedHoldRestore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	stored := func(t *testing.T, r rig) (int64, string) {
 		t.Helper()

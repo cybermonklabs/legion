@@ -14,7 +14,8 @@ import (
 // restored released (ReleasedPrepareAbort): hold abort is admitted on that row while the journal
 // shows prepare, its cohort delete is admitted there, and its done entry ends the journal. A
 // released row whose journal shows anything else, or no journal, deletes nothing.
-func prepareAbortRows(t *testing.T) {
+func TestHoldJournalAbortFromRestoredPrepare(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	cohort := json.RawMessage(`{"raised":["a"]}`)
 

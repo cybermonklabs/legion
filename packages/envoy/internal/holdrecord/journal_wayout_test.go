@@ -16,7 +16,8 @@ import (
 // prove, after a stopped census, after the proven disk is lost, and after a crash before the
 // release. TestTheHoldJournal runs them in its own order of rows. Each row runs on a schema of its
 // own.
-func hubAbortRows(t *testing.T) {
+func TestHoldJournalHubAbort(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	t.Run("hub-restore's hold abort: before a prove it completes, after one it is excluded, refused it stops", func(t *testing.T) {
 		r := newRig(t)
@@ -190,7 +191,8 @@ func hubAbortRows(t *testing.T) {
 // wayOutRows are TestTheHoldJournal's rows of the way out of a command that fails, the buckets
 // backup, the records floor and the end of the hold, which it runs last. Each row runs on a schema
 // of its own.
-func wayOutRows(t *testing.T) {
+func TestHoldJournalStoppedCommandRecovery(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	// A buckets command that fails for good after its intent must not wedge the hold: its stop
 	// ends the intent and records what it left, and hold abort ends the hold with that record.

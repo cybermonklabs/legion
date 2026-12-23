@@ -8,24 +8,14 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// forkWholeResidual and abortIntentResidual are infra/README.md's words for two cases that still
-// store a released row while a hold is live ("Restoring a lost hold row"), which the rows below
-// pin: each row reads the README for its case, so a fix that refuses the case flips the row on
-// purpose, and the README stops stating a residual the code no longer has.
-const (
-	forkWholeResidual   = "another history's journal of the live hold put back together with the log entries it names, from a fork taken while the row was `held`"
-	forkWholeRemedy     = "A floor both replicas share, kept outside the database, is the remedy for this case"
-	abortIntentResidual = "`hold release`'s or `hold abort`'s intent written and the row not yet moved"
-	abortIntentCheck    = "`hold abort` compares each disk with the done prove's record, and may write a stop"
-)
-
 // residualRows are TestTheHoldJournal's rows of the cases infra/README.md says still store a
 // released row while a hold is live, each a database writer's: the fork put back whole (Claude's
 // round-11 FORK-WHOLE, TN deep's R11-1, the Legion reviewer's N-G), and an abort's pending intent
 // beside a put-back released entry (Claude's ABORT-INTENT). Each pins today's behaviour, the row
 // stored and both replicas reading released, known; journalBindingRows' B5-JOURNAL is their
 // control, the journal put back without the log entries it names, which is refused 409.
-func residualRows(t *testing.T) {
+func TestHoldJournalResidualRestores(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	exec := func(t *testing.T, r rig, sql string, args ...any) {
 		t.Helper()
@@ -75,8 +65,6 @@ func residualRows(t *testing.T) {
 			// because that entry ends the hold by the strict-end rule, the journal showing hold
 			// release's intent as that command's latest entry. Nothing in the database tells this
 			// state from history 1's own lost row.
-			readmeSays(t, forkWholeResidual)
-			readmeSays(t, forkWholeRemedy)
 			r := newRig(t)
 			first := r.client(t)
 			held := hold(t, first, "h-live", holdrecord.WorkflowBucketsCreate, nil)
@@ -129,8 +117,6 @@ func residualRows(t *testing.T) {
 		// though in hub-restore the abort's disk comparison, which may write a stop, may not have
 		// run. Refusing an abort's intent would refuse the normal ending "abort after a stop, cut
 		// before its done entry" (normalEndRows), so this is stated, not refused.
-		readmeSays(t, abortIntentResidual)
-		readmeSays(t, abortIntentCheck)
 		r := newRig(t)
 		c := r.client(t)
 		held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)

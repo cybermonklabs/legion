@@ -21,7 +21,8 @@ import (
 // released entry: it answers 400 bad_transition, and no restore brings the row back. A released
 // restore after a held entry stays refused ("RestoreRow of a released row mid-hold is refused" in
 // journal_test.go), and so does a held restore of a hold that abort from prepare ended.
-func prepareRestoreRows(t *testing.T) {
+func TestHoldJournalPrepareRestore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	for _, x := range []struct {
 		name    string
@@ -100,7 +101,8 @@ func prepareRestoreRows(t *testing.T) {
 // restoreLogRows are TestTheHoldJournal's rows of a restore judged by the log: the route judges
 // only by a latest log entry that verifies, each entry carrying the row the operator signed, and a
 // released restore after a held entry only once that hold's journal shows it ended.
-func restoreLogRows(t *testing.T) {
+func TestHoldJournalRestoreChecksLog(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 
 	t.Run("a forged released log entry mid-hold restores nothing, and the view does not read released", func(t *testing.T) {

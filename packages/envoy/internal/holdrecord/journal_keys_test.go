@@ -21,7 +21,8 @@ import (
 // stays in it, verify-only, while a record it signed is stored. Every signature names its key by
 // id (signedrecord.KeyID), so a record whose key has left the list is refused naming that id, and
 // a write signed by a key not in the list is refused naming it too, never the key's bytes.
-func keyRotationRows(t *testing.T) {
+func TestHoldJournalRetiredSigningKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	exec := func(t *testing.T, r rig, sql string, args ...any) {
 		t.Helper()

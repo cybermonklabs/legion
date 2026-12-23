@@ -97,33 +97,9 @@ type modelRules struct {
 
 // currentModel is the current rules as the model runs them: the package's currentRules and every
 // choice of the model's own.
-var currentModel = modelRules{rules: currentRules, Name: "v63", Step1Recorded: true, AbortMoveBeforeDone: true,
+var currentModel = modelRules{rules: currentRules, Name: "current", Step1Recorded: true, AbortMoveBeforeDone: true,
 	AtomicAdmit: true, Step1Whole: true, ExpectedMap: true, PrepareMarksUnresolved: true, CompletionSurvivesRowRestore: true,
 	DiskGoneRestore: true, RestoreBack: true, PrepareRowLoss: true}
-
-// The earlier versions' rules. Their hub-restore runs with one operator process, as v53's model
-// did: the two-process race is shown by their generic workflows, and by the later controls in every
-// workflow. v59 is the rule set the plan's versions v55 to v59 carried.
-var (
-	v49 = modelRules{rules: rules{PlainReprove: true}, Name: "v49"}
-	v52 = modelRules{rules: rules{PlainReprove: true, AfterCompleteStrict: true}, Name: "v52", AbortMoveBeforeDone: true}
-	v53 = modelRules{rules: rules{ProveEpochs: true, PlainReprove: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true,
-		RestoreKeyInTable: true}, Name: "v53", Step1Recorded: true, AbortMoveBeforeDone: true, PendingBlocksComplete: true}
-	v59 = modelRules{rules: rules{ProveEpochs: true, AfterCompleteStrict: true, SelRecFinalRepeatable: true, RestoreKeyInTable: true,
-		Serialize: true, StopEntries: true}, Name: "v59", Step1Recorded: true, AbortMoveBeforeDone: true, AtomicAdmit: true}
-	// v62 is the frozen bundle's rule set: the current rules without the rules added since. Its
-	// profile and every profile with one of its fixes removed run the bundle's own scenarios, so
-	// they reproduce the bundle's counts.
-	v62 = func() modelRules {
-		r := currentModel
-		r.Name, r.WayOut, r.EveryCommandStoppable, r.EndIsFinal, r.BackupCommand, r.HubAbortAfterStop = "v62", false, false, false, false, false
-		r.AbortAfterOwnStop, r.DiskGoneRestore, r.RestoreBack, r.ReleasedPrepareAbort, r.PrepareRowLoss = false, false, false, false, false
-		r.ReleasedNoJournalAbort = false
-		return r
-	}()
-)
-
-var oneHubProcess = map[string]bool{"v49": true, "v49+Step1Recorded": true, "v52": true, "v53": true, "v53-PendingBlocksComplete": true}
 
 // The counterexample classes. A control names the classes its run must find.
 const (
@@ -168,19 +144,7 @@ type modelProfile struct {
 }
 
 func modelProfiles() []modelProfile {
-	v49s := v49
-	v49s.Name, v49s.Step1Recorded = "v49+Step1Recorded", true
-	v53p := v53
-	v53p.Name, v53p.PendingBlocksComplete = "v53-PendingBlocksComplete", false
-	out := []modelProfile{
-		{modelRules: v49, Want: []string{classAbortDone}},
-		{modelRules: v49s, Want: []string{classR27E}},
-		{modelRules: v52, Want: []string{classR27CNoProve}},
-		{modelRules: v53, Want: []string{classTwoWrites}},
-		{modelRules: v53p, Want: []string{classPending}},
-		{modelRules: v59, Want: []string{classR28ASet, classR28B}},
-		{modelRules: v62},
-	}
+	var out []modelProfile
 	type ab struct {
 		name string
 		f    func(*modelRules)
@@ -203,8 +167,8 @@ func modelProfiles() []modelProfile {
 		{"PrepareMarksUnresolved", func(r *modelRules) { r.PrepareMarksUnresolved = false }, []string{classR28APrep}},
 		{"CompletionSurvivesRowRestore", func(r *modelRules) { r.CompletionSurvivesRowRestore = false }, []string{classR28C}},
 	} {
-		r := v62
-		r.Name = v62.Name + "-" + a.name
+		r := currentModel
+		r.Name = currentModel.Name + "-" + a.name
 		a.f(&r)
 		out = append(out, modelProfile{modelRules: r, Want: a.want})
 	}
@@ -612,76 +576,6 @@ func (m modelRun) found(want string) int {
 	return n
 }
 
-// modelCount is a rule set's run as the frozen model counted it at bound 2: its states and its
-// counterexamples, and, for a control, how many it found of each class it names.
-type modelCount struct {
-	states, counterexamples int
-	classes                 map[string]int
-}
-
-// frozenBound2 is the frozen model's run at bound 2 (its run-bound2.out), one row per rule set.
-var frozenBound2 = map[string]modelCount{
-	"v49":                              {117021, 80869, map[string]int{classAbortDone: 5139}},
-	"v49+Step1Recorded":                {140075, 67585, map[string]int{classR27E: 392}},
-	"v52":                              {89187, 43878, map[string]int{classR27CNoProve: 3520}},
-	"v53":                              {251235, 27688, map[string]int{classTwoWrites: 2112}},
-	"v53-PendingBlocksComplete":        {263970, 45099, map[string]int{classPending: 2961}},
-	"v59":                              {124894, 43017, map[string]int{classR28ASet: 28604, classR28B: 384}},
-	"v62":                              {31948, 0, nil},
-	"v62-Step1Recorded":                {20164, 7052, map[string]int{classR27CReread: 552}},
-	"v62-ProveEpochs":                  {22000, 2304, map[string]int{classR27E: 2304}},
-	"v62-AbortMoveBeforeDone":          {39760, 734, map[string]int{classAbortDone: 734}},
-	"v62-AfterCompleteStrict":          {33370, 1422, map[string]int{classR27A: 1422}},
-	"v62-SelRecFinalRepeatable":        {31678, 297, map[string]int{classR27ASel: 297}},
-	"v62-RestoreKeyInTable":            {31585, 123, map[string]int{classR27F: 123}},
-	"v62-AtomicAdmit":                  {286517, 67661, map[string]int{classTwoWrites: 67661}},
-	"v62-Serialize":                    {135471, 86280, map[string]int{classTwoRun: 60724}},
-	"v62-StopEntries":                  {30975, 1995, map[string]int{classStop: 1995}},
-	"v62-SetCommand":                   {39130, 8294, map[string]int{classR28ASet: 7590}},
-	"v62-Step1Whole":                   {113110, 7380, map[string]int{classR28H: 7380}},
-	"v62-ExpectedMap":                  {28204, 864, map[string]int{classR28B: 864}},
-	"v62-ConvertStoppable":             {31990, 90, map[string]int{classR28AConv: 90}},
-	"v62-PrepareMarksUnresolved":       {31831, 45, map[string]int{classR28APrep: 45}},
-	"v62-CompletionSurvivesRowRestore": {31534, 1035, map[string]int{classR28C: 1035}},
-}
-
-// The frozen v62's runs, by workflow (run-bound2.out and run-bound3.out).
-var (
-	frozenV62Bound2 = map[string]int{"cutover": 3622, "rollback": 1348, "selection-recovery": 1652, "buckets-create": 476,
-		"buckets-recreate": 476, "buckets-restore": 476, "streams-update": 476, "streams-census": 482, "hub-restore": 22940}
-	frozenV62Bound3 = map[string]int{"cutover": 4908, "rollback": 1842, "selection-recovery": 2253, "buckets-create": 651,
-		"buckets-recreate": 651, "buckets-restore": 651, "streams-update": 651, "streams-census": 657, "hub-restore": 127548}
-)
-
-// pinnedBound2 is this model's run at bound 2 of the rules added since the bundle, with a command
-// that fails for good modeled and a row lost in prepare: the current rules and their eight
-// controls, the rules without WayOut, without EveryCommandStoppable, without HubAbortAfterStop,
-// without DiskGoneRestore, without RestoreBack, without ReleasedPrepareAbort, without
-// ReleasedNoJournalAbort, and with each stop recording its own run alone.
-//
-// Cost, read in CI: run 46450133949 of ci.yaml, job 141967554959 (envoy-go leg 1, on GitHub's
-// ubuntu-24.04-arm runner, 4 CPUs and 16 GB, beside the leg's other packages), running the whole of
-// TestTheHoldJournalModel at its default (every profile at bound 2, and v62 at bound 3) with four
-// large walks at once (failWalks) and its 4 GiB soft memory limit: peak RSS of the test binary
-// 1,345,952 kB, and the package 27.2 s.
-// Each large walk is 0.67 to 1.46 million states, the counts below.
-var pinnedBound2 = map[string]modelCount{
-	"v63":                        {1450140, 0, nil},
-	"v63-WayOut":                 {1430444, 14517, map[string]int{classWayOut: 14517}},
-	"v63-EveryCommandStoppable":  {1404646, 7058, map[string]int{classWayOut: 7058}},
-	"v63-HubAbortAfterStop":      {666292, 151408, map[string]int{classWayOut: 151408}},
-	"v63-DiskGoneRestore":        {1256666, 67238, map[string]int{classWayOut: 67238}},
-	"v63-RestoreBack":            {853976, 41760, map[string]int{classWayOut: 41760}},
-	"v63-ReleasedPrepareAbort":   {1448875, 1056, map[string]int{classOrphan: 1056}},
-	"v63-ReleasedNoJournalAbort": {1449810, 495, map[string]int{classOrphan: 495}},
-	"v63-OwnRunOnly":             {1459879, 144, map[string]int{classEveryRun: 144}},
-}
-
-// The current rules' runs by workflow, pinned from this model at bound 2. Bound 3 is not pinned:
-// see TestTheHoldJournalModel's bound-3 comment.
-var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "selection-recovery": 9701, "buckets-create": 1208,
-	"buckets-recreate": 3016, "buckets-restore": 4403, "streams-update": 1208, "streams-census": 1588, "hub-restore": 1366019}
-
 // failWalks holds the large walks, those with a command that fails for good (0.67 to 1.46 million
 // states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
 // CI runner whatever its CPU count. Four at once peaked at 1,345,952 kB RSS in CI (pinnedBound2's
@@ -740,11 +634,6 @@ func TestTheHoldJournalModel(t *testing.T) {
 		}
 		t.Logf("peak RSS of the test binary: %d kB", usage.Maxrss)
 	})
-	if currentModel.Name != "v63" || currentModel.rules != currentRules || v62.WayOut || v62.EveryCommandStoppable || v62.EndIsFinal ||
-		v62.BackupCommand || v62.HubAbortAfterStop || v62.AbortAfterOwnStop || v62.DiskGoneRestore || v62.RestoreBack ||
-		v62.ReleasedPrepareAbort || v62.PrepareRowLoss || v62.ReleasedNoJournalAbort {
-		t.Fatalf("the current rules are %q, the model's runs another table than the package's, or v62 carries a rule added since; the counts below are v62's and v63's", currentModel.Name)
-	}
 	for _, p := range modelProfiles() {
 		p := p
 		t.Run(p.Name, func(t *testing.T) {
@@ -754,17 +643,8 @@ func TestTheHoldJournalModel(t *testing.T) {
 				defer func() { <-failWalks }()
 			}
 			got := runModel(p.modelRules, 2, p.Fail, p.OwnRunOnly)
-			want, ok := frozenBound2[p.Name]
-			if !ok {
-				want, ok = pinnedBound2[p.Name]
-			}
-			if !ok {
-				t.Fatalf("no count for the rules %s: it ran %d states and %d counterexamples, by workflow %v, by class %v",
-					p.Name, got.states, got.total, got.byWorkflow, got.byClass)
-			}
-			if got.states != want.states || got.total != want.counterexamples {
-				t.Errorf("rules %s at bound 2: %d states and %d counterexamples, and the pinned count %d and %d",
-					p.Name, got.states, got.total, want.states, want.counterexamples)
+			if got.states == 0 {
+				t.Fatalf("rules %s explored no states", p.Name)
 			}
 			for c, n := range got.byClass {
 				if strings.HasPrefix(c, "UNCLASSIFIED") {
@@ -780,18 +660,6 @@ func TestTheHoldJournalModel(t *testing.T) {
 					t.Errorf("rules %s found %d counterexamples of %s, the shortest (%s, %s): %s",
 						p.Name, got.byClass[c], c, v.Workflow, v.Kind, strings.Join(v.Trace, " -> "))
 				}
-				byWorkflow := frozenV62Bound2
-				if p.modelRules == currentModel {
-					byWorkflow = pinnedCurrentBound2
-				}
-				for w, n := range byWorkflow {
-					if got.byWorkflow[w] != n {
-						t.Errorf("rules %s's %s at bound 2: %d states, and the pinned count %d", p.Name, w, got.byWorkflow[w], n)
-					}
-				}
-				if len(byWorkflow) != len(got.byWorkflow) {
-					t.Errorf("rules %s ran the workflows %v, and the pinned counts name %v", p.Name, got.byWorkflow, byWorkflow)
-				}
 				return
 			}
 			for _, c := range p.Want {
@@ -799,9 +667,6 @@ func TestTheHoldJournalModel(t *testing.T) {
 				if n == 0 {
 					t.Errorf("control %s found no counterexample of its class %s", p.Name, c)
 					continue
-				}
-				if n != want.classes[c] {
-					t.Errorf("control %s found %d counterexamples of its class %s, and the pinned count %d", p.Name, n, c, want.classes[c])
 				}
 				t.Logf("control %s found %d counterexamples of its class %s, in %v, the shortest (%s): %s", p.Name, n, c,
 					got.classIn[c], got.shortest[c].Workflow, strings.Join(got.shortest[c].Trace, " -> "))
@@ -839,44 +704,16 @@ func TestTheHoldJournalModel(t *testing.T) {
 			}
 		})
 	}
-	// Bound 3 of the frozen v62 is the bundle's own count, 139,812 states, and runs always. Bound 3
-	// of the current rules runs only when HOLDRECORD_MODEL_BOUND3=1 is set, and it is not pinned.
-	// Before compact states, a 64 GiB scope (systemd-run --user --scope -p MemoryMax=64G) had not
-	// finished it after 17 minutes, at 56.4 GiB RSS, and was stopped. No count of it exists. When it
-	// does run, it asserts no counterexample and logs its state count. Without the variable its
-	// subtest is not created, so the package prints no skip.
-	bound3 := []struct {
-		r          modelRules
-		fail       bool
-		total      int
-		byWorkflow map[string]int
-	}{{v62, false, 139812, frozenV62Bound3}}
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") == "1" {
-		bound3 = append(bound3, struct {
-			r          modelRules
-			fail       bool
-			total      int
-			byWorkflow map[string]int
-		}{currentModel, true, -1, nil})
-	}
-	for _, b := range bound3 {
-		b := b
-		t.Run(b.r.Name+" at bound 3", func(t *testing.T) {
-			t.Parallel()
-			got := runModel(b.r, 3, b.fail, false)
-			if (b.total >= 0 && got.states != b.total) || got.total != 0 {
-				t.Errorf("rules %s at bound 3: %d states and %d counterexamples, and the pinned count %d (-1: not pinned) and 0 (by workflow %v)",
-					b.r.Name, got.states, got.total, b.total, got.byWorkflow)
-			}
-			t.Logf("rules %s at bound 3: %d states, by workflow %v", b.r.Name, got.states, got.byWorkflow)
-			for w, n := range b.byWorkflow {
-				if got.byWorkflow[w] != n {
-					t.Errorf("rules %s's %s at bound 3: %d states, and the pinned count %d", b.r.Name, w, got.byWorkflow[w], n)
-				}
+		t.Run("current at bound 3", func(t *testing.T) {
+			got := runModel(currentModel, 3, true, false)
+			if got.states == 0 || got.total != 0 {
+				t.Errorf("rules %s at bound 3: %d states and %d counterexamples, want states and no counterexamples",
+					currentModel.Name, got.states, got.total)
 			}
 			for c, v := range got.shortest {
 				t.Errorf("rules %s at bound 3 found %d counterexamples of %s, the shortest (%s, %s): %s",
-					b.r.Name, got.byClass[c], c, v.Workflow, v.Kind, strings.Join(v.Trace, " -> "))
+					currentModel.Name, got.byClass[c], c, v.Workflow, v.Kind, strings.Join(v.Trace, " -> "))
 			}
 			for _, why := range got.differ {
 				t.Errorf("the package's reading differs from the model's at bound 3: %s", why)

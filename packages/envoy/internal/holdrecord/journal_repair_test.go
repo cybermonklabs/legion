@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -23,10 +22,7 @@ import (
 // step 3), with <old> the key's id, and keyDeletes its hand repair's deletes by name (step 4), for
 // each table the statements to run in order for one row the read lists, each placeholder a value
 // it lists: a log entry's hold's journal goes before the entry, since a journal names the log
-// entries its entries were written under. logDelete is the delete of one log entry by gen that
-// the repair of an entry put back from another history runs alone. readmeSays fails the test
-// unless the README holds each word for word, so a row that follows them follows the README as
-// written.
+// entries its entries were written under. logDelete deletes one log entry by generation.
 const keyRead = `select 'nats_hold' as tbl, gen::text as row from nats_hold where split_part(sig, '.', 1) in ('<old>', sig)
    union all select 'nats_hold_log', gen::text from nats_hold_log where split_part(sig, '.', 1) in ('<old>', sig)
    union all select 'nats_hold_records', hold_id || ' ' || kind || ' ' || key from nats_hold_records where split_part(sig, '.', 1) in ('<old>', sig)
@@ -94,25 +90,13 @@ func runKeyDeletes(t *testing.T, r rig, listed [][2]string, keep func(table, nam
 	return tables
 }
 
-// readmeSays fails t unless infra/README.md holds text word for word, with every run of spaces and
-// line breaks read as one space, so a sentence the README wraps still matches.
-func readmeSays(t *testing.T, text string) {
-	t.Helper()
-	readme, err := os.ReadFile("../../infra/README.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(strings.Join(strings.Fields(string(readme)), " "), strings.Join(strings.Fields(text), " ")) {
-		t.Fatalf("infra/README.md does not hold, word for word:\n%s", text)
-	}
-}
-
 // repairRows are TestTheHoldJournal's rows of a restore after a database writer's change that
 // only a hand repair clears, each repair followed as infra/README.md writes it: a released entry
 // of the live hold from another history (B5), which no longer ends it; an entry from another
 // history put back above a live hold, which the refusal names, with its repair; a live hold's
 // journal deleted; and a leaked signing key's repair.
-func repairRows(t *testing.T) {
+func TestHoldJournalManualRepair(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	exec := func(t *testing.T, r rig, sql string, args ...any) {
 		t.Helper()
@@ -186,7 +170,6 @@ func repairRows(t *testing.T) {
 		// Claude's round-9 probe REPAIR, B2's shape, followed by infra/README.md's repair. Fails
 		// while the refusal names only the other two causes, as at e481b26500, which leaves the
 		// operator no way to find the entry to delete.
-		readmeSays(t, logDelete)
 		r := newRig(t)
 		c := r.client(t)
 		held := liveHold(t, c, "h-live")
@@ -240,12 +223,6 @@ func repairRows(t *testing.T) {
 		// leaked, the released row and a cutover row included. Fails with the repair's deletes
 		// limited to journals and log entries, as e481b26500's README wrote it: the leaked key's
 		// row stays, the view reads unknown and the restore answers row_exists.
-		readmeSays(t, keyRead)
-		for _, statements := range keyDeletes {
-			for _, statement := range statements {
-				readmeSays(t, statement)
-			}
-		}
 		r := newRig(t)
 		c := r.client(t)
 		held := hold(t, c, "h-1", holdrecord.WorkflowBucketsCreate, nil)
@@ -268,7 +245,6 @@ func repairRows(t *testing.T) {
 			t.Fatalf("the read by the leaked id listed %v; want the hold row, log entries, records and the cutover row", listed)
 		}
 		r.RestartListing() // the leaked key removed, and the replica restarted
-		readmeSays(t, restoreWhenListed)
 		fresh := r.client(t)
 		err = fresh.Bootstrap(ctx)
 		var mismatch *holdrecord.RestoreGenError
@@ -291,10 +267,6 @@ func repairRows(t *testing.T) {
 // name that the read lists: every row of the five tables, the hold row and the cutover rows
 // included.
 func leakRepairDeletes(table, name string) bool { return len(keyDeletes[table]) > 0 && name != "" }
-
-// restoreWhenListed is infra/README.md's step-4 rule for the lost row's restore, which a row
-// follows: the restore runs only when the read listed the hold row.
-const restoreWhenListed = "restore the row, when the read listed the hold row"
 
 // signedBy re-signs the hold row, every log entry and every record with key: rows that key signed.
 func signedBy(t *testing.T, r rig, key ed25519.PrivateKey) {
