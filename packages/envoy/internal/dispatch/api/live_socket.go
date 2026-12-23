@@ -517,7 +517,8 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 // keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
 // cookie. The caller it reads is the one the live socket's sight gate resolved, where the upgrade's
 // time on authentication is observed and the socket's checks start (liveSocketViewer), since the
-// upgraded request runs for the socket's whole life.
+// upgraded request runs for the socket's whole life. A check that refuses that caller before the
+// upgrade is answered refuses the upgrade with what the check found, here as at the gate.
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, signedIn, err := s.optionalActor(r)
 	if err != nil {
@@ -530,6 +531,12 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
+	// A check that refused the caller while the read waited also cancelled the read: the page gets
+	// that refusal, not a 101 and then the close.
+	if ended := socketCheckEndOf(r); ended != nil {
+		s.writeAuthenticationError(w, r, socketCheckRefusal(r, ended))
+		return
+	}
 	if err != nil {
 		// A read that fails retires nothing: the socket is served as it was before pages named a build.
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)

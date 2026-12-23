@@ -1,5 +1,6 @@
 // socket_waits_test.go holds the waits that move a fake server clock through the checks of the
-// sockets a row has open, which the socket rows of several files share.
+// sockets a row has open and wait for those checks to return, which the socket rows of several
+// files share.
 package api
 
 import (
@@ -66,6 +67,17 @@ func checksReturn(t *testing.T, served *server, what string, checked int64, sock
 		}
 		answered := served.roomReadsAnswered.Load()
 		return served.heartbeatChecks.Load() >= checked+int64(sockets) && answered >= served.roomReadsStarted.Load()
+	})
+}
+
+// checksReturnAlone waits until the server's count of finished checks (server.heartbeatChecks) has
+// passed checked by n, and, unlike checksReturn, for no project read: the row holds the project
+// reads those checks started, which answer only once it lets them go, or its sockets read no
+// project. what names the wait.
+func checksReturnAlone(t *testing.T, served *server, what string, checked int64, n int) {
+	t.Helper()
+	waitUntil(t, what, func() bool {
+		return served.heartbeatChecks.Load() >= checked+int64(n)
 	})
 }
 
