@@ -32,9 +32,6 @@ type streamStartReader interface {
 	StreamExists(context.Context) (bool, error)
 }
 
-// checkStreamAtStart returns missing only for a definite not-found answer, and returns that answer
-// as notFound beside it. A bus that does not answer or cannot answer a stream read leaves presence
-// unknown and Dispatch still serves.
 func checkStreamAtStart(ctx context.Context, publisher streamStartReader, clk clock.Timeouts, log *slog.Logger) (state streamState, notFound error) {
 	connectCtx, cancelConnect := clk.WithTimeout(ctx, startStreamConnectWait)
 	connected := publisher.AwaitConnected(connectCtx)
@@ -65,11 +62,6 @@ type streamPresenceReader interface {
 	StreamExists(context.Context) (bool, error)
 }
 
-// streamPresence is the last accepted stream reading, written only by follow after the start
-// check seeds it. A probe or scrape reads it without taking the NATS client's locks or asking the
-// bus. A nil watcher (NATS disabled) has the same reading as a watcher that has no answer yet.
-// operatorMade is whether the client reading the stream has bus.StreamsOperatorMadeEnvVar set,
-// which the line of a stream gone missing names.
 type streamPresence struct {
 	current      atomic.Uint32
 	operatorMade bool
@@ -88,13 +80,9 @@ func (p *streamPresence) state() streamState {
 	return streamState(p.current.Load())
 }
 
-// follow reads on the first connection it sees, after every connection change, and on each
-// period while connected. A period starts before its read, so a slow read does not push the next
-// poll later than streamFollowEvery after this one. No timer or request runs while disconnected.
 func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceReader, clk clock.Clock, log *slog.Logger) {
 	var timer clock.Timer
 	for ctx.Err() == nil {
-		// A status read must not lose a change that arrives before the loop starts to wait.
 		changed := publisher.ConnectionChanged()
 		if !publisher.Connected() {
 			select {
@@ -118,8 +106,6 @@ func (p *streamPresence) follow(ctx context.Context, publisher streamPresenceRea
 	}
 }
 
-// followRead uses the change signal taken before the connected check. If a connection changed
-// while the read ran, its answer says nothing about the connection the next pass will read.
 func (p *streamPresence) followRead(ctx context.Context, changed <-chan struct{}, publisher streamPresenceReader, clk clock.Timeouts, log *slog.Logger) {
 	select {
 	case <-ctx.Done():

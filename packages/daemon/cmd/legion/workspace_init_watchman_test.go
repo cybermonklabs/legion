@@ -11,12 +11,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// An issue pod's provision turns watchman on as jj's file monitor for the issue's clone, and as the
-// last jj command it runs: every snapshot of its own (the checkout's among them) runs before the
-// setting exists, since workspace-init has no watchman to ask. A role's jj then reads the setting
-// from the repository's configuration in its config home; where the socket it is told answers
-// nothing, which is a pod whose watchman is down or missing, jj walks the tree as it does without
-// watchman, finds an edit and exits 0.
 func TestWorkspaceInitTurnsOnWatchmanAsTheLastThingItDoes(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -67,8 +61,6 @@ func TestWorkspaceInitTurnsOnWatchmanAsTheLastThingItDoes(t *testing.T) {
 	}
 }
 
-// A provision whose jj cannot set the file monitor still succeeds: it says so in one line, and jj
-// in the workspace walks the tree, as it did before watchman.
 func TestWorkspaceInitSucceedsWhenTheFileMonitorCannotBeSet(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")

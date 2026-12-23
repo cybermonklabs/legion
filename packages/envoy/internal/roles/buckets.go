@@ -18,18 +18,6 @@ import (
 
 const readTimeout = 2 * time.Second
 
-// Buckets is a ClaimStore and a SessionLookup that read the role bucket and the session bucket
-// themselves, one direct read per call, with no watcher and no cache: what Dispatch's outbox
-// resolves a role-routed event's holder through. Each bucket is opened on the client's connection
-// at its first read, and again once the client has replaced that connection. A missing role
-// bucket holds no claim; a missing session bucket is a read that fails, since it says nothing of
-// whether a holder is there.
-//
-// It writes nothing: a role's claim is the listener's to release, and only once its holder is
-// gone (the package comment states the rule). The Windows it carries are what a holder's record
-// is judged by, and they are the only measure of a holder here: how long the session bucket keeps
-// a record is a storage window and no verdict on the session, so a record the bucket still holds
-// past its maximum age is judged by its own last registration, as every other reader judges one.
 type Buckets struct {
 	Windows
 
@@ -42,14 +30,6 @@ type Buckets struct {
 	sessions *bus.KeyValue
 }
 
-// NewBuckets returns Buckets reading through client, its JetStream context on the current
-// connection (bus.Client.JS) and that connection itself (bus.Client.Connection), which a bucket
-// handle's watch side is opened on (bus.OpenKeyValue), and judging a holder's record by windows. It
-// takes the windows rather than defaulting them, so no caller reaches the package's compiled
-// windows by forgetting to say which it means: a process judging a holder on windows its
-// deployment did not set calls a holder the listener still calls unresponsive gone, and marks
-// its event published with nothing sent. A caller that does mean the compiled windows passes a
-// zero Windows, whose own zero fields are session.LiveWindow and session.GoneHorizon.
 func NewBuckets(client *bus.Client, windows Windows) *Buckets {
 	return &Buckets{Windows: windows, client: client}
 }
@@ -110,10 +90,6 @@ func (b *Buckets) timeouts() clock.Clock {
 	return b.clock
 }
 
-// RoleClaim reads role's claim from the role bucket within ctx, decoded as store.Registry decodes
-// one and stamped with the entry's revision as store.Registry stamps the claims it reads: a zero
-// claim without an error when there is no role bucket and when the bucket holds no claim for the
-// role.
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
 	return within(ctx, b, "read role "+role+"'s claim", func() (store.RoleClaim, error) {
 		kv, err := b.bucket(ctx, bus.RoleClaimBucket)
@@ -139,14 +115,6 @@ func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, 
 	})
 }
 
-// Holder reads sessionID's record from the session bucket, whatever state that record is in:
-// judging it is Windows.EntryState's, so a record the bucket still holds past its maximum age is
-// answered here and judged by its own last registration. A key the bucket does not hold, one no
-// read may name (bus.ErrRefused), a value that does not decode and one that is not sessionID's
-// registration (session.DecodeEntry: another session's record copied under the key, a JetStream
-// answer) are nats.ErrKeyNotFound: no record stands for the session. A record an earlier build
-// wrote, naming no key, is read as sessionID's, as every listener but the edge reads it. Any
-// other error is a read that did not answer.
 func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
 	entry, err := within(ctx, b, "read session "+sessionID, func() (nats.KeyValueEntry, error) {
 		kv, err := b.bucket(ctx, bus.SessionBucket)
@@ -168,7 +136,4 @@ func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.Session
 	return holder, nil
 }
 
-// LastSeen is 0 for every session: Dispatch reads the session bucket and keeps no memory of a
-// record that has gone, so a holder whose record the bucket no longer holds is one nothing here
-// can date (Resolution.LastSeen says what a caller makes of that).
 func (b *Buckets) LastSeen(string) int64 { return 0 }

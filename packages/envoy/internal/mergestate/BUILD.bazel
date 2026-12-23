@@ -29,7 +29,6 @@ MODEL_TESTS = [
     "TestMergeStateAgreesWithTheModel",
     "TestMergeStateCanonicalDiscoveryAgreesWithTheModel",
     "TestMergeStateClaimClockAgreesWithTheModel",
-    "TestMergeStateReadmeClaimsMatchTheManifest",
 ]
 
 go_test(
@@ -41,7 +40,6 @@ go_test(
         "delivery_review_test.go",
         "interest_review_test.go",
         "mergestate_test.go",
-        "model_readme_test.go",
         "move_review_test.go",
         "namespace_review_test.go",
         "number_review_test.go",

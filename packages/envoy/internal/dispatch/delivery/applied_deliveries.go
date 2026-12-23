@@ -22,14 +22,8 @@ const (
 	effectGitHubAuthority = "github_authority"
 )
 
-// AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
-// days of deliveries the redelivery sweep asks GitHub for (redeliver/index.go keeps 72 hours).
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
-// PullRequestEventsArrive reports whether the delivery intake applied a GitHub pull_request
-// delivery's head (applied_deliveries, effect pull_request_head) within the last
-// CommitPullHeldMost, by the database's clock. Only the intake records an applied delivery, so
-// Dispatch's own read-throughs cannot make the evidence.
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
 	var arrive bool
 	if err := q.QueryRow(ctx, `
@@ -105,8 +99,6 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	return tx.Commit(ctx)
 }
 
-// PruneAppliedDeliveries deletes the records of the effects applied before before, and answers how
-// many it deleted.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	tag, err := pool.Exec(ctx, `delete from applied_deliveries where applied_at < $1`, before)
 	if err != nil {

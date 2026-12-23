@@ -183,7 +183,7 @@ async function type(user: UserEvent, input: HTMLTextAreaElement, value: string):
 }
 
 async function afterTheKey(): Promise<void> {
-  await settleRefPickerSearch("fake");
+  await settleRefPickerSearch();
 }
 
 function drawnRows(): string[] {

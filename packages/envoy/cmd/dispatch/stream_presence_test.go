@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The fake takes and closes a fresh signal at each connection event, as the publisher does.
 type fakeStreamPublisher struct {
 	mu        sync.Mutex
 	connected bool
@@ -142,10 +141,6 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 	}
 }
 
-// Each decision uses an answer from the connection it asked; an answer arriving after a change
-// does not replace even a known missing state. Repeated answers do not repeat the log line. The
-// line of a stream gone missing names the session listener's restart, and the variable only where
-// Dispatch's client has it set.
 func TestStreamPresenceFollowsEachRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -221,8 +216,6 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 			wantReadAt(at)
 		}
 		publisher.changeConnection(false)
-		// The disconnected interval has no read. The first read after the interval is the
-		// reconnect's, at the new connection's time rather than either missed tick's.
 		at := start.Add(40 * time.Second)
 		clk.Advance(20 * time.Second)
 		if len(reads) != 0 {

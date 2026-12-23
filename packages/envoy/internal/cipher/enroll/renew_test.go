@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// podRenewalRig is one live pod enrollment under the service credential, with its lease set a
-// minute out so a renewal that extends it shows, and a reader of its stored lease.
 type podRenewalRig struct {
 	svc    *Service
 	issuer *oidctest.Issuer
@@ -48,7 +46,6 @@ func (r podRenewalRig) setLease(t *testing.T, in time.Duration) {
 	}
 }
 
-// tokenRenewedAt reads the enrollment's pod_token_renewed_at: nil until a renewal carries the token.
 func (r podRenewalRig) tokenRenewedAt(t *testing.T) *time.Time {
 	t.Helper()
 	var at *time.Time
@@ -67,13 +64,6 @@ func (r podRenewalRig) lease(t *testing.T) time.Time {
 	return lease
 }
 
-// TestARenewalCarryingThePodsCurrentTokenExtendsTheLease: a pod enrollment's renewal that carries a
-// projected token for the pod UID and service account the enrollment recorded extends the lease by
-// a full Lease, and answers the lease end the row holds, to the microsecond Postgres keeps, as
-// Create does, so the end Carried answers for a live row is the end the renewal answered.
-//
-// The control (the pull request records the run): Renew answering its lease end to the
-// nanosecond again fails the comparison with the row's own.
 // If this test fails because it is brittle, delete it.
 func TestARenewalCarryingThePodsCurrentTokenExtendsTheLease(t *testing.T) {
 	r := newPodRenewalRig(t)
@@ -94,11 +84,6 @@ func TestARenewalCarryingThePodsCurrentTokenExtendsTheLease(t *testing.T) {
 	}
 }
 
-// TestARenewalCarryingAnotherPodsOrAccountsTokenIsRefused: a token for another pod UID, for another
-// service account, one no trusted issuer signed, or one bound to no pod is ErrPodIdentity, and one
-// past its expiry is ErrPodTokenExpired naming that expiry (as Create answers it), and the lease is
-// left where it was: a renewal carrying a token never renews an enrollment the token does not name,
-// and a token from another pod never renews this one.
 // If this test fails because it is brittle, delete it.
 func TestARenewalCarryingAnotherPodsOrAccountsTokenIsRefused(t *testing.T) {
 	r := newPodRenewalRig(t)
@@ -135,11 +120,6 @@ func TestARenewalCarryingAnotherPodsOrAccountsTokenIsRefused(t *testing.T) {
 	}
 }
 
-// TestAPodEnrollmentRenewsWithoutItsTokenUntilItFirstRenewsWithIt is the ratchet on one row: Create
-// leaves pod_token_renewed_at null, so a new pod enrollment's renewal without a token extends the
-// lease and reports it renewed without one (which the API logs), as does one migration 0014 found.
-// Its first renewal carrying the pod's token sets the column, and from then on a renewal without
-// one is ErrPodTokenRequired and leaves the lease where it was.
 // If this test fails because it is brittle, delete it.
 func TestAPodEnrollmentRenewsWithoutItsTokenUntilItFirstRenewsWithIt(t *testing.T) {
 	r := newPodRenewalRig(t)
@@ -177,9 +157,6 @@ func TestAPodEnrollmentRenewsWithoutItsTokenUntilItFirstRenewsWithIt(t *testing.
 	}
 }
 
-// TestARefusedTokenNeverSetsTheRatchet: a renewal whose token is refused (another pod's) leaves
-// pod_token_renewed_at null, so only a token the broker accepted moves an enrollment onto the
-// token-required path.
 func TestARefusedTokenNeverSetsTheRatchet(t *testing.T) {
 	r := newPodRenewalRig(t)
 	if _, err := r.svc.Renew(context.Background(), r.id, mintPodToken(t, r.issuer, r.key, renewAccount, "pod-uid-other")); !errors.Is(err, ErrPodIdentity) {
@@ -193,10 +170,6 @@ func TestARefusedTokenNeverSetsTheRatchet(t *testing.T) {
 	}
 }
 
-// TestAMachineSessionRenewsWithoutAPodTokenAndRefusesOne: a machine session renews on its key's
-// proof alone, as before. A pod token on its renewal is POD_IDENTITY_MISMATCH rather than silently
-// accepted: an invalid token, a token on a broker without a pod verifier, and a valid token for
-// the wrong enrollment all have one refusal.
 func TestAMachineSessionRenewsWithoutAPodTokenAndRefusesOne(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
@@ -215,9 +188,6 @@ func TestAMachineSessionRenewsWithoutAPodTokenAndRefusesOne(t *testing.T) {
 	}
 }
 
-// podUIDRig enrolls pod rows under launcher credentials of their own, all against one verifier,
-// so a test can put several rows on one pod UID: a pod's role slots under the daemon's login, or a
-// second login's copy.
 type podUIDRig struct {
 	svc    *Service
 	issuer *oidctest.Issuer
@@ -231,13 +201,11 @@ func newPodUIDRig(t *testing.T) podUIDRig {
 	return podUIDRig{svc: svc, issuer: issuer, key: key}
 }
 
-// login mints a service launcher credential, as a second service login approved by anyone would.
 func (r podUIDRig) login(t *testing.T, host string) Credential {
 	t.Helper()
 	return mintCredential(t, r.svc, nil, str("legion-daemon"), host)
 }
 
-// enroll makes one pod row naming podUID in slot, under cred, with the pod's token as Create needs.
 func (r podUIDRig) enroll(t *testing.T, cred Credential, podUID, slot string) string {
 	t.Helper()
 	enr, err := r.svc.Create(context.Background(), cred, Enrollment{
@@ -255,10 +223,6 @@ func (r podUIDRig) token(t *testing.T, podUID string) string {
 	return mintPodToken(t, r.issuer, r.key, renewAccount, podUID)
 }
 
-// TestEveryRoleOfANewImagePodKeepsRenewingOnceOneRoleMarksItsUID: an issue pod holds one enrollment
-// per role slot, all naming its one pod UID. Once the first role renews with its token the UID is
-// marked, and every role, each renewing with the same pod's token as a new-image renewer does,
-// keeps renewing, while a token-less renewal of any of them is now refused.
 // If this test fails because it is brittle, delete it.
 func TestEveryRoleOfANewImagePodKeepsRenewingOnceOneRoleMarksItsUID(t *testing.T) {
 	r := newPodUIDRig(t)
@@ -285,12 +249,6 @@ func TestEveryRoleOfANewImagePodKeepsRenewingOnceOneRoleMarksItsUID(t *testing.T
 	}
 }
 
-// TestACopiedTokensRowIsRefusedTokenlessOnceTheRealPodRenewsWithItsToken is the copied-token
-// attack in both orders. An off-cluster key enrolled under another service login with a token
-// copied out of the pod gets a row of its own (rows are unique per login, pod UID and slot). That
-// row is refused token-less once the real pod has renewed with its token, whether the copy was
-// enrolled after that renewal or before it; before it, the copy renews token-less, the window that
-// stays open.
 func TestACopiedTokensRowIsRefusedTokenlessOnceTheRealPodRenewsWithItsToken(t *testing.T) {
 	t.Run("the pod renews with its token, then the copy enrolls", func(t *testing.T) {
 		r := newPodUIDRig(t)
@@ -323,8 +281,6 @@ func TestACopiedTokensRowIsRefusedTokenlessOnceTheRealPodRenewsWithItsToken(t *t
 	})
 }
 
-// TestAnOldImagePodKeepsRenewingTokenless: a pod whose renewer never sends a token marks nothing,
-// so its roles keep renewing token-less, each renewal reported so the API logs it.
 // If this test fails because it is brittle, delete it.
 func TestAnOldImagePodKeepsRenewingTokenless(t *testing.T) {
 	r := newPodUIDRig(t)
@@ -342,14 +298,6 @@ func TestAnOldImagePodKeepsRenewingTokenless(t *testing.T) {
 	}
 }
 
-// TestAMarkedUIDOutlivesItsRowsButTouchesNoOtherPod is the ratchet's liveness. It reads any marked
-// row naming the UID, live or ended. A pod UID is the API server's uid of one pod object and is
-// never given to another pod, so ended rows of a gone pod refuse nothing of an unrelated later pod,
-// which has a UID of its own. They do keep refusing a copied token's token-less row naming the gone
-// pod's UID, whether the pod is between role generations (every row revoked, as the daemon revokes
-// each generation it lets go) or gone for good (every row revoked or lapsed): reading only live rows
-// would let that copy renew token-less in every such gap. A new generation of the same pod renews
-// with its token, as a current-image renewer does, and is never refused.
 func TestAMarkedUIDOutlivesItsRowsButTouchesNoOtherPod(t *testing.T) {
 	for _, ends := range []string{"revoked", "lapsed"} {
 		t.Run(ends, func(t *testing.T) {

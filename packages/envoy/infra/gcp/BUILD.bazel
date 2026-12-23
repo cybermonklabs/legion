@@ -240,15 +240,16 @@ go_test(
     ],
 )
 
-_ROUTE_CHECK = "TestRouteCheckRefusesARouteThatIsNotTheHubs"
+_ROUTE_CHECK_PEERS = "TestRouteCheckPeers"
 
-_ROUTE_CHECK_PREFIX = anchored([_ROUTE_CHECK]) + "/"
+_ROUTE_CHECK_LOGS = "TestRouteCheckLogs"
+
+_ROUTE_CHECK_CONNECTIONS = "TestRouteCheckConnections"
 
 _NATSLIVE_PARTS = {
     "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
     "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
     "gcp_natslive_route_ping_test": "TestClusteredNatsHubRoutesKeepTheirPingBesideACallout",
-    "gcp_natslive_routecheck_test": _ROUTE_CHECK,
     "gcp_natslive_websocket_roll_test": "TestClusteredNatsHubWebsocketSequentialRollDurability",
 }
 
@@ -259,7 +260,11 @@ go_tagged_test(
     of = "gcp_test",
     args = [
         "-test.skip",
-        anchored(_NATSLIVE_PARTS.values()),
+        anchored(_NATSLIVE_PARTS.values() + [
+            _ROUTE_CHECK_PEERS,
+            _ROUTE_CHECK_LOGS,
+            _ROUTE_CHECK_CONNECTIONS,
+        ]),
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
@@ -290,7 +295,6 @@ go_tagged_test(
         tools = ["clustered_hub"],
     )
     for name, test in _NATSLIVE_PARTS.items()
-    if test != _ROUTE_CHECK
 ]
 
 # keep
@@ -299,15 +303,7 @@ go_test_part(
     of = "gcp_natslive_test",
     args = [
         "-test.run",
-        _ROUTE_CHECK_PREFIX + anchored([
-            "the_hub_servers_alone",
-            "an_impostor_named_as_a_hub_server",
-            "a_peer_that_left_before_the_check",
-            "a_peer_that_left_before_authorization",
-            "a_password_the_authorization_reload_refuses",
-            "an_impostor_at_a_hub_pod_address",
-            "a_record_taken_after_authorization",
-        ]),
+        anchored([_ROUTE_CHECK_PEERS]),
     ],
     shared_inner = True,
     tools = ["clustered_hub"],
@@ -319,15 +315,7 @@ go_test_part(
     of = "gcp_natslive_routecheck_test",
     args = [
         "-test.run",
-        _ROUTE_CHECK_PREFIX + anchored([
-            "lines_a_client_writes",
-            "a_rollback_before_authorization",
-            "a_restart_during_the_check",
-            "lines_a_route_peer_writes_through_its_server_name_before_authorization",
-            "a_reader_name_that_forges_the_first_line_of_a_rotated_log",
-            "a_client_line_that_names_a_refused_route_login",
-            "a_route_peer_name_that_ends_with_a_route_creation_line",
-        ]),
+        anchored([_ROUTE_CHECK_LOGS]),
     ],
     shared = True,
     tools = ["clustered_hub"],
@@ -339,13 +327,7 @@ go_test_part(
     of = "gcp_natslive_routecheck_test",
     args = [
         "-test.run",
-        _ROUTE_CHECK_PREFIX + anchored([
-            "a_refused_route_login_from_another_address",
-            "a_bare_connection_held_open_while_the_log_is_read",
-            "an_empty_password",
-            "route_connections_from_other_addresses_that_named_no_server",
-            "a_route_peer_with_the_password_that_names_itself_with_an_empty_name",
-        ]),
+        anchored([_ROUTE_CHECK_CONNECTIONS]),
     ],
     shared = True,
     tools = ["clustered_hub"],

@@ -26,6 +26,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { type EndReadHold, holdBackReads, type ReadHold } from "../../api/query-client";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import {
   refusedByDispatch,
@@ -35,6 +36,7 @@ import {
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import {
+  endingLeftOpen,
   isLive,
   plainWrite,
   useWriteSelection,
@@ -61,6 +63,7 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
     result: TContext,
     context: MutationFunctionContext
   ) => unknown;
+  readonly reread?: (variables: TVariables) => Promise<unknown>;
   readonly keyed?: false;
   readonly subject?: (variables: TVariables) => string | undefined;
 } & SubjectWriteOptions<TData> &
@@ -165,6 +168,13 @@ const pressHolds = new WeakMap<MutationFunctionContext, EndReadHold>();
 function endHold(context: MutationFunctionContext, refused = false): void {
   pressHolds.get(context)?.(refused ? 1 : 0);
   pressHolds.delete(context);
+}
+
+const madeUnder = new WeakMap<object, { readonly press: WritePress; readonly out: () => void }>();
+
+function madeNow(made: object): void {
+  const press = pressOfWrite();
+  madeUnder.set(made, { out: pressWriteOut(press), press });
 }
 
 export interface KeyedPress<TVariables> {
@@ -298,6 +308,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onSuccess,
   refreshesUnanswered,
   request,
+  reread,
   subject,
   target,
   write,
@@ -339,6 +350,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         label: label(variables),
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
+        press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
         subject: subject?.(variables),
       } as const;
@@ -386,10 +398,21 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       onError &&
       ((error, press, result, context) => onError(error, press.variables, result, context)),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
-    onSettled:
-      onSettled &&
-      ((data, error, press, result, context) =>
-        onSettled(data, error, press.variables, result, context)),
+    onSettled: async (data, error, press, result, context) => {
+      try {
+        if (
+          reread !== undefined &&
+          (error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded))
+        ) {
+          await reread(press.variables).catch(() => undefined);
+        }
+        return await onSettled?.(data, error, press.variables, result, context);
+      } finally {
+        const made = madeUnder.get(press);
+        madeUnder.delete(press);
+        made?.out();
+      }
+    },
     onSuccess:
       onSuccess &&
       ((data, press, result, context) => onSuccess(data, press.variables, result, context)),
@@ -427,31 +450,30 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         }),
   });
   const { mutate: makePress, mutateAsync: makePressAsync } = mutation;
+  const newPress = useCallback((variables: TVariables): Press<TVariables> => {
+    const press = { key: newSendKey(), variables };
+    ownKeys.current.add(press.key);
+    newestMade.current = press;
+    madeNow(press);
+    return press;
+  }, []);
   const mutate = useCallback(
     (
       ...[variables, callbacks]: Parameters<
         UseMutateFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
-      ownKeys.current.add(press.key);
-      newestMade.current = press;
-      makePress(press, pressCallbacks(callbacks));
+      makePress(newPress(variables as TVariables), pressCallbacks(callbacks));
     },
-    [makePress]
+    [makePress, newPress]
   );
   const mutateAsync = useCallback(
     (
       ...[variables, callbacks]: Parameters<
         UseMutateAsyncFunction<TData | null, DefaultError, TVariables, TContext>
       >
-    ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
-      ownKeys.current.add(press.key);
-      newestMade.current = press;
-      return makePressAsync(press, pressCallbacks(callbacks));
-    },
-    [makePressAsync]
+    ) => makePressAsync(newPress(variables as TVariables), pressCallbacks(callbacks)),
+    [makePressAsync, newPress]
   );
   const stopped = useCallback(
     (wanted: (variables: TVariables) => boolean) =>
@@ -466,6 +488,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       }
       held.current = held.current.filter((each) => each !== made);
       newestMade.current = made;
+      madeNow(made);
       makePress(made);
       return true;
     },

@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/azure_test.go
-//
-// The exchange way, end to end: the exchange the broker makes itself at the stand-in token
-// endpoint, the placeholder access token the command is answered, the swap of the real token
-// into a later request, and the second pod that holds no token of its own and exchanges for
-// itself. The stand-in plays both parts of the bound host - the token endpoint and the API
-// service - because that is the shape of the design: the proxy reads one of them and streams
-// the other.
 package proxy
 
 import (

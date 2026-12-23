@@ -1008,7 +1008,7 @@ test("Enter cannot take the old issue while a longer key is still in flight", as
     await user.keyboard("#42");
     await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
     await user.keyboard("17");
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     await started.promise;
     await user.keyboard("{Enter}");
     expect(comment.value).toContain("#4217");
@@ -1036,7 +1036,7 @@ test("a current local component can be picked while the server answer is held", 
     await user.keyboard(`${BRACKETS}The`);
     await waitFor(() => expect(drawnRows()).toContain("Issues: Relay drops a reply"));
     await user.keyboard(" relay");
-    await settleRefPickerSearch("fake");
+    await settleRefPickerSearch();
     await started.promise;
     expect(drawnRows()).toContain("Components: The relay");
     await user.keyboard("{Enter}");

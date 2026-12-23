@@ -17,15 +17,6 @@ var defaultTransport = http.DefaultTransport.(*http.Transport)
 
 const testTLSHandshakeEnv = "LEGION_CMD_TEST_TLS_HANDSHAKE"
 
-// The reads `legion` makes of a daemon's API: `legion state` (get) and `legion claims list`
-// (operator.do), against a LEGION_DAEMON_URL whose https daemon takes the connection and never
-// answers TLS, each exit 1 after http.DefaultTransport's TLS handshake timeout, cut in that process
-// from its 10 s to 100 ms (testTLSHandshakeEnv), with the refusal the same read through a client of
-// that transport's kind with the same timeout, which records nothing, names; and before it the
-// record under them (daemonClient) writes one line naming legion, the host and port alone and the
-// handshake timeout as its event, with neither the operator's bearer nor the route. Each runs in a
-// process of its own (legionIn), which reads the daemon's address from its own environment, and is
-// handed a stamps directory and a bound of its own (tlsRecordEnv).
 func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	t.Parallel()
 	silent := tlstimeouttest.Silent(t)
@@ -40,15 +31,13 @@ func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		name  string
 		args  []string
 		route string
-		// says is how the command's line names the read before the transport's error.
-		says string
+		says  string
 	}{
 		{name: "legion state", args: []string{"state"}, route: "/legion/v1/state", says: "legion state: read "},
 		{name: "legion claims list", args: []string{"claims", "list", "--operator-token-file", tokenFile}, route: claimsRoute, says: "legion claims list: GET "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// The same read through a client with the same handshake timeout, beside the command.
 			bare := make(chan error, 1)
 			go func() {
 				response, err := bareClient.Get(base + tc.route)

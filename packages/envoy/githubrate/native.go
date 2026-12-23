@@ -109,7 +109,6 @@ func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() tim
 	return s
 }
 
-// emit runs under mu (or before publication in NewReceiptStream).
 func (s *ReceiptStream) emit(r Receipt) {
 	s.sequence++
 	r.Schema, r.ProcessIdentity, r.Sequence = ReceiptSchema, s.identity, s.sequence
@@ -145,8 +144,6 @@ func (s *ReceiptStream) emit(r Receipt) {
 		attrs = append(attrs, slog.Int64("open", *r.Open))
 	}
 	record.AddAttrs(attrs...)
-	// Handle bypasses level filtering: receipts are evidence, not debug output.
-	// A failed write still advances sequence, so a later checkpoint cannot hide it.
 	_ = s.log.Handler().Handle(context.Background(), record)
 }
 
@@ -299,8 +296,6 @@ func (a *nativeAttempt) recordAnswer(arrived time.Time, response *http.Response,
 	a.timeout = response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout
 	r := Receipt{Kind: "answer", At: arrived, Attempt: a.id, Status: response.StatusCode, Resource: response.Header.Get("X-RateLimit-Resource")}
 	if a.api == "rest" {
-		// These are REST request units, not a claim about charged REST points.
-		// A response proves one request even when GitHub charges it no quota.
 		amount := int64(1)
 		r.Amount = &amount
 		s.open--
@@ -316,8 +311,6 @@ func (a *nativeAttempt) price(body []byte) {
 		r.Outcome, r.Amount = "priced", &cost
 	}
 	if a.timeout || timeout {
-		// A received cost is retained, but it does not bound GitHub's extra
-		// timeout penalty or the time of its later deduction.
 		r.Outcome = "timeout"
 	}
 	s.mu.Lock()
@@ -369,7 +362,6 @@ func (p *graphQLReceipt) accept(a *nativeAttempt) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.pending != nil {
-		// A redirect's answer has no price in the final body's evidence.
 		p.pending.price(nil)
 	}
 	p.pending = a
