@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/judge/standin_test.go
-// The stand-ins every test of this package runs against: a Dispatch that answers the judge's two
-// GETs, a model endpoint that speaks Chat Completions, and a request machine that records what
-// the judge wrote to it. Nothing here reaches the network or a database.
 package judge
 
 import (
@@ -670,8 +666,6 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 	if !standInWait(ctx, clk, reads) {
 		return requests.Decision{}, fmt.Errorf("%w: %v", requests.ErrProjectAccessUnavailable, ctx.Err())
 	}
-	// The transaction itself, which a cancelled context ends with the context's own error, as
-	// pgx's does.
 	if !standInWait(ctx, clk, commit) {
 		return requests.Decision{}, ctx.Err()
 	}
@@ -682,7 +676,7 @@ func (f *fakeRequests) ApplyJudgeDecision(ctx context.Context, recordID, modelID
 	defer f.mu.Unlock()
 	verdict := requests.JudgedGranted
 	if f.applyErr != nil {
-		verdict = "" // the transaction rolled back and wrote nothing
+		verdict = ""
 	}
 	f.applied = append(f.applied, f.written(judged, verdict))
 	if f.onApply != nil {
@@ -751,7 +745,7 @@ func (f *fakeRequests) DenyJudged(ctx context.Context, recordID, modelID string,
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	verdict := "" // the transaction rolled back and wrote nothing
+	verdict := ""
 	if f.denyErr == nil || f.denyCommits {
 		verdict, f.state = requests.JudgedRefused, "denied"
 	}

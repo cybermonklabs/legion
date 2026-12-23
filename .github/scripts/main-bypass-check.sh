@@ -378,7 +378,6 @@
 #   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... \
 #     HEAD_HISTORY_FILE=... TREE_RUNS_FILE=... HEAD_PULLS_FILE=... TRAIN_RUN_FILE=... TRAIN_HISTORY_LIMIT=... \
 #     .github/scripts/main-bypass-check.sh
-# Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

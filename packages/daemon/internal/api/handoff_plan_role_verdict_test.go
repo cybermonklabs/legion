@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedProberStep records LEGION-208, at generation 1, at the step of prober under the owner's plan
-// `implementer prober`, whose role block defines prober of the type testing: the implementer's
-// step is done and task a stands at step 2, which the agent prober runs. The store writes the plan
-// directly, as register_plan would store it.
 func seedProberStep(t *testing.T, h *harness) {
 	t.Helper()
 	const key = "LEGION-208"
@@ -47,8 +43,8 @@ func seedProberStep(t *testing.T, h *harness) {
 	seedEntry(t, h, key, "prober", 1)
 }
 
-// A role the issue's plan defines reports its step as a role of the deployment does, by the role's
-// grammar alone (claim.IsDeploymentRole: a role outside Legion's six): the prober's verdict pass,
+// A role the issue's plan defines reports its step with a verdict, by the role's grammar alone
+// (claim.IsPlanRoleName: a role outside Legion's six): the prober's verdict pass,
 // with the commit it read, is taken, and its step moves the task on to the retro; its completion
 // with no verdict is refused STEP_VERDICT_REQUIRED, and nothing moves; and a role of Legion's but
 // the tester, the implementer, is still refused a verdict (VERDICT_ROLE_FORBIDDEN).
@@ -57,6 +53,7 @@ func seedProberStep(t *testing.T, h *harness) {
 // VERDICT_ROLE_FORBIDDEN and its completion with no verdict is taken; with the VERDICT_ROLE_FORBIDDEN
 // check taken out the implementer's verdict is taken.
 func TestARoleOfThePlanReportsItsStepWithAVerdict(t *testing.T) {
+	t.Parallel()
 	t.Run("the prober's pass with its commit", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 		seedProberStep(t, h)

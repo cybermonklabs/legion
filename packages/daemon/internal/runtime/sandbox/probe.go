@@ -21,6 +21,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -323,18 +324,19 @@ func NewProber(ctx context.Context, rc *rest.Config, opts Options) (*Prober, err
 	if err != nil {
 		return nil, err
 	}
-	return newProber(ctx, c, opts)
+	return newProber(ctx, c, opts, clock.Real())
 }
 
 // newProber builds a Prober from opts, which need none of what only supervision reads
 // (configureProber), draws its probe run, and starts its Sandbox and pod informers for ctx's
 // lifetime as New does, and nothing else: no refresher of the roles' gh files, since it writes no
 // role's Secret.
-func newProber(ctx context.Context, c runtimeClients, opts Options) (*Prober, error) {
+func newProber(ctx context.Context, c runtimeClients, opts Options, clk clock.Clock) (*Prober, error) {
 	r, err := configureProber(opts)
 	if err != nil {
 		return nil, err
 	}
+	r.clock = clk
 	run := make([]byte, 4)
 	if _, err := rand.Read(run); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: draw the probe run: %w", err)
@@ -1497,7 +1499,7 @@ var probeOwned = map[string]bool{bootprobe.ImageProbeRunVariable: true}
 // so each boot's probe would ask for a node, and a probe minutes long and already retried on
 // failure (kubeletFailure, ImageProbe.Retry) gains nothing from a seven-day eviction window.
 // For each role role_config_files names (Options.RoleConfigFiles), in the order of the runtime's
-// roles (launcherRoles: Legion's, each role of the deployment, then the controller), it
+// roles (launcherRoles: Legion's, then the controller), it
 // passes that role's overlays (--role-config-files), and for every workflow role one value per
 // arm the project declares that names overlays (Options.ExperimentVariants), that arm's files
 // after the role's own — never for the controller, which runs in no tree and so is in no arm:

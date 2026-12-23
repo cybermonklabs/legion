@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -90,6 +91,7 @@ type Pool struct {
 	refused refusalSites
 	// counts holds each class's connections in use and its waits for a hand-out (Acquire).
 	counts classCounters
+	clock  clock.Clock
 }
 
 // Wrap applies the daemon's connection guard and argument rule to an open pgx pool.

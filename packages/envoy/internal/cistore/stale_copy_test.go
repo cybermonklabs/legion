@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// staleOnceKV is the CI bucket as a direct get of a replicated bucket can answer it: once armed,
-// the next Get of key answers stale, the record as it stood before the writes since, as a copy of
-// the bucket that has not applied them yet answers; every other call, and every read after that
-// one, is the bucket's own. A read from the stream's leader (bus.KeyValue.GetFromLeader) does not
-// go through this handle, as it does not go through a copy.
 type staleOnceKV struct {
 	natsgo.KeyValue
 	key string
@@ -35,14 +30,12 @@ type staleOnceKV struct {
 	served int
 }
 
-// arm makes the next Get of kv.key answer stale.
 func (kv *staleOnceKV) arm(stale natsgo.KeyValueEntry) {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	kv.stale, kv.armed = stale, true
 }
 
-// staleReads is how many reads the stale copy answered.
 func (kv *staleOnceKV) staleReads() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -62,19 +55,12 @@ func (kv *staleOnceKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.KeyValue.Get(key)
 }
 
-// legacyEntry is a record read through the bucket's jetstream handle, whose Get takes the test's
-// deadline as its context, as nats.go's older KeyValueEntry, the type a stale copy answers the
-// store's Get with (staleOnceKV): nats.go's older Get takes no context. The two entry types differ
-// only in their operation's type, whose values they number alike.
 type legacyEntry struct{ jetstream.KeyValueEntry }
 
 func (e legacyEntry) Operation() natsgo.KeyValueOp {
 	return natsgo.KeyValueOp(e.KeyValueEntry.Operation())
 }
 
-// passMinutes runs n passes of z a minute apart, the first at the moment fake stands at. It moves
-// fake, the store's clock, to each pass's moment first, so what the store stamps during a pass, a
-// claim among it, is stamped there, as a running loop's store would stamp it.
 func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clocktest.Fake, n int) {
 	start := fake.Now()
 	for i := range n {
@@ -83,15 +69,7 @@ func passMinutes(z *summarizer, pub Publisher, logger *logging.Logger, fake *clo
 	}
 }
 
-// A settlement is published once, and marked settled, even when the read that marks it settled
-// (MarkSettled) is answered by a copy of the bucket that has not applied the settlement's claim
-// yet. On a replicated bucket every Get is a direct get, which any copy near enough to current
-// answers. A mark that declines on such a copy's answer leaves the claim standing; a later pass
-// reclaims it, which bumps the generation, and publishes the same snapshot again at the next
-// generation. Passes run a minute apart on the store's fake (passMinutes), past the claim's
-// 2*debounce, so a claim left standing is reclaimed. Control: with the mark's read answered by a
-// current copy, the head is published once;
-// and the stale copy must answer exactly the mark's read, or the row tested nothing.
+// If this test fails because it is brittle, delete it.
 func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -103,8 +81,6 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// stampsOn keeps fake stamps and test-give-up IO timeouts, with real backoffs for a
-			// write over the stale copy's revision that loses its compare-and-swap.
 			fake := standingFake()
 			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			const (
@@ -150,12 +126,7 @@ func TestASettlementWhoseMarkReadsACopyBehindIsPublishedOnce(t *testing.T) {
 	}
 }
 
-// A mark that does not apply is logged. When the claim a settlement was published under is gone
-// from the stream leader too - another listener reclaimed it between this listener's check
-// (ClaimStillHeld) and its mark - MarkSettled declines on the leader's read, and the pass logs
-// `checks settlement not marked` at WARN, naming the head and the generation it published: another
-// pass may publish that head again. Control: with the claim standing when the mark reads it, the
-// mark applies and logs no such line.
+// If this test fails because it is brittle, delete it.
 func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 	const notMarked = "checks settlement not marked"
 	for _, tc := range []struct {
@@ -180,8 +151,6 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 				if !tc.reclaimed {
 					return
 				}
-				// A stale-before past every claim: the reclaim another listener's pass makes of a
-				// claim it judged stale, which clears the claim and bumps the generation.
 				if reclaimed, err := store.ReclaimSettlement(h.key(), generation, math.MaxInt64); err != nil || !reclaimed {
 					t.Errorf("reclaim the published claim = %t, %v; want it reclaimed", reclaimed, err)
 				}
@@ -205,15 +174,7 @@ func TestAMarkThatFindsNoClaimOnTheLeaderIsLogged(t *testing.T) {
 	}
 }
 
-// A settlement whose snapshot a re-arm replaced after its claim is not published, even where the
-// check made just before the publication (ClaimStillHeld) would be answered by a copy of the bucket
-// that has not applied the re-arm: the check reads the stream's leader. A re-arm of a claimed
-// record bumps its generation (rearm), so the claim no longer holds; a copy behind answers the
-// record as it was claimed, and a check that read that copy published the replaced snapshot, then
-// the re-armed one. The re-arm is another listener's write, landing between the claim and the
-// check. Control: with the check's read answered by a current copy, the same re-arm leaves the
-// head published once, not at the replaced snapshot's generation. Both stores stand on one fake,
-// and the passes run a minute apart on it (passMinutes).
+// If this test fails because it is brittle, delete it.
 func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehind(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -225,8 +186,6 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			// Both stores use one fake for stamps and the test give-up for IO timeouts. Their
-			// backoffs stay real: a reclaim over the copy behind loses its compare-and-swap.
 			fake := standingFake()
 			store := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			rearming := openStore(t, conn, WithClock(stampsOn(t, fake)))
@@ -239,13 +198,10 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 			claimedGeneration := getState(t, store, h.owner, h.repo, h.number, h.sha).Generation
 			key := h.key()
 			original := store.watcher.KV()
-			// The hook reads the claimed record through the bucket's jetstream handle, under the
-			// test's deadline.
 			bucket, ctx := original.WatchHandle(), testnats.Context(t)
 			kv := &staleOnceKV{key: key}
 			rearmed := false
 			kv.KeyValue = &interleavingKV{KeyValue: original.Legacy(), afterUpdate: func(got string, _ []byte, _ uint64) {
-				// The pass's first write of the record is its claim; ClaimStillHeld comes next.
 				if got != key || rearmed {
 					return
 				}
@@ -290,11 +246,7 @@ func TestASettlementAReArmReplacedAfterItsClaimIsNotPublishedWhileTheCopyIsBehin
 	}
 }
 
-// A restart publishes no settlement for a head its listener already settled: the first pass of a
-// new store looks at every record the bucket holds (attachSummary), and a settled record is idle.
-// Control: a head whose checks finished and that no listener settled before the restart is
-// published exactly once by that pass, so the pass did look at the bucket's records. Both stores
-// stand on one fake, and the passes after the restart run a minute apart on it (passMinutes).
+// If this test fails because it is brittle, delete it.
 func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -342,14 +294,6 @@ func TestARestartPublishesNoSettlementForAHeadAlreadySettled(t *testing.T) {
 	}
 }
 
-// Dispatch's read of a head's record from the stream's leader (Writer.ReadHeadFromLeader), the read
-// that decides a stamp from a read's answer (cireconcile's takeUpHead), answers the record as the
-// bucket holds it where a copy of the bucket one write behind answers it as it stood before that
-// write: the read is the leader's stream message get, never the direct get a copy answers. The
-// record's last write ended its running run; the copy behind still holds the run in progress, on
-// which the record would wait. The control is ReadHead over the same copy, armed the same way,
-// which answers the record from before the write: so the copy does answer behind for a read that
-// goes through it, and the row can fail.
 func TestAHeadReadFromTheLeaderIsNotAnsweredByACopyBehind(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

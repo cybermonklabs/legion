@@ -1,7 +1,3 @@
-// request_responsible_test.go pins, over the broker's own routes, who is asked to decide a request
-// for a shared human-tier secret and who may: GET /v1/pending, which Dispatch relays to each
-// person's Inbox, lists it for the person responsible for the agent that made it alone, and anyone
-// signed in to the broker's approval page still decides it there.
 package api_test
 
 import (

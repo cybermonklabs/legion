@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -64,7 +65,10 @@ var resumeLookupBackoff = []time.Duration{500 * time.Millisecond, time.Second, 2
 // through clientURL, the generation's own database through the socket its proxy has already bound,
 // or with none through the URL file the child's environment names (DSNFileVariable), read afresh
 // at each connection, since that file is a projection something else may replace.
-type sessionDial struct{ clientURL, dsnFile string }
+type sessionDial struct {
+	clientURL, dsnFile string
+	clock              clock.Clock
+}
 
 // newSessionDial is the session database a generation's environment names, refused when it has no
 // database of its own and names no URL file.
@@ -101,7 +105,11 @@ func (d sessionDial) connect(ctx context.Context) (*ompsessions.Conn, error) {
 // file that is missing or empty is refused at once. parent's end (the container's stop) ends the
 // wait as the timeout does.
 func (d sessionDial) dial(parent context.Context, ready func(context.Context, *ompsessions.Conn) error) (*ompsessions.Conn, error) {
-	ctx, cancel := context.WithTimeout(parent, resumeLookupTimeout)
+	clk := d.clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	ctx, cancel := clk.WithTimeout(parent, resumeLookupTimeout)
 	defer cancel()
 	for attempt := 0; ; attempt++ {
 		dsn, err := d.url()
@@ -118,7 +126,7 @@ func (d sessionDial) dial(parent context.Context, ready func(context.Context, *o
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("%v (after %d attempts in %s)", err, attempt+1, resumeLookupTimeout)
-		case <-time.After(resumeLookupBackoff[min(attempt, len(resumeLookupBackoff)-1)]):
+		case <-clk.After(resumeLookupBackoff[min(attempt, len(resumeLookupBackoff)-1)]):
 		}
 	}
 }

@@ -2609,6 +2609,34 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
+// A file that sets `roles` is refused whatever its value, a role, no role or null among them, with
+// a refusal that names the setting and the two places a role comes from instead: a plan_role block
+// of an issue's plan and a repository's role file under .legion/roles. The same file without the
+// key loads, `role_types` beside it included, so the refusal is of `roles` alone.
+func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"{checker: {type: testing, prompt_file: checker.md}}",
+		"{}",
+		"null",
+		"checker",
+	} {
+		_, err := Load(writeConfigFile(t, minimalFile+"roles: "+value+"\n"), noEnv)
+		if err == nil {
+			t.Errorf("Load with roles: %s succeeded, want a refusal", value)
+			continue
+		}
+		for _, named := range []string{"roles ", "plan_role", ".legion/roles/<role>.md"} {
+			if !strings.Contains(err.Error(), named) {
+				t.Errorf("Load with roles: %s refused with %q, which does not name %q", value, err, named)
+			}
+		}
+	}
+	if _, err := Load(writeConfigFile(t, minimalFile+"role_types: [security]\n"), noEnv); err != nil {
+		t.Errorf("Load without roles: %v, want the file to load", err)
+	}
+}
+
 // A hook may not name the architect among its roles, beside a role it may name. The refusal is a
 // hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
 // the architect, read as values rather than as the words of its sentence.

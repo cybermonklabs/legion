@@ -5,11 +5,6 @@ import (
 	"testing"
 )
 
-// Six operations an edit makes over a tree it has already validated are methods on ValidDocument,
-// each with a plain-tree function of the same name that validates and then calls the method:
-// MoveBlock, FindHeading, DeleteTableRow, DeleteTableColumn, TableRowMarks and TableColumnMarks.
-
-// blockIDsIn is every block id the tree carries, in document order.
 func blockIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
@@ -23,7 +18,6 @@ func blockIDsIn(tree *Node) []string {
 	return ids
 }
 
-// headingTitlesIn is the text of every document-level heading, as FindHeading matches it.
 func headingTitlesIn(tree *Node) []string {
 	var titles []string
 	for _, child := range tree.Children {
@@ -34,8 +28,6 @@ func headingTitlesIn(tree *Node) []string {
 	return titles
 }
 
-// errorDiff reports how two errors differ, or "" when they do not, by their text: every caller
-// serves an error's own words.
 func errorDiff(wantErr, gotErr error) string {
 	switch {
 	case (wantErr == nil) != (gotErr == nil):
@@ -46,8 +38,6 @@ func errorDiff(wantErr, gotErr error) string {
 	return ""
 }
 
-// The zero ValidDocument refuses each of the six with the words its plain-tree function gives a
-// nil tree, and reaches no nil dereference.
 func TestTheZeroValidDocumentRefusesTheBlockAndTableOperations(t *testing.T) {
 	t.Parallel()
 	zero := ValidDocument{}

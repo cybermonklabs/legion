@@ -1,9 +1,3 @@
-// Package groups reads the members of the Google groups the broker's policy names, so a member of
-// a group that owns a secret decides its requests, and a group entry in a secret's requesters
-// admits its members' sessions. It reads each group once an hour with the Directory API's
-// members.list, nested members included, with the token of a reader account the deployment names
-// (token.go), and keeps the last good members; a group whose last good read is more than two
-// hours old, or that was never read, admits nobody.
 package groups
 
 import (
@@ -274,7 +268,6 @@ func (r *Reader) list(ctx context.Context, name string) (map[string]struct{}, er
 	if err != nil {
 		return nil, err
 	}
-	// The calls go through call (token.go), which follows no redirect: they carry a token.
 	client := cmp.Or(r.HTTP, http.DefaultClient)
 	endpoint := cmp.Or(r.BaseURL, googleDirectoryURL) + "/admin/directory/v1/groups/" + url.PathEscape(name) + "/members"
 	members := map[string]struct{}{}

@@ -75,8 +75,8 @@ const InboxLongestPath = inboxDirPrefix + "0123456789" + "/" + inboxSocketName
 
 // listenInbox opens the inbox and serves it until close, handing each request to the loop; clock
 // is the bridge's (Config.Clock), which the flush of what a client is owed runs on.
-func listenInbox(events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
-	dir, err := os.MkdirTemp("", inboxDirPrefix)
+func listenInbox(tempDir string, events chan<- event, stop <-chan struct{}, clock Clock, logger *log.Logger) (*inbox, error) {
+	dir, err := os.MkdirTemp(tempDir, inboxDirPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("make the inbox directory: %w", err)
 	}

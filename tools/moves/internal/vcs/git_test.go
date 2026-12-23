@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// history is a repository whose main (U) and branch (H) both changed line 2 of f.txt from their
-// merge base, with a file of their own each, so a merge of the two conflicts on f.txt alone.
 type history struct {
 	dir, base, head, upstream string
 }

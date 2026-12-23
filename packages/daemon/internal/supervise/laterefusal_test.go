@@ -259,9 +259,9 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		replayed bool
-		hold     func(h *harness, failure error) string
+		name      string
+		unawaited bool
+		hold      func(h *harness, failure error) string
 	}{
 		{name: "suspended", hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
@@ -270,7 +270,7 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 			_ = h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 			return id
 		}},
-		{name: "suspended, replayed", replayed: true, hold: func(h *harness, failure error) string {
+		{name: "suspended, replayed", unawaited: true, hold: func(h *harness, failure error) string {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
 			id := h.pending().ID
 			h.store.fail("RetireDelivery", failure)
@@ -302,7 +302,7 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 					h.advance(testProbe)
 				}
 
-				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Replayed: tc.replayed})
+				h.must(StreamLateRefusal{Claim: testToken, DeliveryID: id, Error: "the model provider refused the request", Replayed: tc.unawaited})
 
 				if p := h.claim().Pending; p != nil {
 					t.Fatalf("pending after the refusal = %+v, want the task retired", p)
@@ -359,13 +359,13 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 				t.Fatal(err)
 			}
-			marked := h.prompts()[0].Request
+			marked := h.prompts()[0].SendID
 			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marked {
-				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's request %s", p, resent, marking, marked)
+				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's send %s", p, resent, marking, marked)
 			}
 
 			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Replayed: true,
-				ConnSequence: gated.Sequence(), Request: marked}); err != nil {
+				ConnSequence: gated.Sequence(), SendID: marked}); err != nil {
 				t.Fatal(err)
 			}
 

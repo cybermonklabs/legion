@@ -58,7 +58,8 @@ func TestEngineEventsCommand(t *testing.T) {
 			if err := json.Unmarshal(stdout.Bytes(), &event); err != nil {
 				t.Fatalf("read output %q: %v", &stdout, err)
 			}
-			if event.Type != "issue.status_changed" || event.Revision != 6 || event.RunEpoch != 2 || event.Payload.NewStatus != "todo" {
+			if event.Type != "issue.status_changed" || event.Revision != 6 || event.RunEpoch != 2 ||
+				event.Mode != "a2" || event.ModeEpoch != 1 || event.Payload.NewStatus != "todo" {
 				t.Fatalf("unexpected status event: %+v", event)
 			}
 		})

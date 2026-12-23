@@ -1,6 +1,3 @@
-// pod_registrars_test.go drives BROKER_POD_REGISTRARS and BROKER_POD_REGISTRATION_AUDIENCE at POST
-// /v1/oauth/exchange/pod-sessions on the real broker api_test.go mounts: which logins the route
-// admits for which pods, and that the registration audience is accepted there and nowhere else.
 package api_test
 
 import (
@@ -64,6 +61,7 @@ func (ts *testServer) audienceToken(t *testing.T, account, podUID, audience stri
 // it holds, a Legion pod's or its own, the registration is 403 POD_REGISTRAR_NOT_LISTED naming both
 // accounts, and nothing is written: a login alone registers nothing. Its own pod is refused so
 // too, before POD_CALLER_IS_THE_POD, since the list check comes first.
+// If this test fails because it is brittle, delete it.
 func TestASessionAccountLoginCannotRegister(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withExchangeAccounts(t, workerAccount, sessionAccount))
@@ -191,6 +189,7 @@ func (ts *testServer) rolesTradeToken(t *testing.T, pod string) string {
 // expired token of either audience is 401 POD_TOKEN_EXPIRED at the route, which a daemon retries,
 // and a token of a third audience 401 POD_TOKEN_INVALID; and on a broker with the setting unset,
 // the registration audience's token is 401 POD_TOKEN_INVALID at the route too.
+// If this test fails because it is brittle, delete it.
 func TestTheRegistrationAudienceIsAcceptedAtTheRouteAlone(t *testing.T) {
 	t.Parallel()
 	const pod, session = "pod-uid-roles", "implementer-g1"

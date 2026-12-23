@@ -13,9 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// Only the project's own proven daemon writes its outage, with the project's outage grant on: the
+// grant admits no other caller.
 func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
 	project := brokerTestProject
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
@@ -61,7 +63,6 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	}
 }
 
-// outageRig is a project whose proven daemon writes its outages, each request under its own key.
 type outageRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
@@ -70,7 +71,7 @@ type outageRig struct {
 
 func newOutageRig(t *testing.T) *outageRig {
 	t.Helper()
-	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
 	if got := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
 	}
@@ -88,6 +89,41 @@ func (r *outageRig) send(t *testing.T, key string, body map[string]any) *httptes
 
 func outageJoin(item, effect int64, subject, lastError string) map[string]any {
 	return map[string]any{"action": "join", "item": item, "effect": effect, "kind": "step", "subject": subject, "episode": effect, "last_error": lastError}
+}
+
+// With enforcement on, a project the outage grant does not name gets no outage issue: the join is
+// refused 403 ISSUE_CREATE_SCOPE_REQUIRED naming issue-create and writes nothing. The refusal
+// releases its key, so the daemon's repeat of the same join under the same key opens the issue once
+// the deployment names the project (the server built again on the same store, as a rollout does).
+// A refusal kept under the key would answer that repeat the 403 again.
+func TestLegionOutageOpensOnceTheDeploymentGrantsItsProject(t *testing.T) {
+	t.Parallel()
+	ungranted := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	if got := ungranted.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": brokerTestProject, "name": "Outage"}); got.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", got.Code, got.Body.String())
+	}
+	caller := newBrokerCaller(t)
+	join := func() *http.Request {
+		request := caller.presenting(t, http.MethodPost, "/api/v2/projects/"+brokerTestProject+"/legion-outages", "daemon",
+			outageJoin(1, 61, "A/x", "launch refused"))
+		request.Header.Set(contracts.IdempotencyKeyHeader, "outage-before-its-grant")
+		return request
+	}
+	ungranted.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	ungranted.requireCreateRefused(t, join)
+	if got := countRows(t, ungranted.database, "select (select count(*) from core_outage_items) + (select count(*) from core_outage_effects)"); got != 0 {
+		t.Fatalf("the refused join left %d outage rows, want none", got)
+	}
+
+	granted := newBrokerTokenRigOn(t, testServerOptions{store: ungranted.database, issueCreateScope: true, outageIssueProjects: []string{brokerTestProject}})
+	granted.broker.Says("daemon", liveDaemonToken(caller.jkt))
+	opened := decodeBody[legionOutageRecord](t, wantStatus(t, "the same join under its key once the project is granted", granted.serve(join()), http.StatusOK))
+	if opened.Issue == "" || opened.Ended {
+		t.Fatalf("the granted join answered %+v, want the open outage issue", opened)
+	}
+	if got := countRows(t, granted.database, "select count(*) from core_outage_items where dispatch_issue = $1", opened.Issue); got != 1 {
+		t.Errorf("the granted join left %d outage items for %s, want 1", got, opened.Issue)
+	}
 }
 
 // A join opens one issue, assigned to the project's default and holding the error as a comment;

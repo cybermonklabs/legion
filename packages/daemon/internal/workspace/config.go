@@ -1150,7 +1150,7 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if source.issue.fetched {
 			return nil
 		}
-		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false)
+		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false, 0)
 		if err != nil {
 			return err
 		}
@@ -1349,14 +1349,12 @@ func unsetCloneConfig(ctx context.Context, run Runner, cloneDir, key string) err
 // own configuration (configurePackWindows), for the shared public leak check's git; the
 // isolatedGit command prefix and the verified review reader; neither reads the system file.
 // The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
-// --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
-// this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads
-// them out of the Dockerfile and requires each, in order, to equal this list. The pack-memory
+// --system` writes, and the smoke list its build holds /etc/gitconfig to. The pack-memory
 // measurement Job (scripts/e2e/pack-memory-job.sh) measures the built image itself: its
 // `c-pack-window-config system <key>` rows hold the image's `git config --system` to the probe's
 // copy of the four values, and its `c-git-rows role scope <key>` rows hold the pairs rolegitconfig
-// prints from this list to that same copy. A value changed here is changed in the Dockerfile, which
-// that test requires, and in that probe too.
+// prints from this list to that same copy. A value changed here is changed in the Dockerfile and
+// in that probe too.
 var packWindowConfig = [][2]string{
 	{"core.packedGitWindowSize", "32m"},
 	{"core.packedGitLimit", "256m"},

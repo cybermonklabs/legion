@@ -381,6 +381,8 @@ const (
 	VirtualStateDir = "/legion"
 )
 
+var virtualRoot, virtualStateDir = VirtualRoot, VirtualStateDir
+
 // Location is the deterministic workspace location Provision creates for one issue, and the shared
 // clone it is a jj workspace of. The repository arrives parsed (ghrepo.Parse); a `.` or `..`
 // issue is refused: joined under the repository's workspaces directory it names that directory,
@@ -451,8 +453,8 @@ func stateDirOf(dir string) string {
 // of a directory a process stands in. A caller's own refusals — the derivation's absolute path
 // among them — stay with that caller.
 func locationOf(dir string) (Workspace, error) {
-	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), VirtualStateDir
-	if root != VirtualRoot {
+	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), virtualStateDir
+	if root != virtualRoot {
 		stateDir = stateDirOf(dir)
 		root = WorkspaceRoot(stateDir)
 	}

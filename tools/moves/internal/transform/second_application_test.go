@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// pairsMap is a file_rename of each source to its destination (pairs), read by every file of the
-// tree that reads names.
 func pairsMap(id string, reads []string, pairs ...string) manifest.Manifest {
 	m := manifest.Manifest{ID: id, Kind: manifest.FileRename, Reads: reads}
 	for i := 0; i+1 < len(pairs); i += 2 {
@@ -25,11 +23,6 @@ func pairsMap(id string, reads []string, pairs ...string) manifest.Manifest {
 	return m
 }
 
-// A file_rename refuses a tree on which a path it moves lands at or under a source of the map,
-// with moved-under-source naming the path at its new place and that source, for Go files and
-// every other file; the same map on a tree with no such path moves; and on a tree it moves, the
-// map applied to its own result gives the same tree. Every row plants TypeScript files, which the
-// specifier pass reads in one bridge for the whole test.
 func TestRenameSecondApplication(t *testing.T) {
 	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
@@ -41,7 +34,6 @@ func TestRenameSecondApplication(t *testing.T) {
 		m             manifest.Manifest
 		place, source string
 	}{
-		// a to b beside b to c: a/x.go lands at b/x.go, under the source b.
 		{
 			name: "chained_pairs",
 			files: map[string]string{
@@ -51,15 +43,12 @@ func TestRenameSecondApplication(t *testing.T) {
 			m:     pairsMap("20261210130000-chain", []string{"b/**"}, "a", "b", "b", "c"),
 			place: "b/x.go", source: "b",
 		},
-		// a/b to a on a tree that holds a/b/b/x.ts: it lands at a/b/x.ts, under the source a/b.
 		{
 			name:  "flatten_onto_same_name",
 			files: map[string]string{"a/b/b/x.ts": "export const x = 1;\n"},
 			m:     pairsMap("20261210130000-flatten", nil, "a/b", "a"),
 			place: "a/b/x.ts", source: "a/b",
 		},
-		// a.ts to b.ts beside b.ts to a.ts: b.ts lands at a.ts, the first source; new places are
-		// checked in sorted order.
 		{
 			name:  "swapped_files",
 			files: map[string]string{"a.ts": "export const a = 1;\n", "b.ts": "export const b = 2;\n"},
@@ -97,7 +86,6 @@ func TestRenameSecondApplication(t *testing.T) {
 		})
 	}
 
-	// a/b to a on a tree that holds no a/b/b moves, with no refusal.
 	t.Run("flatten_allowed", func(t *testing.T) {
 		r, dir, tree := repo(t, map[string]string{"a/b/x.ts": "export const x = 1;\n"})
 		got, err := transform.Apply(ctx, r, tree, pairsMap("20261210130000-flatten", nil, "a/b", "a"))
@@ -112,9 +100,6 @@ func TestRenameSecondApplication(t *testing.T) {
 		}
 	})
 
-	// Each row that moves, with a TypeScript importer of a moved file and a Go importer of a moved
-	// package: the first application rewrites the importer, and the map applied to its own result
-	// gives the same tree.
 	goMod := "module example.com/m\n\ngo 1.27\n"
 	for _, tc := range []struct {
 		name  string
