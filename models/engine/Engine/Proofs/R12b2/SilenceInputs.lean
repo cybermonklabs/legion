@@ -337,7 +337,7 @@ private theorem stuckState {merge : OpaqueMerge.State} (pair : SilencePair merge
   · rw [keptTailAt pair n (by omega)]
     exact ⟨⟨⟨rfl, rfl⟩, ⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩, rfl, rfl, rfl⟩
 
-private theorem noSilentDischarge {merge : OpaqueMerge.State} (pair : SilencePair merge) (n : Nat) (late : 9 ≤ n) :
+theorem noSilentDischarge {merge : OpaqueMerge.State} (pair : SilencePair merge) (n : Nat) (late : 9 ≤ n) :
     NativeSilentArchitect (pair.bad.state n) key 3 ∧
     (world (pair.bad.state n)).dispatch.decided 9 = none ∧ ¬ IssueReplaced pair.bad n key ∧
     ¬ RetainedOn pair.bad (project pair.bad (silenceScript true)) n 9 owed 3 ∧

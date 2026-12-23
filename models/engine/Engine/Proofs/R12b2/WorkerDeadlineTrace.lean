@@ -1,6 +1,9 @@
 import Engine.Proofs.R12b2.BudgetInputs
 import Engine.Proofs.R12b2.EmptyFleetServices
 import Engine.Proofs.R12b2.ModeDutyFrame
+import Engine.Proofs.R12b2.WorkerDeadlineStatement
+import Engine.Proofs.R12b2.WorkerMeter
+import Engine.Proofs.R12a.AttemptIdentity
 
 namespace Engine.V7.Proofs.R12b2.WorkerDeadlineTrace
 
@@ -386,11 +389,8 @@ private theorem noFutureDeadlineEffect {merge : OpaqueMerge.State} (w : EndRun m
 /-- A past source does not satisfy the forward-only deadline clause at
 sample 24. The exact worker then ends below budget, so its natural end is
 not projected as exhaustion, and the live issue is not replaced. -/
-theorem belowBudgetEndRefutesWorkerDeadline (merge : OpaqueMerge.State) :
-    ∃ r : Runner Original, Boots r ∧ CausalInputs r BudgetFair.budgetScript ∧ Temporal r ∧
-      ¬ WorkerDeadline r (project r BudgetFair.budgetScript) := by
-  obtain ⟨w⟩ := belowBudgetEndRun merge
-  refine ⟨w.run, w.boot, w.inputs, w.fair, ?_⟩
+private theorem EndRun.refutesOld {merge : OpaqueMerge.State} (w : EndRun merge) :
+    ¬ WorkerDeadline w.run (project w.run BudgetFair.budgetScript) := by
   intro deadline
   have before := w.states 24 (by decide)
   have workerRunning : (world (w.run.state 24)).daemon.attempts 7 = some ⟨key, .worker, .running⟩ := by
@@ -420,6 +420,80 @@ theorem belowBudgetEndRefutesWorkerDeadline (merge : OpaqueMerge.State) :
     cases written
   · rw [(noFutureDeadlineEffect w m later).2.2.2] at source
     cases source
+
+theorem belowBudgetEndRefutesWorkerDeadline (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r BudgetFair.budgetScript ∧ Temporal r ∧
+      ¬ WorkerDeadline r (project r BudgetFair.budgetScript) := by
+  obtain ⟨w⟩ := belowBudgetEndRun merge
+  exact ⟨w.run, w.boot, w.inputs, w.fair, w.refutesOld⟩
+
+private theorem runningProbe {merge : OpaqueMerge.State} (w : EndRun merge) (n id : Nat) (k : EscalationKey)
+    (running : (world (w.run.state n)).daemon.attempts id = some ⟨k, .worker, .running⟩) :
+    id = 7 ∧ k = key ∧ (world (w.run.state n)).daemon.clocks 7 = some 0 ∧ (w.run.state n).native.spent 7 ≤ 3 := by
+  have early : n ≤ 29 := by
+    by_cases le : n ≤ 29
+    · exact le
+    · have idx : n = 29 + (n - 29) := by omega
+      rw [idx, w.tail] at running
+      exact (noLiveWorker merge (n - 29) id k running).elim
+  obtain ⟨phase, prior⟩ := Contracts.Proofs.R12a.originalAttemptIdentity w.run early running
+  have stateAt : w.run.state 29 = (endView merge 0).state := w.tail 0
+  rw [stateAt, attempts] at prior
+  have who : id = 7 ∧ k = key := by
+    split at prior
+    · cases prior
+    · split at prior
+      · exact ⟨by assumption, (congrArg Attempt.key (Option.some.inj prior)).symm⟩
+      · cases prior
+  obtain ⟨rfl, rfl⟩ := who
+  refine ⟨rfl, rfl, ?_⟩
+  rw [w.states n early] at running ⊢
+  split_end_sample n <;> first | omega |
+    exact ⟨rfl, Nat.le_refl 3⟩ |
+    exact ⟨rfl, (by decide : 2 ≤ 3)⟩ |
+    exact ⟨rfl, (by decide : 1 ≤ 3)⟩ |
+    exact ⟨rfl, (by decide : 0 ≤ 3)⟩ |
+    cases running
+
+private theorem sameClockSource {merge : OpaqueMerge.State} (w : EndRun merge) :
+    (project w.run BudgetFair.budgetScript).sourceCommit 18 = some (.session 7 0, key, 10) ∧
+    DutyOpen (w.run.state 19) key (.work 10) := by
+  constructor
+  · simp only [project, w.events 18, w.states 19 (by decide)] <;> rfl
+  · rw [w.states 19 (by decide)]
+    exact ⟨owed, rfl, rfl, rfl⟩
+
+private theorem EndRun.meetsRevised {merge : OpaqueMerge.State} (w : EndRun merge) :
+    RevisedWorkerDeadline w.run (project w.run BudgetFair.budgetScript) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro n id k since running clock _
+    obtain ⟨rfl, rfl, sameClock, _⟩ := runningProbe w n id k running
+    have eq : since = 0 := Option.some.inj (clock.symm.trans sameClock)
+    subst since
+    exact Or.inr ⟨18, 10, (sameClockSource w).1, (sameClockSource w).2⟩
+  · intro n id k running spent
+    obtain ⟨rfl, rfl, _, bound⟩ := runningProbe w n id k running
+    have cap : (project w.run BudgetFair.budgetScript).workerBudget 0 = 4 := by
+      change w.run.limits.workerBudget 0 = 4
+      unfold Runner.limits
+      rw [w.states 0 (by decide)]
+      rfl
+    rw [cap] at spent
+    change 4 ≤ (w.run.state n).native.spent 7 at spent
+    omega
+  · intro n id _ _
+    exact ⟨workerSpentNondecreasing w.run n id, originalWorkerStillWorkingNoActivity w.run BudgetFair.budgetScript n id⟩
+
+/-- The same booted, causal, fair history fails the old statement and
+meets all three conjuncts of the proposed WorkerDeadline. -/
+theorem belowBudgetEndMeetsRevisedWorkerDeadline (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, Boots r ∧ CausalInputs r BudgetFair.budgetScript ∧ Temporal r ∧
+      ¬ WorkerDeadline r (project r BudgetFair.budgetScript) ∧
+      RevisedWorkerDeadline r (project r BudgetFair.budgetScript) := by
+  obtain ⟨w⟩ := belowBudgetEndRun merge
+  exact ⟨w.run, w.boot, w.inputs, w.fair, w.refutesOld, w.meetsRevised⟩
+
+#print axioms belowBudgetEndMeetsRevisedWorkerDeadline
 
 #print axioms belowBudgetEndRefutesWorkerDeadline
 

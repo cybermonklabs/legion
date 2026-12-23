@@ -29,23 +29,28 @@ theorem repeatedRetentionRefutesDeadlines {rules : Rules} {r : Runner rules} {b 
   have retention : WorkerRetention r b := safe.2.1.2.2.2.2.2
   exact (Nat.ne_of_lt later) ((retention.1 n id record first).2 m record second rfl)
 
+theorem repeatedNudgeRefutesWorkerRetention {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n m id owed} (later : n < m)
+    (early : (world (r.state n)).dispatch.obligations id = some owed)
+    (late : (world (r.state m)).dispatch.obligations id = some owed)
+    (nudged : Nudged r n id) (again : Nudged r m id) : ¬ WorkerRetention r b := by
+  intro retention
+  exact (Nat.ne_of_lt later) (retention.2 n m id owed owed early late rfl nudged again)
+
 theorem repeatedNudgeRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
     {n m id owed} (later : n < m)
     (early : (world (r.state n)).dispatch.obligations id = some owed)
     (late : (world (r.state m)).dispatch.obligations id = some owed)
-    (nudged : Nudged r n id) (again : Nudged r m id) : ¬ Deadlines r b := by
-  intro safe
-  have retention : WorkerRetention r b := safe.2.1.2.2.2.2.2
-  exact (Nat.ne_of_lt later) (retention.2 n m id owed owed early late rfl nudged again)
+    (nudged : Nudged r n id) (again : Nudged r m id) : ¬ Deadlines r b :=
+  fun safe => repeatedNudgeRefutesWorkerRetention later early late nudged again safe.2.1.2.2.2.2.2
 
-theorem unendingSilenceRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
+theorem unendingSilenceRefutesReplacement {rules : Rules} {r : Runner rules} {b : Boundary}
     {n id owed attempt} (found : (world (r.state n)).dispatch.obligations id = some owed)
     (due : owed.deadline ≤ (timed (r.state n)).now) (notRetained : ¬ AlreadyRetained r b n id owed)
     (stuck : ∀ m ≥ n, NativeSilentArchitect (r.state m) owed.key attempt ∧
       (world (r.state m)).dispatch.decided id = none ∧ ¬ IssueReplaced r m owed.key ∧
-      ¬ RetainedOn r b m id owed attempt ∧ ¬ PermittedSilentWait r b m owed.key id owed) : ¬ Deadlines r b := by
-  intro safe
-  have silence : SilentReplacement r b := safe.2.1.2.2.2.2.1
+      ¬ RetainedOn r b m id owed attempt ∧ ¬ PermittedSilentWait r b m owed.key id owed) : ¬ SilentReplacement r b := by
+  intro silence
   have staysLive (m : Nat) (late : n ≤ m) :
       (world (r.state m)).daemon.attempts attempt ≠ some ⟨owed.key, .architect, .ended⟩ := by
     intro ended
@@ -75,6 +80,14 @@ theorem unendingSilenceRefutesDeadlines {rules : Rules} {r : Runner rules} {b : 
     · exact staysLive (k + 1) (by omega) departed.2.2.1
     · exact noCutover k (by omega) cutover
     · exact staysLive (k + 1) (by omega) ended
+
+theorem unendingSilenceRefutesDeadlines {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n id owed attempt} (found : (world (r.state n)).dispatch.obligations id = some owed)
+    (due : owed.deadline ≤ (timed (r.state n)).now) (notRetained : ¬ AlreadyRetained r b n id owed)
+    (stuck : ∀ m ≥ n, NativeSilentArchitect (r.state m) owed.key attempt ∧
+      (world (r.state m)).dispatch.decided id = none ∧ ¬ IssueReplaced r m owed.key ∧
+      ¬ RetainedOn r b m id owed attempt ∧ ¬ PermittedSilentWait r b m owed.key id owed) : ¬ Deadlines r b :=
+  fun safe => unendingSilenceRefutesReplacement found due notRetained stuck safe.2.1.2.2.2.2.1
 
 theorem doubleReceiptRefutesWorkRecord {rules : Rules} {r : Runner rules} {b : Boundary}
     {n m issue action} (distinct : n < m) (first : b.actionReceipt n issue action)
@@ -191,7 +204,9 @@ theorem unfinishedNativeAttachedDrainRefutesModeFence {rules : Rules} {r : Runne
 #print axioms changedObligationRefutesDeadlines
 #print axioms spentBudgetRefutesDeadlines
 #print axioms repeatedRetentionRefutesDeadlines
+#print axioms repeatedNudgeRefutesWorkerRetention
 #print axioms repeatedNudgeRefutesDeadlines
+#print axioms unendingSilenceRefutesReplacement
 #print axioms unendingSilenceRefutesDeadlines
 #print axioms doubleReceiptRefutesWorkRecord
 #print axioms unapprovedEndedReportRefutesWorkRecord
