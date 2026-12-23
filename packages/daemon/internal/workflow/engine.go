@@ -29,13 +29,21 @@ type Hook struct {
 const HookEventWorkBack = "work_back"
 
 type Config struct {
-	Project              string
-	Pods                 Pods
-	IssueLocks           *issuelock.Locks
-	Steps                []record.DesignStep
-	Linger               time.Duration
-	WorkerSilence        time.Duration
-	LaunchFailureLimit   int
+	Project string
+	Pods Pods
+	IssueLocks *issuelock.Locks
+	Steps  []record.DesignStep
+	Linger time.Duration
+	// how long the backstop of a released pod waits for its owner (ownerBackstopFired).
+	// Zero, as in an engine built without it, imposes no additional delay.
+	WorkerSilence time.Duration
+	// TaskPluginFloor is the daemon API contract a phase worker's task needs its session's plugin
+	// to have registered (record.SuperviseRequest.MinPluginContract, startRequest): the number of
+	// the contract entry that adds the Legion plugin's ask for its agent's task, since the daemon
+	// sends no task again because an agent is silent and only a plugin that asks recovers a task
+	// its agent missed. Zero, as in an engine a test builds without it, marks no task.
+	TaskPluginFloor int
+	LaunchFailureLimit int
 	ProductionCheckBound time.Duration
 	ProductionCheckRole  claim.Role
 	DefaultSteps         []plan.Step
@@ -298,10 +306,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
-	case intake.WorkerSilent:
-		return e.workerSilent(ctx, tx, fact)
-	case intake.WorkerBackgroundStalled:
-		return e.workerBackgroundStalled(ctx, tx, fact)
+	case intake.OlderPluginTask:
+		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
 		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
 			return intake.Result{}, err

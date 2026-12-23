@@ -81,16 +81,28 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 }
 
 type Delivery struct {
-	ID                      string
-	Task                    string
-	Reason                  string
-	Branch                  string
-	WaitID                  string
-	Generation              uint64
-	Entry                   int64
-	Role                    claim.Role
-	PhaseAssignment         bool
-	PhaseAssignmentEntry    int64
+	ID     string
+	Task   string
+	Reason string
+	// MinPluginContract is the daemon API contract the task needs its session's plugin to have
+	// registered (record.SuperviseRequest.MinPluginContract), zero for a task any plugin takes. A
+	// session registered below it is not sent the task: it waits for a process on a plugin that
+	// meets it (gatePluginTask), and is never sent to the older plugin instead.
+	MinPluginContract int
+	// OwnerStep is the run of the acceptance whose owner step the task carries: the boot's start
+	// for an architect on an older plugin (record.SuperviseRequest.OwnerStep), nil for every other
+	// task. It binds the task to that exact run, persisted with it: the send drops the task once
+	// that run no longer stands open (Deps.StepStands, internal/daemon's stepStands), and the
+	// workflow's owner-step rule passes over an owner holding it only for that run (workflow's
+	// ownerHoldsAcceptanceTask), so a later acceptance of the same generation is still told.
+	OwnerStep *OwnerStepRun
+	Branch string
+	WaitID string
+	Generation uint64
+	Entry int64
+	Role claim.Role
+	PhaseAssignment      bool
+	PhaseAssignmentEntry int64
 	PhaseAssignmentRevision WorkRevision
 	CheckLook               CheckLook
 	LookID                  string
@@ -330,7 +342,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		id = rand.Text()
 	}
 	role := m.claim.otherRole(request.Role)
-	d := Delivery{ID: id, Task: request.Task, Reason: request.Reason, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
+	d := Delivery{ID: id, Task: request.Task, Reason: request.Reason, MinPluginContract: request.MinPluginContract, OwnerStep: request.OwnerStep,
+		Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
@@ -435,6 +448,12 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if m.staleRefusesClaim() {
+		return nil
+	}
+	// Nor is a task whose plugin floor the session's registered plugin is below
+	// (gatePluginTask): it is never sent to the older plugin, and waits for a process on one that
+	// meets it.
+	if m.gatePluginTask(ctx, *p) {
 		return nil
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)

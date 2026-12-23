@@ -71,14 +71,17 @@ type supervision struct {
 	podUpdateRestated       map[string]string
 	podUpdateLaunchMu       sync.Mutex
 	podUpdateLaunchReplaced map[string]*launchRound
-	owedStopsLoggedMu       sync.Mutex
-	owedStopsLogged         map[claim.Token][]int64
-	reportStore             capabilityReportStore
-	applySweepFacts         func(ctx context.Context, facts []sweptFact) error
-	openRuns                func(ctx context.Context, issues []string) (map[string]record.Run, error)
-	finalKept               func(ctx context.Context, tx pgx.Tx) error
-	backstopMu              sync.Mutex
-	backstopOwed            map[claim.Token]stallNoticeOwed
+	owedStopsLoggedMu sync.Mutex
+	owedStopsLogged   map[claim.Token][]int64
+	reportStore capabilityReportStore
+	finalKept func(ctx context.Context, tx pgx.Tx) error
+	// olderPluginTasks queues, for each claim the boot's older-plugin step finds holding no task,
+	// the task the Legion plugin's ask would answer it, with the plugin floor floor
+	// (workflowRuntime.olderPluginTasks, raisePluginFloors); nil in a deployment with no workflow.
+	// The workflow sets it before the stream pump starts.
+	olderPluginTasks func(ctx context.Context, claims []supervise.Claim, floor int)
+	backstopMu   sync.Mutex
+	backstopOwed map[claim.Token]stallNoticeOwed
 
 	cancel         context.CancelFunc
 	draining       context.Context
@@ -164,11 +167,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
 	var sessionStops sessionStopsInFlight
+	// A staging candidate build passes the claims' connections and launches through its fault seam
+	// (stagefault_on.go); every other build hands them on unchanged.
+	conns, specs := stagedSupervision(listener,
+		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                 rt,
-		Conns:                   listener,
-		Store:                   pruning(gateLaunch(tokens.Recording(st), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Conns:                   conns,
+		Store:                   pruning(gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
+		Specs:                   specs,
 		WorkerEvent:             p.workerEvent,
 		WorkerPrompt:            p.workerPrompt,
 		WorkerRelease:           p.workerRelease,
@@ -408,6 +416,10 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
 	s.endPluginRounds(s.claims)
+	// A session on a plugin below the task floor is given its recorded task with the floor before
+	// any relaunch, so the relaunch that moves it onto a plugin that asks brings that task with it
+	// (raisePluginFloors), the pass bounded as a whole by the boot's budget.
+	s.raisePluginFloors(s.claims, programbound.Of(&bootTimeout))
 	deaths := recordedDeaths(s.claims)
 	s.refreshStalePlugins(s.supervisor.ctx, slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), "boot")
 	if len(deaths) > 0 {

@@ -141,6 +141,11 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	}
 	if c.Pending != nil {
 		err = p.store.PutClaimAndDeliveryTx(ctx, tx, supervise.StoredClaim(c), *c.Pending)
+		if err == nil {
+			// A confirmation the machine writes through a pause's stop records whom an owner step
+			// it carries reached, as the supervision's own write does (markOwnerToldTx).
+			err = markOwnerToldTx(ctx, tx, p.records, c, *c.Pending)
+		}
 	} else {
 		err = p.store.PutClaimTx(ctx, tx, c)
 	}

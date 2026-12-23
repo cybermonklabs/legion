@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -164,6 +165,156 @@ func InstallsPlugin(c Claim, noPluginInstall func(Claim) bool) bool {
 
 func (m *Machine) staleRefusesClaim() bool {
 	return StaleRefusesCalls(m.claim, m.deps.PluginContract, m.deps.PluginRelaunchable, m.deps.NoPluginInstall)
+}
+
+// NeedsPluginContract is whether the plugin contract this claim's session registered is below
+// floor, the plugin contract a task needs (Delivery.MinPluginContract); a floor of zero is work
+// any plugin takes.
+func (c Claim) NeedsPluginContract(floor int) bool {
+	return floor > 0 && c.PluginContract < floor
+}
+
+// OwnerStepRun names one run of an acceptance's owner step, as record.NoticeStep names it: the
+// place of the step in its task and the count of starts of that place that began the run. A task
+// carrying it (Delivery.OwnerStep) is the boot's start of that owner step for an architect on an
+// older plugin. This package keeps its own copy of the shape because record imports it.
+type OwnerStepRun struct {
+	Task   string `json:"task"`
+	Kind   string `json:"kind"`
+	Place  int    `json:"place"`
+	Starts int64  `json:"starts"`
+}
+
+// PluginContractUnavailable is why no relaunch of this daemon can bring a claim's session onto a
+// plugin that meets the floor its pending work needs: the work stays owed, and is not sent to the
+// older plugin instead (gatePluginTask).
+type PluginContractUnavailable struct {
+	Registered, Required int
+	Cause                error
+}
+
+func (e *PluginContractUnavailable) Error() string {
+	return fmt.Sprintf("the session's Legion plugin registered daemon API contract %d, and its held task needs contract %d or later, so the daemon does not send the task: %v",
+		e.Registered, e.Required, e.Cause)
+}
+
+func (e *PluginContractUnavailable) Unwrap() error { return e.Cause }
+
+// pluginRefreshAvailable is whether a relaunch of this daemon can bring the claim's session onto
+// a plugin that meets floor: this daemon can relaunch onto a plugin at all, its own plugin meets
+// the floor, and the claim's launch installs one (InstallsPlugin, read under ctx). A claim in an
+// update round answers false with no error, since the round's replacement brings the new process.
+// A read of the claim's install that fails answers false with that error, which says nothing of
+// the claim. Every other false carries a PluginContractUnavailable that says why.
+func (m *Machine) pluginRefreshAvailable(ctx context.Context, floor int) (bool, error) {
+	if m.claim.UpdateRound != "" {
+		return false, nil
+	}
+	unavailable := func(why error) (bool, error) {
+		return false, &PluginContractUnavailable{Registered: m.claim.PluginContract, Required: floor, Cause: why}
+	}
+	if !m.deps.PluginRelaunchable || m.deps.PluginContract < floor {
+		return unavailable(fmt.Errorf("this daemon installs no Legion plugin of contract %d or later (its configured plugin pair is older, or it installs none), so a relaunch cannot replace the session's plugin; the task waits until the daemon's plugin pair moves to contract %d or later", floor, floor))
+	}
+	installs, err := InstallsPlugin(ctx, m.claim, m.deps.NoPluginInstall)
+	if err != nil {
+		return false, err
+	}
+	if !installs {
+		return unavailable(fmt.Errorf("the claim's launch installs no Legion plugin (a Claude Code worker under Kubernetes runs its worker image's own), so a relaunch brings back the same plugin; the task waits until the deployment's runtime.kubernetes.image moves to a worker image whose plugin has contract %d or later", floor))
+	}
+	return true, nil
+}
+
+// gatePluginTask is whether the pending delivery p waits because the claim's session registered
+// a plugin contract below the task's floor (Delivery.MinPluginContract, NeedsPluginContract). The
+// task is never sent to the older plugin, and nothing else refuses that plugin: its registration
+// and its ready are taken as any other's. Where this daemon can relaunch the claim onto its own
+// plugin (pluginRefreshAvailable), the stale-plugin lane does, since a contract below the floor is
+// not this daemon's (internal/daemon's refreshStalePlugins, refreshPlugin), and the task goes at
+// the ready of the process that relaunch starts (finishReady), as every task held for a stale
+// plugin does (staleRefusesClaim). Where no relaunch can move the claim's plugin, or the read of
+// its install fails, the task stays owed, and one line per delivery says why.
+func (m *Machine) gatePluginTask(ctx context.Context, p Delivery) bool {
+	if !m.claim.NeedsPluginContract(p.MinPluginContract) {
+		return false
+	}
+	canRefresh, err := m.pluginRefreshAvailable(ctx, p.MinPluginContract)
+	if !canRefresh && m.floorHeld != p.ID {
+		m.floorHeld = p.ID
+		m.log.Warn("supervise: the pending task needs a newer plugin than this session registered, and no relaunch of this daemon can bring one, so the task stays owed and is not sent",
+			"delivery", p.ID, "pluginContract", m.claim.PluginContract, "required", p.MinPluginContract, "updateRound", m.claim.UpdateRound, "error", err)
+	}
+	return true
+}
+
+// RaisePluginFloor gives the claim's pending task delivery, which no turn has confirmed, the
+// plugin floor floor, where the session registered a plugin below it and the task carries a lower
+// floor: the boot's step for a session still on an older plugin when a release raises the floor
+// (internal/daemon's raisePluginFloors). Its next send then waits for a process on a plugin that
+// meets the floor (gatePluginTask), and goes with the restart that brings one, rather than to the
+// older plugin, which asks the daemon for no task it missed.
+//
+// Only a task of the step the claim owes now is raised, judged under the machine's lock: the
+// delivery the boot read (delivery, its id), still pending; a task of a phase, not news alone;
+// and of a step that still stands (stepStands). An operator's task names no phase, and news alone
+// is no work of the phase, so neither is what the Legion plugin's ask recovers, and a floor on
+// either could keep from a session no relaunch can move (a Claude Code worker under Kubernetes)
+// a task its older plugin can take. A claim holding no such task, or whose plugin meets the floor,
+// is left as it is.
+//
+// The machine's lock is taken under ctx (lockWithin): a decision of this machine can hold it
+// through a launch try, and the boot's floor pass that calls this must end within its bound. A
+// ctx that ends first raises nothing and returns its error; the next boot reads the claim again.
+func (m *Machine) RaisePluginFloor(ctx context.Context, floor int, delivery string) error {
+	if err := m.lockWithin(ctx); err != nil {
+		return err
+	}
+	defer m.unlock()
+	m.section = "RaisePluginFloor"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	p := m.claim.Pending
+	if p == nil || p.ID != delivery || !p.ConfirmedAt.IsZero() || p.Phase == "" || p.NewsOnly ||
+		p.MinPluginContract >= floor || !m.claim.NeedsPluginContract(floor) {
+		return nil
+	}
+	stands, err := m.stepStands(ctx, *p)
+	if err != nil || !stands {
+		return err
+	}
+	raised := *p
+	raised.MinPluginContract = floor
+	m.claim.Pending = &raised
+	if err := m.putPending(ctx); err != nil {
+		return err
+	}
+	return m.sendPending(ctx)
+}
+
+// lockWithin takes m's lock, or returns ctx's error where ctx ends first. A waiter that ctx gave up
+// on still takes the lock when it frees, and lets it go at once, so the lock is never left held.
+func (m *Machine) lockWithin(ctx context.Context) error {
+	if m.mu.TryLock() {
+		return nil
+	}
+	locked, abandoned := make(chan struct{}), make(chan struct{})
+	go func() {
+		m.mu.Lock()
+		select {
+		case locked <- struct{}{}:
+		case <-abandoned:
+			m.mu.Unlock()
+		}
+	}()
+	select {
+	case <-locked:
+		return nil
+	case <-ctx.Done():
+		close(abandoned)
+		return ctx.Err()
+	}
 }
 
 const NoPluginSourceMessage = "supervise: the process speaks another plugin contract, and this daemon knows no plugin versions to relaunch it onto; set runtime.kubernetes.plugins"
