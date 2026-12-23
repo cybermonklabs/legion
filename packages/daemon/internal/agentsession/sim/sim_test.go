@@ -38,15 +38,6 @@ const schedulesDir = "../../core/agentsession/leancopy/testdata/schedules"
 // randomSchedules is how many seeded schedules a run takes, from seed 1.
 const randomSchedules = 12
 
-// TestSimulation is c-simulation: the model's runs replayed against the harness, and the harness's
-// own driver under injected faults, each of its traces checked against the model's properties.
-func TestSimulation(t *testing.T) {
-	t.Run("quint", testSimulationQuint)
-	t.Run("saved", testSimulationSaved)
-	t.Run("sweep", testSimulationSweep)
-	t.Run("random", testSimulationRandom)
-}
-
 func testSimulationQuint(t *testing.T) {
 	db := openDatabase(t, time.Hour)
 	replayQuint(t, db, modelreplay.RunOptions{Main: modelMain, Module: modelModule, Seed: "0x1234", Traces: 200, Samples: 200, Steps: 60})

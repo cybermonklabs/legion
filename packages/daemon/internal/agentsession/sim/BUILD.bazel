@@ -17,6 +17,13 @@ SIM_PARTS = {
     "sweep": 8,
 }
 
+# keep
+SIM_PART_TESTS = [
+    (kind, part, count, "TestSimulation%s%d" % (kind.capitalize(), part + 1))
+    for kind, count in SIM_PARTS.items()
+    for part in range(count)
+]
+
 # All Quint parts replay the same pinned 200-trace sample. Generate it once, before
 # starting any part's test deadline, with the same model and bounds as native Go.
 # keep
@@ -62,18 +69,12 @@ go_test(
         "model_test.go",
         "random_test.go",
         "replay_test.go",
+        "sim_native_test.go",
         "sim_parts_test.go",
         "sim_test.go",
         "world_test.go",
     ],
-    args = [
-        "-test.run",
-        anchored([
-            "TestEndsTurnAfterTheLastResult",
-            "TestReadModelNamesMissingVariable",
-            "TestSimModelDoesNotSendCanceledRequest",
-        ]),
-    ],  # keep
+    args = ["-test.skip", anchored([name for _, _, _, name in SIM_PART_TESTS])],  # keep
     deadline = 59,  # keep
     embed = [":sim"],
     gotags = ["simparts"],  # keep
@@ -117,7 +118,7 @@ go_test(
         of = "sim_test",
         args = [
             "-test.run",
-            anchored(["TestSimulation%s%d" % (kind[0].upper() + kind[1:], part + 1)]),
+            anchored([test]),
             "-sim-part-index=%d" % part,
             "-sim-part-count=%d" % count,
         ],
@@ -126,8 +127,7 @@ go_test(
         services = ["postgres"],
         shared = True,
     )
-    for kind, count in SIM_PARTS.items()
-    for part in range(count)
+    for kind, part, count, test in SIM_PART_TESTS
 ]
 
 # TestSimulation's controls (doc.go), each a go_control_test beside the package its patch mutates.
