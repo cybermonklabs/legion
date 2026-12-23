@@ -69,7 +69,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
-    size = "large",  # keep
+    size = "small",
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -134,7 +134,6 @@ go_test(
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":workspace"],
     shards = 4,  # keep
     tags = ["x86_64"],

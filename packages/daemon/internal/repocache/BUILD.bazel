@@ -32,7 +32,7 @@ go_library(
 
 go_test(
     name = "repocache_test",
-    size = "medium",  # keep
+    size = "small",
     srcs = [
         "bucket_test.go",
         "listed_packs_test.go",
@@ -41,7 +41,6 @@ go_test(
         "server_test.go",
         "verified_test.go",
     ],
-    deadline = 300,  # keep
     embed = [":repocache"],
     # The Git and storage cases can run in separate processes. Their environment and package
     # globals keep them serial within one process; CI can place the shards on separate legs.

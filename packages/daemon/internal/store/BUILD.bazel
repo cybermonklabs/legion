@@ -87,8 +87,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    size = "large",  # keep
-    timeout = "long",  # keep
+    size = "medium",
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
     # Each *_way_back_test.go reads its procedure's *_way_back.sql (os.ReadFile); the glob holds a
@@ -96,7 +95,6 @@ go_test(
     data = glob(["*_way_back.sql"]) + [
         "//:docs/rollbacks/20261130141605_deployment_roles.md",
     ] + glob(["testdata/**"]),  # keep
-    deadline = 900,  # keep
     embed = [":store"],
     services = ["postgres"],
     # Each shard has its own PostgreSQL server and can run in a separate CI leg.

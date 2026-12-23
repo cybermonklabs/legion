@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "shimwire_test",
+    size = "small",
     srcs = [
         "agentpreload_test.go",
         "chunks_test.go",
@@ -37,7 +38,6 @@ go_test(
         "workspace_work_test.go",
         "writer_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":shimwire"],
     race = "on",  # keep
     tags = ["x86_64"],

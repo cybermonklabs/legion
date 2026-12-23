@@ -36,7 +36,7 @@ go_library(
 
 go_test(
     name = "answer_test",
-    size = "medium",  # keep
+    size = "medium",
     srcs = [
         "bounds_test.go",
         "command_test.go",
@@ -50,7 +50,6 @@ go_test(
     ],
     # Bound the number of independent fixtures that can start Oh My Pi at once.
     args = ["-test.parallel=5"],  # keep
-    deadline = 300,  # keep
     embed = [":answer"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
     # its release's only Linux build is linux-x64 (x86_64).

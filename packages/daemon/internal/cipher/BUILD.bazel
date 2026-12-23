@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "cipher_test",
+    size = "small",
     srcs = [
         "client_test.go",
         "contract_test.go",
@@ -34,7 +35,6 @@ go_test(
     # keySetOutage reads the broker's answers through an unreadable key set by relative path
     # (keySetAnswersFile).
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
-    deadline = 900,  # keep
     embed = [":cipher"],
     services = ["postgres"],
     tags = [

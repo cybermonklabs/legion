@@ -48,7 +48,7 @@ filegroup(
 
 go_test(
     name = "workflowcore_test",
-    size = "medium",
+    size = "small",
     srcs = [
         "acceptance_handoff_test.go",
         "agent_snapshot_test.go",

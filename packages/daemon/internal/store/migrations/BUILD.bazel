@@ -13,12 +13,12 @@ go_library(
 
 go_test(
     name = "migrations_test",
+    size = "small",
     srcs = [
         "embed_test.go",
         "next_number_test.go",
         "way_back_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":migrations"],
     tags = ["x86_64"],
     deps = ["//packages/envoy/migrationid"],

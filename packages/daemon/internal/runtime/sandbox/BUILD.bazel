@@ -103,7 +103,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
-    size = "large",  # keep
+    size = "medium",
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -257,7 +257,6 @@ go_test(
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":sandbox"],
     env = {
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
