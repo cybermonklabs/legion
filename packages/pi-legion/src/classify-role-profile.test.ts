@@ -4,7 +4,7 @@ import { classifySession } from "./classify";
 import { sessionSkills } from "./role-skills";
 
 for (const profile of [undefined, "legacy", "rebuilt"] as const) {
-  test(`a deployment-defined role keeps its identity and rebuilt skills with ${profile ?? "no profile"}`, () => {
+  test(`a role of an issue's plan keeps its identity and rebuilt skills with ${profile ?? "no profile"}`, () => {
     const session = classifySession({
       LEGION_ROLE: "code-checker",
       LEGION_TREE: "ACME-1",

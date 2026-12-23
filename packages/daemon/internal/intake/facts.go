@@ -1220,6 +1220,9 @@ type ControllerTick struct {
 	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
 	// leaves.
 	Observed []IssueStatus
+	// BlockerMerges carries the tick's Dispatch and GitHub evidence, written by the mirror
+	// before admission judges the links. A partial read carries Known false, not a verdict.
+	BlockerMerges []record.BlockerMerge
 }
 
 func (ControllerTick) namedIssue() (string, bool) { return "", false }
@@ -1421,7 +1424,7 @@ type PullRequestSynchronized struct {
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
 
-// PullRequestReview is a submitted review on a pull request.
+// PullRequestReview is a submission or dismissal of a review on a pull request.
 type PullRequestReview struct {
 	Repo   string
 	Number int
@@ -1533,20 +1536,12 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // check that is still running, a review, or a rule about the reader from one GitHub would merge
 // now, which Mergeable cannot.
 //
-// ReviewsRequested and HeadChecks are the rest of the answer MergeOutcomeOf reads for a `blocked`
-// head, written beside MergeState (record.PullRequest.ReviewsRequested and HeadChecks): how many
-// review requests GitHub holds open, people, Apps and teams alike, and whether a check or a
-// commit status of the head was still running. A REST read counts `requested_reviewers` and
-// `requested_teams` and reads the head's `statusCheckRollup` from GitHub's GraphQL API when it
-// answers `blocked` and MERGEABLE; a base's GraphQL batch reads `reviewRequests { totalCount }`
-// and the same rollup in its one query. A nil count and record.HeadChecksUnread are an answer that
-// gave neither, which the round does not end on. A fact minted by anything that did not read
-// GitHub states them as it states MergeState.
+// ReviewsRequested counts GitHub's open review requests. HeadChecks reports whether a check run
+// or commit status of the head is still running. Only the review wait on a blocked, mergeable head
+// leaves out Dispatch's check runs. A missing result stays unread, not clear.
 //
-// HeadSHA is the head GitHub answered both of them for, from the same answer's `head.sha`. Every
-// read fills it, and the engine records the answer only while the record still stands at that
-// head (workflow's mergeability): a read is one round trip to GitHub, a push can land during it,
-// and a verdict about another head's tree says nothing about this one.
+// HeadSHA is the head GitHub answered for. The engine records the answer only while the record
+// still stands at that head: a push can land during a read.
 //
 // BaseSHA is the base commit GitHub's answer names: the same answer's `base.sha` on a GET
 // /pulls/{number}, and `baseRefOid` on a base's batch query, empty where GitHub names none. It
@@ -2146,7 +2141,9 @@ type HandoffComplete struct {
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
 	// Session, before it applied the fact (api's writeHandoffRecord). Report is the completion's
 	// report, the record's body, and Session the session the claim registered, which the record was
-	// written for. Empty and zero for a phase that writes none.
+	// written for. Empty and zero for a phase that writes none. HandoffRecord, HandoffVersion and
+	// Session are also empty in the fact the route applies for the workflow core's judgment of the
+	// completion before it writes the record (workflowcore.Judge).
 	HandoffRecord  string
 	HandoffVersion int
 	Report         string
@@ -2474,7 +2471,7 @@ type HeldPlan struct {
 // id, the task it is a part of (plan.Task.PartOf), its block's `parent` whole (plan.Task.ParentRef)
 // and its owner (plan.Task.Owner).
 type HeldBlock struct {
-	ID, PartOf, ParentRef, Owner string
+	ID, BlockID, PartOf, ParentRef, Owner string
 }
 
 // HeldPlanOf is read, a version of the plan in force as register_plan read it from its blocks
@@ -2482,7 +2479,7 @@ type HeldBlock struct {
 func HeldPlanOf(read plan.Plan) HeldPlan {
 	held := HeldPlan{ArtifactID: read.ArtifactID, Version: read.Version, Tasks: make([]HeldBlock, len(read.Tasks))}
 	for i, task := range read.Tasks {
-		held.Tasks[i] = HeldBlock{ID: task.ID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
+		held.Tasks[i] = HeldBlock{ID: task.ID, BlockID: task.BlockID, PartOf: task.PartOf, ParentRef: task.ParentRef, Owner: task.Owner}
 	}
 	return held
 }
@@ -2640,22 +2637,18 @@ func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
 	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
 }
 
-// Request is the architect's move from accepting alone (Requester claim.RoleArchitect): a phase
-// worker's move is judged by its role (workflow's backwardRefusal).
+// Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
+// on its ownership of the issue alone: the workflow core fences its generation and the run of
+// accepting its route read (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), so the request names
+// no generation for requestRefusal to judge. A phase worker's move is judged by the core.
 func (f BackwardMove) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
+	return Request{Issue: f.Issue, By: f.By, Owners: record.OwnerAbove, Operation: "request_backward_move"},
 		f.Requester == claim.RoleArchitect
 }
 
-func (f BackwardMove) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("BACKWARD_STALE_GENERATION", "the backward move", f.Issue, f.Generation, now, "Read the issue again before you move it back. This move changed nothing.")
-}
-
-func (f BackwardMove) ReadEntry() record.StepEntry { return f.Entry }
-
-func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("BACKWARD_STALE_ENTRY", "the backward move", f.Issue, f.Entry, now, "Read the run that stands before you move it back. This move changed nothing.")
-}
+// StaleGeneration is never asked: the request names no generation (Request), and the workflow core
+// judges the move's own (Generation) in its words.
+func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 // Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
 func (f RetryOrEscalate) Request() (Request, bool) {
@@ -2791,6 +2784,12 @@ type ClaimFailed struct {
 	// newer look, and its zero look tells the workflow that, on an issue working its next change,
 	// the pending task, not the look the claim served, owns the failure.
 	PendingLook *supervise.CheckLook `json:",omitempty"`
+	// StartRow names the attempt that failed: the outbox start row the claim's launch ran for
+	// (supervise.Claim.LastStartRow), which a relaunch raises and every report of the same failure
+	// keeps, the boot's replay of it among them. The workflow core takes the failure once per attempt
+	// (workflow's workerLostKey); 0 for a claim no start row ran for, or a fact an older daemon
+	// recorded, each report of which is a failure of its own.
+	StartRow int64 `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2817,7 +2816,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
@@ -2840,12 +2839,8 @@ func NamedClaim(c supervise.Claim) claim.Token {
 // lost its memory looks like one that is merely slow; the controller gets no copy (#4065).
 //
 // Cause is why the claim forgot the session; empty reads as gone (supervise.SessionLossGone).
-// Two causes are told as forgotten and never as lost, since a store may still hold the session:
-// a launcher that could not look it up by its id (supervise.SessionLossNotResumedByID), and a kept
-// pod that cannot show its Oh My Pi takes --resume-in-cwd
-// (supervise.SessionLossResumeDirectoryUnknown). Session is the session the claim forgot
-// (supervise.AbandonedSession.Session), which the workflow names in the words of a cause whose
-// message does not quote Detail.
+// Session names the abandoned session so the architect can identify it even if its transcript
+// is still stored and the claim already registered a new session.
 type SessionLost struct {
 	Issue   string
 	Role    claim.Role
@@ -3165,11 +3160,12 @@ func (f CheckReport) namedIssue() (string, bool) { return f.Issue, true }
 // check no longer records — a failure between looks named the next look later — starts nothing;
 // a zero WakeAt, a row a release before the field queued, is not fenced.
 type CheckWakeDue struct {
-	Issue    string
-	Look     int
-	OpenedAt time.Time
-	WakeAt   time.Time
-	Reason   string
+	Issue       string
+	Look        int
+	OpenedAt    time.Time
+	WakeAt      time.Time
+	Reason      string
+	RecheckHold bool `json:",omitempty"`
 }
 
 func (f CheckWakeDue) namedIssue() (string, bool) { return f.Issue, true }
@@ -3177,21 +3173,24 @@ func (f CheckWakeDue) namedIssue() (string, bool) { return f.Issue, true }
 // CheckWakeOf is the fact a check_wake row of issue applies when it comes due (the daemon's
 // outbox), made here alone so that every field the row carries reaches the fact.
 func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
-	return CheckWakeDue{Issue: issue, Look: wake.Look, OpenedAt: wake.OpenedAt, WakeAt: wake.WakeAt, Reason: wake.Reason}
+	return CheckWakeDue{Issue: issue, Look: wake.Look, OpenedAt: wake.OpenedAt, WakeAt: wake.WakeAt,
+		Reason: wake.Reason, RecheckHold: wake.RecheckHold}
 }
 
 // CheckLookEnded is a look of issue Issue's production check ending with no report: Cause is
 // `look bound` (the check_look row due at the look's bound), `operator hold` or `controller hold`
 // (a check start the outbox met a suspension of the check's role on, which holds against every
-// rule, named by whose it is) or `claim failed` (the implementer's claim
-// failed in the look). Look names the look, so a row of a look already ended changes nothing,
-// and OpenedAt names the check, since several checks can have the same look number.
+// rule, named by whose it is), or `claim failed`. Look and OpenedAt
+// select the current look of one check, so a row of a look already ended changes nothing.
 // A zero opening can identify only the newest check at generation zero.
+// StartHeld ends a blocked look without naming a normal wake. A recheck may open
+// the next look if the role becomes available before the bound.
 type CheckLookEnded struct {
-	Issue    string
-	Look     int
-	Cause    string
-	OpenedAt time.Time
+	Issue     string
+	Look      int
+	Cause     string
+	OpenedAt  time.Time
+	StartHeld bool `json:",omitempty"`
 }
 
 func (f CheckLookEnded) namedIssue() (string, bool) { return f.Issue, true }
@@ -3888,7 +3887,8 @@ func LookIDLine(id string) string {
 // The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
 // keeps it. They read before the fact takes its pool's gate, so a read that waits holds no gate,
 // no connection and no barrier. The context they answer carries what they read into the gate
-// and the transaction. A fact that joins a transaction already open on ctx is read by none.
+// and the transaction. A fact that joins a transaction already open on ctx is read by none, and a
+// fact applied on a context ReadFirst answered applies on the reads ReadFirst made.
 //
 // Right after the barrier, the fact takes the identity lock of each pull request it can keep a
 // fact of or record (pullRequestNumbers, legion_take_pull_request_keys), in ascending order and
@@ -3912,7 +3912,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 	}
 	joins := pg.CommitScoped(ctx)
-	if !joins {
+	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
 	// A recorder whose transaction finds a review kept after its reads rolls back and runs again,

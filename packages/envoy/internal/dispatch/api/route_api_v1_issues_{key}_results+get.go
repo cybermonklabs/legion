@@ -90,7 +90,9 @@ var _ = declareRoute(routeDecl{
 		"standing fail at that commit.\n\n" +
 		"Each check names its comparison bases in compared_with, in the order Dispatch reads them. If there " +
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
-		"repo, commit, branch, merge_commit, pull_request and learned_at. Only a linked basis carries repo. A " +
+		"repo, commit, branch, merge_commit, pull_request and learned_at. A linked basis carries repo, and so does " +
+		"the basis of a pull request of a fork's parent that Dispatch read through the fork, which names the " +
+		"parent while its commit is the fork's. A " +
 		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
 		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
 		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +
@@ -234,13 +236,9 @@ var _ = declareRoute(routeDecl{
 		"Lookup eligibility is per repository and commit, not per result. Dispatch skips the lookup if it " +
 		"already holds an open or merged pull request at that head, regardless of issue, unless that row's " +
 		"attribution was stored from a read missing a source (pull_request_heads.attribution_complete false) " +
-		"and names another issue or none, since the source it missed may name this issue. If GitHub identifies " +
-		"no pull request with that head, Dispatch holds that answer as above before trying that pair again: until a " +
-		"head is stored at the commit, at most " + countInWords(wholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") +
-		", where it hears GitHub's pull request events, and else " +
-		countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where GitHub named pull " +
-		"requests and " + countInWords(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") +
-		" where it named none. A later pull request can still open at the commit.\n\n" +
+		"and names another issue or none, since the source it missed may name this issue. If GitHub does not identify " +
+		"a pull request with that head, Dispatch applies the completed and settled claim rules above. " +
+		"A later pull request can still open at the commit.\n\n" +
 		"A discovery that does not answer leaves every check it could change not known, never a commit no " +
 		"pull request heads: GitHub's error after its retries, a rate limit or the App's refusal of that read, " +
 		"a read of the repository that fails for any reason but the App not seeing it (a 5xx, a rate limit), " +

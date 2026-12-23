@@ -63,6 +63,16 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
+	// Each point of a lost worker the step kept is a mark of its own (lostWorkerKey), which the next
+	// Load reads back (lostWorkers).
+	for _, point := range next.LostWorkers {
+		if slices.Contains(was.LostWorkers, point) {
+			continue
+		}
+		if _, err := c.store.MarkProcessed(ctx, tx, lostWorkerKind, lostWorkerKey(*issue, point)); err != nil {
+			return err
+		}
+	}
 	for _, receipt := range next.Receipts {
 		if slices.Contains(was.Receipts, receipt) {
 			continue
@@ -80,6 +90,13 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}
 		if err := c.flow.PutLinkedDecision(ctx, tx, pr.Repo, int(pr.Number), decisionTo(pr.Decision)); err != nil {
 			return err
+		}
+	}
+	for _, old := range was.Tasks {
+		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation {
+			if err := c.flow.DropDismissedDecisions(ctx, tx, *issue, old.ID); err != nil {
+				return err
+			}
 		}
 	}
 	completed := was.MergerOwed && !next.MergerOwed
@@ -146,12 +163,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
 		decision := decisionTo(row.Decision)
-		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
-			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
-			// Only the engine's review handler creates deciding decisions. The core can
-			// carry a decision forward, mark it, or clear it.
-			decision.PullRequest = prior.PullRequest
-		}
+		decision.CarryReviewSource(written.Decision)
 		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
@@ -190,7 +202,10 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
-		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
+		// Each rise of the task's count of returns is one return, counted once (Engine.RecordPass: the
+		// pass and its phase pair, and the deployment's hooks that count it), a return to the place it
+		// stood at among them, whose pair is `<phase>-<phase>`.
+		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
 				return "", false, err
@@ -327,17 +342,20 @@ func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task 
 }
 
 // saveRetroHeld marks, for the latest run of task's retro, its entry into the hold for its
-// children and each hold of the retro newly told (retro-held-entered, retro-held-told), as the
-// engine's tellRetroHeld marks them.
+// children, a hold entered by a move back out of merging, and each hold of the retro newly told
+// (retro-held-entered, retro-held-moved-back, retro-held-told), as the engine's tellRetroHeld marks
+// them. The move back is marked where the task's RetroHeldMovedBack rises, so a later fact loads it
+// (retroHeldMovedBack) and its tells of a new hold for the run name that move.
 func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, before, task workflow.Task) error {
 	entered := task.State == workflow.TaskHeldForChildren && before.State != workflow.TaskHeldForChildren
+	movedBack := task.RetroHeldMovedBack && !before.RetroHeldMovedBack
 	var told []string
 	for _, code := range task.RetroHeldTold {
 		if !slices.Contains(before.RetroHeldTold, code) {
 			told = append(told, code)
 		}
 	}
-	if !entered && len(told) == 0 {
+	if !entered && !movedBack && len(told) == 0 {
 		return nil
 	}
 	run, err := c.retroRun(ctx, tx, issue, l)
@@ -346,6 +364,11 @@ func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if entered {
 		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {
+			return err
+		}
+	}
+	if movedBack {
+		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-moved-back", run); err != nil {
 			return err
 		}
 	}

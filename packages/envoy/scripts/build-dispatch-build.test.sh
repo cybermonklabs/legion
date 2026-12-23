@@ -82,7 +82,7 @@ cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
 'install --frozen-lockfile --ignore-scripts' | 'run gen:go' | 'run build') ;;
-'run build:web')
+'--bun run build:web')
   mkdir -p web/dist/assets/sub
   printf '%s\n' '<!doctype html>' \
     '<script type="module" crossorigin src="/assets/index-fixture.js"></script>' \

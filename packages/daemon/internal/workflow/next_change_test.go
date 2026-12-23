@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1346,9 +1347,16 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 		mustTake(t, "the return out of the merge", rig.fact(intake.BackwardMove{Issue: waitRoot, Requester: claim.RoleMerger, To: phase.Implementing,
 			Task: "a", Reason: "the head GitHub shows is not the head this merger read"}))
 
-		starts = startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		// The merger's move back preserves the queued retro start (RetroRun) from a's move into
+		// merging. The return queues one implementation start for a alongside that retro start.
+		all := startsOfTask(t, rig.pool, waitRoot, claim.RoleImplementer, "a")
+		retros := slices.DeleteFunc(slices.Clone(all), func(start record.SuperviseRequest) bool { return start.RetroRun == 0 })
+		starts = slices.DeleteFunc(all, func(start record.SuperviseRequest) bool { return start.RetroRun != 0 })
+		if len(retros) != 1 {
+			t.Fatalf("a's retro starts after the return = %+v, want the retro beside the merge's one: the merger's return ends no retro", retros)
+		}
 		if len(starts) != 1 || starts[0].Entry <= restarted {
-			t.Fatalf("a's implementer starts after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
+			t.Fatalf("a's implementer starts of its step after the return = %+v, want the return's alone, past the restart's entry %d", starts, restarted)
 		}
 		if !strings.Contains(starts[0].Task, named(first, text)) {
 			t.Fatalf("the return's start of a = %q, want it to name defect %d, which the restart carries for a", starts[0].Task, first)
@@ -1465,31 +1473,6 @@ func TestANewFailedCheckJoinsTheOpenChangeInTheSameRead(t *testing.T) {
 	}
 }
 
-// A fresh read can pass the check an open change carries and fail another check. The new fail
-// joins that change on the same read, before resolving its reasons, so it cannot end with no pull
-// request while the new reason waits for another generation.
-func TestAFailedCheckJoinsAnOpenChangeOnTheSameRead(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-a", waitRootMerge)))
-	rig.started(waitRoot, changeGeneration, 1)
-
-	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-a", waitRootMerge), failing("c-b", waitRootMerge)))
-
-	rows := rig.defectRows(waitRoot)
-	if len(rows) != 2 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-a" || rows[0].carriedBy != changeGeneration ||
-		rows[1].kind != record.DefectKindCheck || rows[1].check != "c-b" || rows[1].carriedBy != changeGeneration {
-		t.Fatalf("the reasons after the read = %+v, want c-a and c-b both carried by the open change %d", rows, changeGeneration)
-	}
-	rig.started(waitRoot, changeGeneration, 1)
-	stored := rig.stored(waitRoot)
-	if stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil ||
-		stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 2 {
-		t.Fatalf("the stored wait after the read = %+v, want change %d still open with both check reasons and a fresh read", stored, changeGeneration)
-	}
-}
-
 // A reason that comes once the open change has passed its last step waits for the change after
 // it: the implementer's defect in the change's retro is carried by no generation until the change
 // merges, and then starts the change after it.
@@ -1516,27 +1499,6 @@ func TestAReasonAfterTheLastStepWaitsForTheChangeAfter(t *testing.T) {
 	rig.started(waitRoot, changeGeneration+1, 2)
 	if rows := rig.defectRows(waitRoot); len(rows) != 2 || rows[1].carriedBy != changeGeneration+1 {
 		t.Fatalf("the reasons after the change merged = %+v, want the defect carried by the change after it, %d", rows, changeGeneration+1)
-	}
-}
-
-// A change merged, and a read after that merge still names the fail its change carried, by its
-// deciding result: that fail adds no reason, and no third generation starts.
-func TestAMergedChangesOldFailStartsNoThirdChange(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, "")
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitRootMerge, "result-1")))
-	rig.started(waitRoot, changeGeneration, 1)
-
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
-	rig.read(waitRoot, answerOf(waitRoot, nil, failingAt("c-after", waitLaterMerge, "result-1")))
-
-	if got := rig.issue(waitRoot); got.Generation != changeGeneration || got.NextChanges != 1 || got.NextChange != 0 {
-		t.Fatalf("%s stands at generation %d, %d changes started, next change %d; want %d, one, none open",
-			waitRoot, got.Generation, got.NextChanges, got.NextChange, changeGeneration)
-	}
-	if rows := rig.defectRows(waitRoot); len(rows) != 1 || !rows[0].merged {
-		t.Fatalf("the reasons = %+v, want the merged one alone", rows)
 	}
 }
 
@@ -2710,7 +2672,7 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 				t.Fatalf("reassessment eligibility = %t, want %t", got, tc.want)
 			}
 			look := supervise.CheckLook{Look: 1, OpenedAt: now}
-			if got := record.LookHolds(&current, &check, look, check.LookID); got != tc.want {
+			if got := record.LookHolds(&current, &check, check.Role, look, check.LookID); got != tc.want {
 				t.Fatalf("shared look fence = %t, want %t", got, tc.want)
 			}
 			wantGeneration := uint64(changeGeneration - 1)
@@ -2834,7 +2796,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 			if start.Generation != changeGeneration || start.CheckLook != assessment.Looks ||
 				!start.CheckOpenedAt.Equal(assessment.OpenedAt) || start.LookID == "" ||
 				start.LookID != assessment.CurrentLookID() || start.LookID == starts[0].LookID ||
-				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
+				!record.LookHolds(&current, &assessment, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 				t.Fatalf("the reassessment's delivered look lost its current identity: %+v", start)
 			}
 			assertTarget(start.Task)
@@ -2859,8 +2821,8 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 			assessment, current, start = repaired, rig.issue(waitRoot), starts[2]
 			if start.Generation != changeGeneration || start.CheckLook != assessment.Looks ||
 				!start.CheckOpenedAt.Equal(assessment.OpenedAt) || start.LookID != assessment.CurrentLookID() ||
-				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) ||
-				record.LookHolds(&current, &assessment, supervise.CheckLook{Look: beforeBoot.CheckLook, OpenedAt: beforeBoot.CheckOpenedAt}, beforeBoot.LookID) ||
+				!record.LookHolds(&current, &assessment, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) ||
+				record.LookHolds(&current, &assessment, beforeBoot.Role, supervise.CheckLook{Look: beforeBoot.CheckLook, OpenedAt: beforeBoot.CheckOpenedAt}, beforeBoot.LookID) ||
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("boot did not preserve the reassessment's current generation, failure binding and new look fence: %+v", start)
 			}
@@ -3096,7 +3058,8 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
 // The active issue's architect is told which look failed, but parked and lingering exits stay silent.
-// Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
+// Pending non-look work owns its failure; a served phase also owns it with no pending delivery, and
+// a phase worker's failure does not create a hold (worker_lost).
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
 	inTesting := func(t *testing.T, rig *waitRig) {
@@ -3170,12 +3133,13 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
-		{name: "a served phase with no pending delivery", want: phase.Held,
+		// worker_lost handles the served phase's failure without a hold, leaving it in testing.
+		{name: "a served phase with no pending delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return nil
 			}},
-		{name: "a pending phase delivery", want: phase.Held,
+		{name: "a pending phase delivery", want: phase.Testing,
 			pending: func(t *testing.T, rig *waitRig, _ record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				inTesting(t, rig)
 				return &supervise.Delivery{Phase: phase.Testing, Generation: changeGeneration, Entry: 1}

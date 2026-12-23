@@ -1,9 +1,11 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 
@@ -262,18 +264,26 @@ tree_files(
     visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
-# Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
-# failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
-# Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work holds go.work's Go
-# version, which is that gofmt's.
+# Run the SDK's gofmt over the module's declared Go files in the sandbox.
 # keep
-harness_test(
-    name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
-    args = ["packages/daemon"],
+sh_binary(
+    name = "gofmt_command",
+    srcs = ["//bazel/go:gofmt-check.sh"],
     data = [
         ":gofmt_files",
+        "//:bazel_pins",
         "//:go_work",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "gofmt",
+    args = ["packages/daemon"],
+    test = ":gofmt_command",
+    tools = [
+        "gofmt",
+        "source_tree",
     ],
 )
 
@@ -310,6 +320,7 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel/go:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",

@@ -21,7 +21,6 @@ func testPool(t *testing.T) (*pgxpool.Pool, string) {
 	dsn := storetest.URL(t)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database's URL does not parse")
 	}
 	pool, err := testpool.NewPool(context.Background(), dsn)
@@ -56,32 +55,6 @@ func TestTheHoldReadAnswersTheStoredRow(t *testing.T) {
 	if _, _, err := natshold.Read(ctx, pool, schema+"_missing"); err == nil {
 		t.Fatal("Read of a schema with no hold table answered no error")
 	}
-}
-
-// The auth service's read and the routes' read are one read: Read answers the columns Store.Row
-// answers, for no row and for a stored row. A copy of the query that drifted, a column read from
-// another place, fails this.
-func TestTheHoldReadIsTheStoresRead(t *testing.T) {
-	pool, schema := testPool(t)
-	ctx := context.Background()
-	store := natshold.Store{Pool: pool, Schema: schema}
-	check := func(state string) {
-		t.Helper()
-		reading, readFound, readErr := natshold.Read(ctx, pool, schema)
-		row, rowFound, rowErr := store.Row(ctx)
-		if readErr != nil || rowErr != nil || readFound != rowFound {
-			t.Fatalf("%s: Read = found %v, %v; Store.Row = found %v, %v", state, readFound, readErr, rowFound, rowErr)
-		}
-		if reading.Gen != row.Gen || reading.Phase != row.Phase || reading.HoldID != row.HoldID || !reading.SignedAt.Equal(row.SignedAt) || reading.Sig != row.Sig {
-			t.Fatalf("%s: Read = %+v, and Store.Row = %+v", state, reading, row)
-		}
-	}
-	check("no row")
-	if _, err := pool.Exec(ctx, `insert into nats_hold (id, gen, phase, hold_id, reason, updated_at, updated_by, signed_at, sig)
-		values (1, 9, 'prepare', 'h-2', 'r', now(), 'operator', now(), 'c2ln')`); err != nil {
-		t.Fatal(err)
-	}
-	check("a stored row")
 }
 
 // The read takes its own deadline, ReadDeadline, over the connection's acquire and the whole

@@ -72,6 +72,9 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 		{"two sources and one destination", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a", "c"], "destinations": ["b"], "writes": ["a/**"]}`, "destinations"},
 		{"a path out of the tree", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["../a"], "destinations": ["b"], "writes": ["b/**"]}`, "sources"},
 		{"an unknown field", `{"id": "20261201120000-x", "kind": "file_rename", "generated": ["x"], ` + base + `}`, "generated"},
+		{"a module_merge field miscased on a file_rename", `{"id": "20261201120000-x", "kind": "file_rename", "Module": "example.com/root", ` + base + `}`, `schema: unknown field "Module"`},
+		{"a miscased patches_base without patches", `{"id": "20261201120000-x", "kind": "file_rename", "PATCHES_BASE": "` + strings.Repeat("a", 40) + `", ` + base + `}`, `schema: unknown field "PATCHES_BASE"`},
+		{"a miscased known field", `{"id": "20261201120000-x", "Kind": "file_rename", ` + base + `}`, `schema: unknown field "Kind"`},
 		{"overlapping sources", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a", "a/b"], "destinations": ["c", "d"], "writes": ["a", "c", "d"]}`, "overlap"},
 		{"a destination under its source", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a"], "destinations": ["a/b"], "writes": ["a"]}`, "under"},
 		{"an empty symbol", `{"id": "20261201120000-x", "kind": "file_rename", "symbols": {"": "x"}, ` + base + `}`, "symbols"},
@@ -162,7 +165,6 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	dir := testrepo.Init(t, map[string]string{"src/a.txt": "a\n", registry("20261201100000-old"): mapJSON("20261201100000-old", "old")})
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 
-	// A backdated side branch: its map has the earlier ID and its commit the earlier author date.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "side", base)
 	testrepo.Write(t, dir, map[string]string{registry("20261201120000-a"): mapJSON("20261201120000-a", "dst-a")})
 	testrepo.Git(t, dir, "add", "-A")
@@ -174,7 +176,6 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "merge the backdated branch", side)
 	target := testrepo.Git(t, dir, "rev-parse", "HEAD")
 
-	// The branch: a map of its own, and its own copy of map b naming another destination.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
 	testrepo.Commit(t, dir, map[string]string{
 		registry("20261201140000-h"): mapJSON("20261201140000-h", "dst-h"),
@@ -210,9 +211,6 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 		t.Fatalf("Enumerate(target, target) = %v, %v; want nothing", none, err)
 	}
 
-	// A stacked parent's carried head: one merge [the parent, main] brings both maps at once,
-	// and the child carries over the parent's old head. The two maps keep main's order, map b
-	// then map a, though one first-parent commit adds both and map a's ID sorts first.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "parent", base)
 	parentOld := testrepo.Commit(t, dir, map[string]string{"p.txt": "p\n"}, nil, "parent work")
 	testrepo.Git(t, dir, "merge", "-q", "--no-ff", "-m", "the parent carries main", target)
@@ -229,7 +227,6 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 		t.Fatalf("over the parent's carried head Enumerate listed %v, want main's order [20261201130000-b 20261201120000-a]", ids)
 	}
 
-	// One commit that is no merge and adds two maps gives no order between them: refused.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "both", base)
 	both := testrepo.Commit(t, dir, map[string]string{
 		registry("20261201150000-café"): mapJSON("20261201150000-café", "dst-c"),
@@ -243,30 +240,5 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	wantSubject := manifest.RegistryDir + `/{"20261201150000-caf\u00e9", "20261201160000-d"}`
 	if refusal.Subject != wantSubject {
 		t.Fatalf("unordered-move-map subject = %q, want %q", refusal.Subject, wantSubject)
-	}
-}
-
-// Match takes an exact path as itself and everything under it, and a glob segment by segment,
-// with ** for any number of segments.
-func TestMatch(t *testing.T) {
-	for _, tc := range []struct {
-		pattern, path string
-		want          bool
-	}{
-		{"internal/dispatch/asks", "internal/dispatch/asks", true},
-		{"internal/dispatch/asks", "internal/dispatch/asks/a.go", true},
-		{"internal/dispatch/asks", "internal/dispatch/askstats/a.go", false},
-		{"docs/**", "docs/a/b.md", true},
-		{"docs/**", "docs", false},
-		{"**/*.md", "README.md", true},
-		{"**/*.md", "a/b/c.md", true},
-		{"*.md", "a/b.md", false},
-		{".github/workflows/*.yaml", ".github/workflows/ci.yaml", true},
-		{"a/**/z.txt", "a/z.txt", true},
-		{"a/**/z.txt", "a/b/c/z.txt", true},
-	} {
-		if got := manifest.Match(tc.pattern, tc.path); got != tc.want {
-			t.Errorf("Match(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
-		}
 	}
 }

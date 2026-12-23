@@ -422,7 +422,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	// The served and former addresses, the sites that may frame the conversation page and the
 	// trusted proxy ranges are optional lists of strings, none a secret: origins and CIDRs,
 	// rendered as plain settings.
-	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges"} {
+	for _, input := range []string{"servedOrigins", "formerOrigins", "conversationFrameOrigins", "trustedProxyRanges", "issueCreateOutageProjects"} {
 		require.Equal(t, "array", dispatch.InputProperties[input].Type, input)
 		require.Equal(t, "string", dispatch.InputProperties[input].Items.Type, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
@@ -434,6 +434,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["clusterOnly"].Type)
 	require.True(t, dispatch.InputProperties["clusterOnly"].Plain)
 	require.False(t, dispatch.InputProperties["clusterOnly"].Secret)
+	require.Equal(t, "boolean", dispatch.InputProperties["migrateStep"].Type)
+	require.True(t, dispatch.InputProperties["migrateStep"].Plain)
+	require.False(t, dispatch.InputProperties["migrateStep"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "migrateStep")
 	// Permission enforcement is default-off and resolved before resources register.
 	require.Equal(t, "boolean", dispatch.InputProperties["issueCreateScope"].Type)
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
