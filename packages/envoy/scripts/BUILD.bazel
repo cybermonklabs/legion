@@ -349,7 +349,6 @@ with_tools_test(
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
-    deadline = 900,
     env = {
         # The purge test opens the standard template but needs neither filled Dispatch template.
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",

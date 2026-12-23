@@ -1268,7 +1268,7 @@ func TestCheckStatesLegacyExpiryUsesEachSpellingAndKeepsTheFormerHead(t *testing
 				pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH2, rig.issue, formerSecond(10))
 			}
 			firstKey, first := rig.legacySuccess(t, ciJobRepository, eachHeadH1, checkStatesJob, 7)
-			lastKey, latest := rig.legacySuccess(t, "Acme/Widgets", eachHeadH1, "lint", 9)
+			lastKey, latest := rig.legacySuccess(t, strings.ToUpper(ciJobRepository), eachHeadH1, "lint", 9)
 			if !first.Before(latest) {
 				t.Fatalf("the first key expires at %s, want it before the other key at %s", first, latest)
 			}

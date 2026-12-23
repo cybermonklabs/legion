@@ -3346,7 +3346,7 @@ func TestLegacyCIResultReadsTheNamedRunOnTheNextPage(t *testing.T) {
 		run := completedRun(81, "other", "success")
 		switch r.URL.Query().Get("page") {
 		case "", "1":
-			w.Header().Set("Link", fmt.Sprintf("<%s?filter=all&page=2>; rel=\"next\"", r.URL.Path))
+			w.Header().Set("Link", fmt.Sprintf(`<%s?filter=all&page=2>; rel="next"`, githubtest.URL(r, r.URL.Path)))
 		case "2":
 			run = completedRun(82, ciCheckRun, "success")
 		default:

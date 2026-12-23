@@ -386,10 +386,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
     shards = 24,  # keep
-    tools = [
-        "jq",
-        "source_tree_git",
-    ],  # keep
+    tools = ["jq"],  # keep
     visibility = [
         "//packages/envoy:__pkg__",
         "//packages/envoy/scripts:__pkg__",
