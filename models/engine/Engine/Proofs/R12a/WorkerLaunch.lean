@@ -84,7 +84,7 @@ private theorem firstChoiceAndIntake (merge : OpaqueMerge.State) :
       (.delivery (.work 4) 3) t.native.duties t.fleet t.native.finalization :=
     .delivery _ _ _ _ _ key ⟨choiceOwed, rfl, rfl, rfl⟩ ⟨row, rfl, rfl, Or.inl rfl⟩
       (architectReadyFromSent merge).2.2 ⟨rfl, trivial⟩
-  exact ⟨.openChoice _ key 4 0 {} rfl candidate ready ⟨rfl, rfl⟩ rfl,
+  exact ⟨.openChoice _ key 4 0 {} rfl candidate ready.1 ⟨rfl, rfl⟩ rfl,
     .dutyInput _ (.deliver delivered) (by intro _ h; cases h)⟩
 
 private theorem workDecision (merge : OpaqueMerge.State) :
@@ -239,7 +239,8 @@ theorem workerTapeStep (merge : OpaqueMerge.State) (n : Nat) (before : n < 13) :
   by_cases launch : n < 8
   · have previous : n ≤ 8 := by omega
     have after : n + 1 ≤ 8 := by omega
-    simpa only [workerTapeState, workerTapeOwner, workerTapeEvent, previous, after, launch, ite_true] using
+    have original : LaunchProfile.original.rules = Original := rfl
+    simpa only [workerTapeState, workerTapeOwner, workerTapeEvent, previous, after, launch, ite_true, original] using
       architectTapeStep merge .original n launch
   · have chosen : n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 := by omega
     rcases chosen with same | same | same | same | same <;> subst n
@@ -254,7 +255,13 @@ theorem configuredWorkerAuthorization (merge : OpaqueMerge.State) :
       ((workerTapeState merge 13).native.drain.rows 0).receipts (.workDecision, 4) = some 0 ∧
       (world (workerTapeState merge 13)).daemon.attempts 4 = none := ⟨rfl, rfl, rfl⟩
 
+theorem workerTapeNativeAuthorization (merge : OpaqueMerge.State) :
+    RuleRunner.currentWorkerAuthorization (workerTapeState merge 13).native.drain
+      (workerTapeState merge 13).fleet ⟨0, 0⟩ 4 :=
+  ⟨request, work, rfl, rfl, rfl, row, 4, authored, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 #print axioms workerTapeStep
 #print axioms configuredWorkerAuthorization
+#print axioms workerTapeNativeAuthorization
 
 end Engine.V7.Contracts.Proofs.R12a
