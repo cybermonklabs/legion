@@ -21,16 +21,22 @@ private def entries : Nat → Option Input
   | 16 => some (.agent (.base (.engine (.engine (.declarePersonWait 0 2 3)))))
   | 20 => some (.dutyTaken (.parent duty) 3)
   | 22 => some (.senderAccepted grant)
+  | 25 => some (.senderAccepted (.parent duty))
   | _ => none
 
-def parentInputTape : InputTrace := sampleScript entries (fun _ => true) {}
+private def takes (faulty : Bool) (n : Nat) : Bool := !faulty || n != 25
 
-@[local simp] private theorem parentInputAt (n : Nat) : parentInputTape.at n = entries n := by simp [parentInputTape]
+def parentInputTape (faulty : Bool) : InputTrace := sampleScript entries (takes faulty) {}
+
+@[local simp] private theorem parentInputAt (faulty : Bool) (n : Nat) :
+    (parentInputTape faulty).at n = if takes faulty n then entries n else none := by
+  simp [parentInputTape]
 
 private def owner (faulty : Bool) : Nat → Part
   | 0 | 1 | 3 | 8 | 9 | 15 | 21 => .dispatch
   | 10 | 14 | 16 => .agent
   | 19 => if faulty then .daemon else .dispatch
+  | 24 => if faulty then .daemon else .dispatch
   | _ => .daemon
 
 private def event (faulty : Bool) : Nat → RuleRunner.Event
@@ -58,34 +64,40 @@ private def event (faulty : Bool) : Nat → RuleRunner.Event
   | 21 => .sender (.offer grant)
   | 22 => .sender (.arrive grant)
   | 23 => .sender (.receive grant)
-  | n => parentAfterPrefixEvent faulty (n - 24)
+  | 24 => if faulty then .fleet (.base (.engine (.enqueue duty))) else .sender (.offer (.parent duty))
+  | 25 => if faulty then .fleet (.base (.engine (.enqueue duty))) else .sender (.arrive (.parent duty))
+  | 26 => if faulty then .fleet (.base (.engine (.enqueue duty))) else .sender (.receive (.parent duty))
+  | n => parentAfterPrefixEvent faulty (n - 27)
 
-private def signal : Nat → Option RuleRunner.SenderAction
+private def signal (faulty : Bool) : Nat → Option RuleRunner.SenderAction
   | 21 => some (.offer grant)
   | 22 => some (.arrive grant)
   | 23 => some (.receive grant)
+  | 24 => if faulty then none else some (.offer (.parent duty))
+  | 25 => if faulty then none else some (.arrive (.parent duty))
+  | 26 => if faulty then none else some (.receive (.parent duty))
   | _ => none
 
 local macro "parent_cases " n:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _
-    | _ | _ | _ | _ | _ | later)
+    | _ | _ | _ | _ | _ | _ | _ | _ | _ | later)
 
 set_option maxHeartbeats 900000 in
 private theorem labels (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
     (parentRun merge faulty).owner n = owner faulty n ∧ (parentRun merge faulty).event n = event faulty n ∧
-      (parentRun merge faulty).senderEvent n = signal n := by
-  by_cases earlier : n < 24
+      (parentRun merge faulty).senderEvent n = signal faulty n := by
+  by_cases earlier : n < 27
   · obtain ⟨own, observed, sig⟩ := (parentRunBefore merge faulty).2 n earlier
     rw [own, observed, sig]
     cases faulty <;> parent_cases n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
-  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 24 ≤ n by omega)
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
     obtain ⟨own, performed, sig⟩ := parentRunAfter merge faulty k
-    rw [own, performed, sig, Nat.add_comm 24 k]
-    change Part.daemon = .daemon ∧ parentAfterPrefixEvent faulty k = parentAfterPrefixEvent faulty (k + 24 - 24) ∧
+    rw [own, performed, sig, Nat.add_comm 27 k]
+    change Part.daemon = .daemon ∧ parentAfterPrefixEvent faulty k = parentAfterPrefixEvent faulty (k + 27 - 27) ∧
       (none : Option RuleRunner.SenderAction) = none
     rw [Nat.add_sub_cancel] <;> exact ⟨rfl, rfl, rfl⟩
 
-attribute [local simp] entries event owner signal grant nativeInputAt Input.isNativeIntake
+attribute [local simp] entries takes event owner signal grant nativeInputAt Input.isNativeIntake
 attribute [local simp] DispatchCommand timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
 attribute [local simp] RuleRunner.EligibilityVerdict.event
 
@@ -111,16 +123,16 @@ private theorem startsSent (merge : OpaqueMerge.State) (faulty : Bool) : StartSe
 
 set_option maxHeartbeats 1800000 in
 theorem parentRunCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
-    CausalInputs (parentRun merge faulty) parentInputTape := by
+    CausalInputs (parentRun merge faulty) (parentInputTape faulty) := by
   let r := parentRun merge faulty
   have atOwner (n : Nat) := (labels merge faulty n).1
   have atEvent (n : Nat) := (labels merge faulty n).2.1
   have atSender (n : Nat) := (labels merge faulty n).2.2
-  have native : NativeInputsFit r parentInputTape := by
+  have native : NativeInputsFit r (parentInputTape faulty) := by
     constructor
-    · intro n e; rw [atEvent]; parent_cases n <;> simp only [event, tailNative] <;> simp
+    · intro n e; rw [atEvent]; cases faulty <;> parent_cases n <;> simp only [event, tailNative] <;> simp
     · intro n e specific received; rw [atEvent]
-      parent_cases n <;> simp at received ⊢
+      cases faulty <;> parent_cases n <;> simp at received ⊢
       all_goals first | (cases received; rfl) | (cases received; cases specific)
   refine ⟨⟨native, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, ?_⟩, ?_, ?_, ?_⟩
@@ -140,9 +152,9 @@ theorem parentRunCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
   · intro n id; rw [atEvent]; cases faulty <;> parent_cases n <;> simp [parentAfterPrefixEvent] <;> split <;> simp
   · intro n; rw [atEvent]; cases faulty <;> parent_cases n <;> simp [parentAfterPrefixEvent] <;> split <;> simp
   · intro n e; rw [atSender, atOwner, atEvent]; cases faulty <;> parent_cases n <;> simp
-  · intro n req; rw [atSender]; parent_cases n <;> simp
-  · intro n req; rw [atSender]; parent_cases n <;> simp
-  · intro n req; rw [atSender]; parent_cases n <;> simp
+  · intro n req; rw [atSender]; cases faulty <;> parent_cases n <;> simp
+  · intro n req; rw [atSender]; cases faulty <;> parent_cases n <;> simp
+  · intro n req; rw [atSender]; cases faulty <;> parent_cases n <;> simp
   · intro n e; rw [atOwner, atEvent]; parent_cases n <;> simp
   · intro n e; simp only [Seen, atOwner, atEvent]
     cases faulty <;> parent_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
@@ -158,13 +170,16 @@ theorem parentRunCausalInputs (merge : OpaqueMerge.State) (faulty : Bool) :
     rw [atEvent] at seen
     cases faulty <;> parent_cases n <;> simp [parentAfterPrefixEvent] at seen <;> split at seen <;> cases seen
   · intro n req accepted
-    have arriving : n = 22 ∧ req = grant := by
-      parent_cases n <;> simp at accepted
-      exact ⟨rfl, accepted.symm⟩
-    obtain ⟨rfl, rfl⟩ := arriving
-    refine ⟨22, Nat.le_refl _, ?_⟩
-    rw [((parentRunBefore merge faulty).1 22 (by decide)).1]
-    cases faulty <;> intro absent <;> cases absent
+    have arriving : (n = 22 ∧ req = grant) ∨ (n = 25 ∧ req = .parent duty ∧ faulty = false) := by
+      cases faulty <;> parent_cases n <;> simp at accepted
+      all_goals first | exact Or.inl ⟨rfl, accepted.symm⟩ | exact Or.inr ⟨rfl, accepted.symm, rfl⟩
+    rcases arriving with ⟨rfl, rfl⟩ | ⟨rfl, rfl, rfl⟩
+    · refine ⟨22, Nat.le_refl _, ?_⟩
+      rw [((parentRunBefore merge faulty).1 22 (by decide)).1]
+      cases faulty <;> intro absent <;> cases absent
+    · refine ⟨25, Nat.le_refl _, ?_⟩
+      rw [((parentRunBefore merge false).1 25 (by decide)).1]
+      intro absent; cases absent
 
 private theorem onlyParentFault : SingleFault { parent := .dropsOverdueChildDuty } := by
   unfold SingleFault
@@ -187,21 +202,62 @@ theorem oneSlotOfMatchedTemporal (original : CertifiedOriginal Temporal ParentRe
     (bFair : Temporal (parentMutantRun merge)) : r12_20_oneSlot := by
   let good := parentOriginalRun merge
   let bad := parentMutantRun merge
-  let input := parentInputTape
+  let aInput := parentInputTape false
+  let bInput := parentInputTape true
   have aBoot := (parentPairBoots merge).1
   have bBoot := (parentPairBoots merge).2
   have aFit := parentRunCausalInputs merge false
   have bFit := parentRunCausalInputs merge true
-  have ⟨aCapacity, bCapacity⟩ := parentPairAtCapacity merge input
+  have aCapacity := (parentPairAtCapacity merge aInput).1
+  have bCapacity := (parentPairAtCapacity merge bInput).2
   have ⟨sameStates, sameMoves⟩ := parentCutRunsMatch merge
   have ⟨paid, omits⟩ := parentPairDistinguishesDuty merge
-  have matches : MatchedArrivals input input 18 true :=
-    sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
-  have causal : CausalArrivals good bad input input := by and_intros <;> intros <;> rfl
-  refine ⟨onlyParentFault, original, good, bad, input, input, 18, duty, aBoot, bBoot, aFit, bFit, rfl,
+  have matches : MatchedArrivals aInput bInput 18 true := by
+    apply sampleScriptMatches
+    · intro n earlier
+      have different : n ≠ 25 := by omega
+      simp [takes, different]
+    · intro n entry present mandatory
+      by_cases equal : n = 25
+      · subst n; cases present; exact (mandatory trivial).elim
+      · simp [takes, equal]
+  have causal : CausalArrivals good bad aInput bInput := by
+    have equalAt (n : Nat) (different : n ≠ 25) : aInput.at n = bInput.at n := by
+      change (parentInputTape false).at n = (parentInputTape true).at n
+      simp [takes, different]
+    and_intros
+    · intro n id present _
+      by_cases equal : n = 25
+      · subst n; cases present
+      · exact (equalAt n equal).symm
+    · intro n id present _
+      by_cases equal : n = 25
+      · subst n; cases present
+      · exact equalAt n equal
+    · intro n req present available
+      by_cases equal : n = 25
+      · subst n
+        have exactReq : req = .parent duty := by
+          change some (Input.senderAccepted (.parent duty)) = some (.senderAccepted req) at present
+          cases present
+          rfl
+        subst req
+        obtain ⟨m, earlier, durable⟩ := available
+        have state := ((parentRunBefore merge true).1 m (by omega)).1
+        change RuleRunner.DurableReply ((parentRun merge true).state m) (.parent duty) ≠ none at durable
+        rw [state] at durable
+        parent_cases m <;> first | exact (durable rfl).elim | omega
+      · exact (equalAt n equal).symm
+    all_goals
+      intro n
+      intros
+      by_cases equal : n = 25
+      · subst n; contradiction
+      · first | exact equalAt n equal | exact (equalAt n equal).symm
+  refine ⟨onlyParentFault, original, good, bad, aInput, bInput, 18, duty, aBoot, bBoot, aFit, bFit, rfl,
     matches, causal, sameStates, sameMoves, aFair, bFair,
     ⟨aCapacity, parentCutAcceptedChild merge false⟩, ⟨bCapacity, parentCutAcceptedChild merge true⟩,
-    ⟨20, by decide, ?_⟩, omits, original good input aBoot aFit aFair,
+    ⟨20, by decide, ?_⟩, omits, original good aInput aBoot aFit aFair,
     overdueWithoutDutyRefutesParentRemedy bCapacity.2.2.2.1 omits⟩
   rw [paid]
   intro impossible

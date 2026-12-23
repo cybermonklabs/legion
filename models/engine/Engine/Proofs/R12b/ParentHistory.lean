@@ -959,28 +959,82 @@ private def parentDeliveryPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
     Prefix (rules (parentArm faulty)) 21 :=
   appendPrefix (parentPersonPrefix merge (parentArm faulty)) (paysAndReads merge faulty) rfl rfl
 
-def parentMatchedPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (parentArm faulty)) 24 :=
+private def parentGrantPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (parentArm faulty)) 24 :=
   appendPrefix (parentDeliveryPrefix merge faulty) (settlesParentGrant merge faulty)
     (appendPrefixEnd (parentPersonPrefix merge (parentArm faulty)) (paysAndReads merge faulty) rfl rfl).1.symm
     (appendPrefixEnd (parentPersonPrefix merge (parentArm faulty)) (paysAndReads merge faulty) rfl rfl).2.symm
 
-theorem parentMatchedPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
-    (parentMatchedPrefix merge faulty).state 24 = afterParentDelivery merge faulty ∧
-    (parentMatchedPrefix merge faulty).sender 24 = parentReceived :=
+private theorem parentGrantPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (parentGrantPrefix merge faulty).state 24 = afterParentDelivery merge faulty ∧
+    (parentGrantPrefix merge faulty).sender 24 = parentReceived :=
   appendPrefixEnd (parentDeliveryPrefix merge faulty) (settlesParentGrant merge faulty) _ _
 
+private def parentReplyRef : RuleRunner.RequestRef := .parent duty
+private def parentReply : RuleRunner.ReplyPayload := .parentCommitted ⟨1, 2⟩
+
+def parentTailMail (faulty : Bool) : RuleRunner.SenderState :=
+  if faulty then parentReceived else CloseMail.received parentReceived parentReplyRef parentReply
+
+/-- The original consumes its actual parent-duty reply. No reply is
+available on the omission arm, which takes local enqueue attempts instead. -/
+private def settlesParentReply (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (rules (parentArm faulty)) 3 where
+  state _ := afterParentDelivery merge faulty
+  sender n := if faulty then parentReceived else
+    match n with
+    | 0 => parentReceived
+    | 1 => CloseMail.offered parentReceived parentReplyRef
+    | 2 => CloseMail.arrived parentReceived parentReplyRef
+    | _ => parentTailMail false
+  owner n := if faulty then .daemon else if n = 0 then .dispatch else .daemon
+  event n := if faulty then .fleet enqueueLabel else
+    match n with
+    | 0 => .sender (.offer parentReplyRef)
+    | 1 => .sender (.arrive parentReplyRef)
+    | _ => .sender (.receive parentReplyRef)
+  senderEvent n := if faulty then none else
+    match n with
+    | 0 => some (.offer parentReplyRef)
+    | 1 => some (.arrive parentReplyRef)
+    | _ => some (.receive parentReplyRef)
+  valid n before := by
+    cases faulty
+    · have vacant : CloseMail.vacant parentReceived parentReplyRef :=
+        CloseMail.receivedKeepsVacant (by intro h; cases h) (CloseMail.vacantEmpty _)
+      obtain ⟨offer, arrive, receive⟩ := CloseMail.exchange (rules := Original)
+        (s := personWaitingDelivered merge) (reply := parentReply) (fun _ h => by cases h)
+        (by intro h; cases h) rfl vacant rfl
+      rcases n with _ | _ | _ | later
+      · exact offer
+      · exact arrive
+      · exact receive
+      · omega
+    · exact CloseMail.normalLocalStep (personWaitMutantEnqueueStutters merge 0) trivial
+
+def parentMatchedPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (parentArm faulty)) 27 :=
+  appendPrefix (parentGrantPrefix merge faulty) (settlesParentReply merge faulty)
+    (parentGrantPrefixEnds merge faulty).1.symm (by cases faulty <;> exact (parentGrantPrefixEnds merge _).2.symm)
+
+theorem parentMatchedPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (parentMatchedPrefix merge faulty).state 27 = afterParentDelivery merge faulty ∧
+    (parentMatchedPrefix merge faulty).sender 27 = parentTailMail faulty := by
+  have atEnd := appendPrefixEnd (parentGrantPrefix merge faulty) (settlesParentReply merge faulty)
+    (parentGrantPrefixEnds merge faulty).1.symm (by cases faulty <;> exact (parentGrantPrefixEnds merge _).2.symm)
+  cases faulty <;> exact atEnd
+
+#print axioms parentTailMail
 #print axioms parentPersonPrefix
 #print axioms parentMatchedPrefix
 #print axioms parentMatchedPrefixEnds
 
 def parentWaitMutantTail (merge : OpaqueMerge.State) : Runner (rules .dropsOverdueChildDuty) :=
-  pulseTail (parentPersonWaiting merge) parentReceived 1 (.fleet enqueueLabel)
+  pulseTail (parentPersonWaiting merge) (parentTailMail true) 1 (.fleet enqueueLabel)
     (fun n => ⟨personWaitMutantEnqueueStutters merge n, rfl, Or.inr (Or.inl trivial)⟩)
     (fun n => ⟨personWaitClockStep merge .dropsOverdueChildDuty n, rfl, Or.inr (Or.inl trivial)⟩)
 
 def parentWaitOriginalTail (merge : OpaqueMerge.State) : Runner Original :=
   let s := personWaitingDelivered merge
-  pulseTail s parentReceived 1 (.fleet (.base (.engine (.engine .reboot))))
+  pulseTail s (parentTailMail false) 1 (.fleet (.base (.engine (.engine .reboot))))
     (fun _ => ⟨Settled.settledReboot _ rfl rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩)
     (fun n => ⟨settledClockStep s (1 + n) rfl rfl rfl rfl (parentWaitHasNoWorker merge),
       rfl, Or.inr (Or.inl trivial)⟩)
@@ -1083,11 +1137,11 @@ theorem parentTailHasNoUnreadDelivery (merge : OpaqueMerge.State) (faulty : Bool
 #print axioms parentTailHasNoUnreadDelivery
 
 private theorem parentOriginalTailStarts (merge : OpaqueMerge.State) :
-    (parentWaitOriginalTail merge).state 0 = (parentMatchedPrefix merge false).state 24 :=
+    (parentWaitOriginalTail merge).state 0 = (parentMatchedPrefix merge false).state 27 :=
   (parentMatchedPrefixEnds merge false).1.symm
 
 private theorem parentMutantTailStarts (merge : OpaqueMerge.State) :
-    (parentWaitMutantTail merge).state 0 = (parentMatchedPrefix merge true).state 24 :=
+    (parentWaitMutantTail merge).state 0 = (parentMatchedPrefix merge true).state 27 :=
   (parentMatchedPrefixEnds merge true).1.symm
 
 def parentOriginalRun (merge : OpaqueMerge.State) : Runner Original :=
@@ -1099,18 +1153,18 @@ def parentMutantRun (merge : OpaqueMerge.State) : Runner (rules .dropsOverdueChi
     (parentMutantTailStarts merge) (parentMatchedPrefixEnds merge true).2.symm
 
 private theorem originalRunBefore (merge : OpaqueMerge.State) :
-    (∀ n ≤ 24, (parentOriginalRun merge).state n = (parentMatchedPrefix merge false).state n ∧
+    (∀ n ≤ 27, (parentOriginalRun merge).state n = (parentMatchedPrefix merge false).state n ∧
       (parentOriginalRun merge).sender n = (parentMatchedPrefix merge false).sender n) ∧
-    ∀ n < 24, (parentOriginalRun merge).owner n = (parentMatchedPrefix merge false).owner n ∧
+    ∀ n < 27, (parentOriginalRun merge).owner n = (parentMatchedPrefix merge false).owner n ∧
       (parentOriginalRun merge).event n = (parentMatchedPrefix merge false).event n ∧
       (parentOriginalRun merge).senderEvent n = (parentMatchedPrefix merge false).senderEvent n :=
   (parentMatchedPrefix merge false).joinBefore (parentWaitOriginalTail merge) rfl
     (parentOriginalTailStarts merge) (parentMatchedPrefixEnds merge false).2.symm
 
 private theorem mutantRunBefore (merge : OpaqueMerge.State) :
-    (∀ n ≤ 24, (parentMutantRun merge).state n = (parentMatchedPrefix merge true).state n ∧
+    (∀ n ≤ 27, (parentMutantRun merge).state n = (parentMatchedPrefix merge true).state n ∧
       (parentMutantRun merge).sender n = (parentMatchedPrefix merge true).sender n) ∧
-    ∀ n < 24, (parentMutantRun merge).owner n = (parentMatchedPrefix merge true).owner n ∧
+    ∀ n < 27, (parentMutantRun merge).owner n = (parentMatchedPrefix merge true).owner n ∧
       (parentMutantRun merge).event n = (parentMatchedPrefix merge true).event n ∧
       (parentMutantRun merge).senderEvent n = (parentMatchedPrefix merge true).senderEvent n :=
   (parentMatchedPrefix merge true).joinBefore (parentWaitMutantTail merge) rfl
@@ -1156,14 +1210,14 @@ theorem parentPairDistinguishesDuty (merge : OpaqueMerge.State) :
     rw [((originalRunBefore merge).1 20 (by decide)).1]
     rfl
   · intro n later
-    by_cases earlier : n < 24
+    by_cases earlier : n < 27
     · have observed := ((mutantRunBefore merge).1 n (by omega)).1
       unfold parentMutantRun
       rw [observed]
-      have cases : n = 18 ∨ n = 19 ∨ n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 := by omega
-      rcases cases with rfl | rfl | rfl | rfl | rfl | rfl <;>
+      have cases : n = 18 ∨ n = 19 ∨ n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 ∨ n = 25 ∨ n = 26 := by omega
+      rcases cases with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
         exact (personWaitEnqueueFork merge 0).2.2
-    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 24 ≤ n by omega)
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 27 ≤ n by omega)
       unfold parentMutantRun
       rw [(parentMatchedPrefix merge true).joinStateAtTail (parentWaitMutantTail merge) rfl
         (parentMutantTailStarts merge) (parentMatchedPrefixEnds merge true).2.symm k]
@@ -1391,9 +1445,9 @@ def parentRun (merge : OpaqueMerge.State) (faulty : Bool) : Runner (rules (paren
   | true => parentMutantRun merge
 
 theorem parentRunBefore (merge : OpaqueMerge.State) (faulty : Bool) :
-    (∀ n ≤ 24, (parentRun merge faulty).state n = (parentMatchedPrefix merge faulty).state n ∧
+    (∀ n ≤ 27, (parentRun merge faulty).state n = (parentMatchedPrefix merge faulty).state n ∧
       (parentRun merge faulty).sender n = (parentMatchedPrefix merge faulty).sender n) ∧
-    ∀ n < 24, (parentRun merge faulty).owner n = (parentMatchedPrefix merge faulty).owner n ∧
+    ∀ n < 27, (parentRun merge faulty).owner n = (parentMatchedPrefix merge faulty).owner n ∧
       (parentRun merge faulty).event n = (parentMatchedPrefix merge faulty).event n ∧
       (parentRun merge faulty).senderEvent n = (parentMatchedPrefix merge faulty).senderEvent n := by
   cases faulty
@@ -1406,9 +1460,9 @@ def parentAfterPrefixEvent (faulty : Bool) (n : Nat) : RuleRunner.Event :=
   else .fleet .tick
 
 theorem parentRunAfter (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) :
-    (parentRun merge faulty).owner (24 + n) = .daemon ∧
-    (parentRun merge faulty).event (24 + n) = parentAfterPrefixEvent faulty n ∧
-    (parentRun merge faulty).senderEvent (24 + n) = none := by
+    (parentRun merge faulty).owner (27 + n) = .daemon ∧
+    (parentRun merge faulty).event (27 + n) = parentAfterPrefixEvent faulty n ∧
+    (parentRun merge faulty).senderEvent (27 + n) = none := by
   cases faulty <;> simp only [parentRun, parentOriginalRun, parentMutantRun, Prefix.joinOwnerAtTail,
     Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
   · exact ⟨by simp [parentWaitOriginalTail, pulseTailWithOwner], rfl, rfl⟩
