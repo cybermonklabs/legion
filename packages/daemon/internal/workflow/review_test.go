@@ -1389,6 +1389,49 @@ func TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead(t *testing.T) {
 	}
 }
 
+// The facts of TestAReviewOfALeftHeadCannotFenceAReviewOfTheNewHead in the order Y X P, with the
+// owner's stop_task of the issue's one task at its review step between X and P: the stop holds the
+// issue from reviewing for the stopped task, so the push P finds no open round to re-ask, and it
+// still applies X, the review of #42's new head that Y's copy held back, as a review delivered
+// during the stop would decide the round (reaskRound where the round is not open). A person's todo
+// then ends the stop, starting the task again at its first step (releaseStoppedRoot), and leaves the
+// reviewer's row as the push wrote it. A push during the stop that applies no held-back review
+// leaves Y's approval of headOne, the head #42 has left, on the reviewer's row.
+func TestAReviewOfTheNewHeadDecidesWhenItsPushArrivesDuringAnOwnersStop(t *testing.T) {
+	t.Parallel()
+	apply, push, base, pool := dismissalFixture(t, false, false)
+	seedDismissalLink(t, pool, base.Repo)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	raw := applyFactsRaw(t, pool, engine)
+	x, y := base, base
+	x.ID, x.CommitID, x.HeadSHA, x.SubmittedAt = 200, headTwo, headTwo, base.SubmittedAt.Add(time.Minute)
+	y.Number, y.ID, y.SubmittedAt = 43, 300, base.SubmittedAt.Add(2*time.Minute)
+	apply(y)
+	apply(x)
+	mustTake(t, "the owner's stop", raw("stop", ownersStop(t, issueOf(t, pool, engine, "LEGION-208"), defaultTask)))
+	if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Held || issue.Hold == nil ||
+		issue.Hold.From != phase.Reviewing || issue.Hold.Reason != record.HoldTaskStopped {
+		t.Fatalf("setup: after the owner's stop the issue is in %s with hold %+v; want held from reviewing for the stopped task", issue.Phase, issue.Hold)
+	}
+	push(42, headTwo)
+	byX := func(d *record.ReviewDecision) bool {
+		return d != nil && d.State == "approved" && d.ReviewID == x.ID && d.Head == headTwo
+	}
+	if d := reviewerDecision(t, pool); !byX(d) {
+		t.Errorf("reviewer row after the push during the stop has decision %+v; want approval %d at %s, the review of #42's head", d, x.ID, headTwo)
+	}
+	stopped := issueOf(t, pool, engine, "LEGION-208")
+	todo := intake.DispatchIssue{Key: stopped.Key, ResolvedRepo: stopped.Repo, Seq: stopped.LastDispatchSeq + 1, Type: "issue.updated",
+		Status: "todo", Title: stopped.Title, Rank: stopped.Rank}
+	mustTake(t, "a person's todo on the stopped root", raw("todo", todo))
+	if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase == phase.Held {
+		t.Fatalf("setup: after the person's todo the issue is still held (hold %+v); want the stop ended", issue.Hold)
+	}
+	if d := reviewerDecision(t, pool); !byX(d) {
+		t.Errorf("reviewer row after the todo ended the stop has decision %+v; want approval %d at %s still", d, x.ID, headTwo)
+	}
+}
+
 // Own #42 and linked #43 share headOne. N (id 300, t+2m) approves at headOne; O (id 200, t+1m)
 // approves the other pull request with an outdated commit_id (headEarlier). N is the newer
 // submission, so it decides the pull request O is on in either delivery order.
