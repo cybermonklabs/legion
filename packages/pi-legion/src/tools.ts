@@ -815,7 +815,7 @@ function toolSchema(pi: PiApi): unknown {
     role: z.string().regex(STEP_ROLE_PATTERN).optional(),
     claim: z
       .string()
-      .describe("The claim token from read_state, selecting one agent for a controller action")
+      .describe("The claim token selecting one agent when an issue has multiple claims for a role")
       .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
@@ -1367,8 +1367,9 @@ export function createLegionTool(deps: {
         "  - A repeat for the same pod returns the original confirmation if the checks still pass and no role has since started or begun a turn. " +
         "After a role start or turn, confirm again only on a person's Done that covers the new work.\n" +
         "\n#### Agents\n\n" +
-        "- Select an agent with `issue` and `role` for `stop`, `retry`, `suspend`, `resume_agent`, `compact` or `fresh_session`. " +
-        "Use `claim` to disambiguate. These operations act on issue roles, not the controller. " +
+        "- stop, retry, suspend and resume_agent, with fresh_session and compact, name an agent by issue and role. " +
+        "When a role has multiple claims, add its claim token from read_state; the daemon refuses an ambiguous role. " +
+        "These operations act on issue roles, not the controller. " +
         "`stop`, `retry`, `suspend` and `resume_agent` return the claim state and any suspension (`suspendedBy`, `suspensionHeld`, `suspensionHeldBy`). " +
         "`compact` reports whether it compacted the session. `fresh_session` can report a refused or delayed restart in `phaseNotRestarted`.\n" +
         "- `stop`: Retire the agent and keep its recorded session. An active turn ends immediately without finishing. " +
