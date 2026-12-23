@@ -6,6 +6,7 @@ import Engine.OpaqueMerge
 import Engine.OpaqueModeDrain
 import Engine.RequestTransport
 import Engine.ParentCapacityControls
+import Engine.TimingConfig
 
 namespace Engine.V7.RuleRunner
 
@@ -20,10 +21,15 @@ inductive Ingress where
 structure NativeState where
   readyAt : Table SessionId Nat := fun _ => none
   stopAt : Table StopReceipt Nat := fun _ => none
+  limits : Option NativeTiming.Limits := none
 
 def NativeState.ingest (s : NativeState) (now : Nat) : Ingress → NativeState
   | .ready id => { s with readyAt := put s.readyAt id ((s.readyAt id).orElse fun _ => some now) }
   | .stopFeed stop => { s with stopAt := put s.stopAt stop ((s.stopAt stop).orElse fun _ => some now) }
+
+theorem NativeState.ingestKeepsLimits (s : NativeState) (now : Nat) (event : Ingress) :
+    (s.ingest now event).limits = s.limits := by
+  cases event <;> rfl
 
 -- A cutover trace attaches the opaque ledger to one Dispatch issue. The
 -- fleet row and the ledger change in the same mode step.
@@ -309,6 +315,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s p (.fleet e) { s with fleet := t }
   | ingress (s : State) (event : Ingress) :
       Step rules s .daemon (.ingress event) { s with native := s.native.ingest s.fleet.now event }
+
+theorem Step.keepsLimits {rules : Rules} {s t : State} {p e} (move : Step rules s p e t) :
+    t.native.limits = s.native.limits := by
+  cases move <;> first | rfl | exact NativeState.ingestKeepsLimits _ _ _
 
 /-- Intake records the arrival at the wall-clock sample already in the runner.
 It does not claim that the connection or retirement has happened. -/

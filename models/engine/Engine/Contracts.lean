@@ -38,6 +38,23 @@ structure Runner (rules : Rules) where
 def Runner.policy {rules : Rules} (r : Runner rules) (n : Nat) : Rules :=
   if n < r.originalUntil then Original else rules
 
+def Runner.limits {rules : Rules} (r : Runner rules) : NativeTiming.Limits :=
+  (r.state 0).native.limits.getD {}
+
+theorem Runner.configurationIsImmutable {rules : Rules} (r : Runner rules) (n : Nat) :
+    (r.state n).native.limits = (r.state 0).native.limits := by
+  induction n with
+  | zero => rfl
+  | succ n prior =>
+    have step := r.valid n
+    cases tag : r.senderEvent n with
+    | none =>
+      rw [tag] at step
+      exact (RuleRunner.Step.keepsLimits step.1).trans prior
+    | some action =>
+      rw [tag] at step
+      exact (congrArg (fun s : RuleRunner.State => s.native.limits) step.2.1).trans prior
+
 theorem Runner.senderLabelAt {rules : Rules} (r : Runner rules) (n : Nat) (action : SenderAction) :
     r.senderEvent n = some action ↔ r.event n = .sender action := by
   have step := r.valid n
@@ -1093,14 +1110,7 @@ inductive Input where
   | disconnect
   | dispatch (event : TimedFleet.Event)
 
-structure Limits where
-  admission : IssueId → Nat
-  failure : IssueId → Nat
-  replace : IssueId → Nat
-  stop : IssueId → Nat
-  stopFeed : IssueId → Nat
-  worker : IssueId → Nat
-  workerBudget : IssueId → Nat
+abbrev Limits := NativeTiming.Limits
 
 structure InputTrace where
   script : Nat → Option Input
@@ -1138,7 +1148,29 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   (∀ index command, input.script index = some command → ¬ ResponseInput command →
     ∃ n, input.arrival n = some index) ∧
   (∀ n index, input.arrival n = some index → input.script index ≠ none) ∧
-  (∀ n m i j, n < m → input.arrival n = some i → input.arrival m = some j → i < j)
+  (∀ n m i j, n < m → input.arrival n = some i → input.arrival m = some j → i < j) ∧
+  (r.state 0).native.limits = some input.limits
+
+private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runner Original where
+  state n := {
+    fleet := { fleet := { engine := { world := {} } }, now := n }
+    merge
+    mode := OpaqueModeDrain.initial .a2
+    native := { limits := some limits } }
+  owner _ := .daemon
+  event _ := .fleet .tick
+  sender _ := {}
+  senderEvent _ := none
+  valid n := ⟨.fleet _ (.native (.tick _)) (by simp [RuleRunner.State.keepsMode])
+    rfl trivial, rfl⟩
+
+theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
+    ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
+  refine ⟨configuredIdle limits merge, ⟨fun _ => none, fun _ => none, limits⟩, ?_, ?_, rfl⟩
+  · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl⟩
+    · simp [configuredIdle]
+    · simp [configuredIdle]
+  · simp [FitsInputs, configuredIdle, InputTrace.at, Seen, timedEvent]
 
 -- A script cannot attach a ready frame to an unrelated fleet event.
 example {rules : Rules} {r : Runner rules} {input : InputTrace} {n id}
@@ -1337,16 +1369,16 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     cancelledStart := CancelledStartAt r
     attemptMode := fun id => (selectObserved fun epoch => ∃ n ticket x, StartWritten r n id ticket ∧
       (world (r.state n)).dispatch.issues ticket.key.issue = some x ∧ x.modeEpoch = epoch).getD 0
-    admissionLimit := input.limits.admission
-    failureLimit := input.limits.failure
-    replaceLimit := input.limits.replace
-    stopLimit := input.limits.stop
-    stopFeedBound := input.limits.stopFeed
+    admissionLimit := r.limits.admission
+    failureLimit := r.limits.failure
+    replaceLimit := r.limits.replace
+    stopLimit := r.limits.stop
+    stopFeedBound := r.limits.stopFeed
     stopFeedInput := fun n s => r.event n = .ingress (.stopFeed s)
-    workerLimit := input.limits.worker
+    workerLimit := r.limits.worker
     workerActivity := fun n id => (world (r.state n)).daemon.clocks id ≠ (world (r.state (n + 1))).daemon.clocks id
     keepRunning := fun _ _ => False
-    workerBudget := input.limits.workerBudget
+    workerBudget := r.limits.workerBudget
     workerSpent := fun _ _ => 0
     workerExhausted := fun _ _ => False
     retained := fun _ _ => none
@@ -1390,6 +1422,9 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     replySilence := fun n req => r.senderEvent n = some (.silence req) ∨
       ∃ id, req = .work id ∧ r.event n = .request (.silence id)
     senderReceipt := ActualSenderReceipt r }
+
+example {rules : Rules} (r : Runner rules) (i j : InputTrace) :
+    (project r i).admissionLimit = (project r j).admissionLimit := rfl
 
 theorem projectedIngress {rules : Rules} (r : Runner rules) (input : InputTrace) (n : Nat)
     (fits : FitsInputs r input) :
