@@ -11,20 +11,28 @@ private def DecisionBirth (s t : World) : Prop :=
   ∀ id, s.dispatch.decided id = none → t.dispatch.decided id ≠ none →
     ∃ d, s.agents.decisions id = some d ∧ t.dispatch.work d.key.issue d.request ≠ none
 
+private def WorkBirth (s t : World) : Prop :=
+  ∀ issue req, s.dispatch.work issue req = none → t.dispatch.work issue req ≠ none →
+    ∃ row, t.dispatch.issues issue = some row ∧ (⟨issue, req.runEpoch⟩ : EscalationKey) = row.key issue ∧ row.active
+
 private def ActionHistory (s t : World) : Prop :=
   RowPersists s.agents.decisions t.agents.decisions ∧
   RowPersists s.agents.personAskIntents t.agents.personAskIntents ∧
-  RowPersists s.dispatch.decided t.dispatch.decided ∧ DecisionBirth s t
+  RowPersists s.dispatch.decided t.dispatch.decided ∧ DecisionBirth s t ∧ WorkBirth s t
 
 private theorem noDecisionBirth {s t : World} (same : t.dispatch.decided = s.dispatch.decided) :
     DecisionBirth s t := fun id absent wrote => False.elim (wrote ((congrFun same id).trans absent))
 
+private theorem noWorkBirth {s t : World} (same : t.dispatch.work = s.dispatch.work) :
+    WorkBirth s t := fun issue req absent wrote => False.elim (wrote ((congrFun (congrFun same issue) req).trans absent))
+
 private theorem unchanged {s t : World} (decisions : t.agents.decisions = s.agents.decisions)
-    (asks : t.agents.personAskIntents = s.agents.personAskIntents) (decided : t.dispatch.decided = s.dispatch.decided) :
+    (asks : t.agents.personAskIntents = s.agents.personAskIntents) (decided : t.dispatch.decided = s.dispatch.decided)
+    (work : t.dispatch.work = s.dispatch.work := by rfl) :
     ActionHistory s t :=
   ⟨fun id _ found => (congrFun decisions id).trans found,
     fun id _ found => (congrFun asks id).trans found,
-    fun id _ found => (congrFun decided id).trans found, noDecisionBirth decided⟩
+    fun id _ found => (congrFun decided id).trans found, noDecisionBirth decided, noWorkBirth work⟩
 
 private theorem freshInsertKeeps {α : Type} {s : Table Nat α} {id : Nat} {value : α}
     (empty : s id = none) : RowPersists s (put s id (some value)) := by
@@ -51,26 +59,67 @@ private theorem writtenWorkExists {row : V3.IssueRow} {current writer : Nat} {re
       · cases written
   · cases written
 
+private theorem writtenWorkOutside {row : V3.IssueRow} {current writer : Nat} {request query : V3.RequestKey}
+    {work : V3.WorkRequest} {before after : V3.WorkRecord}
+    (written : V3.writeWork row current writer request work before = some after)
+    (other : query ≠ request) : after query = before query := by
+  unfold V3.writeWork at written
+  split at written
+  · split at written
+    · cases written
+      simp [put, other]
+    · split at written
+      · cases written
+        rfl
+      · cases written
+  · cases written
+
+private theorem writtenWorkEpoch {row : V3.IssueRow} {current writer : Nat} {request : V3.RequestKey}
+    {work : V3.WorkRequest} {before after : V3.WorkRecord}
+    (written : V3.writeWork row current writer request work before = some after) :
+    row.basis.epoch = request.runEpoch := by
+  unfold V3.writeWork at written
+  split at written
+  · rename_i permitted
+    exact permitted.1
+  · cases written
+
 private theorem coreHistory {s t : World} {p e} (move : Move s p e t) : ActionHistory s t := by
   cases move <;> try exact unchanged rfl rfl rfl
-  case decideWork => exact ⟨freshInsertKeeps (by assumption), fun _ _ h => h, fun _ _ h => h, noDecisionBirth rfl⟩
-  case authorAsk => exact ⟨fun _ _ h => h, freshInsertKeeps (by assumption), fun _ _ h => h, noDecisionBirth rfl⟩
+  case decideWork =>
+    exact ⟨freshInsertKeeps (by assumption), fun _ _ h => h, fun _ _ h => h, noDecisionBirth rfl, noWorkBirth rfl⟩
+  case authorAsk =>
+    exact ⟨fun _ _ h => h, freshInsertKeeps (by assumption), fun _ _ h => h, noDecisionBirth rfl, noWorkBirth rfl⟩
   case commitWork =>
     expose_names
-    refine ⟨fun _ _ h => h, fun _ _ h => h, freshInsertKeeps (by assumption), ?_⟩
-    intro query absent wrote
-    have same : query = id := by
-      by_cases other : query = id
-      · exact other
-      · simp [put, other, absent] at wrote
-    subst query
-    refine ⟨d, decision, ?_⟩
-    have bound : record d.request = some d.work := writtenWorkExists check
-    have scope := congrArg EscalationKey.issue answers
-    intro missing
-    have actual : (if d.key.issue = owed.key.issue then record else s.dispatch.work d.key.issue) d.request = none := missing
-    rw [ite_eq_left scope.symm, bound] at actual
-    cases actual
+    refine ⟨fun _ _ h => h, fun _ _ h => h, freshInsertKeeps (by assumption), ?_, ?_⟩
+    · intro query absent wrote
+      have same : query = id := by
+        by_cases other : query = id
+        · exact other
+        · simp [put, other, absent] at wrote
+      subst query
+      refine ⟨d, decision, ?_⟩
+      have bound : record d.request = some d.work := writtenWorkExists check
+      have scope := congrArg EscalationKey.issue answers
+      intro missing
+      have actual : (if d.key.issue = owed.key.issue then record else s.dispatch.work d.key.issue) d.request = none := missing
+      rw [ite_eq_left scope.symm, bound] at actual
+      cases actual
+    · intro issue req absent wrote
+      change (if issue = owed.key.issue then record else s.dispatch.work issue) req ≠ none at wrote
+      by_cases sameIssue : issue = owed.key.issue
+      · subst issue
+        rw [ite_eq_left rfl] at wrote
+        have exactReq : req = d.request := by
+          by_cases different : req = d.request
+          · exact different
+          · exact (wrote ((writtenWorkOutside check different).trans absent)).elim
+        subst req
+        refine ⟨x, current, ?_, authority.2.2.2.2.1⟩
+        exact congrArg (EscalationKey.mk owed.key.issue) (writtenWorkEpoch check).symm
+      · rw [ite_eq_right sameIssue, absent] at wrote
+        exact (wrote rfl).elim
 
 private theorem engineHistory {s t : Engine.V7.State} {p e} (step : Engine.V7.Step s p e t) :
     ActionHistory s.world t.world := by
@@ -248,7 +297,7 @@ theorem decidedActionHasIntent (r : Runner Original) (input : InputTrace) (boot 
     have empty : (world (r.state 0)).dispatch.decided id = none := by rw [initialWorld]
     obtain ⟨j', _, absent, appeared⟩ :=
       presentHasBirth (fun k => (world (r.state k)).dispatch.decided id) n empty decided
-    obtain ⟨d', signed, work⟩ := (historyAt r j').2.2.2 id absent appeared
+    obtain ⟨d', signed, work⟩ := (historyAt r j').2.2.2.1 id absent appeared
     have same : d = d' := authoredAtBoth (fun k => (historyAt r k).1) j j' id authored signed
     subst d'
     rw [scope, label] at work
@@ -270,5 +319,17 @@ theorem decidedActionHasIntent (r : Runner Original) (input : InputTrace) (boot 
       exact ⟨m, absent, ask, row, scope⟩
 
 #print axioms decidedActionHasIntent
+
+/-- A new worker action record is accepted only for an active issue at the
+run epoch named by that request. -/
+theorem writtenWorkerRequestStartsCurrent (r : Runner Original) (input : InputTrace)
+    (n issue : Nat) (req : V3.RequestKey)
+    (written : (project r input).actionIntent n issue (.worker req)) :
+    (timed (r.state (n+1))).current ⟨issue, req.runEpoch⟩ := by
+  change (world (r.state n)).dispatch.work issue req = none ∧
+    (world (r.state (n+1))).dispatch.work issue req ≠ none at written
+  exact (historyAt r n).2.2.2.2 issue req written.1 written.2
+
+#print axioms writtenWorkerRequestStartsCurrent
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

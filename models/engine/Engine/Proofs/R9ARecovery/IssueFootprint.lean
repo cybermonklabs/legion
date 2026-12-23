@@ -1,0 +1,274 @@
+import Engine.Contracts
+
+namespace Engine.V7.Contracts.Proofs.R9ARecovery
+
+open Engine.V6 TimedFleet
+
+private def Footprint (epoch : Nat) (row : Issue) : Prop :=
+  epoch < row.row.basis.epoch ∨ epoch = row.row.basis.epoch ∧ row.active
+
+private def RetainsRun (before after : World) : Prop :=
+  ∀ issue epoch row, before.dispatch.issues issue = some row → Footprint epoch row →
+    ∃ next, after.dispatch.issues issue = some next ∧ Footprint epoch next
+
+private theorem unchanged {before after : World} (same : after.dispatch.issues = before.dispatch.issues) :
+    RetainsRun before after := fun issue _ row found footprint => ⟨row, (congrFun same issue).trans found, footprint⟩
+
+private theorem updated {s t : World} {i : IssueId} {old new : Issue}
+    (known : s.dispatch.issues i = some old)
+    (table : t.dispatch.issues = put s.dispatch.issues i (some new))
+    (safe : ∀ epoch, Footprint epoch old → Footprint epoch new) : RetainsRun s t := by
+  intro issue epoch row found footprint
+  by_cases same : issue = i
+  · subst issue
+    have exactRow := Option.some.inj (found.symm.trans known)
+    subst row
+    exact ⟨new, by simp [table, put], safe epoch footprint⟩
+  · exact ⟨row, by simp [table, put, same, found], footprint⟩
+
+private theorem sameShape {old new : Issue} {epoch : Nat}
+    (sameEpoch : new.row.basis.epoch = old.row.basis.epoch) (sameStatus : new.row.status = old.row.status)
+    (known : Footprint epoch old) : Footprint epoch new := by
+  simpa only [Footprint, Issue.active, sameEpoch, sameStatus] using known
+
+private theorem advance {old new : Issue} {epoch : Nat}
+    (later : old.row.basis.epoch < new.row.basis.epoch) (known : Footprint epoch old) : Footprint epoch new := by
+  refine Or.inl (Nat.lt_of_le_of_lt ?_ later)
+  rcases known with old | ⟨same, _⟩
+  · exact Nat.le_of_lt old
+  · exact Nat.le_of_eq same
+
+private theorem grantPreserves {row : Issue} {after : V3.IssueRow} {read : V3.Basis} {grant : V3.Grant}
+    (granted : V3.grantAdmission row.row read true = some (after, grant)) :
+    ∀ epoch, Footprint epoch row → Footprint epoch { row with row := after } := by
+  unfold V3.grantAdmission at granted
+  split at granted
+  · cases granted
+    intro epoch old
+    rcases old with past | ⟨same, _⟩
+    · exact Or.inl past
+    · exact Or.inr ⟨same, Or.inl rfl⟩
+  · cases granted
+
+private theorem stopPreserves {s : World} {key : EscalationKey} {row : Issue} {actor : StopActor}
+    (foundRoot : s.dispatch.issues key.issue = some row) : RetainsRun s (s.stopFamily key row actor) := by
+  intro i epoch x found prior
+  by_cases root : i = key.issue
+  · subst i
+    have same := Option.some.inj (found.symm.trans foundRoot)
+    subst x
+    refine ⟨row.withStop key actor, by simp [World.stopFamily, put], ?_⟩
+    exact advance (Nat.lt_succ_self _) prior
+  · by_cases child : s.stopDescendant key.issue i = true
+    · by_cases done : x.row.status = .done
+      · exact ⟨x, by simp [World.stopFamily, put, root, child, found, done], prior⟩
+      · exact ⟨x.withStop (x.key i) actor, by simp [World.stopFamily, put, root, child, found, done],
+          advance (Nat.lt_succ_self _) prior⟩
+    · exact ⟨x, by simp [World.stopFamily, put, root, child, found], prior⟩
+
+private theorem coreRetains {s t : World} {p event} (move : Move s p event t) : RetainsRun s t := by
+  cases move <;> try exact unchanged rfl
+  case create =>
+    expose_names
+    intro j epoch x found prior
+    by_cases same : j = i
+    · subst j
+      rw [new] at found
+      cases found
+    · exact ⟨x, by simp [Dispatch.createIssue, put, same, found], prior⟩
+  case admit => exact updated (by assumption) rfl (grantPreserves (by assumption))
+  case resume =>
+    expose_names
+    refine updated found rfl ?_
+    intro epoch prior
+    rcases prior with older | ⟨_, live⟩
+    · exact Or.inl older
+    · simp [Issue.active, stopped] at live
+  case reparent => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case recordBasis => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case close => exact updated (by assumption) rfl (fun _ => advance (Nat.lt_succ_self _))
+  case stop =>
+    expose_names
+    exact stopPreserves (epoch.symm ▸ current)
+  case fenceMode => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+
+private theorem engineRetains {s t : Engine.V7.State} {p event} (move : Engine.V7.Step s p event t) :
+    RetainsRun s.world t.world := by
+  cases move <;> try exact unchanged rfl
+  case engine => exact coreRetains (by assumption)
+  case stopForChild => exact stopPreserves (by assumption)
+
+private theorem admissionAnswerRetains (s : Admission.State) (req : Admission.Reservation) :
+    RetainsRun s.world (s.answer req).2 := by
+  unfold Admission.State.answer
+  split <;> try exact unchanged rfl
+  split <;> try exact unchanged rfl
+  split <;> first | exact unchanged rfl | exact updated (by assumption) rfl (grantPreserves (by assumption))
+
+private theorem fleetRetains {s t : Fleet.State} {p event} (move : Fleet.Step s p event t) :
+    RetainsRun s.engine.world t.engine.world := by
+  cases move <;> try exact unchanged rfl
+  case engine => exact engineRetains (by assumption)
+  case admission =>
+    cases ‹Admission.Step _ _ _ _› <;> first
+    | exact unchanged rfl
+    | exact admissionAnswerRetains _ _
+    | exact coreRetains (by assumption)
+    | exact stopPreserves (by assumption)
+    | contradiction
+  case work =>
+    cases ‹WorkStep _ _ _ _› <;> first
+    | exact unchanged rfl
+    | exact coreRetains (by assumption)
+    | exact engineRetains (by assumption)
+    | contradiction
+  case terminal =>
+    cases ‹TerminalStep _ _ _ _› <;> first
+    | exact unchanged rfl
+    | exact coreRetains (TerminalCommit.worldMove (by assumption))
+    | exact engineRetains (by assumption)
+    | contradiction
+
+private theorem timedRetains {s t : TimedFleet.State} {p event} (move : TimedFleet.Step s p event t) :
+    RetainsRun (NativeDuties.world s) (NativeDuties.world t) := fleetRetains (projectsFleet move)
+
+private theorem observedRetains {s t : TimedFleet.State} {event}
+    (move : AdmissionControls.DispatchObservation s event t) : RetainsRun (NativeDuties.world s) (NativeDuties.world t) := by
+  cases move <;> try exact unchanged rfl
+  exact updated (by assumption) rfl (fun _ before => before.imp id fun ⟨same, _⟩ => ⟨same, Or.inl rfl⟩)
+
+private theorem finalizedRetains {flag s t f g p event}
+    (move : NativeFinalization.StepWith flag s f p event t g) : RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
+  cases move <;> try exact unchanged rfl
+  case select => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case approve => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case observeOpen =>
+    unfold NativeFinalization.observeOpenFleet
+    split
+    · exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+    · exact unchanged rfl
+  case record =>
+    unfold NativeFinalization.recordFleet
+    split
+    · exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+    · exact unchanged rfl
+
+private theorem dutyRetains {s t f g z z' p event}
+    (move : NativeDuties.Step s f z p event t g z') : RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
+  cases move <;> try exact unchanged rfl
+  case delivery => cases ‹NativeDuties.Duty› <;> exact unchanged rfl
+  case check => exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+  case finalized =>
+    have original := finalizedRetains (‹NativeFinalization.Step _ _ _ _ _ _›)
+    exact original
+
+private theorem intakeRetains {fault s t f g z z' p duty attempt}
+    (move : NativeDuties.DutyIntake fault s f z p duty attempt t g z') :
+    RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
+  cases move <;> first | exact unchanged rfl | exact dutyRetains (by assumption)
+
+private theorem trainRetains {s t f g p event}
+    (move : NativeFinalization.Intake s f p event t g) : RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
+  rcases move.effectOrUnchanged with accepted | ⟨_, same⟩
+  · exact finalizedRetains accepted
+  · rw [same]
+    exact unchanged rfl
+
+private theorem attachedRetains (f : TimedFleet.State) (i : IssueId) (mode : OpaqueModeDrain.State) :
+    RetainsRun (NativeDuties.world f) (NativeDuties.world (RuleRunner.reflectMode f i mode)) := by
+  intro issue epoch row found known
+  change ∃ x, put (NativeDuties.world f).dispatch.issues i
+    (((NativeDuties.world f).dispatch.issues i).map (fun row =>
+      { row with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode })) issue = some x ∧ Footprint epoch x
+  by_cases same : issue = i
+  · subst issue
+    exact ⟨_, by simp [put, found], sameShape rfl rfl known⟩
+  · exact ⟨row, by simp [put, same, found], known⟩
+
+private theorem drainRetains {s t f g p event} (move : NativeDrain.Step s f p event t g) :
+    RetainsRun (NativeDuties.world f) (NativeDuties.world g) := by
+  cases move <;> first
+  | exact unchanged rfl
+  | exact timedRetains (by assumption)
+  | exact updated (by assumption) rfl (fun _ => sameShape rfl rfl)
+
+private theorem runnerRetains {s t : RuleRunner.State} {p event}
+    (move : RuleRunner.Step Original s p event t) : RetainsRun (world s) (world t) := by
+  cases move <;> try exact unchanged rfl
+  case fleet => exact timedRetains (Audit.originalStep (by assumption))
+  case admission =>
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+    | exact timedRetains (by assumption)
+    | exact observedRetains (by assumption)
+    | contradiction
+  case gap =>
+    cases ‹GapControls.Step _ _ _ _ _› <;> first
+    | exact unchanged rfl
+    | exact timedRetains (by assumption)
+    | contradiction
+  case parent =>
+    rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with native | ⟨_, observed⟩
+    · exact timedRetains native
+    · exact observedRetains observed
+  case mode => exact attachedRetains _ _ _
+  case acceptReady =>
+    cases ‹Move _ .daemon (.receiveRunning _) _›
+    simp only [world, NativeTiming.acceptReady]
+    split <;> exact unchanged rfl
+  case recoverReady =>
+    cases ‹Move _ .daemon (.receiveRunning _) _›
+    simp only [world, NativeTiming.acceptReady]
+    split <;> exact unchanged rfl
+  case workerClock =>
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
+      simp only [RuleRunner.Rules.afterWorkerClock] <;> exact unchanged rfl
+  case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact unchanged rfl
+  case drain => exact drainRetains (by assumption)
+  case dutyInput => exact intakeRetains (by assumption)
+  case trainInput => exact trainRetains (by assumption)
+  case duties => exact dutyRetains (by assumption)
+  case finalization => exact finalizedRetains (by assumption)
+  case eligibility =>
+    rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
+    · exact timedRetains (Audit.originalStep (by assumption))
+    · exact unchanged rfl
+  case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+
+private theorem retainsAt (r : Runner Original) (n : Nat) : RetainsRun (world (r.state n)) (world (r.state (n+1))) := by
+  have valid := r.valid n
+  cases tag : r.senderEvent n with
+  | none =>
+    rw [tag] at valid
+    have step : RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (r.event n) (r.state (n+1)) := valid.1
+    have original : r.policy n = Original := by simp [Runner.policy]
+    rw [original] at step
+    exact runnerRetains step
+  | some action =>
+    rw [((r.senderMoveAt n action).mp tag).2.1]
+    exact unchanged rfl
+
+/-- A previously current run remains current until a real epoch change. Row
+or mode edits alone do not cause a spurious run replacement. -/
+theorem currentRunHasCurrentOrReplacement (r : Runner Original) (n m : Nat) (key : EscalationKey)
+    (later : n ≤ m) (current : (timed (r.state n)).current key) :
+    (timed (r.state m)).current key ∨ IssueReplaced r m key := by
+  obtain ⟨x, found, same, active⟩ := current
+  have exactEpoch : key.epoch = x.row.basis.epoch := congrArg EscalationKey.epoch same
+  have initial : Footprint key.epoch x := Or.inr ⟨exactEpoch, active⟩
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  have reached : ∀ l : Nat, ∃ row, (world (r.state (n+l))).dispatch.issues key.issue = some row ∧ Footprint key.epoch row := by
+    intro l
+    induction l with
+    | zero => exact ⟨x, by simpa only [Nat.add_zero] using found, initial⟩
+    | succ l ih =>
+      obtain ⟨row, stored, known⟩ := ih
+      exact retainsAt r (n+l) key.issue key.epoch row stored known
+  obtain ⟨row, stored, old | ⟨epoch, live⟩⟩ := reached k
+  · exact Or.inr ⟨row, stored, Or.inr (Or.inr fun keys => (Nat.ne_of_lt old) (congrArg EscalationKey.epoch keys))⟩
+  · have same : key = row.key key.issue := by cases key; cases epoch; rfl
+    exact Or.inl ⟨row, stored, same, live⟩
+
+#print axioms currentRunHasCurrentOrReplacement
+
+end Engine.V7.Contracts.Proofs.R9ARecovery

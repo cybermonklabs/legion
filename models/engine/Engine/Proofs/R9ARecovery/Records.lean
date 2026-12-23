@@ -6,8 +6,11 @@ import Engine.Proofs.R9ARecovery.FailureHistory
 import Engine.Proofs.R9ARecovery.FailureWrite
 import Engine.Proofs.R9ARecovery.ActionHistory
 import Engine.Proofs.R9ARecovery.AskCutover
+import Engine.Proofs.R9ARecovery.IssueFootprint
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
+
+open Engine.V6 TimedFleet
 
 /-- Real Dispatch sources and reports create the exact corresponding duty
 atomically, before any service or replay argument about that duty. -/
@@ -32,5 +35,44 @@ theorem recoveryDecisionsRecordIntents (r : Runner Original) (input : InputTrace
   · exact Or.inr ⟨m, after, Or.inl seen⟩
 
 #print axioms recoveryDecisionsRecordIntents
+
+/-- In a certified configured execution, a failed worker start either opens
+the duty under its exact failure sequence or is displaced by a real run
+replacement. The recorded worker request supplies the original currency. -/
+theorem recoveryWorkerFailureRecordsDuty (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (service : DispatchService r) :
+    ∀ n issue req m attempt, (project r input).actionIntent n issue (.worker req) → n ≤ m →
+      WorkerFailureAt r (project r input) (n+1) m issue req attempt →
+      let key : EscalationKey := ⟨issue, req.runEpoch⟩
+      ∃ k ≥ m, IssueReplaced r k key ∨
+        ∃ seq id owed, (project r input).failureSequence m attempt = some seq ∧
+        (project r input).sourceCommit k = some (.session attempt seq, key, id) ∧
+        (world (r.state (k+1))).dispatch.obligations id = some owed ∧ owed.key = key := by
+  intro n issue req m attempt written later failed
+  let key : EscalationKey := ⟨issue, req.runEpoch⟩
+  by_cases moved : ∃ k ≥ m, IssueReplaced r k key
+  · obtain ⟨k, after, replaced⟩ := moved
+    exact ⟨k, after, Or.inl replaced⟩
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    have limits : (r.state m).native.limits.isSome = true := by
+      rw [r.configurationIsImmutable, configured]
+      rfl
+    have initial : (timed (r.state (n+1))).current key := writtenWorkerRequestStartsCurrent r input n issue req written
+    have laterCurrent (k : Nat) (after : m+1 ≤ k) : (timed (r.state k)).current key := by
+      rcases currentRunHasCurrentOrReplacement r (n+1) k key (by omega) initial with remains | replaced
+      · exact remains
+      · exact (moved ⟨k, by omega, replaced⟩).elim
+    obtain ⟨sequence, recorded, saved, consumed⟩ :=
+      configuredWorkerFailureWritesExactSequence r input boot (n+1) m issue attempt req limits failed
+    have missing : (timed (r.state m)).results attempt = none := by
+      obtain ⟨_, _, _, _, _, _, _, missing, _, _⟩ := failed
+      exact missing
+    have unused := noFailureHasNoConsumption r boot attempt m (missingStartResultHasNoFailureRow r boot attempt m missing)
+    obtain ⟨k, after, id, owed, source, duty, same⟩ :=
+      recordedCurrentFailureOpensExactDuty r input boot service configured (m+1) attempt sequence key
+        saved (consumed.trans unused) laterCurrent
+    exact ⟨k, by omega, Or.inr ⟨sequence, id, owed, recorded, source, duty, same⟩⟩
+
+#print axioms recoveryWorkerFailureRecordsDuty
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
