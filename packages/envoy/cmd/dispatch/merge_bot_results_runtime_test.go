@@ -433,8 +433,10 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		default:
 		}
 	}
+	// #1 is a member of the staging seedInactiveIntents starts, so it holds #2 at any rank and the
+	// window asks the bot no take of it; #3, at #1's head, holds #2 only while its kept take stands.
 	var before int64
-	testwait.Until(t, "the running process to warm the passing answer and hold #2 by #1", func() (withOutput[string], bool) {
+	testwait.Until(t, "the running process to warm the passing answer and hold #2 by #1 and #3", func() (withOutput[string], bool) {
 		alive()
 		var err error
 		before, err = records.LatestJudgement(t.Context(), runtimeRepo)
@@ -444,7 +446,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 			err = h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
 		}
 		return readWith(fmt.Sprintf("judgement=%d completed=%t plan=%v error=%v", before, completed, plan, err), h.process.Output),
-			err == nil && before > 0 && completed && plan["conclusion"] == "failure" && strings.HasPrefix(plan["title"], "Held by #1")
+			err == nil && before > 0 && completed && plan["conclusion"] == "failure" && plan["title"] == "Held by #1, #3"
 	})
 	h.assert("warm-record-starts-held", check, nil, before > 0, fmt.Sprintf("judgement=%d lower=%v", before, planAt(h.process.Output.String(), lower)))
 
@@ -463,6 +465,18 @@ func runtimeResultsWarmRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	judgingPasses := func() int {
+		return len(groupCancelLines(h.process.Output.String(), "dispatch: merge window pass"))
+	}
+	botRecordsPass := func(what string) {
+		t.Helper()
+		after := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+		testwait.Until(t, "the bot to record the judgement of "+what, func() (withOutput[string], bool) {
+			alive()
+			readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+			return readWith(fmt.Sprintf("steps=%d want more than %d", readSteps, after), h.process.Output), readSteps > after
+		})
+	}
 	passes := windowPasses()
 	steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
 	wake()
@@ -472,23 +486,27 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
 		return readWith(fmt.Sprintf("passes=%d steps=%d", count, readSteps), h.process.Output), count > passes && readSteps >= steps+2
 	})
+	botRecordsPass("the pass that learned the record dependencies")
 	var err error
 	before, err = records.LatestJudgement(t.Context(), runtimeRepo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	passes = windowPasses()
+	passes, judged := windowPasses(), judgingPasses()
 	wake()
-	var stable int64
 	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
 		alive()
-		var err error
-		stable, err = records.LatestJudgement(t.Context(), runtimeRepo)
 		count := windowPasses()
-		return readWith(fmt.Sprintf("judgement=%d passes=%d error=%v", stable, count, err), h.process.Output), err == nil && count > passes
+		return readWith(fmt.Sprintf("passes=%d", count), h.process.Output), count > passes
 	})
-	h.assert("warm-record-quiet-answer", check, nil, stable == before,
-		fmt.Sprintf("judgement before=%d after a quiet pass=%d", before, stable))
+	botRecordsPass("the quiet pass")
+	stable, err := records.LatestJudgement(t.Context(), runtimeRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := judgingPasses() - judged
+	h.assert("warm-record-quiet-answer", check, nil, stable == before && quiet == 0,
+		fmt.Sprintf("judgement before=%d after a quiet pass=%d; judging passes during it=%d", before, stable, quiet))
 
 	output := h.process.Output.String()
 	readStart := len(output)
@@ -508,8 +526,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		after, err = records.LatestJudgement(t.Context(), runtimeRepo)
 		output := h.process.Output.String()
 		plan := planAt(output[readStart:], lower)
-		changed = err == nil && after > before && plan["conclusion"] == "success" &&
-			plan["title"] == "No ready pull request of higher delivery rank conflicts with #2"
+		changed = err == nil && after > before && plan["conclusion"] == "failure" && plan["title"] == "Held by #1"
 		if readSteps := runtimeResultsStepsAfterFirstGroup(output); !changed && readSteps > lastWake {
 			lastWake = readSteps
 			wake()

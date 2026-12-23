@@ -261,13 +261,14 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 		revisions.mu.Unlock()
 		w.h.Pass()
 		var completed string
-		var retry time.Time
-		if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retry); err != nil {
+		var retryAt *time.Time
+		if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retryAt); err != nil {
 			t.Fatal(err)
 		}
-		if completed != "" {
-			t.Errorf("the unwatched record revisions certified a completed input: %q; want pending until the watch catches up", completed)
+		if completed != "" || retryAt == nil {
+			t.Fatalf("the unwatched record revisions certified a completed input: completed %q, retry at %v; want pending with a retry until the watch catches up", completed, retryAt)
 		}
+		retry := *retryAt
 		judged := w.hooked.Load()
 		w.h.Pass()
 		if w.hooked.Load() != judged || !retry.After(w.h.Clock.Now()) {
