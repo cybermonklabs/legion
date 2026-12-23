@@ -106,8 +106,8 @@ FROM numbers(500000)`,
 		{"pull_request_heads_public", "*", true},
 		{"issue_ci_jobs_public", "*", true},
 		{"issue_ci_runs_public", "*", true},
-		{"issue_ci_waits_public", "*", true},
-		{"issue_ci_totals_public", "*", true},
+		{"issue_ci_waits_public", "*", false},
+		{"issue_ci_totals_public", "*", false},
 		{"issue_pull_requests", "project, issue_key, repo, number, opened_at, reviewed_at, merged_at, closed_at", false},
 		{"issue_intervals", "project, issue_key, position, from_at, kind, segment, state, person, detail, ref, open", false},
 	}
@@ -124,26 +124,15 @@ FROM numbers(500000)`,
 }
 
 // removeCIJobIndexFilter recreates the production view without only its
-// indexed IN clause, so the control takes the same join over the whole table.
+// indexed IN clause, so the control takes the same join over the whole table:
+// the set form events.issue_ci_jobs_of, which events.issue_ci_jobs reads, as
+// its newest migration writes it.
 func removeCIJobIndexFilter(t *testing.T, store *telemetrytest.Store) func() {
 	t.Helper()
-	text, err := telemetry.SchemaFiles.ReadFile("schema/20261222150033_issue_ci_wait.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements, err := telemetry.Statements(string(text))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var original string
-	for _, statement := range statements {
-		if strings.Contains(statement, "CREATE OR REPLACE VIEW events.issue_ci_jobs\n") {
-			original = statement
-		}
-	}
+	original := timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_ci_jobs_of\n")
 	const filter = `    WHERE (j.repository, j.head_sha) IN (
         SELECT repo, head_sha
-        FROM events.pull_request_heads(project = {project:String}, issue_key = {issue_key:String})
+        FROM events.pull_request_heads_of(issues = {issues:Array(Tuple(String, String))})
     )
 `
 	if !strings.Contains(original, filter) {

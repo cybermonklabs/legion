@@ -78,7 +78,10 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The segments read the issue's stored rows: its timeline row (visits, the queue's stays, design
+	// gates) and its CI row (the CI's intervals).
 	refreshTimeline(t, store)
+	refreshCI(t, store)
 
 	want := strings.Join([]string{
 		"implementer\t1\tci\t2400\t7200\t['10:10-10:40','11:00-11:10']",
@@ -115,7 +118,7 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 		t.Errorf("control: the queue counted beside CI reads %q, want 7800 against the visit's 7200", got)
 	}
 
-	const public = "SELECT count() FROM events.stage_visit_segments_public(project = 'TL', issue_key = 'TL-81')"
+	const public = "SELECT count() FROM events.stage_visit_segments_public WHERE project = 'TL' AND issue_key = 'TL-81'"
 	if got := store.Query(t, telemetrytest.Reader, public); got != "0" {
 		t.Errorf("without a visibility snapshot the reader sees %s rows, want none", got)
 	}
@@ -235,10 +238,63 @@ FROM numbers(8000)`
 		t.Fatal(err)
 	}
 	refreshTimeline(t, store)
+	refreshCI(t, store)
 	const query = "SELECT segment, seconds, visit_seconds, length(spans) FROM events.stage_visit_segments(project = 'TL', issue_key = 'TL-87') " +
 		"ORDER BY indexOf(['ci', 'merge_queue', 'spec_lock', 'other'], segment)"
 	want := "ci\t16000\t18000\t1\nmerge_queue\t0\t18000\t0\nspec_lock\t0\t18000\t0\nother\t2000\t18000\t1"
 	if got := timelineRows(t, store, query); got != want {
 		t.Errorf("TL-87's segments under the reader's limits:\ngot  %q\nwant %q", got, want)
+	}
+}
+
+// A public issue's visit segments are left out once a pull request of a private repository is
+// credited to it, whichever of the two refreshes has run: PUB-1's tester visit, 10:00 to 10:30, is
+// stored with no pull request; then secret/repo#2, a private project's repository, is credited to
+// PUB-1 with a job of 10:05 to 10:15 on its head, and only the CI refresh runs. legion_reader reads
+// no segment of PUB-1, as the live rule over the current credits read none; and none after the
+// timeline refresh either. The review of #12679 found the stored view giving the visit 900 s of
+// the private repository's CI, its private count read from the timeline row's older credits.
+func TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst(t *testing.T) {
+	store := migratedStoreNoReader(t)
+	holdTimelineRefreshes(t, store)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PUB", EventID: 100, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
+		{Project: "SECRET", EventID: 100, Visibility: model.ProjectPrivate, Repositories: []string{"secret/repo"}}}); err != nil {
+		t.Fatal(err)
+	}
+	admin := store.Client(telemetrytest.Admin)
+	exec := func(statement string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	exec(`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
+(1, 'issue.created', 'PUB', 'PUB-1', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-1","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3))`)
+	exec(`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
+(2, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', now64(3))`)
+	refreshTimeline(t, store)
+	refreshCI(t, store)
+	const public = "SELECT segment, seconds FROM events.stage_visit_segments_public WHERE project = 'PUB' AND issue_key = 'PUB-1' ORDER BY segment"
+	if got, want := store.Query(t, telemetrytest.Reader, public), "ci\t0\nmerge_queue\t0\nother\t1800\nspec_lock\t0"; got != want {
+		t.Fatalf("PUB-1's public segments before the credit: got %q, want %q", got, want)
+	}
+
+	exec(`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, repo, number, to_issue, written_at) VALUES
+('PUB', 11, '2026-12-20 09:00:00', 'secret/repo', 2, 'PUB-1', now64(3))`)
+	exec(`INSERT INTO events.pull_request_head_events (repository, number, fact_key, head_sha, received_at) VALUES
+('secret/repo', 2, 'private-pr2', 'head-private', '2026-12-20 09:00:00')`)
+	exec(`INSERT INTO events.ci_jobs_by_head (repository, head_sha, job_id, run_id, run_attempt, action_rank, status, conclusion, name, runner_name, created_at, started_at, completed_at, received_at) VALUES
+('secret/repo', 'head-private', 992, 100, 1, 4, 'completed', 'success', 'private-unit', 'runner', '2026-12-20 10:00:00', '2026-12-20 10:05:00', '2026-12-20 10:15:00', now64(3))`)
+	refreshCI(t, store)
+	if got := timelineRows(t, store, "SELECT DISTINCT private_repo_count FROM events.stage_visit_segments(project = 'PUB', issue_key = 'PUB-1')"); got != "1" {
+		t.Errorf("Dispatch's segments of PUB-1 count %q private repositories, want 1: secret/repo#2 is credited to it", got)
+	}
+	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
+		t.Errorf("legion_reader reads PUB-1's segments once a private repository's pull request is credited to it, after the CI refresh alone:\n%s", got)
+	}
+	refreshTimeline(t, store)
+	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
+		t.Errorf("legion_reader reads PUB-1's segments after both refreshes:\n%s", got)
 	}
 }
