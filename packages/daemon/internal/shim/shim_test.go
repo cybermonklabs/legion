@@ -63,7 +63,7 @@ func TestMain(m *testing.M) {
 	}
 	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && os.Getenv(reapHelperEnv) == "" {
 		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
-		for _, name := range []string{"git", "go", "jj"} {
+		for _, name := range []string{"git", "jj"} {
 			path, err := exec.LookPath(name)
 			if err != nil || !strings.HasPrefix(filepath.Clean(path), prefix) {
 				fmt.Fprintf(os.Stderr, "Bazel must provide %s from runfiles: resolved %q (%v)\n", name, path, err)

@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// ghCanaryRows are the rows of every refusal path of this package's gh*.go (ghOwnSource), each
-// one call with ghroutetest.Canary in its slots, keyed as ghroutetest.RequireCanaryRows keys a
-// call of ghroute.Shown: the function that makes it and the source of the place it names the
-// value by. internal/ghroute's paths have rows of their own, which internal/ghroute's
-// TestNoRefusalPathPrintsACanary holds to its source: ghroutetest.CanaryRows.
 var ghCanaryRows = map[string][]ghroutetest.CanaryRun{
 	`withGitHubUseHTTPPath: "a value that is not printed"`: {
 		{Run: func() error {
@@ -28,10 +23,6 @@ var ghCanaryRows = map[string][]ghroutetest.CanaryRun{
 	},
 }
 
-// ghOwnSource is this package's gh*.go, the non-test files of legion gh itself, which both of its
-// source walks read alone, its refusal paths (TestNoRefusalPathPrintsACanary) and its formatting
-// places (TestNoRefusalFormatsAPersonsValueItself): internal/ghroute holds its own source to
-// tables of its own, by its own tests of those names.
 const ghOwnSource = "gh*.go"
 
 // If this test fails because it is brittle, delete it.
@@ -79,12 +70,6 @@ func TestNoRefusalPathPrintsACanary(t *testing.T) {
 	t.Logf("%d refusal paths of legion gh's own, %d rows; %d rows of internal/ghroute's run as legion gh", paths, own, ran)
 }
 
-// ghFormattedValues are the places in this package's gh*.go files (ghOwnSource) that quote or
-// format a value themselves, without ghroute.Shown, each keyed as ghroutetest.FormatSites keys it
-// and given the reason it is no value a person typed in a slot a refusal names: a name this
-// command's tables gave, a configured path, a value git or the clock gave. A new such place fails
-// TestNoRefusalFormatsAPersonsValueItself until it joins this table, which is where a reviewer
-// reads it. internal/ghroute's places are held to its own table, by its own test of that name.
 var ghFormattedValues = map[string]string{
 	"ghRelayTransport: %w err":                                      "a read error of the SSL_CERT_FILE in gh's child environment, a configured trust-store path",
 	"ghRelay.failed: errors.New(cause)":                             "the upstream transport error after URL credentials are redacted, passed to the proxy credential redactor",

@@ -134,10 +134,6 @@ const (
 // however its list and tier read, and a list naming a service at agent tier is answered for the
 // tier and not for the person it leaves out.
 func RequesterRule(t TagSet) RequesterFault {
-	// Each entry's own shape is ParseRequesters' and ParseRequesterShapes' business, and they
-	// answer the entries sorted and separated by single spaces, so the conditions below read
-	// only what tells a person, a service and a group apart (SplitRequesters), and read it once
-	// for all of them.
 	people, services, groups := SplitRequesters(t.Requesters)
 	if t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation {
 		switch {

@@ -71,7 +71,6 @@ func TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims(t *testing.T) {
 	}
 }
 
-// claimOfPod is role's claim of issue, its locator naming pod, in state, recording contract.
 func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state supervise.ClaimState, contract int) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken(testProject, issue, role)
@@ -104,8 +103,6 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		claimOfPod(t, long, claim.RolePlanner, longPod, supervise.StateReady, processReadContract),
 		claimOfPod(t, long, claim.RoleImplementer, longPod, supervise.StateRetired, 103),
-		// Another issue's claim whose stale locator names the same pod: a read of the pod's issue
-		// does not reach it.
 		claimOfPod(t, "LEGION-44", claim.RoleImplementer, longPod, supervise.StateRetired, ServingFloor),
 		{Token: controller, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateReady,
 			PluginContract: processReadContract, Locator: controllerLocator},
