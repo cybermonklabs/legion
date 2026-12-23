@@ -8,10 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The move back, the retry and the lost worker, each on a state of the copy's witnesses (Proofs.lean's
-// Witness.at_: task a on the line planner, implementer, tester, reviewer, retro, merger), matched to
-// the engine test whose behaviour it keeps, with the engine's words. The copy's S6Cases.lean states
-// the same cases.
+// These cases exercise moves back, retries and lost workers for task a on a line with
+// planning, implementation, testing, review, retro and merge. They check the core's
+// decisions and the wording the engine uses for them.
 
 func s6Line() []LineStep {
 	return []LineStep{
@@ -90,7 +89,7 @@ func TestStepBackwardOfWorkOnMainIsRefused(t *testing.T) {
 // The onMain guard refuses to move a task whose passed head is already on main
 // (PassedHeadOnMain), even if its own pull request is still open. The task stays where it was.
 // A guard that checks only the task's pull request moves it back to implementing and raises its
-// return count (Step.lean's backwardGuard and the planted fault S6OnMainMovesBack.ownPullOnly).
+// return count.
 func TestStepBackwardOfWorkOnMainByItsPassedHeadIsRefused(t *testing.T) {
 	t.Parallel()
 	onMain := s6At(3)
@@ -218,7 +217,7 @@ func TestStepBackwardOutOfTheMergeCarriesTheDefectsFirst(t *testing.T) {
 // ownerLine is the steps of deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo,
 // `implementer checker linter acceptance:owner`, with each plan-defined role running as step
 // and the checker's step keyed k where keyed: `implementer checker:k linter
-// acceptance:owner` (the copy's S6Cases.ownerLine).
+// acceptance:owner`.
 func ownerLine(keyed bool) []LineStep {
 	checker := LineStep{Phase: StepPhase, Role: "checker", Claim: "c"}
 	if keyed {
@@ -248,7 +247,7 @@ func ownerBack(to Phase, n int64) Backward {
 // owner's acceptance of `implementer checker linter acceptance:owner`, the owner's move to step with
 // returnTo 2 goes to the checker's step and with returnTo 3 to the linter's; a to that is not the
 // phase the named step runs as is refused, and so is returnTo 4, the step that moves back, each in
-// the engine's words; a refused move moves no task (the copy's S6Cases.owner_names_acceptance).
+// the engine's words; a refused move moves no task.
 func TestStepBackwardNamesTheOwnersStepAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -304,7 +303,7 @@ func TestStepRetryOfAStepNoRunEnteredOwesItsStart(t *testing.T) {
 // and the role alone where it has none (plan.Words): task a, standing at place 5, past its line, is
 // refused a move that names a step, in a list that writes the checker's key k where the plan keys
 // it and the owner's key always; a refusal that names one step names it by its plan's word alone,
-// `checker`, with no key (the copy's S6Cases.keyed_steps_listed).
+// `checker`, with no key.
 func TestStepBackwardListsTheStepsAsThePlanWritesThem(t *testing.T) {
 	t.Parallel()
 	list := func(checker string) string {
@@ -431,7 +430,7 @@ func TestStepRetryOfAParentHeldForItsChildrenIsTheImplementersOnEitherLine(t *te
 }
 
 // heldA is task a holding its implementer start for its busy agent: the start the engine hands the
-// core, on a claim another task's step runs under (the copy's StartHandedOff.busy_waits).
+// core, on a claim another task's step runs under.
 func heldA(t *testing.T) State {
 	t.Helper()
 	busy := s6At(2)
