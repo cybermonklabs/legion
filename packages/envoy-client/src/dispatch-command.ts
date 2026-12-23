@@ -7,6 +7,19 @@ import {
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
+  type CommandFlagRow,
+  renderCommandHelp,
+  renderCommandsHelp,
+  renderFlagTable,
+} from "./dispatch-command-help";
+import type {
+  CommandSurface,
+  FieldInfo,
+  FlagEntry,
+  Kind,
+  PositionalSurface,
+} from "./dispatch-command-types";
+import {
   ENVOY_CREDENTIAL_COMMAND,
   ENVOY_CREDENTIAL_SENTENCE,
   envoyCredentialHelp,
@@ -17,10 +30,14 @@ import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-comma
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 
+export type { CommandFlagRow } from "./dispatch-command-help";
+
 /**
- * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field,
- * derived from each spec's JSON schema. A new field or one-word command needs no edit here.
- * A command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS`.
+ * The `dispatch` command surface: one command per Dispatch tool spec. Most fields become flags
+ * derived from the spec's JSON schema; a new field or one-word command needs no edit here. A
+ * command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS`.
+ * `dispatch config` instead takes its action, setting and value positionally in that order, then
+ * `--project`; its other fields have no CLI flags.
  * The commands that no spec defines, `dispatch proxy`, `dispatch login` and
  * `dispatch envoy-credential`, are `COMMANDS_OUTSIDE_THE_SPECS`: each one's help is its own
  * module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`,
@@ -84,47 +101,6 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   },
 ];
 
-type ScalarArray = "string" | "number" | "number-or-null";
-type Kind = "string" | "number" | "boolean" | "options" | "json" | { readonly array: ScalarArray };
-
-interface FieldInfo {
-  readonly kind: Kind;
-  readonly required: boolean;
-  readonly description?: string;
-  readonly values?: readonly string[];
-  /** The keys a JSON value of this field takes, as help lines (`shapeLines`); empty for none. */
-  readonly shape: readonly string[];
-  /**
-   * What `--clear-<field>` sends, a value the field's schema admits: null for a nullable field,
-   * else an empty list for a list or `options` field whose schema has no `minItems` above 0.
-   * Absent where the schema admits neither, and then the field has no clear flag: a list that
-   * must hold an item (`dispatch issue blocker add --blocked-by`) refuses every value one could
-   * send.
-   */
-  readonly clears?: "null" | "empty list";
-}
-
-type FlagAction =
-  | "set"
-  | "file"
-  | "json"
-  | "json-file"
-  | "append"
-  | "clear"
-  | "true"
-  | "false"
-  | "help"
-  | "dry-run";
-
-interface FlagEntry {
-  readonly field?: string;
-  readonly action: FlagAction;
-  readonly value?: string;
-  readonly text: string;
-  /** A `PREFIXED_FLAGS` flag's prefix, and what an empty value fails to name. */
-  readonly prefix?: { readonly text: string; readonly names: string };
-}
-
 /**
  * Flags no spec field is named for: each adds its value, behind `prefix`, to the array of text
  * `field` is, in argv order with the field's own flag, so the two can be given together. A role
@@ -136,6 +112,7 @@ const PREFIXED_FLAGS = [
     field: "mentions",
     flag: "--mention-role",
     prefix: "role:",
+    value: "<name>",
     names: "a role's name",
     text:
       "A role the comment mentions, by its name alone, with no role: before it: sends " +
@@ -147,14 +124,19 @@ const PREFIXED_FLAGS = [
       "snapshot, not a delivery receipt. Claims and routes can change before publication. " +
       "Unknown never means nobody. An older server sends no recipient field and prints no recipient line.",
   },
+  {
+    tool: "dispatch_comment",
+    field: "mentions",
+    flag: "--mention-person",
+    prefix: "person:",
+    value: "<login>",
+    names: "a person's login",
+    text:
+      "Puts the thread in the person's Inbox if they can read the project and did not write the comment. " +
+      "Use their lowercase email login, such as bob@example.com, without person:. " +
+      "Repeat the flag to mention more people. People do not count toward the agent delivery limit.",
+  },
 ] as const;
-
-interface CommandSurface {
-  readonly spec: DispatchToolSpec;
-  readonly command: string;
-  readonly fields: ReadonlyMap<string, FieldInfo>;
-  readonly flags: ReadonlyMap<string, FlagEntry>;
-}
 
 interface JsonSchemaNode {
   readonly type?: string;
@@ -194,12 +176,6 @@ export type ParsedCommand =
       readonly field: string;
       readonly bytes: Uint8Array;
     };
-
-export interface CommandFlagRow {
-  /** The flag as written, with its value placeholder: `--issue <text>`. */
-  readonly flag: string;
-  readonly text: string;
-}
 
 const STDIN = "-";
 /** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
@@ -259,6 +235,22 @@ export function flagName(field: string): string {
   return field.replaceAll("_", "-");
 }
 
+const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
+  dispatch_config: {
+    fields: ["action", "setting", "value"],
+    literalFlags: ["project"],
+    usage: [
+      "Usage: dispatch config list [--project KEY]",
+      "       dispatch config get <setting> [--project KEY]",
+      "       dispatch config set <setting> <value> [--project KEY]",
+      "       dispatch config unset <setting> [--project KEY]",
+    ],
+    refusal: "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).",
+    introduction:
+      "list prints each setting and scope; without --project, project values are omitted.",
+  },
+};
+
 const toolsByCommand = new Map(
   dispatchToolSpecs.map((spec) => [commandName(spec.name), spec.name])
 );
@@ -315,18 +307,11 @@ export function commandFlags(tool: string): readonly string[] {
 
 /** The flag that sets `field` on the command: `--option` for `options`, `--ops-json` for `ops`. */
 export function fieldFlag(tool: string, field: string): string {
+  if (surfaceFor(tool).positional?.fields.includes(field)) return `<${field}>`;
   for (const [flag, entry] of surfaceFor(tool).flags) {
     if (entry.field === field) return flag;
   }
   return `--${flagName(field)}`;
-}
-
-/** The command's flags with their value placeholders and what each sends, for help and docs. */
-export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
-  return [...surfaceFor(tool).flags].map(([flag, entry]) => ({
-    flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
-    text: entry.text,
-  }));
 }
 
 const surfaces = new Map<string, CommandSurface>();
@@ -339,11 +324,13 @@ function surfaceFor(tool: string): CommandSurface {
   );
   if (spec === undefined) throw new Error(`Unknown Dispatch tool: ${tool}`);
   const fields = fieldKinds(spec);
+  const positional = POSITIONAL_SURFACES[tool];
   const surface: CommandSurface = {
     spec,
     command: commandName(spec.name),
     fields,
-    flags: flagTable(spec, fields),
+    flags: flagTable(spec, fields, positional),
+    ...(positional === undefined ? {} : { positional }),
   };
   surfaces.set(tool, surface);
   return surface;
@@ -488,7 +475,8 @@ export const DRY_RUN_HELP =
  *  `--dry-run`, for a command whose dry run asks Dispatch something past the argument check. */
 function flagTable(
   spec: DispatchToolSpec,
-  fields: ReadonlyMap<string, FieldInfo>
+  fields: ReadonlyMap<string, FieldInfo>,
+  positional?: PositionalSurface
 ): Map<string, FlagEntry> {
   const flags = new Map<string, FlagEntry>();
   const add = (flag: string, entry: FlagEntry): void => {
@@ -496,6 +484,7 @@ function flagTable(
     flags.set(flag, entry);
   };
   for (const [field, info] of fields) {
+    if (positional?.fields.includes(field)) continue;
     const name = flagName(field);
     const about = [info.description, info.required ? "Required." : undefined]
       .filter((part) => part !== undefined)
@@ -503,12 +492,13 @@ function flagTable(
     const { kind } = info;
     if (kind === "string") {
       add(`--${name}`, { field, action: "set", value: placeholder(info), text: about });
-      add(`--${name}-file`, {
-        field,
-        action: "file",
-        value: "<path>",
-        text: `--${name} read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
-      });
+      if (!positional?.literalFlags.includes(field))
+        add(`--${name}-file`, {
+          field,
+          action: "file",
+          value: "<path>",
+          text: `--${name} read from a file; - reads stdin. ${FILE_BYTES_RULE}`,
+        });
     } else if (kind === "number") {
       add(`--${name}`, { field, action: "set", value: "<n>", text: about });
     } else if (kind === "boolean") {
@@ -558,7 +548,7 @@ function flagTable(
         add(prefixed.flag, {
           field,
           action: "append",
-          value: "<name>",
+          value: prefixed.value,
           text: prefixed.text,
           prefix: { text: prefixed.prefix, names: prefixed.names },
         });
@@ -640,12 +630,19 @@ export function parseCommand(
     };
   }
   const { tool } = named;
-  const rest = argv.slice(named.words);
+  const given = argv.slice(named.words);
   const surface = surfaceFor(tool);
+  let positionalIndex = 0;
+  let sawFlag = false;
 
   const args: Record<string, unknown> = {};
   const setBy = new Map<string, string>();
   const problems: string[] = [];
+  let positionalRefused = false;
+  const refusePositional = (reason: string) => {
+    if (!positionalRefused) problems.push(reason);
+    positionalRefused = true;
+  };
   // The flags refused for a bare `-`, each named once however often it is given.
   const bareDashes = new Set<string>();
   let help = false;
@@ -688,8 +685,7 @@ export function parseCommand(
       return undefined;
     }
   };
-  // An append flag adds to whatever list another append flag of its field began, so `--mention`
-  // and `--mention-role` build one list in argv order; every other second setter is refused.
+  // Append flags of one field build one list in argv order. Every other second setter is refused.
   const claim = (field: string, flag: string, repeatable: boolean): boolean => {
     const earlier = setBy.get(field);
     const earlierAppends = earlier !== undefined && surface.flags.get(earlier)?.action === "append";
@@ -718,10 +714,26 @@ export function parseCommand(
       return undefined;
     }
   };
+  const literalDashRefusal = (name: string): string =>
+    `${name} - is not accepted. Give the literal ${name}; dispatch ${surface.command} does not read values from stdin.`;
 
-  for (let index = 0; index < rest.length; index++) {
-    const token = rest[index] as string;
+  for (let index = 0; index < given.length; index++) {
+    const token = given[index] as string;
     if (!token.startsWith("--")) {
+      if (surface.positional !== undefined) {
+        const field = surface.positional.fields[positionalIndex];
+        if (sawFlag || field === undefined) {
+          refusePositional(surface.positional.refusal);
+        } else if (token === "-") {
+          bareDashes.add(`<${field}>`);
+          problems.push(literalDashRefusal(`<${field}>`));
+        } else {
+          args[field] = token;
+          setBy.set(field, `<${field}>`);
+          positionalIndex++;
+        }
+        continue;
+      }
       // `dispatch read ACME-12` names an issue as plainly as `--issue ACME-12` does, so a bare
       // key is that command's --issue when it is the first argument. Later, a key-shaped word is
       // more likely a flag's unquoted value spilling over (`--body hi SHA-256`), so it is refused.
@@ -745,6 +757,9 @@ export function parseCommand(
       problems.push(`unexpected argument ${quoteWord(token)}: every value follows its flag`);
       continue;
     }
+    if (surface.positional !== undefined && positionalIndex === 0 && token !== "--help")
+      refusePositional(surface.positional.refusal);
+    sawFlag = true;
     const eq = token.indexOf("=");
     const flag = eq === -1 ? token : token.slice(0, eq);
     const inline = eq === -1 ? undefined : token.slice(eq + 1);
@@ -752,7 +767,7 @@ export function parseCommand(
     if (entry === undefined) {
       const retired = RETIRED_FLAGS.find((old) => old.tool === tool && old.flag === flag);
       problems.push(retired === undefined ? `unknown flag ${flag}` : `${flag} ${retired.why}`);
-      const next = rest[index + 1];
+      const next = given[index + 1];
       const readsNext = inline === undefined && (retired?.takesValue ?? true);
       if (readsNext && next !== undefined && !next.startsWith("--")) index++;
       continue;
@@ -777,7 +792,7 @@ export function parseCommand(
     }
     let value = inline;
     if (value === undefined) {
-      const next = rest[index + 1];
+      const next = given[index + 1];
       // A value that starts with `--` is written `--flag=--value`, so a typo'd next flag reads
       // as this flag's missing value rather than as its text.
       if (next === undefined || next.startsWith("--")) {
@@ -801,7 +816,9 @@ export function parseCommand(
         if (info.kind === "string" && value === STDIN && !isLocalFile && !bareDashes.has(flag)) {
           bareDashes.add(flag);
           problems.push(
-            `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
+            surface.positional?.literalFlags.includes(field)
+              ? literalDashRefusal(flag)
+              : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
           );
         }
         break;
@@ -1007,7 +1024,12 @@ function optionText(option: unknown): string | undefined {
 export function commandLine(tool: string, args: Record<string, unknown>): string {
   const surface = surfaceFor(tool);
   const words = ["dispatch", surface.command];
+  for (const field of surface.positional?.fields ?? []) {
+    const value = args[field];
+    if (value !== undefined) words.push(quoteWord(scalarText(value)));
+  }
   for (const [field, info] of surface.fields) {
+    if (surface.positional?.fields.includes(field)) continue;
     const value = args[field];
     if (value !== undefined) words.push(...fieldWords(surface.command, field, info, value));
   }
@@ -1019,50 +1041,26 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   return words.join(" ");
 }
 
+/** The command's positional words and flags with their value placeholders and what each sends,
+ *  for help and docs. */
+export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
+  return renderFlagTable(tool, surfaceFor(tool), placeholder);
+}
+
 /** One command's help: its description, each flag, and an example. */
 export function commandHelp(tool: string): string {
   const surface = surfaceFor(tool);
-  return [
-    `Usage: dispatch ${surface.command} [flags]`,
-    "",
-    surface.spec.description,
-    "",
-    "Flags:",
-    ...commandFlagTable(tool).flatMap((row) =>
-      row.text === ""
-        ? [`  ${row.flag}`]
-        : [`  ${row.flag}`, ...row.text.split("\n").map((line) => `      ${line}`)]
-    ),
-    "",
-    `Example: ${commandLine(tool, surface.spec.example as Record<string, unknown>)}`,
-    "",
-  ].join("\n");
+  return renderCommandHelp(
+    tool,
+    surface,
+    placeholder,
+    commandLine(tool, surface.spec.example as Record<string, unknown>)
+  );
 }
 
 /** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
  *  sentence of what it does, and the commands of `hostless`, the tools that also run where no host
  *  is found (`hostlessTools` of the command table, which this module cannot import). */
 export function commandsHelp(hostless: readonly string[]): string {
-  const names = hostless.map(commandName).sort();
-  const listed =
-    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
-  const rows = [
-    ...dispatchToolSpecs.map((spec) => ({
-      name: commandName(spec.name),
-      sentence: /^.*?[.!?](?=\s|$)/s.exec(spec.description)?.[0] ?? spec.description,
-    })),
-    ...COMMANDS_OUTSIDE_THE_SPECS,
-  ];
-  const width = Math.max(...rows.map(({ name }) => name.length));
-  return [
-    "Usage: dispatch <command> [flags]",
-    ...rows.map(({ name, sentence }) => `  ${name.padEnd(width)}  ${sentence}`),
-    "",
-    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the result line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
-    "",
-    "dispatch login --device is no Dispatch call: it needs no host or session.",
-    "",
-    `dispatch ${listed} also run with no host, as in a CI job or a program that a timer starts: each reads DISPATCH_URL and a credential from the environment only (DISPATCH_TOKEN, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY, a device login among them), acts as the session DISPATCH_SESSION_ID names, and keeps no session's state. Every other command needs a host.`,
-    "",
-  ].join("\n");
+  return renderCommandsHelp(COMMANDS_OUTSIDE_THE_SPECS, commandName, hostless);
 }
