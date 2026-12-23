@@ -615,6 +615,42 @@ func sprawledDigestStatement(table string, wide bool) string {
 		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
 }
 
+// corpus: writes/built-read-past-the-cap-spaced-qualified-call
+func readStepsSprawledQualified(ctx context.Context, q queryer, wide bool) error {
+	_, err := q.Exec(ctx, sprawledQualifiedStatement(heldStepsTable, wide))
+	return err
+}
+
+func sprawledQualifiedStatement(table string, wide bool) string {
+	return "select " + "other . now" + "(), key" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
+		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
+}
+
+// corpus: writes/built-read-past-the-cap-quoted-call-punctuation
+func readStepsSprawledQuoted(ctx context.Context, q queryer, wide bool) error {
+	_, err := q.Exec(ctx, sprawledQuotedStatement(heldStepsTable, wide))
+	return err
+}
+
+func sprawledQuotedStatement(table string, wide bool) string {
+	return "select " + `"clock:time"` + "(), key" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
+		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
+}
+
+// corpus: writes/built-read-past-the-cap-quoted-schema-punctuation
+func readStepsSprawledQuotedSchema(ctx context.Context, q queryer, wide bool) error {
+	_, err := q.Exec(ctx, sprawledQuotedSchemaStatement(heldStepsTable, wide))
+	return err
+}
+
+func sprawledQuotedSchemaStatement(table string, wide bool) string {
+	return "select " + `"other:schema" . now` + "(), key" + sprawledColumn(wide, ", a") + sprawledColumn(wide, ", b") + sprawledColumn(wide, ", c") +
+		sprawledColumn(wide, ", d") + sprawledColumn(wide, ", e") + sprawledColumn(wide, ", f") + sprawledColumn(wide, ", g") +
+		sprawledColumn(wide, ", h") + sprawledColumn(wide, ", i") + sprawledColumn(wide, ", j") + sprawledColumn(wide, ", k") + " from " + table
+}
+
 // A call of a function whose quoted name is NOW, which Postgres reads as no built-in now.
 // corpus: writes/quoted-uppercase-now
 func readStepsAtQuotedNow(ctx context.Context, q queryer) error {
