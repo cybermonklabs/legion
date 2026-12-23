@@ -63,8 +63,6 @@ func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
 	return r.image
 }
 
-// PodWorkspaceWork is the embedded fake's read through the pod's launcher, with afterPodRead run
-// between the read and its answer.
 func (r *releaseRuntime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	work, err := r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
 	r.mu.Lock()
@@ -412,16 +410,6 @@ func (r *idleRig) releasedRole(t *testing.T, role claim.Role) *supervise.Machine
 	return machine
 }
 
-// A release's record tells a held wake the release's words (dispatch://INFRA-3589, R3). A release
-// whose workspace check ran before the project's pause runs to its end. The CI settlement woke the
-// implementer while the project is paused, after the release recorded the claim, so the wake is a
-// held wake of the pause. Where the pause's stop of the role ran before the release's stop, the
-// wake reads the pause as what stopped the role, and its start carries the pause's words, which
-// say that the pod was kept (workflow.WakeTask, StoppedByPause). The test writes that start. The
-// teardown then takes the pod and records the release, and the record is the moment the release's
-// words become true. So the start's task becomes the settlement's text under the release's words
-// (workflow.ReleasedWakeTask, which the teardown hands the store). The wake stays held by its
-// pause, and its resume pairs with no release.
 func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -477,11 +465,6 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 	}
 }
 
-// The boundary's read belongs to the release and not to its claim: it is the one row that
-// answers a task, notice, message or start the pod was given around the mark, so it runs before
-// the row returns for a claim with nothing to stop. A boundary that returned first left that
-// delivery unanswered, the release ran on and took the pod, and the delivery then cost a wake
-// and a pod start to answer what the standing pod would have answered.
 func TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -520,9 +503,6 @@ func TestABoundaryWhoseClaimRunsNothingStillAnswersADeliveryAroundTheMark(t *tes
 	}
 }
 
-// A finished release arms the backstop of its open phase's worker, unless a wake of that worker
-// came after the release recorded it: that wake's start already brings the worker back in the
-// new pod, and a backstop for it could never act (armBackstops).
 func TestAReleaseArmsNoBackstopForARoleAWakeIsBringingBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -570,12 +550,6 @@ func TestAReleaseArmsNoBackstopForARoleAWakeIsBringingBack(t *testing.T) {
 	}
 }
 
-// A pod that has had no turn in progress and no turn due for the idle period is released while
-// its issue is still in the workflow: the decision writes the check of the workspace for work
-// origin does not hold (its row's kind keeps the name issue_bundle), one `release` row per live
-// role behind it, and the teardown last. Each claim goes to suspended with the source `released`
-// keeping its phase and the task it holds, the workspace is read before any role process is
-// stopped — only a shim can read it — and the Sandbox teardown runs last.
 func TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -637,12 +611,6 @@ func TestAnIdleIssuesPodIsReleasedWithItsClaimsKeepingTheirPhaseAndTask(t *testi
 	}
 }
 
-// R4's boundary, through the whole daemon path. The boundary is the stop of the first role
-// process of the pod, and until it has run a delivery for a role of the pod cancels the
-// release: one queued below the release's own rows was in flight when the mark was written,
-// one above them arrived while every role still ran. Either way the roles go on in the same
-// pod, nothing is suspended, no Sandbox is torn down and no decline is recorded, since the
-// workspace check found nothing to decline for.
 func TestADeliveryThePodIsGivenAroundTheMarkCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -703,10 +671,6 @@ func TestADeliveryThePodIsGivenAroundTheMarkCancelsTheRelease(t *testing.T) {
 	}
 }
 
-// A turn that began after the release was marked — a direct message, a notice or a person's
-// answer reaching a live session — leaves no outbox row at all: what says it happened is the
-// claim, working rather than idle. The check read the workspace from before that turn's edits, so
-// the boundary cancels the release and the pod keeps whatever the turn does in its own workspace.
 func TestATurnStartedAfterTheMarkCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -732,11 +696,6 @@ func TestATurnStartedAfterTheMarkCancelsTheRelease(t *testing.T) {
 	}
 }
 
-// A check that cannot show the workspace holds nothing origin lacks stops the release before any
-// role stops: the pod stays, no claim is suspended, no Sandbox is torn down, and the decline is
-// recorded with its reason. A read that found work tells the role it read through, once; a read
-// that failed tells nobody, since there is nothing the role can push on its word. The work a role
-// has not pushed is kept at the cost of a pod, never dropped to save one.
 func TestAWorkspaceCheckThatCannotShowACleanWorkspaceDeclinesTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -788,9 +747,6 @@ func TestAWorkspaceCheckThatCannotShowACleanWorkspaceDeclinesTheRelease(t *testi
 	}
 }
 
-// Release is off unless the deployment asks for it: `idle_minutes: 0`, a runtime that is not
-// Kubernetes, and a runtime that cannot read the issue's pod each leave the tick with nothing to
-// run, so it returns rather than ticking over a pod it must not decide.
 func TestTheIdleTickDoesNothingWhenReleaseIsOff(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

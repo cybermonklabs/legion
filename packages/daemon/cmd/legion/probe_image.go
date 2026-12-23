@@ -336,7 +336,6 @@ func (f *roleConfigFilesFlag) String() string {
 	return strings.Join(values, " ")
 }
 
-// Type is how the flag's help names its value.
 func (f *roleConfigFilesFlag) Type() string { return "role=files" }
 
 func (f *roleConfigFilesFlag) Set(value string) error {

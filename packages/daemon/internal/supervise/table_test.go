@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// samples is one event of every kind the table distinguishes, by Go type. A Timer is one kind per
-// TimerKind.
 func samples() map[string][]Event {
 	byType := map[string][]Event{
 		"RuntimeObservation":    {RuntimeObservation{}},
@@ -79,8 +77,6 @@ func tableTimers() []TimerKind {
 	return timers
 }
 
-// A refused spawn can release and retire its own unlaunched claim, but cannot release a claim
-// with a locator or one that has left the queue.
 func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -163,10 +159,6 @@ func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
 	}
 }
 
-// Two event types keyed on one kind would share every row the table holds for it, which is how an
-// event meant to be answered its own way answers as another: the close split is worth nothing if a
-// later close can be aliased onto onStop in kindOf. A Timer is the one type that spreads over
-// several kinds, by its TimerKind, and each of those is one kind of one type.
 func TestNoTwoEventTypesShareAKind(t *testing.T) {
 	t.Parallel()
 	byKind := map[eventKind]string{}
@@ -185,9 +177,6 @@ func TestNoTwoEventTypesShareAKind(t *testing.T) {
 	}
 }
 
-// fixture is a claim restored in state with everything an event needs to pass its fences: the
-// generation, a recorded session, a locator for the states that have a process, and a pending
-// delivery (confirmed while working, as a delivered turn leaves it).
 func fixture(state ClaimState) Claim {
 	c := queuedClaim()
 	c.State = state
@@ -214,12 +203,9 @@ func fixture(state ClaimState) Claim {
 	return c
 }
 
-// fenced fills a sample in with the fixture's own generation, incarnation, session, and delivery,
-// so that it reaches the table rather than stopping at a fence.
 func fenced(ev Event, c Claim) Event {
 	switch ev := ev.(type) {
 	case RuntimeObservation:
-		// A claim with no process can only be told about an incarnation it does not hold.
 		ev.Observation.Locator = runtime.Locator{Claim: c.Token, Incarnation: "1:1"}
 		if c.Locator != nil {
 			ev.Observation.Locator = *c.Locator
@@ -240,7 +226,6 @@ func fenced(ev Event, c Claim) Event {
 		return StreamToolStep{Claim: c.Token, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: len(toolArgs), ArgsHash: toolArgsHash(toolArgs)}
 	case StreamAnswered:
-		// The stream stamps an answer with the generation of the launch whose connection read it.
 		return StreamAnswered{Claim: c.Token, Model: "anthropic/claude-sonnet-4-5", Generation: c.Generation}
 	case StreamLateRefusal:
 		return StreamLateRefusal{Claim: c.Token, DeliveryID: c.Pending.ID, Error: "busy"}
@@ -308,9 +293,6 @@ func fenced(ev Event, c Claim) Event {
 	panic("unhandled sample")
 }
 
-// Every named ignore does what it says: the claim does not move, nothing is asked of the runtime
-// or the agent, nothing is written — and a request the state does not allow is refused, naming
-// the state, rather than answered as if it had happened.
 func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 	t.Parallel()
 	states := States()
@@ -337,9 +319,6 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 						h.m.timers[timer.Kind] = armed{seq: timer.Seq, deliveryID: timer.DeliveryID}
 					}
 					if end, ok := ev.(CompactEnded); ok {
-						// The fence answers an end whose compaction the claim no longer holds
-						// before any row sees it (ownsCompaction), so the compaction it names is
-						// recorded here, as a timer's arming is.
 						h.m.compacting = &compacting{generation: end.Generation, back: c.State}
 					}
 					before := h.claim()
@@ -359,10 +338,6 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 					if after.State != before.State || after.Budgets != before.Budgets || after.Generation != before.Generation {
 						t.Errorf("claim moved: %+v -> %+v", before, after)
 					}
-					// An answer reaches its ignore, not the generation fence in front of it
-					// (Machine.fence): a stop at the fence changes nothing too, and would pass. A
-					// claim with no process stops an observation at its fence by design (fenced), so
-					// this holds of the answer alone.
 					if _, answer := ev.(StreamAnswered); answer {
 						if lines := h.logs.lines("dropped a stale event", "event=StreamAnswered"); len(lines) > 0 {
 							t.Errorf("the answer stopped at a fence, not at its ignore: %q", lines)
@@ -383,10 +358,6 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 	}
 }
 
-// The machine holds an action to its row: a row that names where it may leave the claim cannot
-// leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
-// which a reader tells that fault from the decision's own answer.
-//
 //nolint:paralleltest // it changes table, a variable of the whole test binary.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 	h := newHarness(t)
@@ -422,7 +393,6 @@ func TestAnEventForAnotherClaimIsAnError(t *testing.T) {
 	}
 }
 
-// wantsRefusal is whether an ignored event is a request, which its caller is told was refused.
 func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
 	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,

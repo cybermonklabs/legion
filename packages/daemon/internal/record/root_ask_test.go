@@ -16,9 +16,6 @@ func putRoot(t *testing.T, ctx context.Context, records Store, tx pgx.Tx, key st
 		Tree: key, Project: "LEGION", Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}))
 }
 
-// An ask's mirror row round-trips, a write older than the stored row on any of its fences or
-// person's acts changes nothing, a closed row keeps the turn it last had, and the batched read
-// groups every issue's rows.
 func TestARootAskMirrorKeepsItsNewestState(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -56,10 +53,6 @@ func TestARootAskMirrorKeepsItsNewestState(t *testing.T) {
 	})
 }
 
-// A person's decline round-trips as the one optional value it is: the row keeps it in three
-// columns, and the declined one alone says there is a decline to read, so a decline the person
-// wrote no note with reads back as a decline with an empty note. An ask nobody declined reads
-// back with none.
 func TestARootAskCarriesAPersonsDecline(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -89,9 +82,6 @@ func TestARootAskCarriesAPersonsDecline(t *testing.T) {
 	})
 }
 
-// An approval request's answer is a review of its document: it answers no root waiting on the
-// person when that document is the root's design gate's, and does for any other document or for a
-// question. PersonSeq's acts count whatever the document.
 func TestAnAnswerOfTheGatesDocumentIsNoPersonsAct(t *testing.T) {
 	request := RootAsk{Kind: AskApproval, Artifact: "artifact-1", PersonSeq: 4, PersonAnswerSeq: 9}
 	if !request.GateRequestOf("artifact-1") || request.PersonActSeq("artifact-1") != 4 {
