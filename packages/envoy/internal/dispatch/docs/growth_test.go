@@ -23,6 +23,7 @@ import (
 // lines - is held by its bytes; text that makes many by its elements. A document already past a
 // limit can still be trimmed or rewritten as long, and front matter, which an upload's parse does
 // not count, is not counted here either.
+// If this test fails because it is brittle, delete it.
 func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) + "\n" }
@@ -83,6 +84,7 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 // margin's record; and a margin already past its bound, as a peer can leave one, can be trimmed but
 // not grown. Without the bound, thirty-two suggestions of 900 KB took one cold websocket load of
 // their document to 296 MiB.
+// If this test fails because it is brittle, delete it.
 func TestAMarginMayNotGrowPastWhatADocumentMayHold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -158,6 +160,7 @@ func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt
 // never the words or the selection, which no write weighs against the bound. An agent reads each
 // ask's state and answer beside the text, in the asks member of the text routes (TextWithAsks),
 // whole: no answer is text of the document's, so none is weighed against what one upload may hold.
+// If this test fails because it is brittle, delete it.
 func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

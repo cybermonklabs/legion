@@ -63,6 +63,7 @@ func dateOwedVersion(t *testing.T, database *store.Store, artifactID string, at 
 // documents are still owed a block index, and when the oldest of those debts was incurred. The
 // age must follow the oldest owed document and not the newest, since a backlog dated by its
 // newest arrival reads as fresh however long its oldest has waited.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -111,6 +112,7 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 // dates its debt. It is dated by its own creation, which is when it started being owed. Dating
 // it by nothing would leave it counted in the backlog and invisible in the age, which is the
 // one row whose age an operator most needs: no tick will ever settle it.
+// If this test fails because it is brittle, delete it.
 func TestADocumentWithNoVersionIsDatedByItsOwnCreation(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

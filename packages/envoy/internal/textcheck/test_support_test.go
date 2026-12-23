@@ -117,22 +117,22 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: the list of its analyzers, which links the analyzers that read the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: the list of its analyzers, which links the analyzers that read the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/copylockorder",
-		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary through keyedwrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/decisionblock",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/eventinsert",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
@@ -142,37 +142,37 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/fixtureimports",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/indexwriters",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers, the test-support census graphstoretest.WriteFunctions.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that reads the store's writers, the test-support census graphstoretest.WriteFunctions.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/internal/program",
-		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite and projectionwrites: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
+		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary through keyedwrite and projectionwrites: the program summary its analyzers share, which reads the test-support censuses graphstoretest.WriteFunctions and censustest.ProjectedColumns.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/keyedwrite",
-		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose census test reads keyedwrite.WritingSQLFunctions: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary, whose census test reads keyedwrite.WritingSQLFunctions: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/projectionwrites",
-		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary, whose tests import it: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
+		reason: "Part of the code-rule analyzers, which cmd/code-rules links, and of api's test binary, whose tests import it: an analyzer that reads the projected columns, the test-support census censustest.ProjectedColumns.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/storewriters",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that reads the store's writers and their register, the test-support censuses graphstoretest.WriteFunctions and StoreWriteCallSites.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that reads the store's writers and their register, the test-support censuses graphstoretest.WriteFunctions and StoreWriteCallSites.",
 	},
 	{
 		kind:   entryTestSupport,
 		entry:  "internal/lint/v2rawquery",
-		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
+		reason: "Part of the code-rule analyzers, which in this module only cmd/code-rules links: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},
 	{
 		kind:   entryNamedMain,
@@ -217,7 +217,7 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryNamedMain,
 		entry:  "cmd/code-rules",
-		reason: "The code-rule analyzers' vettool, which CI runs with go vet -vettool; it links the test-support packages whose censuses its analyzers read.",
+		reason: "The code-rule analyzers' vettool for a local go vet -vettool run (CI runs them in Bazel's nogo); it links the test-support packages whose censuses its analyzers read.",
 	},
 	{
 		kind:   entryNamedMain,

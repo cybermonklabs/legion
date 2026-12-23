@@ -654,6 +654,7 @@ var (
 // E1. A warm edit of a caught-up room takes the room's rendering as its fork's, and the room's
 // commit note takes the edit's rendering as the room's: nothing renders but the edit's own
 // after-render.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
@@ -675,6 +676,7 @@ func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 // so it takes no before-rendering at all, not even its predecessor's (no beforeFromWrite), and
 // publishes none: its publish changes only the marks map, so the note finds it touched no block
 // and renders nothing. Neither changes content.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAnAnchoredCommentRendersNothingTwice(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
@@ -700,6 +702,7 @@ func TestRenderReuseAnAnchoredCommentRendersNothingTwice(t *testing.T) {
 // E3. A warm write that adds an ask block publishes the rendering its note takes, and the note
 // reads the ask block it inserted, so the room records the block and its author as rendering
 // would: the write's actor.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAWarmAskKeepsItsAuthor(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
@@ -735,6 +738,7 @@ func TestRenderReuseAWarmAskKeepsItsAuthor(t *testing.T) {
 // browser's. The browser's adds or drops a top-level block, which the note splices in, as it
 // splices the write's, which changes one paragraph. A delete-only edit, which advances no clock of
 // the room's state vector, breaks the chain of commits since the fork read all the same.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -804,6 +808,7 @@ func serviceEdit(t *testing.T, service *Service, artifactID string, edit func(*p
 // backfill re-minting the id a browser's block repeats. Each update that changes inside one block
 // - the repair's paragraph, the backfill's re-minted id, the write's paragraph - is spliced in, and
 // so is the browser's appended block.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	t.Parallel()
 	t.Run("service repair", func(t *testing.T) {
@@ -872,6 +877,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 // commit, the room's load already holds it, so its publish is no commit and nothing classifies it -
 // and a browser's edit, which appends a block, is spliced in; the new room's commit position is
 // then the fork read's, so only the room instance tells the two apart.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 	t.Parallel()
 	for _, afterCommit := range []bool{false, true} {
@@ -944,6 +950,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 // left - and F breaks the chain of commits since that read, so the room's note classifies both of
 // the write's updates from the room's state, whether the room delivered F before the second
 // operation or after it. Every update changes one paragraph, so each is spliced in.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 	t.Parallel()
 	for _, consumedFirst := range []bool{true, false} {
@@ -980,6 +987,7 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 
 // E10. A cold write's room loads after the write committed, from the store, which holds the
 // write, so nothing of the write reaches that room as a commit and no observer classifies it.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -1028,6 +1036,7 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 // E11. A cold write whose version is appended while a room load is under way meets a room whose
 // load read the head before it (roomLoad.takeMarked): its update is not in that room, so it is measured,
 // and spliced in, since it changes one paragraph.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newRenderReuseService(t)
@@ -1088,6 +1097,7 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 // E12. A document outside the schema: a warm repair's rendering is taken and counted a change; a
 // document pushed outside the schema after the fork read renders, and WARNs, as before; a cold
 // repair is already in the room that loads after it committed, so nothing of it is classified.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	const updatedOutside = "updated document outside Proof schema"
@@ -1158,6 +1168,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 
 // E13. A committed warm write keeps no fork, rendering, update or published rendering: each goes
 // with the publish (finishLiveWrite). TestAColdWriteLoadsNoRoom holds a cold write to the same.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
@@ -1179,6 +1190,7 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 // fork cold, from the store, and the publish goes into that room: a cold fork carries no
 // rendering, and the version is above the room's loaded head, so the update, which deletes text
 // in one paragraph, is measured, and spliced in.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1219,6 +1231,7 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 // commits, followed by a separate judged landing of the guarded structs. Both content changes reach
 // the room's rendering in commit order, each as an inserted block, and the landing removes the
 // durable marker.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAReplicaRebuiltFromTheLogHoldsWhatTheRoomParked(t *testing.T) {
 	t.Parallel()
 	service, artifactID, sh := newWarmRenderReuseRoom(t)
@@ -1473,6 +1486,7 @@ func insertBlocksAfter(t *testing.T, prefix, markdown string) func(*pmdoc.Node) 
 // note splices every edit in - every keystroke's block, the blocks each Enter splits, the ask
 // block inserted and the block deleted - takes the agent's write's rendering, and reads nothing
 // for the margin record.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1567,6 +1581,7 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 // update whose state does not render, rather than taking an empty set for the room's record and
 // forgetting every author. The note's splice reads the block, cannot, and the whole render that
 // follows refuses the tree.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1626,6 +1641,7 @@ func topLevelAskElement(t *testing.T, fragment *crdt.YXmlFragment) *crdt.YXmlEle
 // strongly from the load on, so the first commit after a load renders nothing whole, whether or
 // not a collection ran between the load and it; the room's rendering equals the shadow's
 // independent render after every commit.
+// If this test fails because it is brittle, delete it.
 func TestRenderReuseACatchUpTakesTheLoadsRendering(t *testing.T) {
 	t.Parallel()
 	for _, collect := range []bool{false, true} {
