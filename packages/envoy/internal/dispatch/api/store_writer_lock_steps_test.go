@@ -78,8 +78,7 @@ const storeStepWait = 20 * time.Second
 //     they create - the document's, and the issue's and its spec's - before the row that names
 //     it, and so before the version whose insert writes the fence row, which names that row.
 //
-// The order they are held to is the one written on api/inbox_read.go's markInboxReadThreads, which
-// the code-rule analyzer lockorderdoc (internal/lint/lockorderdoc) reads: the owner's lock comes first; a
+// The order is written on api/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
 // node's graph_nodes row is written before any projection row whose foreign key names it; the
 // event is appended before the tuples whose cause it is; a write of several nodes takes them in
 // ascending (kind, id); and a writer under the revision fence takes the document's
