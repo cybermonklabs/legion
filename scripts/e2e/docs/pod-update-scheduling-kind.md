@@ -4,7 +4,7 @@ This proof boots the whole daemon over real Postgres and runs issue pods through
 It measures enqueue and replacement-decision deadlines on the wall clock, not replacement completion time.
 The scheduler ticks every half minute and alternates its two passes: the full walk at every second tick keeps its one-minute opening cadence, and the tick between two walks runs an ask-only settle pass.
 Workspace reads, runtime replacements and each issue's finish of its standing replacement records run independently per issue, outside that scheduling loop.
-A finish after which no record it left standing holds its issue has the scheduler run one more walk at once, outside the alternation, which decides the issue without handing its records on.
+A finish after which no record it left standing holds its issue has the scheduler run one more walk at once, outside the alternation, which decides the issue and hands no issue's records on: only the periodic walk hands records on.
 
 ```sh
 LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-scheduling-kind.sh
@@ -160,15 +160,9 @@ The physical pod read and subsequent replacement remain real.
 The no-process case turns the idle release off (`idle_minutes: 0`).
 Both of its roles stay suspended with no process past the ten-minute idle period, and the release would otherwise delete the pod the case holds readable, ending the round as a gone pod.
 
-A pause stop owes a launch only for a claim that holds a task no turn has taken.
-The round's ask rides each role's Envoy topic and is no task, so the case gives B and C each an operator's task inside an open turn of its own, so the pause holds two launches.
-B can already hold its phase task untaken, given at its relaunch on the rebuilt profile during its open turn, and is then given none.
-The resume lets them out one a minute: the first ends the hold, and the second, let out after it, carries the pause clock past the hold's end, which the case requires as its paced let-out.
-The case requires the pause's `launch_owed` lines to name B and C alone, and each of them ready again after the resume; A, owed no launch, stays stopped.
+The pause case requires the pause's `launch_owed` lines to name B and C alone, each of them ready again after the resume, and A, owed no launch, stopped; the resume lets the two launches out one a minute, and the second, let out after the hold ends, carries the pause clock past the hold's end.
+How its setup makes B and C each owe a launch is the fixture's (`schedulingPauseCase` in `pod_update_scheduling_holds_test.go`), and so is how a fixture suspension waits out a turn its claim is in (`suspendBy`).
 A let-out is written apart from its launch, so the case reads the final effective bound only once two reads agree on the latest let-out.
-
-A fixture suspension that reaches a claim during a turn waits for that turn to end (`supervise.ErrSuspendHeld`), such as the phase task a relaunched worker runs as it registers.
-The fixture waits for the claim to be suspended either way.
 
 ## Driver controls
 
@@ -178,7 +172,7 @@ The cases run head-main and head-records first, then the other head cases shorte
 - `head`: the checkout's working source.
 
 - `base`: an archive of exactly `b7563a8277b6f7c0f422231635dc920d5f053ce0`, overlaid with only the current fixture and its three nil-default boot seams, not a scheduler fix.
-  Two calls of the copied fixture are adapted to the base's older signatures: its pause-hold read to `PausePodHoldsSince`, which still takes a reviewer floor-wait list, passed `nil`, and its App token stand-in to `ReadToken`, which takes no repository list.
+  One call of the copied fixture is adapted to the base's older signature: its pause-hold read to `PausePodHoldsSince`, which still takes a reviewer floor-wait list, passed `nil`.
 
 - `partial`: the same exact base, with unchanged `reconcilePodUpdates` moved to its own loop but replacement calls still inline.
 
@@ -186,7 +180,7 @@ The cases run head-main and head-records first, then the other head cases shorte
   The mutant carries the real pod's process through to the attempted replacement, while leaving the runtime's final hold check intact.
 
 - `standing`: an archive of exactly `9b6ba5cb924b896dee803de008261bf209a4629a`, this change before its finish of standing records left the walk's turn, overlaid with only the current fixture.
-  It needs no seam and no adapted call.
+  It needs no seam, and one call of its copied live fixture is adapted to its older signature: the App token stand-in to `ReadToken`, which still takes a repository list there.
 
 Every control is judged on the times it reached: a committed ask row, a runtime replacement call or a decision line against its deadline.
 A log line an old build does not write fails no control on its own.

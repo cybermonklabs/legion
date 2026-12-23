@@ -331,7 +331,7 @@ func (r *podUpdateRig) loopDecides(t *testing.T, want standingWant, open bool, a
 	}
 	if handed {
 		rewalk := make(chan struct{}, 1)
-		r.s.walkAndStart(r.ctx, r.snapshot(), rewalk, func(op func()) { op() })
+		r.s.walkAndStart(r.ctx, r.snapshot(), rewalk, func(op func()) { op() }, true)
 		select {
 		case <-rewalk:
 			if want.holds {

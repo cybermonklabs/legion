@@ -210,7 +210,7 @@ func TestARoundsRecordOfAReplacementByIssueReadsAStopThatCommittedAfterItsLastRe
 				ctx := rig.worker()
 				claims, err := rig.sup.EveryClaimOfProject(ctx)
 				if err == nil {
-					rig.s.walkAndStart(ctx, claims, make(chan struct{}, 1), func(op func()) { op() })
+					rig.s.walkAndStart(ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
 				}
 				swept <- err
 			}()

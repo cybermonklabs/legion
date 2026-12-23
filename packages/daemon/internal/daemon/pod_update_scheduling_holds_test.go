@@ -339,11 +339,13 @@ func schedulingPauseCase(t *testing.T) {
 	// rides each role's Envoy topic and is no task (record.UpdateAsk), so B and C are each given an
 	// operator's task inside an open turn of their own. B can hold one already: its phase task,
 	// given at its relaunch on the rebuilt profile, waits untaken where it arrives during B's open
-	// turn, and an operator's task would only queue behind it. The resume lets those two held
-	// launches out one a minute (WorkerWakesPerMinute), so the first ends the hold and the second,
-	// let out after it, carries the pause clock past the hold's end, which the case must observe.
-	// No stop lands, and so no pod hold is recorded, until the roles end their turns, so the hold
-	// is read after that.
+	// turn, and the deliver of an operator's task behind it is refused 409 (supervise's
+	// ErrDeliveryPending), also where that phase task lands between the read and the deliver; such
+	// a refusal leaves the claim holding a task, which the read after it requires either way. The
+	// resume lets those two held launches out one a minute (WorkerWakesPerMinute), so the first
+	// ends the hold and the second, let out after it, carries the pause clock past the hold's end,
+	// which the case must observe. No stop lands, and so no pod hold is recorded, until the roles
+	// end their turns, so the hold is read after that.
 	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.C} {
 		r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
 	}
@@ -357,20 +359,21 @@ func schedulingPauseCase(t *testing.T) {
 	}) {
 		t.Fatal("setup: not every role held a turn open before the pause")
 	}
-	holdsTask := func(x claim.Token) bool {
+	untaken := func(x claim.Token) bool {
 		p := r.stored(x).Pending
 		return p != nil && p.ConfirmedAt.IsZero()
 	}
 	for _, x := range []claim.Token{b, c} {
-		if holdsTask(x) {
+		if untaken(x) {
 			continue
 		}
-		if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(x)+"/deliver",
-			map[string]any{"task": "fixture task held across the pause"}, true); status != http.StatusOK && status != http.StatusAccepted {
+		status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(x)+"/deliver",
+			map[string]any{"task": "fixture task held across the pause"}, true)
+		if status != http.StatusOK && status != http.StatusAccepted && status != http.StatusConflict {
 			t.Fatalf("deliver %s: %d %s", x, status, body)
 		}
-		if !r.until(time.Now().Add(2*time.Minute), func() bool { return holdsTask(x) }) {
-			t.Fatalf("setup: %s holds no task its open turn has not taken", x)
+		if !r.until(time.Now().Add(2*time.Minute), func() bool { return untaken(x) }) {
+			t.Fatalf("setup: %s holds no task its open turn has not taken (its deliver answered %d %s)", x, status, body)
 		}
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", map[string]any{"reason": "fixture pause across original wall-clock bound"}, true)

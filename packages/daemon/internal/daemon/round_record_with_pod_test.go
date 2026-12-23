@@ -207,7 +207,7 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 	// The launch's record, of no round, holds the issue only while its finish runs: a walk hands it
 	// to a finish, and the walk that finish asks for neither holds the issue nor hands the record on.
 	rewalk := make(chan struct{}, 1)
-	rig.s.walkAndStart(rig.ctx, rig.snapshot(), rewalk, func(op func()) { op() })
+	rig.s.walkAndStart(rig.ctx, rig.snapshot(), rewalk, func(op func()) { op() }, true)
 	select {
 	case <-rewalk:
 	default:

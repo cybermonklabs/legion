@@ -201,7 +201,14 @@ const callerPodUpdate = "pod_update"
 // holding the turn, and the release takes that turn once it has set the mark
 // (supervision.awaitPodUpdates), so a walk that read the mark clear ends, and registers every
 // operation it leaves, before the release waits for those operations and records anything.
-func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Claim) []podOperation {
+//
+// handOn is whether the walk hands standing records on to finishes: the scheduler's periodic walk
+// does, and a walk a finish asked for does not (schedulePodUpdates). That walk decides the issues
+// finishes marked, and each issue whose records the walk would decide before their finish, and
+// holds every other issue whose records need a read until the next periodic walk hands them on.
+// So a record whose act keeps reading uncertain is read at most once a walk interval, and two
+// issues' finishes do not each ask for a walk that starts the other's again.
+func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Claim, handOn bool) []podOperation {
 	issues, byIssue := s.supervisor.podUpdateGroups(claims)
 	turn := s.podUpdateWalkTurn()
 	select {
@@ -237,6 +244,9 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 				"error", err)
 		}
 		return nil
+	}
+	if !handOn {
+		standing.finishing = nil
 	}
 	// The starts that wait for their issue's pod, of a role or a slot the pod was built without,
 	// read once for the project with the moment each wait

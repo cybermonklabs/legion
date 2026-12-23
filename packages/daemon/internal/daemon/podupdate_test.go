@@ -513,16 +513,16 @@ func (s *supervision) walkNow(ctx context.Context, claims []supervise.Claim) {
 // walkFrom is the scheduler's walk pass (walkAndStart) over the claims read gives, with each
 // operation it starts made on the caller's goroutine, and each walk a finish asks for made at once
 // over the claims read gives then, as the scheduler reads them again for each pass
-// (schedulePodUpdates). The walk after a finish hands that finish's records on no second time, so a
-// chain of 100 walks is a loop, which it panics on rather than spinning until the test binary's
-// deadline.
+// (schedulePodUpdates). The first walk is the scheduler's periodic walk, which hands standing
+// records on, and each walk after it is one a finish asked for, which hands none on, so a chain of
+// 100 walks is a loop, which it panics on rather than spinning until the test binary's deadline.
 func (s *supervision) walkFrom(ctx context.Context, read func() []supervise.Claim) {
 	rewalk := make(chan struct{}, 1)
 	for walks := 1; ; walks++ {
 		if walks > 100 {
-			panic("walkFrom: 100 walks in a row each asked for another: a finish hands its records on at every walk")
+			panic("walkFrom: 100 walks in a row each asked for another")
 		}
-		s.walkAndStart(ctx, read(), rewalk, func(op func()) { op() })
+		s.walkAndStart(ctx, read(), rewalk, func(op func()) { op() }, walks == 1)
 		select {
 		case <-rewalk:
 		default:

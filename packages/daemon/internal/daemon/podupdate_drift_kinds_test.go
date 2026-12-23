@@ -244,6 +244,69 @@ func TestARoundOpenAtBootOverDrainingDriftEnds(t *testing.T) {
 	})
 }
 
+// The ask-only pass asks nothing of a round found open at the boot until a walk has read its pod's
+// drift (bootRoundUnread). The first pass after a start is an ask-only pass, half a sweep interval
+// before the first walk (schedulePodUpdates), and the round's reasons decide what its ask promises
+// (supervise.UpdateTask): reasons with no mark of a drift that breaks promise that work keeps the
+// pod. The walk's reading can mark them, after which the pod is replaced whatever it holds, or end
+// the round over drift that drains. So the walk asks, with the terms its reading wrote, and a round
+// the reading ends is asked nothing.
+//
+// The negative control is the ask-only pass without its read of the boot mark: it asks the
+// implementer before the walk with the older reasons, which promise a keep, and fails both cases.
+func TestTheAskOnlyPassAsksNothingOfABootRoundBeforeAWalkReadsIt(t *testing.T) {
+	t.Parallel()
+	const olderReasons = "image ghcr.io/cybermonklabs/legion-worker@sha256:old, now ghcr.io/cybermonklabs/legion-worker@sha256:new"
+	unaskedInRound := func(role claim.Role) podUpdateRole {
+		member := readyWorker(role)
+		member.round, member.reasons, member.unasked = podUpdateRound, olderReasons, true
+		return member
+	}
+	image, account := driftOf(runtime.DriftImage), driftOf(runtime.DriftAccount)
+	for _, tc := range []struct {
+		name  string
+		drift []runtime.DriftReason
+		// asked is the reasons the walk's ask states, "" where the reading ends the round.
+		asked string
+	}{
+		{name: "a reading that marks the round breaking", drift: []runtime.DriftReason{image, account},
+			asked: runtime.BreakingDrift + account.Text + ", " + image.Text},
+		{name: "a reading that ends the round over drift that drains", drift: []runtime.DriftReason{image}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, unaskedInRound(claim.RoleImplementer))
+			rig.driftsBy(tc.drift...)
+			rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+			if asks := rig.asks(); len(asks) != 0 {
+				t.Fatalf("the ask-only pass before the first walk asked %+v, want nothing: no walk has read the round found open at the boot", asks)
+			}
+			if tc.asked == "" {
+				rig.tick()
+				rig.awaitClaim(claim.RoleImplementer, "the boot round to end over drift that drains", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+				rig.s.settlePodUpdateAsks(rig.ctx, rig.snapshot())
+				if asks := rig.asks(); len(asks) != 0 {
+					t.Fatalf("the round the reading ended was asked %+v, want nothing", asks)
+				}
+				return
+			}
+			for range 3 {
+				if len(rig.asks()) > 0 {
+					break
+				}
+				rig.tick()
+			}
+			asks := rig.asks()
+			if len(asks) == 0 {
+				t.Fatal("no walk asked the implementer after its reading of the boot round")
+			}
+			if want := supervise.UpdateTask(podUpdateRound, tc.asked, podUpdateStart.Add(podUpdateGrace)); asks[0].Text != want {
+				t.Errorf("the first ask says:\n%s\nwant the terms the walk's reading wrote:\n%s", asks[0].Text, want)
+			}
+		})
+	}
+}
+
 // A round open at the boot over drift that drains is not ended while the repository the issue's
 // record holds cannot be read: the issue may have left the pod's repository, a drift that breaks
 // the pod (runtime.DriftRepository), so the reading, by claim or by issue, decides nothing of the

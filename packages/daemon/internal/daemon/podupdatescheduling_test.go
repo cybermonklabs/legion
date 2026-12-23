@@ -56,7 +56,7 @@ func TestPodUpdateActiveReplacementKeepsItsRecordAndAsksLateClaim(t *testing.T) 
 	// ask while the operation waits outside the launch turn, but no PodUpdateOpen may race an end.
 	rig.wakesInto(claim.RoleTester, podUpdatePod)
 	for range 2 {
-		if operations := rig.s.walkPodUpdates(rig.ctx, rig.snapshot()); len(operations) != 0 {
+		if operations := rig.s.walkPodUpdates(rig.ctx, rig.snapshot(), true); len(operations) != 0 {
 			t.Fatalf("an active issue was redecided: %+v", operations)
 		}
 	}
@@ -435,7 +435,7 @@ func TestPodUpdateOperationsOfOneWalkTakeConnectionsSideBySide(t *testing.T) {
 			defer operations.Done()
 			op()
 		}()
-	})
+	}, true)
 	operations.Wait()
 	if records := rig.replacementRecords(); records != 0 {
 		t.Fatalf("%d records stand after both operations, want none: each read forgot its record", records)
@@ -491,6 +491,107 @@ func TestPodUpdateSchedulerWalksAgainOnceAFinishClearsItsIssue(t *testing.T) {
 	if first := slices.Index(modes, "walk"); modes[first+1] != "walk" {
 		t.Fatalf("the passes ran %v, want the walk that handed the record on followed at once by another walk", modes)
 	}
+}
+
+// staggeredActs answers every read of the acts of the issues it holds uncertain, as the sandbox
+// runtime answers a Suspended Sandbox's volume act, and holds each issue's first read until the
+// test lets it go (letGo), so two finishes end apart; every later read answers at once.
+type staggeredActs struct {
+	*fake.Runtime
+	mu      sync.Mutex
+	reads   map[string]int
+	entered map[string]chan struct{}
+	release map[string]chan struct{}
+	once    map[string]*sync.Once
+}
+
+func newStaggeredActs(rt *fake.Runtime, issues ...string) *staggeredActs {
+	r := &staggeredActs{Runtime: rt, reads: map[string]int{}, entered: map[string]chan struct{}{},
+		release: map[string]chan struct{}{}, once: map[string]*sync.Once{}}
+	for _, issue := range issues {
+		r.entered[issue], r.release[issue], r.once[issue] = make(chan struct{}), make(chan struct{}), &sync.Once{}
+	}
+	return r
+}
+
+func (r *staggeredActs) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	r.mu.Lock()
+	release, held := r.release[issue]
+	if !held {
+		r.mu.Unlock()
+		return r.Runtime.ReadAct(ctx, issue, act, decide)
+	}
+	r.reads[issue]++
+	first := r.reads[issue] == 1
+	r.mu.Unlock()
+	if first {
+		close(r.entered[issue])
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return decide(ctx, runtime.ActUncertain)
+}
+
+func (r *staggeredActs) letGo(issue string) { r.once[issue].Do(func() { close(r.release[issue]) }) }
+
+func (r *staggeredActs) readsOf(issue string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reads[issue]
+}
+
+// Two issues whose launch records keep reading uncertain do not keep the scheduler walking. A
+// launch's record names no round, so a finish that leaves it standing marks its issue and asks for
+// a walk at once (runPodOperation), and that walk hands no records on (walkPodUpdates' handOn):
+// each record is read again only by the next periodic walk. Here the two issues' first reads end
+// apart, and once both finishes have ended no record is read again until the next periodic walk,
+// which reads each once more.
+//
+// The negative control is a walk a finish asks for that hands records on as the periodic walk
+// does: the walk B's finish asks for hands A's record on again, and the two finishes then start
+// each other again, one act read apart, with no periodic walk between.
+func TestPodUpdateTwoIssuesWhoseLaunchRecordsReadUncertainDoNotKeepTheSchedulerWalking(t *testing.T) {
+	t.Parallel()
+	rig := newFleetRig(t, limitIssue(1, fleetIssueA), limitIssue(2, fleetIssueB))
+	for _, issue := range []string{fleetIssueA, fleetIssueB} {
+		recorded, err := launchRecordOf(runtime.TakenPod{Operation: "launch-" + issue, Claim: rig.tokens[fleetClaim{issue, claim.RoleArchitect}],
+			Issue: issue, Why: "the launch replaces what the issue's Sandbox holds", Act: runtime.VolumeAct("uid-sandbox-" + issue), Work: roundUnpushed})
+		if err == nil {
+			err = rig.sup.store.RecordPodReplacement(rig.ctx, podUpdateProject, recorded, false)
+		}
+		if err != nil {
+			t.Fatalf("record the launch's replacement of %s's Sandbox: %v", issue, err)
+		}
+	}
+	acts := newStaggeredActs(rig.rt, fleetIssueA, fleetIssueB)
+	rig.s.runtime = acts
+	// The periodic walks come at 20 s and 40 s: the window below, which opens just after the
+	// first walk's two finishes end, closes long before the second walk.
+	rig.s.plan.orphanSweep = 20 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	rig.s.wg.Add(1)
+	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
+	t.Cleanup(func() { cancel(); acts.letGo(fleetIssueA); acts.letGo(fleetIssueB); rig.s.wg.Wait() })
+
+	testwait.Receive(t, "the first periodic walk to hand A's record to a finish", acts.entered[fleetIssueA])
+	testwait.Receive(t, "the first periodic walk to hand B's record to a finish", acts.entered[fleetIssueB])
+	ended := func(issue string) func() bool {
+		return func() bool { _, active := rig.s.podOperationEnd(issue); return !active }
+	}
+	acts.letGo(fleetIssueA)
+	testwait.Eventually(t, "A's finish to end", ended(fleetIssueA))
+	acts.letGo(fleetIssueB)
+	testwait.Eventually(t, "B's finish to end", ended(fleetIssueB))
+	if testwait.Holds(inFlightWindow, testwait.Poll, func() bool { return acts.readsOf(fleetIssueA) > 1 || acts.readsOf(fleetIssueB) > 1 }) {
+		t.Fatalf("before the next periodic walk A's record was read %d times and B's %d times, want once each: a walk a finish asked for handed a record on",
+			acts.readsOf(fleetIssueA), acts.readsOf(fleetIssueB))
+	}
+	testwait.Eventually(t, "the next periodic walk to read each record once more", func() bool {
+		return acts.readsOf(fleetIssueA) >= 2 && acts.readsOf(fleetIssueB) >= 2
+	})
 }
 
 // After a finish that leaves only a launch's record of no round standing, whose every read fails,

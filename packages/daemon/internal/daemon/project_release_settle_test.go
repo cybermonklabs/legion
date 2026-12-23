@@ -153,7 +153,7 @@ func (r *podUpdateRig) wantNoNoticeAtTheNextBoot() {
 	walked := make(chan struct{})
 	go func() {
 		defer close(walked)
-		next.s.walkAndStart(next.ctx, claims, make(chan struct{}, 1), func(op func()) { op() })
+		next.s.walkAndStart(next.ctx, claims, make(chan struct{}, 1), func(op func()) { op() }, true)
 	}()
 	next.awaitRecordsHeld(recordReads)
 	letGo()
@@ -353,7 +353,7 @@ func (r *podUpdateRig) walkPassInFlight() <-chan struct{} {
 		var operations sync.WaitGroup
 		r.s.walkAndStart(pg.ForConcurrentWorker(context.Background()), claims, make(chan struct{}, 1), func(op func()) {
 			operations.Go(op)
-		})
+		}, true)
 		operations.Wait()
 	}()
 	return passed
