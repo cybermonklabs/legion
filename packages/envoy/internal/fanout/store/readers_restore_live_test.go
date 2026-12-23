@@ -47,10 +47,12 @@ func checkUntilPresent(t *testing.T, reader *store.PresenceReader, core *protoco
 // envoy_presence is made again empty under a new identity, its recovery record naming
 // restored_through 0, while the owner's reader runs at the bucket's fourth sequence, and a session
 // then writes its presence at the new identity's first sequence, below the reader's position, and
-// another session at the sequences up to and past it. The reader reads the new identity whole:
-// with the session's context left a minute short of the absence limit, no check of absence two
-// minutes after the reader's first owes a retirement, and the core comes to hold the session's
-// presence.
+// another session at the sequences up to and past it. The reader's reads of the bucket's identity
+// and last sequence are held back from before the restore until those writes are stored, so the
+// first one the leader answers under the new identity names a last sequence past the reader's
+// position. The reader reads the new identity whole: with the session's context left a minute
+// short of the absence limit, no check of absence two minutes after the reader's first owes a
+// retirement, and the core comes to hold the session's presence.
 func TestAPresenceBucketMadeAgainEmptyWhileTheReaderRunsIsReadWhole(t *testing.T) {
 	w := startWorld(t)
 	const partitions = readerPartitions
@@ -59,7 +61,7 @@ func TestAPresenceBucketMadeAgainEmptyWhileTheReaderRunsIsReadWhole(t *testing.T
 	for range 4 {
 		w.putPresence(t, filler, "instance-filler")
 	}
-	owner, _, _ := w.acquire(t, 0, config(0, holderA))
+	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
 	reader, err := owner.ReadPresence(testnats.Context(t), partitions, scan.ReaderDurable(native.PresenceBucket, 0), store.ReaderPosition{})
 	if err != nil {
 		t.Fatalf("the owner's presence reader: %v", err)
@@ -76,10 +78,15 @@ func TestAPresenceBucketMadeAgainEmptyWhileTheReaderRunsIsReadWhole(t *testing.T
 	}
 
 	const identity = "presence-made-again"
+	// A read answered while the new identity's last sequence is below the reader's position shows
+	// the restore by that last sequence alone, whatever the reader makes of the identity.
+	held := proxy.Withhold("$JS.API.STREAM.INFO.KV_"+native.PresenceBucket, "")
 	fanouttest.RecreateBucket(t, w.ops, native.PresenceBucket, partitions, identity, "recreate-presence-1")
 	presence := w.putPresence(t, sid, "instance-a")
 	for w.putPresence(t, filler, "instance-filler") <= before.Seq {
 	}
+	testwait.Receive(t, "the reader's read of envoy_presence after the restore, held back", held.Held())
+	held.Release()
 	checkUntilPresent(t, reader, core, sid, now.Add(2*time.Minute))
 	if got := reader.Applied(); got.StreamID != identity || got.Seq <= presence {
 		t.Errorf("the reader's applied position is %+v, want past the session's presence at %d under %s", got, presence, identity)
