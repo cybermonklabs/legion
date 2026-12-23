@@ -42,16 +42,23 @@ type definitionDraft struct {
 	Meaning string `json:"meaning"`
 }
 
+func definitionDocumentLive(id string) string {
+	return `not exists (select 1 from artifact_deletions tombstone
+		where tombstone.artifact_id = ` + id + ` and tombstone.deleted_at is not null)`
+}
+
 // The issue and document reads use these same owner clauses. The saved project
 // also has to remain readable: a moved subject can still have an old draft.
 func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
 			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + `)
+		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + ` and ` +
+		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
 		else exists (
 			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + `) end)`
+		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + ` and ` +
+		definitionDocumentLive("a.id") + `) end)`
 }
 
 var visibleDefinitionByID = `from definitions where id = $1 and person = $2 and ` + definitionVisible("definitions", "$3")
@@ -265,6 +272,9 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options := draftstream.Options{Poll: draftStreamPoll, Bound: s.defineBound(), Clock: s.clock()}
+	statement := `
+		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + stoppedRun("d", options.Bound) + `)
+		from definitions d where id = $1 and person = $2 and ` + definitionVisible("d", "$3")
 	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
@@ -273,9 +283,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
-		err = s.deps.Store.Pool.QueryRow(ctx, `
-			select draft, `+pendingDefinition+`, (`+pendingDefinition+` and `+stoppedRun("d", s.defineBound())+`)
-			from definitions d where id = $1 and person = $2 and `+definitionVisible("d", "$3"),
+		err = s.deps.Store.Pool.QueryRow(ctx, statement,
 			id, person.ID, access.VisibilityArgument(viewer)).Scan(&draft, &pending, &stopped)
 		if err != nil || !pending {
 			return nil, !pending, err

@@ -137,19 +137,16 @@ test("a transient final read retries without losing a later stream draft", async
   });
 });
 
-test("a dropped Define stream reconnects and displays a draft from the new stream", async () => {
+test("a dropped Define stream clears the old draft before the recovered attempt writes", async () => {
   await onFakeClock(async () => {
     const done = { ...definitionOf(), state: "defined" as const };
     const pending = { ...done, definitions: [], state: "defining" as const };
     const post = spyOn(api, "defineWords").mockResolvedValue(pending);
+    const first = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+    const successor = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
     const stream = spyOn(api, "readStream")
-      .mockResolvedValueOnce(new Response(""))
-      .mockResolvedValueOnce(
-        new Response(
-          'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"Recovered draft"}]}\n\n' +
-            "event: end\ndata: {}\n\n"
-        )
-      );
+      .mockResolvedValueOnce(new Response(new ReadableStream({ start: first.resolve })))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ start: successor.resolve })));
     const saved = Promise.withResolvers<Definition>();
     const get = spyOn(api, "getDefinition")
       .mockResolvedValueOnce(pending)
@@ -158,16 +155,36 @@ test("a dropped Define stream reconnects and displays a draft from the new strea
     const client = signedIn();
     const run = runningDefine(client, { ask_id: "ask-1" }, "lease");
     const result = run.definition.catch((error: unknown) => error);
-    const draft = Promise.withResolvers<string | undefined>();
-    const unsubscribe = run.drafts.subscribe(() =>
-      draft.resolve(run.drafts.current()?.[0]?.meaning)
-    );
+    const draft = Promise.withResolvers<string>();
+    const recovered = Promise.withResolvers<string>();
+    const unsubscribe = run.drafts.subscribe(() => {
+      const meaning = run.drafts.current()?.[0]?.meaning;
+      if (meaning === "Old draft") draft.resolve(meaning);
+      if (meaning === "Recovered draft") recovered.resolve(meaning);
+    });
     try {
       await settle();
       expect(stream).toHaveBeenCalledTimes(1);
+      const oldStream = await first.promise;
+      const encoder = new TextEncoder();
+      oldStream.enqueue(
+        encoder.encode(
+          'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"Old draft"}]}\n\n'
+        )
+      );
+      expect(await draft.promise).toBe("Old draft");
+      oldStream.close();
+      await settle();
       await tick(1_000);
       expect(stream).toHaveBeenCalledTimes(2);
-      expect(await draft.promise).toBe("Recovered draft");
+      expect(run.drafts.current()).toBeUndefined();
+      const newStream = await successor.promise;
+      newStream.enqueue(
+        encoder.encode(
+          'event: draft\ndata: {"definitions":[{"words":"lease","meaning":"Recovered draft"}]}\n\n'
+        )
+      );
+      expect(await recovered.promise).toBe("Recovered draft");
       saved.resolve(done);
       expect(await result).toBe(done);
     } finally {

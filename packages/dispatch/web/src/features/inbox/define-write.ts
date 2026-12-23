@@ -140,6 +140,8 @@ async function waitForDefinition(
       connection = undefined;
       quiet.resolve();
       if (outcome === "end") return;
+      // The next connection does not send an initial null for a fresh attempt.
+      if (!signal.aborted && drafts.current() !== undefined) drafts.show(null);
       await pauseDefine(signal, backoff);
       backoff = Math.min(backoff * 2, 5_000);
     }

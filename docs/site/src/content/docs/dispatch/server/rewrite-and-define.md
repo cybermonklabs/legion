@@ -39,8 +39,8 @@ The server allows 150 s from the start of the request. This includes the initial
 If the first transaction exceeds the time left, PostgreSQL stops its statement and the transaction rolls back. The model does not run unless this transaction commits.
 
 `POST /definitions` answers `201` with the saved request in state `defining`. Its transaction stores the definition, its use, and the idempotency key's recovery point together.
-`GET /definitions/{id}/stream` sends the draft as it changes. Only the requester can read it, and only while they can still read the subject. If access ends during a stream, Dispatch stops sending drafts. The same access check applies to the result and the list of definitions.
-The page reconnects if the stream drops. After an end or five quiet seconds, it also checks `GET /definitions/{id}` for `defined` or `failed`. It retries temporary errors without closing the live stream. A read from an older server without a state cannot finish a request that was already pending.
+`GET /definitions/{id}/stream` sends the draft as it changes. Only the requester can read it, and only while they can still read the subject. Dispatch stops sending drafts if access ends or the document that holds the words is deleted. The same check applies to the result and the list of definitions.
+The page clears the old draft and reconnects if the stream drops. After an end or five quiet seconds, it also checks `GET /definitions/{id}` for `defined` or `failed`. It retries temporary errors without closing the live stream. A read from an older server without a state cannot finish a request that was already pending.
 
 A keyed repeat reads the same definition. It does not create a second row or use. A repeat, the stream, or the delivery sweep can claim a stopped run and start a new attempt.
 A worker's claim expires after 15 s without a heartbeat. The worker can no longer change the definition once a new worker claims it.
