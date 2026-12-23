@@ -1,0 +1,69 @@
+package admit
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	const root = "LEGION-714"
+	ctx := t.Context()
+	projection := func(status string, epoch, revision int64) {
+		t.Helper()
+		inTx(t, pool, func(tx pgx.Tx) {
+			if _, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: root, Project: testProject,
+				Status: status, RunEpoch: epoch, Revision: revision, Mode: "a1", ModeEpoch: 1,
+				Legion: true, AppliedEventSeq: revision}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	projection("in_progress", 1, 1)
+	putThreeTasks(t, pool, root)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := seedPut(context.Background(), tx, record.NewStore(), record.Issue{
+			Key: root, Tree: root, Project: testProject, Title: root, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A",
+			HandedOver: true, LastDispatchSeq: 1, Generation: 1, Phase: phase.Implementing,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	takeSlot(t, pool, root)
+	seedLifecycle(t, pool, root)
+	move := func(status string, seq int64) {
+		t.Helper()
+		apply(t, pool, admission, "epoch-"+status, intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
+			Seq: seq, Type: "issue.updated", Status: status, Title: root, Rank: "A", HandedOver: true}, admission.engine)
+	}
+	projection("backlog", 2, 2)
+	move("backlog", 2)
+	projection("todo", 2, 3)
+	move("todo", 3)
+	got := issue(t, pool, root)
+	if got.Generation != 2 || !got.HandedOver {
+		t.Fatalf("return did not open a new daemon run: %+v", got)
+	}
+	const q = `select state, position, run_epoch from plan_tasks where issue=$1 and generation=2 and task=$2`
+	for _, want := range []struct {
+		task, state string
+		position    int
+	}{{"a", "running", 1}, {"b", "running", 2}, {"c", "stopped", 3}, {"z", "waiting", 0}} {
+		var state string
+		var position int
+		var epoch int64
+		if err := pool.QueryRow(ctx, q, root, want.task).Scan(&state, &position, &epoch); err != nil ||
+			state != want.state || position != want.position || epoch != 2 {
+			t.Errorf("returned task %s: %s at step %d epoch %d, error %v; want %s at %d in epoch 2", want.task, state, position, epoch, err, want.state, want.position)
+		}
+	}
+}

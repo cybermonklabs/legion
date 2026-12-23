@@ -1330,6 +1330,15 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
+	var returningEpoch bool
+	if stored.DispatchStatus == "backlog" && claim.IsTreeRoot(stored.Key, stored.Tree) {
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from issues i join engine_issues e on e.issue_key = i.key
+			where i.key = $1 and e.mode = 'a1' and e.run_epoch > i.run_epoch
+		)`, stored.Key).Scan(&returningEpoch); err != nil {
+			return fmt.Errorf("read the stopped A1 run of %s: %w", stored.Key, err)
+		}
+	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
 	var gates map[record.DesignStep]record.DesignGate
@@ -1360,8 +1369,10 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	carriedWait := stored.ChildrenWait
 	stored.SetChildrenWait(nil)
 	if !orphan {
-		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
-			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
+		if !returningEpoch {
+			if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
+				return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
+			}
 		}
 		stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
@@ -1382,10 +1393,17 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
 	written := stored
-	if orphan {
+	if orphan || returningEpoch {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
-			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
+			return fmt.Errorf("carry the open plan of re-admitted %s: %w", stored.Key, err)
 		}
+	}
+	if returningEpoch {
+		if err := record.RestoreA1BacklogCursor(ctx, tx, stored.Key, oldGeneration, stored.Generation); err != nil {
+			return fmt.Errorf("restore the parked A1 steps of %s: %w", stored.Key, err)
+		}
+	}
+	if orphan {
 		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
 			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
 		}
