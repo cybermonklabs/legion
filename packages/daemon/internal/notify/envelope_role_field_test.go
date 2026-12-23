@@ -78,7 +78,7 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 				payload := map[string]string{"kind": "pull-request-missing"}
 				var got result
 				if tc.keep {
-					got.kept, err = publisher.PublishKept(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
+					got.kept, _, err = publisher.PublishKept(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
 				} else {
 					got.holder, err = publisher.Publish(context.Background(), topic, "pull-request-missing on LEGION-2", payload, "legion-outbox:42")
 				}

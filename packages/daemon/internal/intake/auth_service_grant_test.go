@@ -38,11 +38,12 @@ const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 // direction and subject, with the call of the daemon's that needs it and the test whose run makes
 // that call under the grant the auth service answers. Every NATS call the daemon makes today but
 // one is one of these: its intake consumers' JetStream API requests and acknowledgements, the
-// role-lane exceptions subscription, and the replies every request is answered on. Its notices go
-// over HTTP (internal/notify, HTTPPublisher.Publish), so it publishes no core subject. The one is
-// each start's delete of the consumers its earlier releases made (deletePreviousConsumers), which
-// the grant does not hold, since it names no project: the hub refuses it, and the start goes on
-// (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
+// role-lane exceptions subscription, its github_rate messages (internal/daemon's
+// rateEvents, through githubrateevents.JetStreamPublish), and the replies every request is answered
+// on. Its notices go over HTTP (internal/notify, HTTPPublisher.Publish), so it publishes no other
+// core subject. The one is each start's delete of the consumers its earlier releases made
+// (deletePreviousConsumers), which the grant does not hold, since it names no project: the hub
+// refuses it, and the start goes on (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 // TestTheConsumersRunUnderTheAuthServicesDaemonGrant fails on an entry of the grant this table does
 // not map, so an entry added to the grant names the call that needs it and the test that makes it.
 var daemonGrantCalls = []daemonGrantCall{
@@ -58,6 +59,8 @@ var daemonGrantCalls = []daemonGrantCall{
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.ACK.ENVOY_NOTIFICATIONS.>", "Ack, NakWithDelay, InProgress",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "notifications.envoy.github_rate.>", "the github_rate pass's stored publish (internal/daemon's rateEvents, githubrateevents.JetStreamPublish)",
+		"internal/daemon's TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant"},
 	{"subscribe", "notifications.envoy.exceptions.notifications.role.>", "subscribeNoticeExceptions",
 		"natsauth's TestAServiceTokenConnectionIsAdmittedByTheAuthServiceAsTheDaemon, and internal/daemon's TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken"},
 	{"subscribe", "_INBOX.>", "every JetStream API reply",

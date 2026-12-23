@@ -78,7 +78,7 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 		}
 		for _, at := range []time.Duration{30 * time.Minute, 3 * time.Hour} {
 			verdict := judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, role, "", session.SessionEntry{}, stored, claim,
-				func() time.Time { return stored.Time.Add(at) }, func(string, string) bool { return false })
+				func() time.Time { return stored.Time.Add(at) }, func(bus.MsgKey, string) bool { return false })
 			if verdict.step != keptCopyDeadLetter || verdict.drop.Reason != tc.reason || verdict.drop.Forwarded != tc.forwarded {
 				t.Fatalf("%s, taken over %s after the keep: judged %+v, want the %s dead letter with forwarded %t", tc.name, at, verdict, tc.reason, tc.forwarded)
 			}

@@ -458,18 +458,24 @@ well as its comments and checks.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
-session shows a message under either as Dispatch's delivery or as GitHub's event. The publish
-route refuses a body whose `source` is `dispatch` or `github` with `400` naming `source`, on every
-topic. Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`,
-`connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a
-post (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
-(`keep_for`), each of which it takes from Dispatch's own verified principal (below). It
-still refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
-`topic`, under any other source. The send route refuses source `github` with `400` naming
-`source`, and takes source `dispatch` only from a request whose identity token proves Dispatch's
-principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and every caller of a listener that
-names no principal, is refused `403` naming `source`, before the target is read. The request line
-of a refused send (`listener send`) records its status and its source. A refused message is not
+session shows a message under either as Dispatch's delivery or as GitHub's event, and the source
+`legion-daemon` from no caller: a Legion daemon publishes its GitHub API use, the `github_rate`
+messages on `notifications.envoy.github_rate.<account>._`,
+`notifications.envoy.github_rate._app.<app id>` and
+`notifications.envoy.github_rate._none.legion-daemon`, straight to NATS on its own connection, and
+a reader takes each as that daemon's. The publish route refuses a body whose `source` is
+`dispatch`, `github` or `legion-daemon` with `400` naming `source`, on every topic. Of the refusals
+of the topic, only those of a field that needs a role topic (`keep_for`, `connected_only`,
+`dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a post
+(`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
+(`keep_for`), each of which it takes from Dispatch's own verified principal (below). It still
+refuses a topic under `notifications.dispatch.`, `notifications.github.`, `notifications.ci.` or
+`notifications.envoy.github_rate.` with `400` naming `topic`, under any other source. The send route refuses sources `github` and
+`legion-daemon` with `400` naming `source`, and takes source `dispatch` only from a request whose
+identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and
+every caller of a listener that names no principal, is refused `403` naming `source`, before the
+target is read. The request line of a refused send (`listener send`) records its status and its
+source. A refused message is not
 stored and reports no wake, and every other source (`agent`, `human`, `envoy`, `slack`,
 `whatsapp`, `ghostwispr`) is taken as before. An edge listener answers first by its own rule:
 `403` `sender_not_session` for every source but `agent`. The listener's start log names whom its
@@ -1156,8 +1162,12 @@ delete.
 | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |
+| `notifications.envoy.github_rate.>` | |
 
-The last row is the subject a consumer acknowledges a message on. Replies to the API requests come
+The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `github_rate` row is the
+daemon's publish of its GitHub API use, each minute ([Running
+Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
+stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
 back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
 consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
 its Dispatch consumer has nothing waiting before admission releases the roots it held for that

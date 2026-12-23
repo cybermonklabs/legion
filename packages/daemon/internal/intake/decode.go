@@ -1746,7 +1746,7 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 
 func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || (action != "submitted" && action != "dismissed") {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
@@ -1764,6 +1764,12 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 			return nil, nil, fmt.Errorf("review_id %q is not a positive integer", text)
 		}
 		id = parsed
+	}
+	if action == "dismissed" {
+		if id == 0 {
+			return nil, nil, fmt.Errorf("dismissed review has no review_id")
+		}
+		state = "dismissed"
 	}
 	// submitted_at is GitHub's RFC 3339 time; a listener that predates it carries none. One that
 	// cannot be read is taken as none, and reported: a review without a time is ordered by its id,

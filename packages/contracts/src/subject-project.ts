@@ -169,6 +169,9 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
+  // A program's GitHub API use, each minute for each scope it counts its calls under: an App
+  // installation's account, an App or the program names no project.
+  { family: "notifications.envoy.github_rate.>", read: none },
   // A role a session took from another, named by its claim's key before the previous holder and
   // the attempt: a key of one token, a role's bare name, works for the role's own project, and a
   // key of two, a free-form role under a project, for the project it names first, as its kept
