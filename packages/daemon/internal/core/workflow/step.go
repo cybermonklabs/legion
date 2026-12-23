@@ -149,17 +149,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}
-	// A late report can resolve to a row on another task. Check the place of the row
-	// that would be completed: only a sign-off can complete an acceptance there.
-	rowTask, rowTaskKnown := ti, true
-	if row.Task != t.ID {
-		rowTask, rowTaskKnown = taskIndex(s.Tasks, row.Task)
-	}
-	if rowTaskKnown {
-		if rowStep, ok := stepAt(s.Tasks[rowTask], row.Place); ok && rowStep.Phase == Accepting {
-			return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
-		}
-	}
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}

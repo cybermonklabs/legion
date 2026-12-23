@@ -9,9 +9,8 @@ body: |-
     sign-offs, then the attestations, and the settle stops when a whole round adds no effect and
     makes no task done. A sign-off is of one visit: a task that comes back into an acceptance the
     owner signed off before (a return or a rejoin) waits there for a new sign-off, and the record
-    drops the earlier one. A worker's report cannot complete an acceptance, even if the report's
-    earlier run resolves to that acceptance. A move out of the owner's acceptance tells no
-    phase-finished notice, on an attesting plan too. The sign-off refusals keep their codes and order
+    drops the earlier one. A move out of the owner's acceptance tells no phase-finished notice, on an
+    attesting plan too. The sign-off refusals keep their codes and order
     (WAITING_ON_CHILDREN, TASK_NOT_AT_PHASE, SIGNOFF_OUTSIDE_ACCEPTING, TASK_REQUIRED,
     SIGNOFF_JOIN_WAITING, then the first hold on the acceptance).
 time: 2026-12-20T01:28:20Z
