@@ -1,5 +1,3 @@
-// The run's request.judged row is written on a context of its own, so neither a slow Dispatch nor
-// the run's own deadline can leave a run that asked the model without its row.
 package judge
 
 import (

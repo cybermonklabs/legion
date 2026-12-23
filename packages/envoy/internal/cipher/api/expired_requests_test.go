@@ -1,9 +1,3 @@
-// expired_requests_test.go pins the two answers that keep an expired credential request in its
-// approver's list until somebody dismisses it (dispatch://INFRA-3921): GET /v1/pending's ?state=
-// and each row's state and deadline, and POST /v1/credential-requests/{record}/dismiss. A record
-// is made expired the way time makes it: a secret request's pending_expires_at moved into the
-// past with no sweep run, and a machine login written with a deadline already gone, its record
-// being append-only.
 package api_test
 
 import (

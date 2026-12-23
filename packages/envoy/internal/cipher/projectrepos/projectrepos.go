@@ -1,21 +1,3 @@
-// Package projectrepos is the broker's read of Dispatch's answer to "which repositories does a
-// project own" (GET /api/v2/access/projects/{key}/repositories, which Dispatch serves at /api/v2
-// alone), which the broker relays to an edge listener (GET /v1/project-repositories,
-// internal/cipher/api) and holds each request and release of a GitHub profile in the project form
-// to (internal/cipher/requests). Its answer is the repositories the project's issues resolve to
-// and those of their pull requests.
-//
-// Nothing here is kept: every read asks Dispatch, so an answer is never older than the call that
-// relays it, and anything but a whole answer about the project asked is an error, never a list, a
-// shorter one or an empty one. What an error means is the caller's: the route answers 503.
-//
-// It reads through the read internal/cipher/projectaccess uses too (internal/cipher/dispatchread),
-// at a base URL and with a token of its own (BROKER_PROJECT_REPOSITORIES_URL,
-// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE), since Dispatch admits this route to the broker's own
-// machine identity alone. It is a package of its own rather than a method of that client so that
-// the list it reads reaches no reader of the membership answer. That answer still carries a list
-// of its own (projectaccess.Answer's Repositories), which is to be removed; until then this
-// package keeps the edge listener's list out of it.
 package projectrepos
 
 import (

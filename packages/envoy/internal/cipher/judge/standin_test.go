@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/judge/standin_test.go
-// The stand-ins every test of this package runs against: a Dispatch that answers the judge's two
-// GETs, a model endpoint that speaks Chat Completions, and a request machine that records what
-// the judge wrote to it. Nothing here reaches the network or a database.
 package judge
 
 import (
