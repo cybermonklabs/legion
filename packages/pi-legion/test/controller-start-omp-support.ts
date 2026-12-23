@@ -172,9 +172,7 @@ const BUSY_FIRST_DELAY_MS = 100;
 const COLD_PANE_GUARD_MS = 300_000;
 
 /**
- * What every controller of a case shares: the cleanup list the test file's `afterEach` runs,
- * newest first. A records fixture (`createRecordsFixture`) is handed this same list, so the
- * Dispatch stack and listener it starts stop with the case's controllers.
+ * The cleanup list for a case's controllers and their supporting services.
  */
 interface ControllerFixture {
   readonly cleanup: Cleanup;
@@ -380,8 +378,7 @@ interface StandinHooks {
   readonly roleHeldBy?: () => string | undefined;
   /**
    * Answers a listener route (`/v1/…`) with its request's body before the stand-in's own answer;
-   * undefined leaves the route to the stand-in. The open-records cases serve here the two routes
-   * a real Dispatch calls to deliver a person's message (`dispatchListener`).
+   * undefined leaves the route to the stand-in.
    */
   readonly listener?: (
     url: URL,
