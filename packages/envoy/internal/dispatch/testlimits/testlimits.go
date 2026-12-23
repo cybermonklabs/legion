@@ -23,9 +23,9 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1087 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
-// of 1255 every CI Postgres service allows (.github/scripts/postgres-service-settings.sh).
+// A server needs 8 x 133 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1087 to run all eight processes without shrinking their pools.
+// Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and
 // MaxProcessesAtOnce is raised to what it runs.
@@ -60,9 +60,9 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 // A lane whose Postgres log shows a 53300 refusal that no guard refused first needs more.
 const SuiteHeadroom = 20
 
-// ServerConnections is RequiredConnections beside SuiteHeadroom, with the test listeners left
-// out. At this budget PoolBudget gives each process one connection less than its full size.
-// The worker's legion-testpg uses FullSizeServerConnections plus the superuser reserve.
+// ServerConnections gives the ceiling check a sizing reference for older builds that do not read
+// a pool budget: it leaves out the test hooks' listeners. The pod's legion-testpg allows
+// FullSizeServerConnections plus the superuser reserve, so PoolBudget does not scale down its pools.
 const ServerConnections = RequiredConnections + SuiteHeadroom
 
 // FullSizeServerConnections is the fewest connections beyond its superuser reserve
