@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// C reviews A. A maintainer requests changes on C's pull request while A's own pull request is open,
-// so A is returned. Then A's own pull request merges, and then C's reviewer reports, late: the review
-// already returned A. The late report is taken without recording a defect for that return.
-//
-// The controls leave A open for the late report, or merge A before the rejection. In the latter
-// case the report is current and records a defect. C then waits at the merge gate for its head
-// to be read, as it would after a passing review.
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

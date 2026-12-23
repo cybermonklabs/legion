@@ -52,8 +52,6 @@ func writeFile(t *testing.T, content string) string {
 	return path
 }
 
-// The command plans a clone's candidates: #1 and #2 edit one file and conflict, #3 edits another;
-// it prints the plan as JSON, a summary, and leaves round 1's chain in the clone.
 func TestTheCommandPrintsAPlan(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

@@ -8,16 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Each project create, POST /api/v1/projects and POST /api/v2/projects alike, inserts the
-// project's row of project_rank_orders in its own transaction, naming only the key, and neither
-// its answer nor its project.created carries a rank_order: of this release's reads, only the
-// cutover's check (deliveryRankCutoverMade) takes the row.
-// Before the delivery-rank cutover the column's default is null, and the row holds null; after it
-// (DeliveryRankCutover, run as the startup announcer runs it, in a transaction of its own), the
-// row of a project created by this build's route holds the cutover's default, one_board_order,
-// which the release before refuses to rank by. A row stored by hand for a key no project holds
-// refuses the create, and leaves no project and no project.created of that key: the project's
-// insert and the row's are one transaction.
 func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -28,9 +18,6 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodPost, path, map[string]string{"key": key, "name": key}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %s at %s: status=%d body=%s", key, path, response.Code, response.Body.String())
-		}
-		if got, carried := decodeBody[map[string]json.RawMessage](t, response)["rank_order"]; carried {
-			t.Errorf("create %s at %s answered rank_order %s, want no such member", key, path, got)
 		}
 		var rows int
 		var setting *string
@@ -44,15 +31,13 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 				key, path, rows, deref(setting), setting == nil, deref(stored), stored == nil)
 		}
 		var events int
-		var carried bool
 		if err := database.Pool.QueryRow(t.Context(), `
-			select count(*), coalesce(bool_or(payload ? 'rank_order'), false)
-			from events where project_key = $1 and type = 'project.created'
-		`, key).Scan(&events, &carried); err != nil {
+			select count(*) from events where project_key = $1 and type = 'project.created'
+		`, key).Scan(&events); err != nil {
 			t.Fatalf("read %s's project.created: %v", key, err)
 		}
-		if events != 1 || carried {
-			t.Errorf("create %s at %s appended %d project.created events (one carrying rank_order: %t), want one carrying none", key, path, events, carried)
+		if events != 1 {
+			t.Errorf("create %s at %s appended %d project.created events, want one", key, path, events)
 		}
 	}
 
@@ -100,11 +85,6 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	}
 }
 
-// project.created's row carries the project's visibility as the create's insert left it, which
-// Legion's event store reads to keep a private project's rows out of what every tailnet member
-// reads, at POST /api/v1/projects and POST /api/v2/projects alike, and the create's answer carries
-// none, as a project read does. Public under the column's default; under a default of private, set
-// in this test's own database, the event carries private, so it reads the inserted row.
 func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

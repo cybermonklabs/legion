@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// An architect's escalation (api's escalate, POST /legion/v1/escalations) is queued as a controller
-// notice of the architect's own issue, and the outbox publishes it to the project's controller on
-// the controller's role topic: an escalation, with the architect's role and its words. The call
-// sent again under its request id, as the legion tool's retry across a daemon restart sends it,
-// queues nothing more, before the publish and after it, and a call under another id is an
-// escalation of its own. Another role's grant is refused, and queues nothing.
-//
-// The control is the daemon before this route: the catch-all answers the architect's call 404,
-// and nothing reaches the controller.
 func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,7 +95,6 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 	}
 }
 
-// noticeGrant brings up role's claim on root and mints the grant its notice route redeems.
 func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *credential.Grants, root record.Issue, role claim.Role) string {
 	t.Helper()
 	token := mustClaimToken(t, root.Key, role)

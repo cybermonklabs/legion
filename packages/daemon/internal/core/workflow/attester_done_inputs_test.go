@@ -6,14 +6,11 @@ import (
 	"testing"
 )
 
-// doneInput is task id, done at head after its one implementation step.
 func doneInput(id, claim, head string) Task {
 	return Task{ID: id, Line: implementing(claim), At: 1, State: TaskDone, PassedHead: head,
 		JoinedHead: head, JoinedInputs: []Input{{Key: "head:" + id, Head: head}}}
 }
 
-// attesterFail is the failure of the step at place of task, under claim, naming failed as the
-// inputs it failed, its read holding inputs at their heads.
 func attesterFail(task, claim string, place int64, head string, inputs []Input, failed []string) Report {
 	return Report{Key: task + "-fail", Claim: claim, Role: Tester, Task: task, Generation: 3, Serving: 3, Entry: 1,
 		Commit: head, Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
@@ -21,8 +18,6 @@ func attesterFail(task, claim string, place int64, head string, inputs []Input, 
 		Read: AttestationRead{Task: task, Position: place, Entry: 1, Attempt: 1, Head: head, Inputs: inputs}}
 }
 
-// owedAt is whether the effects owe a start of task at place, and whether a run ended returning
-// there.
 func owedAt(effects []Effect, task string, place int64) (owed, ended bool) {
 	for _, f := range effects {
 		if f.Kind == EffectOweTask && f.Owe.Task == task && f.Owe.Place == place {
@@ -35,7 +30,6 @@ func owedAt(effects []Effect, task string, place int64) (owed, ended bool) {
 	return owed, ended
 }
 
-// taskIn is task id of s, failing the test where it holds none.
 func taskIn(t *testing.T, s State, id string) Task {
 	t.Helper()
 	for _, task := range s.Tasks {
@@ -47,8 +41,6 @@ func taskIn(t *testing.T, s State, id string) Task {
 	return Task{}
 }
 
-// doneAttesting is attesting with both of task c's inputs done at their passed heads, the own pull
-// request of a at pullA and of b at pullB, each at that head.
 func doneAttesting(pullA, pullB string) State {
 	return with(attesting(), func(s *State) {
 		for i, pull := range []string{pullA, pullB} {
@@ -57,12 +49,10 @@ func doneAttesting(pullA, pullB string) State {
 	})
 }
 
-// cFails is task c's failure at c1 naming failed.
 func cFails(failed ...string) Report {
 	return cReport(func(r *Report) { cFail(r); r.FailedTasks = failed })
 }
 
-// owedTasks is the task of each owe_task among effects, in order.
 func owedTasks(effects []Effect) []string {
 	var owed []string
 	for _, f := range effects {
@@ -73,7 +63,6 @@ func owedTasks(effects []Effect) []string {
 	return owed
 }
 
-// changeTask applies change to task id of s.
 func changeTask(t *testing.T, s *State, id string, change func(*Task)) {
 	t.Helper()
 	i, ok := taskIndex(s.Tasks, id)
@@ -83,15 +72,6 @@ func changeTask(t *testing.T, s *State, id string, change func(*Task)) {
 	change(&s.Tasks[i])
 }
 
-// A failure of task c that names a, done and not on main, revokes a: a goes back to its
-// implementation step and starts through the ordinary entry, owed with why it failed, and c waits
-// for attestation, its own step not run again. a's repair passes at a2 and leaves a passed, not
-// done, and c joins again at the next attempt, a join that takes a2. Once the runner makes that
-// join at c2 and starts c's step again, c's pass there attests a at a2, and once a read proves a's
-// own head a2, finishAttested makes a done again.
-//
-// Planted control: returnAttested returning only an input that stands passed, and falling to
-// returnPlace where every failed input is done, leaves a done and runs c's own step again at c1.
 func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 	t.Parallel()
 	got, effects := Step(doneAttesting(PullRequestOpen, PullRequestOpen), NewReport(200, cFails("a")))
@@ -115,7 +95,6 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 		t.Fatalf("a is owed %+v, want its implementer at place 1, moved back, failed %+v", owe, why)
 	}
 
-	// a's implementer completes its repair at a2, where the runner reads a's own pull request.
 	got.PullRequest = PullRequest{State: PullRequestOpen, Head: "a2", Number: 11, Task: "a"}
 	changeTask(t, &got, "a", func(a *Task) { a.PullHead = "a2" })
 	repair := Report{Key: "a-impl", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: owe.Entry,
@@ -133,7 +112,6 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 		t.Fatalf("c's join takes %v (ready %t), want %v", heads, ready, joined)
 	}
 
-	// The runner makes the join at c2 and starts c's tester again at its next entry.
 	got.PullRequest = PullRequest{State: PullRequestOpen, Head: "c2", Number: 12, Task: "c"}
 	changeTask(t, &got, "c", func(c *Task) { c.Wait, c.JoinedHead, c.JoinedInputs, c.PullHead = "", "c2", joined, "c2" })
 	got.Runs = append(got.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true})
@@ -152,8 +130,6 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 		t.Fatalf("input a is %s before a read proves its own head a2, want passed", a.State)
 	}
 
-	// The ancestry read proves a's own head a2, comparing the inputs a needs now (none): the loader reads
-	// its read:a digest back as ReadComparedKnown.
 	changeTask(t, &got, "a", func(a *Task) { a.JoinedInputs, a.ReadComparedKnown = []Input{{Key: "head:a", Head: "a2"}}, true })
 	got, _ = Step(got, NewSettle(500))
 	if a = taskIn(t, got, "a"); a.State != TaskDone {
@@ -161,11 +137,6 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 	}
 }
 
-// The control that nothing regressed: t's failure names c alone, which passed, so the failure
-// returns c and holds t in its attestation wait as before the rule; a, done and not named, stays.
-//
-// Planted control: returnAttested returning no input (the loop's filter skipping a passed input)
-// leaves c passed.
 func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 	t.Parallel()
 	report := attesterFail("t", cTester, 1, "t1", []Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}, []string{"c"})
@@ -184,14 +155,6 @@ func TestAFailureOfAPassedInputStillReturnsIt(t *testing.T) {
 	}
 }
 
-// A failure whose every named input's work is already on main stands (R7): it is taken, c's evidence
-// keeps its fail of each input, the issue records a defect of each that holds c's report, and c goes
-// on as after a pass, past its one step: passed, its run ending failed and returning nowhere, with
-// nothing returned and no step run again.
-//
-// Planted controls: the refusal 409 FAILED_INPUTS_ON_MAIN that R7 replaced, unspent and recording
-// nothing; a failure taken that records no defect; and one that holds c waiting for an attestation
-// no return will bring.
 func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	t.Parallel()
 	got, effects := Step(doneAttesting(PullRequestMerged, PullRequestMerged), NewReport(200, cFails("a", "b")))
@@ -223,10 +186,6 @@ func TestAFailureOfInputsOnMainStandsAndRecordsTheirDefects(t *testing.T) {
 	}
 }
 
-// A failure that names a, whose work is on main, and b, done and not on main, revokes b alone: b
-// goes back to its implementation step, a stays done, and c waits for attestation.
-//
-// Planted control: returnAttested without its on-main filter returns a as well.
 func TestAFailureOfInputsPartlyOnMainRevokesTheRest(t *testing.T) {
 	t.Parallel()
 	got, effects := Step(doneAttesting(PullRequestMerged, PullRequestOpen), NewReport(200, cFails("a", "b")))
@@ -247,26 +206,11 @@ func TestAFailureOfInputsPartlyOnMainRevokesTheRest(t *testing.T) {
 	}
 }
 
-// A failure of a task that implements nothing, at a step that attests inputs, where no failed input
-// of the run's entry and join attempt is on record, claims nothing either, and falls to returnPlace
-// as a failure of done inputs does: the step the report names, else the failing step itself, which
-// runs again. In these fixtures,
-// evidence of each named input comes from attempt 2 of the attester's join, later than the failing
-// run's, so putAttestation keeps it and the failure records no failed input.
-//
-// A returnAttested that claims the failure without returning a step leaves no start owed,
-// and no later Settle, SettleStart or Restart moves the task again.
-
-// laterPass is the pass of input by attester at position, from attempt 2 of the attester's join,
-// read at readHead.
 func laterPass(input, attester string, position int64, head, readHead string) Attestation {
 	return Attestation{Task: input, Attester: attester, Position: position, Entry: 1, Attempt: 2,
 		Verdict: VerdictPass, SourceHead: head, ReadHead: readHead}
 }
 
-// own_step_runs_again: the integration task t, whose one step is its tester, fails naming a and c,
-// both done, with no failed input on record. Its step runs again: a start is owed at place 1, the
-// failed run ends returning there, and t's pass rises to 1.
 func TestAnIntegrationTasksFailureWithNoFailedInputRunsItsStepAgain(t *testing.T) {
 	t.Parallel()
 	start := integrationOverDone(TaskDone)
@@ -290,9 +234,6 @@ func TestAnIntegrationTasksFailureWithNoFailedInputRunsItsStepAgain(t *testing.T
 	}
 }
 
-// named_step_entered: task b, a planner then a tester, fails at its tester naming a and the
-// planner's step 1 as the place to return to, with no failed input on record. b is entered at
-// place 1, its planner owed, and the failed run ends returning there.
 func TestAFailureWithNoFailedInputEntersTheStepItsReportNames(t *testing.T) {
 	t.Parallel()
 	start := plannerThenTester()
@@ -313,7 +254,6 @@ func TestAFailureWithNoFailedInputEntersTheStepItsReportNames(t *testing.T) {
 	}
 }
 
-// effectKinds is the kind of each effect, in order.
 func effectKinds(effects []Effect) []EffectKind {
 	kinds := make([]EffectKind, 0, len(effects))
 	for _, f := range effects {
@@ -332,8 +272,6 @@ func recordedDefects(effects []Effect) []Defect {
 	return defects
 }
 
-// plannerThenTester is W1's state: a is done; b, a planner then a tester that attests, stands at its
-// tester and reads a.
 func plannerThenTester() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -352,8 +290,6 @@ func plannerThenTester() State {
 	}
 }
 
-// integrationOverDone is LEG-7 whose task t implements nothing and reads a, done, and c, in state:
-// t runs its one tester, which attests both.
 func integrationOverDone(state TaskState) State {
 	c := doneInput("c", cImplB, "c1")
 	c.State = state

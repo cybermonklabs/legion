@@ -7,26 +7,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// The attestation-head fence (containsAttestationHeads) holds only for a task that implements or
-// merges; the first such task after a tester is held to every head the tester's fence would ask.
-// In this fixture, w implements;
-// t and v test w, each needing only w; m needs t and v, and merges. Each tester completes at its own
-// commit, and the engine answers each tester's read with its own head and w, with no attestation:
-// key, as neither head holds the other's commit. Read for every task, the fence holds t and v passed
-// forever, each waiting for the other's read head.
-//
-// What a read compares is not scoped: the loader gives ReadCompared from record.StoredPlan.ReadInputs
-// (corerun/workflowcore/load.go readCompared), whose NeededAttestationHeads names the sibling's
-// attestation head for a tester too, so each case writes ReadCompared as the loader gives it.
-
 func siblingTesterTask(id, joined string) Task {
 	return Task{ID: id, Line: []LineStep{{Phase: Testing, Role: Tester, Claim: "q", Attests: true}}, At: 1,
 		State: TaskRunning, Needs: []string{"w"}, JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
 		JoinAttempt: 1}
 }
 
-// siblingTestersStart sets up w passed at hw, the read of its own head standing; each
-// tester's run open in generation 3, its report owed; m not started.
 func siblingTestersStart() State {
 	return State{Issue: "L-7", Tree: "L-7", Generation: 3, Owner: "L-7/architect", Attests: true, MovedAt: 100,
 		RunningAgentsKnown: true,
@@ -45,8 +31,6 @@ func siblingTestersStart() State {
 	}
 }
 
-// siblingTesterReport is a tester's completion of entry at its own commit, passing, with the
-// ancestry read the completion route attaches.
 func siblingTesterReport(id string, entry int64, commit string) Report {
 	return Report{Key: id + "-1", Claim: "q", Role: Tester, Task: id, Generation: 3, Serving: 3, Entry: entry,
 		Commit: commit, Verdict: VerdictPass, Summary: "tested", Body: "{}", Record: "rec-" + id, Version: 1,
@@ -55,15 +39,12 @@ func siblingTesterReport(id string, entry int64, commit string) Report {
 			Inputs: []Input{{Key: "w", Head: "hw"}}}}
 }
 
-// siblingTestersClose is the close of a fact with no engine acts: Settle, then AgentAvailable.
 func siblingTestersClose(s State, at core.Time) State {
 	s, _ = Step(s, NewSettle(at))
 	s, _ = Step(s, NewAgentAvailable(at, s.Generation))
 	return s
 }
 
-// completeButFence checks every part of t's completion except the attestation-head fence,
-// so a case whose close turns on that fence can isolate it.
 func completeButFence(s State, t Task) bool {
 	return inputsDone(s.Tasks, t) && joinedCurrent(s.Tasks, t) && taskAttested(s, t.ID) && attesterCovered(s, t, t.ID) &&
 		passedHeadCurrent(s, t)
@@ -89,9 +70,6 @@ func TestSiblingTestersFinish(t *testing.T) {
 		t.Fatalf("after both reports: w %s, t %s, v %s; want w done, t and v passed", s.Tasks[0].State,
 			s.Tasks[1].State, s.Tasks[2].State)
 	}
-	// The engine's answers of both reads: each tester's own head and w, in key order, no attestation:
-	// key; and the inputs each read compared, w and the sibling's attestation head, as the loader gives
-	// them.
 	s.Tasks[1].JoinedInputs = []Input{{Key: "head:t", Head: "rt"}, {Key: "w", Head: "hw"}}
 	s.Tasks[1].ReadCompared = []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}}
 	s.Tasks[1].ReadComparedKnown = true
@@ -118,13 +96,6 @@ func TestSiblingTestersFinish(t *testing.T) {
 	}
 }
 
-// TestAttestationHeadScope checks the fence when w implements and is done at hw;
-// v tests w and is done; t passed, its join holding w at hw and its own head but no
-// attestation:w:v:1, the head v read w at. In each case t's read stands for the inputs the loader
-// gives it, the sibling's attestation head among them, and every other part of its completion holds,
-// so only the fence decides whether the close makes t done. Each row that keeps t passed is paired
-// with its holding state, t's join holding attestation:w:v:1, where the close makes t done. The task
-// that merges, which the loader never gives as passed, is TestAttestationHeadScopeAtTheGate's.
 func TestAttestationHeadScope(t *testing.T) {
 	t.Parallel()
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
@@ -149,8 +120,6 @@ func TestAttestationHeadScope(t *testing.T) {
 				State: TaskPassed, Needs: []string{"w"}, PassedHead: "h", JoinedHead: "h",
 				JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "w", Head: "hw"}},
 				ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "w", Head: "hw"}}, ReadComparedKnown: true}},
-		// Once it has passed, a task that implements and is then reviewed stands at its review step,
-		// which implements nothing: the scope reads every step of its line, not the one it stands at.
 		{name: "a task that implements and is reviewed keeps the fence",
 			task: Task{ID: "t", Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true},
 				{Phase: Reviewing, Role: Reviewer, Claim: "r"}}, At: 2,
@@ -186,11 +155,6 @@ func TestAttestationHeadScope(t *testing.T) {
 	}
 }
 
-// TestAttestationHeadScopeAtTheGate holds the fence where the task that merges reads it: its merge's
-// gate. m tests w and then merges; it needs w and v, and waits for attestation at its test, its row
-// there completed. v, which does not read m, read w at r. Without attestation:w:v:1 in m's join the
-// settle leaves m waiting at its gate; with it, m moves into its merge. In both, m's read stands and
-// every other part of its completion holds, so only the fence decides.
 func TestAttestationHeadScopeAtTheGate(t *testing.T) {
 	t.Parallel()
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "q", Attests: true}
