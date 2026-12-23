@@ -85,7 +85,7 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 //   - interaction has a registry entry and backlink arms, so a count of it is answered and not
 //     refused; changed_by_run and authored_by are tuple kinds the graph_edges view answers from the
 //     tuple table alone, as its `store` class, and no arm of the view states either over a column
-//     of a source table; the committed OpenAPI document and the dashboard's NODE_LABELS name it.
+//     of a source table; the rendered OpenAPI document and the dashboard's NODE_LABELS name it.
 //   - A run alice's personal token records, and a comment it writes under that run, are read by
 //     bob's personal token as what an address nobody holds answers, with no changed_by_run and
 //     an unmoved count on alice's person node, although SameAs calls the two tokens one writer.
@@ -576,7 +576,7 @@ func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database 
 	}
 }
 
-// requireTheRepositoryNamesTheKind reads the committed OpenAPI document, whose GraphNode.kind enum
+// requireTheRepositoryNamesTheKind reads the rendered OpenAPI document, whose GraphNode.kind enum
 // holds interaction, and the dashboard's ReferencedBy.tsx, whose NODE_LABELS holds the key. The
 // type check that refuses a missing key runs in CI.
 func requireTheRepositoryNamesTheKind(t *testing.T) {
@@ -589,13 +589,13 @@ func requireTheRepositoryNamesTheKind(t *testing.T) {
 			} `json:"schemas"`
 		} `json:"components"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("decode %s: %v", OpenAPIDocumentPath, err)
+	if err := json.Unmarshal(renderOpenAPI(t, apiV1), &document); err != nil {
+		t.Fatalf("decode the /api/v1 document: %v", err)
 	}
 	kinds := document.Components.Schemas["GraphNode"].Properties["kind"].Enum
-	t.Logf("%s declares GraphNode.kind as one of %v", OpenAPIDocumentPath, kinds)
+	t.Logf("the /api/v1 document declares GraphNode.kind as one of %v", kinds)
 	if !slices.Contains(kinds, graphstore.KindInteraction) {
-		t.Errorf("%s declares GraphNode.kind as one of %v, which holds no %s", OpenAPIDocumentPath, kinds, graphstore.KindInteraction)
+		t.Errorf("the /api/v1 document declares GraphNode.kind as one of %v, which holds no %s", kinds, graphstore.KindInteraction)
 	}
 	const labels = "packages/dispatch/web/src/features/refs/ReferencedBy.tsx"
 	_, table, found := strings.Cut(readRepositoryFile(t, repositoryRoot(t), labels), "const NODE_LABELS")

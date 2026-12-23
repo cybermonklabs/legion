@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
-import document from "../schemas/dispatch-openapi.json";
+import document from "../generated/dispatch-api-v1/openapi.json";
 import {
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,

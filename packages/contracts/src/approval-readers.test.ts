@@ -183,13 +183,9 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
 
 /**
  * The five routes that answer the review a person or a plan review gives (G15), each with the API
- * version whose document declares it. The inventory reads them through the two documents the route
- * table generates: the route table writes each route's answer into both documents;
- * `TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites` and the `dispatch openapi --check` of
- * `//packages/envoy/cmd/dispatch:openapi_check` fail while a committed document is not what the
- * route table writes; and G15's own test fails while a committed document lacks one of these routes
- * or answers its 201 with anything but the review this build writes, or while G15's anchors are not
- * these routes in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
+ * version whose document declares it. This check reads the generated documents and holds each
+ * route's 201 answer to the review shape. It also holds G15's inventory anchors to these routes
+ * in their documents followed by the Go routes of REVIEW_ROUTE_FILES.
  */
 const REVIEW_ROUTES = [
   ["v1", "/api/v1/artifacts/{id}/reviews"],
@@ -212,8 +208,8 @@ const REVIEW_ROUTE_FILES = [
 ] as const;
 /** Each version's generated document, relative to `packages/`. */
 const DOCUMENT_FILES = {
-  v1: "contracts/schemas/dispatch-openapi.json",
-  v2: "contracts/schemas/dispatch-openapi-v2.json",
+  v1: "contracts/generated/dispatch-api-v1/openapi.json",
+  v2: "contracts/generated/dispatch-api-v2/openapi.json",
 } as const;
 
 /** The member no release names that the parse-mode replays add. */
@@ -419,8 +415,7 @@ describe("the review routes' answers, as the route table generates them (G15)", 
     ]);
   });
 
-  // The negative control: copies of the committed documents, each with a change the route table
-  // could make, which the check must name. The committed documents are left as they are.
+  // Change copies of the generated documents and check that the affected route or shape is named.
   test("a document whose review route answers another shape or none fails the route check", () => {
     const gone = structuredClone(V1) as unknown;
     const paths = valueAt(gone, ["paths"]) as Json;
@@ -460,6 +455,88 @@ describe("the review routes' answers, as the route table generates them (G15)", 
     expect(reviewRouteProblems({ v1: V1, v2: added })).toEqual([
       `v2 ArtifactReview: members ${members}`,
       "v2 ArtifactReview: additionalProperties undefined",
+    ]);
+  });
+});
+
+// Follow the named response, row and document schemas that G16 reads. A member or reference
+// elsewhere in the document cannot satisfy an assertion on this chain.
+const MY_REVIEWS_ANSWER = [
+  "get",
+  "responses",
+  "200",
+  "content",
+  "application/json",
+  "schema",
+] as const;
+const MY_REVIEWS_PATH = ["paths", "/api/v1/me/reviews", ...MY_REVIEWS_ANSWER] as const;
+const MY_REVIEW_ROW = ["components", "schemas", "MyReviewRow", "properties"] as const;
+const MY_REVIEW_DOCUMENT = ["components", "schemas", "MyReviewDocument", "properties"] as const;
+const REQUIRED_REVIEW_MEMBERS = [
+  [MY_REVIEW_ROW, "carries_version"],
+  [MY_REVIEW_DOCUMENT, "slug"],
+] as const;
+
+function myReviewsProblems(document: unknown): string[] {
+  const problems: string[] = [];
+  const refs = [
+    [[...MY_REVIEWS_PATH, "$ref"], "MyReviewsResponse"],
+    [
+      ["components", "schemas", "MyReviewsResponse", "properties", "rows", "items", "$ref"],
+      "MyReviewRow",
+    ],
+    [[...MY_REVIEW_ROW, "document", "$ref"], "MyReviewDocument"],
+  ] as const;
+  for (const [at, schema] of refs) {
+    const ref = valueAt(document, at);
+    if (ref !== `#/components/schemas/${schema}`) problems.push(`${at.join(".")}: ${String(ref)}`);
+  }
+  for (const [properties, name] of REQUIRED_REVIEW_MEMBERS) {
+    const at = [...properties, name];
+    if (valueAt(document, at) === undefined) problems.push(`${at.join(".")}: not declared`);
+    const required = valueAt(document, [...properties.slice(0, -1), "required"]);
+    if (!Array.isArray(required) || !required.includes(name)) {
+      problems.push(`${at.join(".")}: not required`);
+    }
+  }
+  return problems;
+}
+
+describe("the caller's reviews route's answer, as the route table generates it (G16)", () => {
+  test("the caller's reviews route answers rows that declare the carried version and the document's slug", () => {
+    expect(myReviewsProblems(V1)).toEqual([]);
+  });
+
+  test("a document whose reviews chain names another schema or drops a member fails the chain check", () => {
+    // ArtifactReview still declares carries_version, and Artifact still declares slug.
+    const dropped = structuredClone(V1);
+    Reflect.deleteProperty(valueAt(dropped, MY_REVIEW_ROW) as Json, "carries_version");
+    Reflect.deleteProperty(valueAt(dropped, MY_REVIEW_DOCUMENT) as Json, "slug");
+    expect(myReviewsProblems(dropped)).toEqual([
+      "components.schemas.MyReviewRow.properties.carries_version: not declared",
+      "components.schemas.MyReviewDocument.properties.slug: not declared",
+    ]);
+
+    const optional = structuredClone(V1);
+    for (const [properties, name] of REQUIRED_REVIEW_MEMBERS) {
+      const component = valueAt(optional, properties.slice(0, -1)) as { required: string[] };
+      component.required = component.required.filter((field) => field !== name);
+    }
+    expect(myReviewsProblems(optional)).toEqual([
+      "components.schemas.MyReviewRow.properties.carries_version: not required",
+      "components.schemas.MyReviewDocument.properties.slug: not required",
+    ]);
+
+    // Swap two answers and point at a different document schema that also declares slug.
+    const retargeted = structuredClone(V1);
+    (valueAt(retargeted, MY_REVIEWS_PATH) as Json).$ref = "#/components/schemas/MyRepliesResponse";
+    (valueAt(retargeted, ["paths", "/api/v1/me/replies", ...MY_REVIEWS_ANSWER]) as Json).$ref =
+      "#/components/schemas/MyReviewsResponse";
+    (valueAt(retargeted, [...MY_REVIEW_ROW, "document"]) as Json).$ref =
+      "#/components/schemas/InboxDocument";
+    expect(myReviewsProblems(retargeted)).toEqual([
+      "paths./api/v1/me/reviews.get.responses.200.content.application/json.schema.$ref: #/components/schemas/MyRepliesResponse",
+      "components.schemas.MyReviewRow.properties.document.$ref: #/components/schemas/InboxDocument",
     ]);
   });
 });
@@ -644,6 +721,7 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
   // (envoy-client's approval-readers test replays it with a validator).
   test("the published documents close what each one closes", () => {
     for (const name of V1_SHAPES) {
+      expect(V1.components.schemas[name], name).toBeDefined();
       expect(V1.components.schemas[name]?.additionalProperties, name).toBeUndefined();
     }
     for (const name of V2_SHAPES) {

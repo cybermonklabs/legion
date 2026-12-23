@@ -30,6 +30,7 @@ STAGES = [
     ("docker/app.Dockerfile", "build", "/repo", "bun build src/main.ts",
      [("bundle", "packages/app", "src/main.ts", ["--target", "bun"])]),
 ]
+STAGE_COPIES = []
 PY
   echo "$root"
 }
@@ -43,6 +44,32 @@ COPY packages/app packages/app
 COPY data/pages.json data/pages.json
 WORKDIR /repo/packages/app
 RUN bun build src/main.ts --outdir dist
+DOCKERFILE
+}
+
+write_stage_copy_fixture() {
+  local root=$1
+  mkdir -p "$root/packages/contracts/scripts"
+  printf 'console.log("gen-api");\n' > "$root/packages/contracts/scripts/gen-api.ts"
+  cat > "$root/.github/scripts/image_build_entries.py" <<'PY'
+STAGES = [
+    ("docker/app.Dockerfile", "web", "/repo", "bun packages/contracts/scripts/gen-api.ts",
+     [("bundle", "packages/contracts", "scripts/gen-api.ts", ["--target", "bun"])]),
+]
+STAGE_COPIES = [
+    ("docker/app.Dockerfile", "web", "openapi", "/out/", "packages/contracts/generated/"),
+]
+PY
+  cat > "$root/docker/app.Dockerfile" <<'DOCKERFILE'
+FROM golang:1.27.3-alpine AS openapi
+RUN mkdir -p /out/dispatch-api-v1 /out/dispatch-api-v2 \
+    && echo '{}' > /out/dispatch-api-v1/openapi.json \
+    && echo '{}' > /out/dispatch-api-v2/openapi.json
+FROM oven/bun:1.3.14 AS web
+WORKDIR /repo
+COPY packages/contracts packages/contracts
+COPY --from=openapi /out/ packages/contracts/generated/
+RUN bun packages/contracts/scripts/gen-api.ts
 DOCKERFILE
 }
 
@@ -88,6 +115,41 @@ sed -i 's|^COPY data/pages.json data/pages.json$|COPY data/pages.json packages/a
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the place the build reads it from" "$(contains "$out" 'puts it at /repo/data/pages.json')"
+
+echo "case: the Bun stage copies both generated documents from openapi before gen-api"
+root=$(fixture stage-copy)
+write_stage_copy_fixture "$root"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "checks the gen-api step" "$(contains "$out" 'docker/app\.Dockerfile:9: stage web, `bun build scripts/gen-api\.ts`')"
+
+echo "case: a missing or inexact copy from the emitter stage is refused"
+root=$(fixture missing-stage-copy)
+write_stage_copy_fixture "$root"
+sed -i '/^COPY --from=openapi /d' "$root/docker/app.Dockerfile"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the Dockerfile, stage and missing copy" \
+  "$(contains "$out" '^::error file=docker/app\.Dockerfile::docker/app\.Dockerfile:8: stage web needs `COPY --from=openapi /out/ packages/contracts/generated/` before this RUN$')"
+sed -i '/^RUN bun/i COPY --from=oven/bun:1.3.14 /out/ packages/contracts/generated/\nCOPY --from=openapi /other/ packages/contracts/generated/\nCOPY --from=openapi /out/ /other/' "$root/docker/app.Dockerfile"
+printf 'COPY --from=openapi /out/ packages/contracts/generated/\n' >> "$root/docker/app.Dockerfile"
+run_check "$root"
+check "neither a different copy nor the right copy after gen-api counts" "$(is "$status" 1)"
+check "still names the missing copy" "$(contains "$out" 'stage web needs `COPY --from=openapi /out/ packages/contracts/generated/`')"
+
+echo "case: a cycle through the emitter stage's FROM is refused"
+root=$(fixture stage-copy-cycle)
+write_stage_copy_fixture "$root"
+sed -i 's/^FROM golang:1\.27\.3-alpine AS openapi$/FROM web AS openapi/' "$root/docker/app.Dockerfile"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the direct cycle" \
+  "$(contains "$out" '^::error file=docker/app\.Dockerfile::docker/app\.Dockerfile:9: stage web creates a cycle with `COPY --from=openapi /out/ packages/contracts/generated/`: web -> openapi -> web$')"
+sed -i 's/^FROM web AS openapi$/FROM web AS emitter-base\nFROM emitter-base AS openapi/' "$root/docker/app.Dockerfile"
+run_check "$root"
+check "exits 1 through an earlier stage" "$(is "$status" 1)"
+check "names each stage in the indirect cycle" \
+  "$(contains "$out" '^::error file=docker/app\.Dockerfile::docker/app\.Dockerfile:10: stage web creates a cycle with `COPY --from=openapi /out/ packages/contracts/generated/`: web -> openapi -> emitter-base -> web$')"
 
 echo "case: a directory source puts its contents under the destination, and a file under a directory with a trailing slash"
 root=$(fixture forms)
@@ -225,6 +287,7 @@ STAGES = [
     ("docker/app.Dockerfile", "build", "/repo", "bun build src/main.ts",
      [("reported", "packages/app", "build.ts", ["build"])]),
 ]
+STAGE_COPIES = []
 PY
 run_check "$root"
 check "exits 0 while the stage copies both files" "$(is "$status" 0)"
@@ -242,7 +305,7 @@ check "names it" "$(contains "$out" 'which reads data/pages.json')"
 echo "case: a table with no row checks nothing, which is a failure"
 root=$(fixture empty)
 write_dockerfile "$root"
-printf 'STAGES = []\n' > "$root/.github/scripts/image_build_entries.py"
+printf 'STAGES = []\nSTAGE_COPIES = []\n' > "$root/.github/scripts/image_build_entries.py"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "says it reads no build" "$(contains "$out" 'names no step, so this check reads no build')"

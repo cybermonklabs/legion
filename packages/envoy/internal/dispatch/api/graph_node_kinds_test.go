@@ -15,9 +15,7 @@ import (
 // a child that resolves a kind later adds its member or fails here. A kind the registry holds a
 // predicate for and no loader - a supertag or an attribute of the block schema - is the kind of
 // no node an answer carries, so a member naming one fails here too. `state` and `visibility` are
-// closed over the values the store takes. Both the document the emitter writes now and the one
-// committed beside the clients are read: the first is what the model's tags say, the second what
-// every generated client was written from. The shapes that embed a node (GraphNodeRead, the node
+// closed over the values the store takes. The shapes that embed a node (GraphNodeRead, the node
 // of a references read) carry the same. The negative control is `supertag` written back into the
 // tag, which fails naming the kind.
 //
@@ -39,37 +37,34 @@ func TestTheGraphNodeKindEnumIsTheRegistrysKinds(t *testing.T) {
 		"visibility": {graphstore.VisibilityProject, graphstore.VisibilityAuthor},
 	}
 	added := []string{"state", "visibility"}
-	rendered, _ := readOpenAPI(t, apiV1)
-	for name, document := range map[string][]byte{"the emitted document": rendered, "the committed document": committedOpenAPI(t)} {
-		var read struct {
-			Components struct {
-				Schemas map[string]struct {
-					Properties map[string]struct {
-						Enum []string `json:"enum"`
-					} `json:"properties"`
-					Required []string `json:"required"`
-				} `json:"schemas"`
-			} `json:"components"`
+	var document struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Enum []string `json:"enum"`
+				} `json:"properties"`
+				Required []string `json:"required"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(renderOpenAPI(t, apiV1), &document); err != nil {
+		t.Fatalf("decode the /api/v1 document: %v", err)
+	}
+	for _, schema := range []string{"GraphNode", "GraphNodeRead"} {
+		declared, held := document.Components.Schemas[schema]
+		if !held {
+			t.Fatalf("the /api/v1 document declares no schema %s", schema)
 		}
-		if err := json.Unmarshal(document, &read); err != nil {
-			t.Fatalf("decode %s: %v", name, err)
-		}
-		for _, schema := range []string{"GraphNode", "GraphNodeRead"} {
-			declared, held := read.Components.Schemas[schema]
-			if !held {
-				t.Fatalf("%s declares no schema %s", name, schema)
+		for field, values := range want {
+			got := slices.Sorted(slices.Values(declared.Properties[field].Enum))
+			if !slices.Equal(got, slices.Sorted(slices.Values(values))) {
+				t.Errorf("the /api/v1 document declares %s.%s as one of %v; the registry and the store hold %v", schema, field, got, values)
 			}
-			for field, values := range want {
-				got := slices.Sorted(slices.Values(declared.Properties[field].Enum))
-				if !slices.Equal(got, slices.Sorted(slices.Values(values))) {
-					t.Errorf("%s declares %s.%s as one of %v; the registry and the store hold %v", name, schema, field, got, values)
-				}
-				switch required := slices.Contains(declared.Required, field); {
-				case slices.Contains(added, field) && required:
-					t.Errorf("%s requires %s.%s, which a server of the release before does not send", name, schema, field)
-				case !slices.Contains(added, field) && !required:
-					t.Errorf("%s does not require %s.%s, which every node answers", name, schema, field)
-				}
+			switch required := slices.Contains(declared.Required, field); {
+			case slices.Contains(added, field) && required:
+				t.Errorf("the /api/v1 document requires %s.%s, which a server of the release before does not send", schema, field)
+			case !slices.Contains(added, field) && !required:
+				t.Errorf("the /api/v1 document does not require %s.%s, which every node answers", schema, field)
 			}
 		}
 	}

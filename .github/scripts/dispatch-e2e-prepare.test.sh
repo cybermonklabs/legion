@@ -16,6 +16,9 @@ for name in bun bunx docker go weed; do
   cat > "$work/bin/$name" <<'STUB'
 #!/usr/bin/env bash
 printf '%s %s (in %s)\n' "$(basename "$0")" "$*" "${PWD##*/}" >> "$CALLS"
+if [[ ${0##*/} == bun && $* == "run build:dispatch" ]]; then
+  [[ ${DISPATCH_OPENAPI_PREBUILT:-} == 0 ]]
+fi
 STUB
   chmod +x "$work/bin/$name"
 done
@@ -40,14 +43,14 @@ prepare() {
 echo "case: a host Dispatch target, under a name no list holds"
 prepare '["//new:renamed_host_test"]' true true false
 check "exits 0" "$(is "$status" 0)"
-check "generates the documents the checkout reads" "$(contains "$calls" '^bun packages/contracts/scripts/gen-api.ts (in root)$')"
+check "does not run a second OpenAPI generation step" "$(is "$(grep -c 'gen-api\.ts' <<<"$calls" || true)" 0)"
 check "builds the contracts bundle" "$(contains "$calls" '^bun run build:dispatch (in contracts)$')"
 check "installs packages/dispatch's Chromium" "$(contains "$calls" '^bunx playwright install chromium (in dispatch)$')"
 check "pulls the Postgres image by its literal reference" "$(contains "$calls" "^$pg_pull")"
 check "exports the Postgres image to later steps" "$(contains "$(cat "$GITHUB_ENV")" '^DISPATCH_E2E_PG_IMAGE=ghcr.io/')"
 check "installs no docs Chromium" "$(is "$(grep -c '(in site)$' <<<"$calls" || true)" 0)"
 check "does not build the graph-provided dashboard" "$(is "$(grep -c 'build:web' <<<"$calls" || true)" 0)"
-check "does not run host Go or start a shared file store" "$(is "$(grep -Ec '^(go|weed) ' <<<"$calls" || true)" 0)"
+check "does not build a host server or start a shared file store" "$(is "$(grep -Ec '^(go|weed) ' <<<"$calls" || true)" 0)"
 check "does not export a shared store or connections value" "$(is "$(grep -Ec '^DISPATCH_E2E_(FILE_STORE_ENDPOINT|PG_CONNECTIONS)=' "$GITHUB_ENV" || true)" 0)"
 
 echo "case: a host fact with no e2e data reach still gets the contracts bundle"
@@ -102,4 +105,11 @@ check "  naming the leg" "$(contains "$output" 'holds no entry for test-x86_64 l
 status=0
 bash "$root/.github/scripts/dispatch-e2e-prepare.sh" "$manifest" > /dev/null 2>&1 || status=$?
 check "a missing argument is a usage error" "$(is "$status" 2)"
+
+echo "case: a clean checkout generates from its own Go source even with prebuilt mode inherited"
+rmdir "$root/node_modules"
+DISPATCH_OPENAPI_PREBUILT=1 prepare '["//new:renamed_host_test"]' true true false
+check "exits 0" "$(is "$status" 0)"
+check "installs dependencies before building contracts" "$(is "$(printf '%s\n' "$calls" | grep '^bun ')" \
+  $'bun install --frozen-lockfile --ignore-scripts (in root)\nbun run build:dispatch (in contracts)')"
 summary "dispatch-e2e-prepare prepares what the leg's manifest facts name, and only checkout and host inputs"

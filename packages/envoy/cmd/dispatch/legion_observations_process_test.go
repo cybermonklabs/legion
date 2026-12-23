@@ -22,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -38,16 +37,13 @@ import (
 //
 // The generated OpenAPI documents describe the route's contract. This comment is the run guide.
 //
-// Generate the OpenAPI entries first, since the scenario validates both generated operations and
-// their response schemas against the real HTTP bodies:
+// The scenario validates the rendered operations and response schemas against the real HTTP bodies:
 //
 //	cd packages/envoy
-//	go run ./cmd/dispatch openapi
 //	DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" \
 //	DISPATCH_OBSERVATIONS_EVIDENCE_DIR="${TMPDIR:?}/observation-history-evidence" \
 //	DISPATCH_OBSERVATIONS_BASE_BINARY="${OBSERVATIONS_BASE_BINARY:?}" \
 //	GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch
-//	go run ./cmd/dispatch openapi --check
 //
 // DISPATCH_OBSERVATIONS_BASE_BINARY is an optional absolute path to a separately built baseline
 // Dispatch that does not serve the observation route. The scenario starts it only after stopping
@@ -88,7 +84,6 @@ func TestLegionObservationsProcess(t *testing.T) {
 	}
 	proof := newObservationHistoryProof(t)
 	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
-	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
 	binary, commit := observationsBuild(t)
 	dsn := databaseURLOf(t, database)
@@ -767,24 +762,13 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 
 func (proof *observationHistoryProof) contracts(t *testing.T) {
 	t.Helper()
-	// The repository's root from the package's directory, the working directory of the test: the
-	// checkout's under go test, and under Bazel the runfiles' main tree, which holds the committed
-	// entries the target declares.
-	root := filepath.Join("..", "..", "..", "..")
-	for _, version := range []string{"v1", "v2"} {
+	for _, file := range renderDispatchOpenAPI(t) {
+		version := fmt.Sprintf("v%d", file.Version)
 		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary[version]))
 		if err != nil {
 			t.Fatalf("decode the real %s first-page response: %v", version, err)
 		}
-		path := api.OpenAPIDocumentPath
-		if version == "v2" {
-			path = api.OpenAPIV2DocumentPath
-		}
-		raw, err := openapifiles.Read(filepath.Join(root, path))
-		if err != nil {
-			t.Fatalf("read generated %s entries; run the OpenAPI producer before this scenario: %v", version, err)
-		}
-		read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+		read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -793,7 +777,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		paths := document["paths"].(map[string]any)
 		entry, ok := paths[route].(map[string]any)
 		if !ok {
-			t.Fatalf("generated %s has no observation route; run the OpenAPI producer", version)
+			t.Fatalf("rendered %s has no observation route", version)
 		}
 		operation := entry["get"].(map[string]any)
 		proof.keepJSON(t, version+"-generated-operation.json", operation)
@@ -832,7 +816,7 @@ func (proof *observationHistoryProof) contracts(t *testing.T) {
 		}
 		compiler := jsonschema.NewCompiler()
 		compiler.DefaultDraft(jsonschema.Draft2020)
-		location := "https://example.test/" + filepath.Base(path)
+		location := "https://example.test/dispatch-api-" + version + "/openapi.json"
 		if err := compiler.AddResource(location, document); err != nil {
 			t.Fatal(err)
 		}

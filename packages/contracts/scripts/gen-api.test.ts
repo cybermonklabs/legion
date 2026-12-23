@@ -1,7 +1,7 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { expect, test } from "bun:test";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { Method, OpenAPI3, PathItemObject } from "openapi-typescript";
 import ts from "typescript";
 import { buildApi, renderModuleSource } from "./gen-api";
@@ -9,35 +9,32 @@ import { buildApi, renderModuleSource } from "./gen-api";
 const generator = resolve(import.meta.dir, "gen-api.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
 
-test("the image build report includes both versions' actual schema inputs", async () => {
-  const output = mkdtempSync(join(tmpdir(), "gen-api-inputs-"));
+test("prebuilt mode refuses a missing v2 document instead of invoking Go or reusing old types", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "gen-api-missing-"));
   try {
-    const reads = await buildApi(output);
-    for (const input of [
-      "packages/contracts/schemas/dispatch-openapi/metadata.json",
-      "packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fwhoami.json",
-      "packages/contracts/schemas/dispatch-openapi-v2/metadata.json",
-      "packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json",
-    ]) {
-      expect(reads).toContain(resolve(repoRoot, input));
-    }
-    expect(await Bun.file(join(output, "src/dispatch-api.generated.ts")).exists()).toBe(true);
-    expect(await Bun.file(join(output, "src/dispatch-api-v2.generated.ts")).exists()).toBe(true);
+    const v1 = join(scratch, "generated/dispatch-api-v1");
+    mkdirSync(v1, { recursive: true });
+    copyFileSync(
+      resolve(import.meta.dir, "../generated/dispatch-api-v1/openapi.json"),
+      join(v1, "openapi.json")
+    );
+    await expect(buildApi(scratch, scratch, true)).rejects.toThrow("dispatch-api-v2/openapi.json");
+    expect(await Bun.file(join(scratch, "src/dispatch-api.generated.ts")).exists()).toBe(false);
   } finally {
-    rmSync(output, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
   }
-}, 120_000);
+});
 
 // The module each document renders into (scripts/gen-api.ts's MODULES), with the document and
 // output paths the cases below read.
 const MODULES = [
   {
-    document: "schemas/dispatch-openapi.json",
-    output: resolve(import.meta.dir, "../src/dispatch-api.generated.ts"),
+    document: "generated/dispatch-api-v1/openapi.json",
+    output: "src/dispatch-api.generated.ts",
   },
   {
-    document: "schemas/dispatch-openapi-v2.json",
-    output: resolve(import.meta.dir, "../src/dispatch-api-v2.generated.ts"),
+    document: "generated/dispatch-api-v2/openapi.json",
+    output: "src/dispatch-api-v2.generated.ts",
   },
 ];
 
@@ -145,14 +142,33 @@ function shortfalls(document: Document, source: string): string[] {
   return problems;
 }
 
-/** Runs the generator, which renders every module of MODULES, and answers `module`'s render. */
-async function render(module: Module): Promise<string> {
-  const spawned = Bun.spawn(["bun", generator], { cwd: repoRoot, stderr: "pipe", stdout: "pipe" });
-  const stderr = await new Response(spawned.stderr).text();
-  expect(stderr).toBe("");
-  expect(await spawned.exited).toBe(0);
-  return Bun.file(module.output).text();
-}
+test("the generator copies both supplied documents byte for byte and renders both modules", async () => {
+  const output = mkdtempSync(join(tmpdir(), "gen-api-output-"));
+  try {
+    const spawned = Bun.spawn(["bun", generator, output], {
+      cwd: repoRoot,
+      env: { ...process.env, DISPATCH_OPENAPI_PREBUILT: "1" },
+      stdout: "inherit",
+      stderr: "pipe",
+    });
+    expect(await new Response(spawned.stderr).text()).toBe("");
+    expect(await spawned.exited).toBe(0);
+    for (const module of MODULES) {
+      const generated = join(output, "packages/contracts", module.document);
+      const sourceDocument = resolve(import.meta.dir, "..", module.document);
+      expect(
+        Buffer.compare(
+          Buffer.from(await Bun.file(generated).arrayBuffer()),
+          Buffer.from(await Bun.file(sourceDocument).arrayBuffer())
+        )
+      ).toBe(0);
+      const source = await Bun.file(join(output, "packages/contracts", module.output)).text();
+      expect(shortfalls(await documentOf(module), source)).toEqual([]);
+    }
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+}, 120_000);
 
 async function documentOf(module: Module): Promise<Document> {
   return (await Bun.file(resolve(import.meta.dir, "..", module.document)).json()) as Document;
@@ -188,17 +204,8 @@ test("a document whose operations carry x-cli and x-data-checks renders the modu
 }, 120_000);
 
 for (const module of MODULES) {
-  const name = relative(repoRoot, module.output);
-
-  describe(`gen-api: ${name}`, () => {
-    // The explicit producer renders each module from its document. What it writes must declare
-    // every route and every schema of the document, field for field, and export each schema
-    // under its own name or leave it to the split by name. The generator renders with
-    // openapi-typescript, so a slow first import on a cold runner is why the bound is 120 s.
-    test(`the module declares every path and every schema of ${module.document}, field for field`, async () => {
-      const source = await render(module);
-      const document = await documentOf(module);
-      expect(shortfalls(document, source)).toEqual([]);
-    }, 120_000);
+  test(`the built ${module.output} declares every path and schema of its document`, async () => {
+    const source = await Bun.file(resolve(import.meta.dir, "..", module.output)).text();
+    expect(shortfalls(await documentOf(module), source)).toEqual([]);
   });
 }

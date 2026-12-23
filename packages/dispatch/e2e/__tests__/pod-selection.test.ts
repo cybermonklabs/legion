@@ -1,7 +1,15 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pod = fileURLToPath(new URL("../tools/job/pod.sh", import.meta.url));
@@ -33,6 +41,148 @@ test("the selected targets are every leg's labels among the universe's", () => {
   expect(ran.stdout.toString()).toBe(`${p}:e2e_full_shard_1\n${p}:e2e_visual\n`);
   expect(ran.exitCode).toBe(0);
 });
+
+const shard = "//packages/dispatch:e2e_full_shard_1";
+const docs = "//docs/site:build";
+const buildCalls = ["publish Bun", "build api_generated", "bundle contracts"];
+const docsCalls = ["install Chromium", "initdb", "start Postgres", "install vector"];
+for (const [name, labels, fault, calls] of [
+  ["a browser-only leg starts no docs preparation", [shard], "", buildCalls],
+  [
+    "a leg with a docs target installs its browser and starts its database",
+    [shard, docs],
+    "",
+    [...buildCalls, ...docsCalls, "stop Postgres"],
+  ],
+  ["a failed tag query refuses preparation even if it printed a label", [docs], "query", []],
+  [
+    "a failed docs browser install starts no database",
+    [docs],
+    "install",
+    [...buildCalls, "install Chromium"],
+  ],
+  [
+    "a failed database start stops its own postmaster",
+    [docs],
+    "postgres",
+    [...buildCalls, ...docsCalls.slice(0, 3), "stop Postgres"],
+  ],
+] as const) {
+  test(name, () => {
+    const tree = mkdtempSync(join(scratch, "prepare-"));
+    const artifacts = [
+      "generated/dispatch-api-v1/openapi.json",
+      "generated/dispatch-api-v2/openapi.json",
+      "src/dispatch-api.generated.ts",
+      "src/dispatch-api-v2.generated.ts",
+    ];
+    for (const [i, path] of artifacts.entries()) {
+      const source = join(tree, `bazel-output-${i}`);
+      const output = join(tree, "bazel-bin/packages/contracts/api_generated/packages/contracts", path);
+      mkdirSync(dirname(output), { recursive: true });
+      writeFileSync(source, `${path}\n`, { mode: 0o444 });
+      symlinkSync(source, output);
+    }
+    mkdirSync(join(tree, "packages/contracts"), { recursive: true });
+    mkdirSync(join(tree, "docs/site"), { recursive: true });
+    writeFileSync(join(tree, "runnable.txt"), `${labels.join("\n")}\n`);
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        String.raw`
+source "$1" || exit
+cd "$2" || exit
+fault=$3 expected_labels=$4
+unset LEGION_TEST_PG_DSN
+umask 022
+bazel() {
+  case "$*" in
+    "query --output=label attr(tags, '[\[, ]leg-prepare:docs-chromium[,\]]', set($expected_labels ))")
+      if [[ "$expected_labels" == *//docs/site:build* ]]; then echo //docs/site:build; fi
+      [[ "$fault" != query ]] ;;
+    "run --config=ci //bazel/tools:publish_bun_checkout") echo "publish Bun" ;;
+    "build --config=ci //packages/contracts:api_generated") echo "build api_generated" ;;
+    "info --config=ci bazel-bin") echo "$PWD/bazel-bin" ;;
+    *) echo "unexpected Bazel call: $*" >&2; return 90 ;;
+  esac
+}
+bun() {
+  [[ "$PWD" == */packages/contracts && "$*" == "run build:dispatch" &&
+     "$DISPATCH_OPENAPI_PREBUILT" == 1 &&
+     -f generated/dispatch-api-v1/openapi.json && -f generated/dispatch-api-v2/openapi.json ]] || return 91
+  echo "bundle contracts"
+}
+bunx() {
+  [[ "$PWD" == */docs/site && "$*" == "playwright install chromium" ]] || return 92
+  echo "install Chromium"
+  [[ "$fault" != install ]]
+}
+initdb() {
+  [[ "$*" == "-D $PWD/docs-db/data -U postgres --auth=trust --no-sync -E UTF8" ]] || return 93
+  echo initdb
+  mkdir -p "$2"
+}
+pg_ctl() {
+  [[ "$1 $2" == "-D $PWD/docs-db/data" ]] || return 94
+  case "$*" in
+    *"listen_addresses=127.0.0.1 "*" -w start")
+      echo "start Postgres"
+      : > "$2/postmaster.pid"
+      [[ "$fault" != postgres ]] ;;
+    *" -m fast -w stop")
+      echo "stop Postgres"
+      rm "$2/postmaster.pid" ;;
+    *) echo "unexpected pg_ctl call: $*" >&2; return 95 ;;
+  esac
+}
+psql() {
+  [[ "$*" == "postgres://postgres@127.0.0.1:55432/template1?sslmode=disable -X -v ON_ERROR_STOP=1 -c create extension vector" ]] || return 96
+  echo "install vector"
+}
+status=0
+prepare_browser runnable.txt "$PWD/docs-db" || status=$?
+printenv LEGION_TEST_PG_DSN || true
+stop_docs_postgres || exit
+exit "$status"
+`,
+        "bash",
+        pod,
+        tree,
+        fault,
+        labels.join(" "),
+      ],
+      { stderr: "pipe", stdout: "pipe" }
+    );
+    const output = result.stdout.toString();
+    const steps = new Set([...buildCalls, ...docsCalls, "stop Postgres"]);
+    expect(output.split("\n").filter((line) => steps.has(line))).toEqual([...calls]);
+    expect(result.exitCode).toBe(fault ? 1 : 0);
+    if (fault) {
+      expect(result.stderr.toString()).toContain(
+        {
+          query: "bazel query for leg-prepare:docs-chromium failed",
+          install: "docs/site's Chromium install failed",
+          postgres: "docs/site's PostgreSQL did not start",
+        }[fault]
+      );
+    } else {
+      expect(result.stderr.toString()).toBe("");
+    }
+    if (fault !== "query") {
+      for (const path of artifacts) {
+        const copy = join(tree, "packages/contracts", path);
+        const stat = lstatSync(copy);
+        expect(stat.isFile()).toBe(true);
+        expect(stat.mode & 0o200).toBe(0o200);
+        expect(readFileSync(copy, "utf8")).toBe(`${path}\n`);
+      }
+    }
+    expect(output.includes("postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable")).toBe(
+      labels.some((label) => label === docs) && !fault
+    );
+  });
+}
 
 // A commit that ships dispatch-browser-runtime-inputs.sh runs its own copy; one that predates it
 // runs the launcher's copy, the text pod.sh takes as its second argument.

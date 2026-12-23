@@ -34,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -177,7 +176,7 @@ func tourSteps() []tourStep {
 //
 //   - every-route-has-a-step: a mounted route with no step fails, so the tour covers the table.
 //   - contract: each step answers with the expected status. The same response must match the
-//     committed /api/v2 document for that operation and status: required members, declared
+//     rendered /api/v2 document for that operation and status: required members, declared
 //     members and content type. A route with no recorded answer fails (R6).
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
@@ -257,8 +256,8 @@ func TestV2RouteTour(t *testing.T) {
 			}
 		}
 		if len(unrecorded) > 0 {
-			t.Errorf("%d of the %d /api/v2 routes recorded no answer to hold to %s:\n\t%s", len(unrecorded),
-				len(tour.routes), OpenAPIV2DocumentPath, strings.Join(unrecorded, "\n\t"))
+			t.Errorf("%d of the %d /api/v2 routes recorded no answer to validate against the OpenAPI document:\n\t%s",
+				len(unrecorded), len(tour.routes), strings.Join(unrecorded, "\n\t"))
 		}
 	})
 
@@ -806,9 +805,8 @@ func declaredQueryKeys(query any) []string {
 	return keys
 }
 
-// tourContract is the committed /api/v2 document (OpenAPIV2DocumentPath), compiled to hold
-// answers to: an OpenAPI 3.1 document's schemas are JSON Schema 2020-12, so each response
-// schema is compiled where it stands in the document, its references resolved within it.
+// tourContract validates answers against the rendered /api/v2 document. Each response schema is
+// compiled where it stands in the document, with its references resolved within it.
 type tourContract struct {
 	location string
 	document map[string]any
@@ -816,26 +814,22 @@ type tourContract struct {
 	compiled map[string]*jsonschema.Schema
 }
 
-// newTourContract reads the committed /api/v2 document, which the emitter's own test holds to what
-// the emitter writes, so an answer is held to what the clients' types say.
+// newTourContract registers the rendered /api/v2 document in memory.
 func newTourContract(t *testing.T) *tourContract {
 	t.Helper()
-	location, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(OpenAPIV2DocumentPath)))
+	const location = "https://dispatch.invalid/api/v2/openapi"
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(renderOpenAPI(t, apiV2)))
 	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
-	if err != nil {
-		t.Fatalf("read the committed /api/v2 document: %v", err)
+		t.Fatalf("decode the /api/v2 document: %v", err)
 	}
 	document, isObject := read.(map[string]any)
 	if !isObject {
-		t.Fatalf("the committed /api/v2 document is no JSON object")
+		t.Fatal("the /api/v2 document is no JSON object")
 	}
 	compiler := jsonschema.NewCompiler()
 	compiler.DefaultDraft(jsonschema.Draft2020)
 	if err := compiler.AddResource(location, document); err != nil {
-		t.Fatalf("load the committed /api/v2 document: %v", err)
+		t.Fatalf("load the /api/v2 document: %v", err)
 	}
 	return &tourContract{location: location, document: document, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
 }

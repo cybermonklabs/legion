@@ -81,7 +81,11 @@ mkdir -p "$work/bin"
 cat >"$work/bin/bun" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-'install --frozen-lockfile --ignore-scripts' | 'run gen:go' | 'run build') ;;
+'install --frozen-lockfile --ignore-scripts' | 'run gen:go') ;;
+'run build')
+  [[ ! -v GOWORK && ! -v DISPATCH_OPENAPI_PREBUILT ]] ||
+    { echo "stand-in bun: the archive inherits another tree's Go workspace or documents" >&2; exit 2; }
+  ;;
 'run build:web')
   mkdir -p web/dist/assets/sub
   printf '%s\n' '<!doctype html>' \
@@ -103,6 +107,7 @@ EOF
 cat >"$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
 [[ "$1" == build ]] || { echo "stand-in go: build-dispatch-build.sh makes no call go $*" >&2; exit 2; }
+[[ ! -v GOWORK ]] || { echo "stand-in go: the archive inherits another tree's Go workspace" >&2; exit 2; }
 while (($# > 1)); do
   if [[ "$1" == -o ]]; then
     printf '#!/bin/sh\n' >"$2"
@@ -122,7 +127,7 @@ chmod +x "$work/bin/bun" "$work/bin/go"
 run() {
   local name=$1 outputs=$2
   shift 2
-  local environment=("PATH=$work/bin:$PATH")
+  local environment=("PATH=$work/bin:$PATH" "GOWORK=$work/other/go.work" "DISPATCH_OPENAPI_PREBUILT=1")
   [[ "$outputs" == - ]] || environment+=("TEST_UNDECLARED_OUTPUTS_DIR=$outputs")
   mkdir -p "$work/cwd/$name"
   status=0

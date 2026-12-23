@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import document from "../schemas/dispatch-openapi.json";
+import document from "../generated/dispatch-api-v1/openapi.json";
 import {
   IssueEventPayloadSchema,
   IssueSchema,
@@ -157,7 +157,7 @@ function requiredOf(schema: string): string[] {
   return Array.isArray(required) ? required.filter((item) => typeof item === "string") : [];
 }
 
-describe("the committed OpenAPI document declares the priority an issue takes", () => {
+describe("the generated OpenAPI document declares the priority an issue takes", () => {
   // The issue read and the listing's row: the two shapes a reader of an issue meets first. Every
   // other response shape that carries a priority is held to the same rule by the server's own
   // inventory (`TestEveryIssueRowShapeCarriesTheResolvedPriority`).

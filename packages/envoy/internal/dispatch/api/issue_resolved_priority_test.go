@@ -10,8 +10,8 @@
 //
 // Every row reads j-c-api's seed (seedResolvedPriorities), and each write row a fresh copy of it.
 // The two inventories, TestEveryIssueRowShapeCarriesTheResolvedPriority and
-// TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows, read every committed
-// dispatch-openapi*.json, as INFRA-5637's inventory does (committedOpenAPIDocuments).
+// TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows, read both rendered OpenAPI documents,
+// as the priority-scope inventory does.
 //
 // The plan's decision 20 builds J1's clause that a reader who cannot see the project of the issue
 // a priority comes from gets none, and with it the conditional rows of R2, R4 and R5, only where
@@ -457,7 +457,7 @@ func schemaTypes(node any) map[string]bool {
 }
 
 // TestEveryIssueRowShapeCarriesTheResolvedPriority is the inventory of the plan's decision 3
-// (R1). It reads every committed dispatch-openapi*.json and takes each component schema that a
+// (R1). It reads both rendered OpenAPI documents and takes each component schema that a
 // response reaches and that has a property named priority. Each must declare resolved_priority, a
 // nullable integer, and priority_from, a nullable string, each required where the shape requires
 // priority, since both are always written. A request body takes the issue's own priority and is
@@ -468,7 +468,7 @@ func schemaTypes(node any) map[string]bool {
 // than the shapes of decision 3.
 func TestEveryIssueRowShapeCarriesTheResolvedPriority(t *testing.T) {
 	t.Parallel()
-	documents := committedOpenAPIDocuments(t)
+	documents := renderedOpenAPIDocuments(t)
 	for _, documentName := range slices.Sorted(maps.Keys(documents)) {
 		document := documents[documentName]
 		components, _ := document["components"].(map[string]any)
@@ -509,7 +509,7 @@ func TestEveryIssueRowShapeCarriesTheResolvedPriority(t *testing.T) {
 				}
 			}
 		}
-		if documentName != OpenAPIDocumentPath {
+		if documentName != versionPrefix(apiV1) {
 			continue
 		}
 		for _, shape := range resolvedShapes {
@@ -1258,7 +1258,7 @@ func TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0(t *testing.T) {
 
 // resolvedP0Requests are the requests of TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows,
 // by the operation, as "METHOD path", that each one sends under the shared token on a fresh seed.
-// Each operation of a committed OpenAPI document whose request body takes a priority or a parent
+// Each operation of a rendered OpenAPI document whose request body takes a priority or a parent
 // has its requests here, or its reason in resolvedP0Filters.
 var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 	"POST /api/v1/issues": func(t *testing.T, rig *legionStatusRig) {
@@ -1330,7 +1330,7 @@ var resolvedP0Filters = map[string]string{
 
 // TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows is the inventory of J2's last clause
 // (R10), beside INFRA-5637's TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero. It reads
-// every committed dispatch-openapi*.json and takes each operation whose request body has a property
+// both rendered OpenAPI documents and takes each operation whose request body has a property
 // named priority or parent. Each such operation has its requests in resolvedP0Requests or its
 // reason in the closed list resolvedP0Filters, and the test fails by name for one that has neither,
 // so a v2 issue write of cybermonklabs/legion#4274 fails it in its own CI until it runs the rows. It
@@ -1341,14 +1341,14 @@ var resolvedP0Filters = map[string]string{
 func TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows(t *testing.T) {
 	t.Parallel()
 	found := map[string][]string{}
-	for name, document := range committedOpenAPIDocuments(t) {
+	for name, document := range renderedOpenAPIDocuments(t) {
 		for _, operation := range operationsTaking(t, name, document, "priority", "parent") {
 			found[operation] = append(found[operation], name)
 		}
 	}
 	for _, write := range []string{"POST /api/v1/issues", "PATCH /api/v1/issues/{key}"} {
 		if _, ok := found[write]; !ok {
-			t.Fatalf("the committed documents take a priority or a parent in the request bodies of %v alone, which leaves out %s: the inventory found fewer than the two v1 writes", slices.Sorted(maps.Keys(found)), write)
+			t.Fatalf("the rendered documents take a priority or a parent in the request bodies of %v alone, which leaves out %s: the inventory found fewer than the two v1 writes", slices.Sorted(maps.Keys(found)), write)
 		}
 	}
 	var writes []string

@@ -243,8 +243,7 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 	})
 }
 
-// The committed document is what every generated client is written from, so this reads it rather
-// than the emitted bytes (committedOpenAPI, openapi_test.go). The five members are offered on
+// The five members are offered on
 // GET /api/v1/search/results and on no other search operation: this fails if anyone puts one
 // back on the old route's declared contract, where an older build would drop it and answer
 // unnarrowed rows 200.
@@ -257,8 +256,8 @@ func TestTheCommittedDocumentOffersTheFiveMembersOnTheResultsRouteAlone(t *testi
 			} `json:"parameters"`
 		} `json:"paths"`
 	}
-	if err := json.Unmarshal(committedOpenAPI(t), &document); err != nil {
-		t.Fatalf("read the committed document: %v", err)
+	if err := json.Unmarshal(renderOpenAPI(t, apiV1), &document); err != nil {
+		t.Fatalf("decode the /api/v1 document: %v", err)
 	}
 
 	operations := 0
@@ -289,7 +288,7 @@ func TestTheCommittedDocumentOffersTheFiveMembersOnTheResultsRouteAlone(t *testi
 		}
 	}
 	if operations < 3 {
-		t.Fatalf("the committed document holds %d operations under /api/v1/search, want the three the table mounts: "+
+		t.Fatalf("the rendered document holds %d operations under /api/v1/search, want the three the table mounts: "+
 			"search, its results and its coverage", operations)
 	}
 }

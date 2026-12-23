@@ -14,14 +14,15 @@ const WITHOUT_AWAIT = "You called act(async () => ...) without await";
 const OVERLAPPING = "overlapping act() calls";
 const SUSPENDED = "suspended inside an `act` scope";
 
-/** The `test:web` script's words after its leading `bun`: the preloads and flags of every run. */
+/** The final `bun test` command in `test:web`, after the outer run has prepared the contracts. */
 function suiteArguments(): string[] {
   const manifest = JSON.parse(readFileSync(join(PACKAGE_DIR, "package.json"), "utf8")) as {
     scripts: { "test:web": string };
   };
-  const [runner, ...args] = manifest.scripts["test:web"].split(" ");
-  expect(runner).toBe("bun");
-  return args;
+  const testCommand = manifest.scripts["test:web"].split(" && ").at(-1);
+  const [runner, command, ...flags] = testCommand?.split(" ") ?? [];
+  expect([runner, command]).toEqual(["bun", "test"]);
+  return ["test", ...flags];
 }
 
 /** What a fixture's child left: its exit code and all it wrote to stderr. */

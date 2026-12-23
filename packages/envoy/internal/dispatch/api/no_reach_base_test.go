@@ -3,17 +3,17 @@
 package api
 
 import (
-	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
@@ -23,14 +23,11 @@ import (
 //
 // The fork point is the commit BASELINE_SHA names (testbaseline.Commit): `git merge-base
 // origin/main HEAD` for a branch that lands on main, the parent's head for a child stacked on it.
-// What it served is the OpenAPI document it committed (OpenAPIDocumentPath), which is the render
-// of its route table: a document that differs from its render fails declaredShapesUnchanged at
-// the commit that wrote it. This build's side is the render of its own table, taken now, so
-// nothing committed beside this test can stand in for what the table answers. A route of the
-// fork point that this table no longer serves fails here, and so does a schema, a field or a
-// query parameter it no longer declares, a field that is no longer required, and any of them
-// whose shape moved. A route, a schema or a field added since the fork point is no regression
-// and is not read.
+// The fork point's own Dispatch binary renders its route table from a Git archive of that commit.
+// This build renders its own table in memory. A route of the fork point that this table no longer
+// serves fails here, and so does a schema, a field or a query parameter it no longer declares,
+// a field that is no longer required, or any of them whose shape moved. A route, a schema or
+// a field added since the fork point is no regression and is not read.
 //
 // Two moves are no regression. One is a field that now names the values it takes, as an `enum`
 // over the type it had, where the fork point named none, in a schema this build answers and never
@@ -410,35 +407,65 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 
 func baselineOpenAPI(t *testing.T, root, commit string) []byte {
 	t.Helper()
-	// Releases before the entry layout keep a complete document.
-	if testbaseline.Git(t, root, "ls-tree", "--name-only", commit, "--", OpenAPIDocumentPath) != "" {
-		return []byte(testbaseline.Git(t, root, "show", commit+":"+OpenAPIDocumentPath))
+	source := t.TempDir()
+	archive := exec.CommandContext(t.Context(), "git", "-C", root, "archive", "--format=tar", commit)
+	pipe, err := archive.StdoutPipe()
+	if err != nil {
+		t.Fatalf("read the tree of %s: %v", commit, err)
 	}
-	directory := openapifiles.Directory(OpenAPIDocumentPath)
-	archive := tar.NewReader(strings.NewReader(testbaseline.Git(t, root, "archive", commit, "--", directory)))
-	files := map[string][]byte{}
-	for {
-		header, err := archive.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if header.Typeflag != tar.TypeReg {
+	var archiveErrors bytes.Buffer
+	archive.Stderr = &archiveErrors
+	if err := archive.Start(); err != nil {
+		t.Fatalf("archive the tree of %s: %v", commit, err)
+	}
+	extract := exec.CommandContext(t.Context(), "tar", "-x", "-C", source)
+	extract.Stdin = pipe
+	extractOutput, extractErr := extract.CombinedOutput()
+	// If tar failed early, close the pipe before waiting for the archive producer.
+	if extractErr != nil {
+		_ = pipe.Close()
+	}
+	archiveErr := archive.Wait()
+	if extractErr != nil || archiveErr != nil {
+		t.Fatalf("extract the tree of %s: git archive: %v: %s; tar: %v: %s",
+			commit, archiveErr, archiveErrors.String(), extractErr, extractOutput)
+	}
+
+	workspace := filepath.Join(source, "go.work")
+	work, err := os.ReadFile(workspace)
+	if err != nil {
+		t.Fatalf("read the fork point's Go workspace at %s: %v", commit, err)
+	}
+	var version, toolchain string
+	for line := range strings.SplitSeq(string(work), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			continue
 		}
-		data, err := io.ReadAll(archive)
-		if err != nil {
-			t.Fatal(err)
+		switch fields[0] {
+		case "go":
+			version = "go" + fields[1]
+		case "toolchain":
+			toolchain = fields[1]
 		}
-		files[strings.TrimPrefix(header.Name, directory+"/")] = data
 	}
-	data, err := openapifiles.Assemble(files)
+	if toolchain == "" || toolchain == "default" {
+		toolchain = version
+	}
+	if toolchain == "" {
+		t.Fatalf("the fork point's Go workspace at %s names no toolchain or Go version", commit)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "go", "run", "-mod=readonly", "./cmd/dispatch", "openapi", "--version", "1", "--out", "-")
+	cmd.Dir = filepath.Join(source, "packages", "envoy")
+	cmd.Env = append(os.Environ(), "GOWORK="+workspace, "GOTOOLCHAIN="+toolchain, "GOFLAGS=")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	data, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("assemble the fork point's OpenAPI entries: %v", err)
+		t.Fatalf("render OpenAPI with the fork point's own writer at %s: %v: %s", commit, err, stderr.String())
 	}
-	return bytes.TrimSpace(data)
+	return data
 }
 
 // servedDocument is an OpenAPI document as this test compares two of them: each operation's

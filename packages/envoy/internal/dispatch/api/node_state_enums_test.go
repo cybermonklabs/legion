@@ -20,59 +20,55 @@ import (
 // is every one of them on a schema the API answers; a request body (a schema named `...Input`)
 // may take fewer, the states its route writes, and none the store does not hold. A `state` enum
 // of something else - an ask's, a check's, a pinned block's - names no node state and is passed
-// over. Both the document the emitter writes now and the one committed beside the clients are
-// read.
+// over.
 func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 	t.Parallel()
 	states := slices.Sorted(slices.Values(graphstore.NodeStates()))
 	visibilities := slices.Sorted(slices.Values([]string{graphstore.VisibilityProject, graphstore.VisibilityAuthor}))
-	rendered, _ := readOpenAPI(t, apiV1)
-	for name, document := range map[string][]byte{"the emitted document": rendered, "the committed document": committedOpenAPI(t)} {
-		var tree any
-		if err := json.Unmarshal(document, &tree); err != nil {
-			t.Fatalf("decode %s: %v", name, err)
-		}
-		held := 0
-		walkOpenAPI(tree, "", func(path string, object map[string]any) {
-			properties, _ := object["properties"].(map[string]any)
-			for _, field := range []string{"state", "visibility"} {
-				property, _ := properties[field].(map[string]any)
-				listed, _ := property["enum"].([]any)
-				if len(listed) == 0 {
-					continue
-				}
-				values := make([]string, 0, len(listed))
-				for _, value := range listed {
-					text, _ := value.(string)
-					values = append(values, text)
-				}
-				slices.Sort(values)
-				at := path + "/properties/" + field
-				if field == "visibility" {
-					held++
-					if !slices.Equal(values, visibilities) {
-						t.Errorf("%s declares %s as one of %v; a node's visibility is one of %v", name, at, values, visibilities)
-					}
-					continue
-				}
-				if slices.ContainsFunc(values, func(value string) bool { return !slices.Contains(states, value) }) {
-					continue
-				}
-				held++
-				if strings.HasSuffix(path, "Input") {
-					t.Logf("%s takes %s as one of %v, the node states its route writes", name, at, values)
-					continue
-				}
-				if !slices.Equal(values, states) {
-					t.Errorf("%s answers %s as one of %v; a node's state is one of %v", name, at, values, states)
-				}
-			}
-		})
-		if held == 0 {
-			t.Fatalf("%s declares no node state or visibility enum anywhere: the walk read nothing worth checking", name)
-		}
-		t.Logf("%s holds %d node state and visibility enums to the store's values", name, held)
+	var tree any
+	if err := json.Unmarshal(renderOpenAPI(t, apiV1), &tree); err != nil {
+		t.Fatalf("decode the /api/v1 document: %v", err)
 	}
+	held := 0
+	walkOpenAPI(tree, "", func(path string, object map[string]any) {
+		properties, _ := object["properties"].(map[string]any)
+		for _, field := range []string{"state", "visibility"} {
+			property, _ := properties[field].(map[string]any)
+			listed, _ := property["enum"].([]any)
+			if len(listed) == 0 {
+				continue
+			}
+			values := make([]string, 0, len(listed))
+			for _, value := range listed {
+				text, _ := value.(string)
+				values = append(values, text)
+			}
+			slices.Sort(values)
+			at := path + "/properties/" + field
+			if field == "visibility" {
+				held++
+				if !slices.Equal(values, visibilities) {
+					t.Errorf("the /api/v1 document declares %s as one of %v; a node's visibility is one of %v", at, values, visibilities)
+				}
+				continue
+			}
+			if slices.ContainsFunc(values, func(value string) bool { return !slices.Contains(states, value) }) {
+				continue
+			}
+			held++
+			if strings.HasSuffix(path, "Input") {
+				t.Logf("the /api/v1 document takes %s as one of %v, the node states its route writes", at, values)
+				continue
+			}
+			if !slices.Equal(values, states) {
+				t.Errorf("the /api/v1 document answers %s as one of %v; a node's state is one of %v", at, values, states)
+			}
+		}
+	})
+	if held == 0 {
+		t.Fatal("the /api/v1 document declares no node state or visibility enum")
+	}
+	t.Logf("held %d node state and visibility enums to the store's values", held)
 }
 
 // TestTheStructuralEdgeKindsNameEveryKindTheStoreAloneStates holds model.GraphEdgeKinds, the
