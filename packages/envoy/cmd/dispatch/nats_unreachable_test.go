@@ -309,6 +309,10 @@ type lineWant struct {
 	holds func(logtest.Line) bool
 }
 
+func (w lineWant) in(output string) bool {
+	return slices.ContainsFunc(logtest.ServerLines(output), w.holds)
+}
+
 // logLine names the lines whose message is message and that carry each attribute of attrs, given
 // as a name and then its value, the value as logtest.Line.Field reads it.
 func logLine(message string, attrs ...string) lineWant {
