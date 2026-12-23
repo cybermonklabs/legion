@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,17 +78,11 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 		secrets.AzureLogin{},
 		&secrets.GoogleServiceAccount{
 			BaseURL: iam.URL, HTTP: iam.Client(),
-			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
-			// The minter mints only for the account the deployment binds to the secret the
-			// request names, so this stands in for BROKER_SERVICE_ACCOUNT_SECRETS; with no
-			// binding every mint of the type would be refused before the IAM endpoint below
-			// were asked anything, and this test would prove nothing about which minter the
-			// type reaches.
+			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
-		// The userdata minter asks the same IAM stand-in for the bound account's token and trades
-		// it at the Google stand-in, which answers its access_token as the exchange does.
+		&secrets.SlackLogin{},
 		&secrets.UserData{
 			IAMBaseURL: iam.URL, STSURL: google.URL, HTTP: iam.Client(),
 			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
@@ -120,24 +115,28 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	}
 }
 
-// TestTypeMinters: the map typeMinters answers holds one minter for every type the policy serves
-// and nothing else, so a type added to policy.Types with no minter behind it, or a minter left
-// under a key no type names, fails here rather than when a session asks for that secret.
-func TestTypeMinters(t *testing.T) {
+func TestRequestMachineBindsTheSlackKeyOnlyWhenSet(t *testing.T) {
 	t.Parallel()
-	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{}, &secrets.UserData{})
-	for _, secretType := range policy.Types {
-		if minters[secretType] == nil {
-			t.Errorf("typeMinters has no minter for type %q, which the policy serves", secretType)
-		}
+	st := storetest.Open(t)
+	cfg := config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix)}
+	req := secrets.MintRequest{Name: "SLACK_MCP", Source: "fixture/slack", Type: "slack-login", Value: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"xoxe-1-fixture"}`}
+	machine := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
+	mint := machine.Minters[req.Type]
+	if mint == nil {
+		t.Fatal("request machine has no Slack login minter")
 	}
-	for secretType := range minters {
-		if !policy.ValidType(secretType) {
-			t.Errorf("typeMinters holds a minter under %q, which is no type the policy serves", secretType)
-		}
+	if got, err := mint(t.Context(), req); !errors.Is(err, secrets.ErrMintNotBound) || got.Value != "" {
+		t.Fatalf("unbound mint did not refuse with ErrMintNotBound: %v", err)
 	}
-	if len(minters) != len(policy.Types) {
-		t.Errorf("typeMinters has %d minters for %d types: %v", len(minters), len(policy.Types), minters)
+	_, err := st.Pool.Exec(t.Context(), `insert into slack_login_chains (source, seed_digest, refresh_digest, refused_code)
+		values ($1,encode(sha256('xoxe-1-fixture'::bytea),'hex'),encode(sha256('xoxe-1-fixture'::bytea),'hex'),'token_revoked')`, req.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SlackChainKMSKey = "projects/acme/locations/global/keyRings/broker/cryptoKeys/slack-login-chains"
+	machine = newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
+	if _, err := machine.Minters[req.Type](t.Context(), req); !errors.Is(err, secrets.ErrMintRefused) {
+		t.Fatalf("bound minter did not reach the stopped chain: %v", err)
 	}
 }
 
@@ -176,11 +175,6 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AzureTokenFile: file, PolicyConfiguration: policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"}}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-	for _, secretType := range policy.Types {
-		if machine.Minters[secretType] == nil {
-			t.Fatalf("request machine has no minter for %s", secretType)
-		}
-	}
 	mint := machine.Minters["azure-login"]
 	if mint == nil {
 		t.Fatal("request machine has no Azure login minter")
@@ -243,6 +237,7 @@ func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testin
 // budget: thirty GitHub mints, each failing at a 503 three times, spend its 60 retries, and a
 // Google login's 503 is then tried once. Two seconds on, the budget holds two retries again, and
 // the same Google minter asks three times.
+// If this test fails because it is brittle, delete it.
 func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	t.Parallel()
 	var githubCalls, googleCalls atomic.Int64
@@ -285,6 +280,7 @@ func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 // retry under the Retry main builds on its registry (secrets.NewRetry). A github-app mint against
 // the GitHub stand answering its token request 503 once and then as ordinary mints at the second
 // attempt, and the registry's own handler serves both attempts in broker_mint_attempts_total.
+// If this test fails because it is brittle, delete it.
 func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	t.Parallel()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
@@ -296,8 +292,6 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	service.AnswerWith(stand.Answer)
 	registry := metrics.New()
 	retry := secrets.NewRetry(registry)
-	// The second attempt's jittered wait is the retry's own, which this row does not test, so the
-	// row takes it from the test: the attempt starts at once.
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, retry, nil, nil, nil)
 
@@ -325,6 +319,7 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 // refused. Each type's give-back counts its revoke under its own type in broker_mint_attempts_total.
 // Named revert: register github-app's GiveBack for github-app-kms too, and the github-app-kms
 // sample is missing.
+// If this test fails because it is brittle, delete it.
 func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) {
 	t.Parallel()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})

@@ -559,7 +559,7 @@ func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) 
 	var holds bool
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, pending.CheckLook, pending.LookID)
+		holds, err = record.ReadLookHolds(ctx, s.records, tx, c.Issue, c.Role, pending.CheckLook, pending.LookID)
 		return err
 	})
 	return holds, err
@@ -877,8 +877,7 @@ func agentRunning(state supervise.ClaimState) bool {
 // the claim's process made at the request, never by the record (refuseWorkingClaim,
 // supervise.Machine.ReadProcess), so this names no more than the state that read is made of.
 // It stands beside agentRunning and startsAgain because the sentence the operation gives of
-// what it reaches is built from all three (freshSessionOp,
-// TestEachDoorNamesTheStatesItsOwnPredicatesReach).
+// what it reaches is built from all three (freshSessionOp).
 func storedWorking(state supervise.ClaimState) bool {
 	return state == supervise.StateWorking
 }

@@ -62,25 +62,28 @@ test("only a skill directory that holds a file is named, and no file names none"
   }
 });
 
-test("a path under neither skill directory, or not in its clean form, is refused and nothing is written", () => {
-  const skills = new RepositorySkills(path.join(work, "refused"));
+test.each([
+  ["outside the skill roots", "README.md"],
+  ["inside host settings", ".omp/settings.json"],
+  ["a skill root with no filename", ".omp/skills"],
+  ["a parent traversal", ".omp/skills/../../outside.md"],
+  ["an absolute path", "/.omp/skills/filing/SKILL.md"],
+  ["an empty path component", ".omp/skills//filing/SKILL.md"],
+  ["a leading dot component", "./.omp/skills/filing/SKILL.md"],
+] as const)("refuses %s without writing any files", (label, bad) => {
+  const parent = path.join(work, label);
+  const skills = new RepositorySkills(parent);
   try {
     skills.write({ repositorySkills: FILES.slice(0, 1) });
-    const before = skills.paths();
-    for (const bad of [
-      "README.md",
-      ".omp/settings.json",
-      ".omp/skills",
-      ".omp/skills/../../outside.md",
-      "/.omp/skills/filing/SKILL.md",
-      ".omp/skills//filing/SKILL.md",
-      "./.omp/skills/filing/SKILL.md",
-    ]) {
-      expect(() =>
-        skills.write({ repositorySkills: [...FILES, { path: bad, content: base64("x") }] })
-      ).toThrow(JSON.stringify(bad));
-      expect(skills.paths()).toEqual(before);
-    }
+    const current = skills.paths();
+    const filesBefore = readdirSync(parent, { encoding: "utf8", recursive: true }).sort();
+    expect(filesBefore.some((name) => name.endsWith(path.sep + "SKILL.md"))).toBe(true);
+
+    expect(() =>
+      skills.write({ repositorySkills: [...FILES, { path: bad, content: base64("x") }] })
+    ).toThrow(JSON.stringify(bad));
+    expect(skills.paths()).toEqual(current);
+    expect(readdirSync(parent, { encoding: "utf8", recursive: true }).sort()).toEqual(filesBefore);
   } finally {
     skills.dispose();
   }

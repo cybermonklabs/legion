@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch comment targets accept `person:<login>`. Comment, ask creation, ask answer and issue message responses report the logins the write reached in `people` when any were reached.
+time: 2026-12-21T07:18:34Z
+custom:
+    Issue: INFRA-1152

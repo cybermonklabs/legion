@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -290,7 +291,7 @@ func queryOwnerComments(ctx context.Context, q queryer, owner owner, artifactFil
 	}
 	args := append([]any{value, artifactFilter}, extra...)
 	rows, err := q.Query(ctx, `
-		select `+commentColumns+`
+		select `+inboxsql.CommentColumns+`
 		from comments
 		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+among+`
 		order by created_at, id
@@ -541,13 +542,13 @@ func (s *server) shapeCommentThread(ctx context.Context, comment model.Comment, 
 // query_plan_test.go explains this exact statement.
 const replyChainQuery = `
 		with recursive replies as (
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c where c.%s = $1
 			union
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c join replies r on c.reply_to = r.id
 		)
-		select ` + commentColumns + `
+		select ` + inboxsql.CommentColumns + `
 		from replies
 		order by created_at, id`
 
@@ -556,31 +557,15 @@ const replyChainQuery = `
 // answers. The reply_to edges also reach older replies without an answers value.
 const focusedReplyChainQuery = `
 		with recursive replies as (
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c where c.answers = $1 or c.reply_to = $1
 			union
-			select ` + commentThreadColumns + `
+			select ` + inboxsql.CommentThreadColumns + `
 			from comments c join replies r on c.answers = r.id or c.reply_to = r.id
 		)
-		select ` + commentColumns + `
+		select ` + inboxsql.CommentColumns + `
 		from replies
 		order by created_at, id`
-
-// inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
-// as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
-// comment under two asks yields one row per ask. Planned by query_plan_test.go too.
-const inboxAskReplyChainsQuery = `
-		with recursive replies as (
-			select c.ask_id as thread_id, ` + commentThreadColumns + `
-			from comments c
-			where c.ask_id = any($1::uuid[])
-			union
-			select r.thread_id, ` + commentThreadColumns + `
-			from comments c join replies r on c.reply_to = r.id
-		)
-		select ` + commentColumns + `, thread_id::text
-		from replies
-		order by thread_id, created_at, id`
 
 // loadReplyChain returns every comment transitively replying to the row(s)
 // matching "<seedColumn> = seedValue", ordered oldest first, each reply's block read for who.
@@ -628,7 +613,7 @@ func withReply(replies []model.Comment, reply model.Comment) []model.Comment {
 
 func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.Comment, error) {
 	return scanComment(q.QueryRow(ctx, `
-		select `+commentColumns+`
+		select `+inboxsql.CommentColumns+`
 		from comments where id = $1
 	`, id))
 }
@@ -649,17 +634,6 @@ func (s *server) loadOwnedComment(
 	}
 	return comment, nil
 }
-
-// commentColumns is the comments select list scanComment reads, in scan order.
-const commentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by`
-
-// commentThreadColumns is commentColumns without the ::text casts, qualified to the comments
-// alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
-// to stay uuid inside the CTE; and a recursive union cannot take c.* because comments.search
-// is a tsvector, which has no hash operator.
-const commentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body, c.anchor, c.reply_to,
-		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
-		c.answers, c.deleted_at, c.deleted_by`
 
 func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
@@ -727,13 +701,76 @@ func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who mo
 	return comments, nil
 }
 
+// hydrateCommentDeliveriesAndReplies is hydrateCommentSideTables for a writer that holds the
+// comments' mentions already: the edit, whose own write decides them (editCommentAs,
+// allMentions), so the mentions the side tables' read answers - what that write is about to
+// change - are read in the same statement and dropped, and each comment keeps its own.
+func (s *server) hydrateCommentDeliveriesAndReplies(
+	ctx context.Context, q queryer, who model.Actor, comments []model.Comment,
+) ([]model.Comment, error) {
+	held := make([][]model.Mention, len(comments))
+	for index := range comments {
+		held[index] = comments[index].Mentions
+	}
+	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, comments)
+	if err != nil {
+		return nil, err
+	}
+	for index := range hydrated {
+		hydrated[index].Mentions = held[index]
+	}
+	return hydrated, nil
+}
+
+// loadCommentMentions reads the mentions of each of commentIDs, by comment, each comment's in
+// target order and an empty list for a comment with none. At a cut (asof.WithCut) a mention an
+// edit added after the cut is left out (inboxsql.CommentMentionAtCut).
+func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.Mention, error) {
+	mentions := make(map[string][]model.Mention, len(commentIDs))
+	for _, id := range commentIDs {
+		mentions[id] = []model.Mention{}
+	}
+	if len(commentIDs) == 0 {
+		return mentions, nil
+	}
+	rows, err := q.Query(ctx, `
+		select comment_id::text, target, delivery, resolved_session_id
+		from comment_mentions
+		where comment_id = any($1::uuid[]) and `+inboxsql.CommentMentionAtCut+`
+		order by comment_id, target
+	`, commentIDs, mentionCut(ctx))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var commentID string
+		var mention model.Mention
+		if err := rows.Scan(&commentID, &mention.Target, &mention.Delivery, &mention.SessionID); err != nil {
+			return nil, err
+		}
+		mentions[commentID] = append(mentions[commentID], mention)
+	}
+	return mentions, rows.Err()
+}
+
+// mentionCut returns the time a mention read is cut at, and nil off a cut.
+func mentionCut(ctx context.Context) *time.Time {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return nil
+	}
+	at := cut.Time()
+	return &at
+}
+
 // hydrateCommentSides sets each comment's mentions and delivery attempts, read in one statement.
 func hydrateCommentSides(ctx context.Context, q queryer, comments []model.Comment) error {
 	ids := make([]string, len(comments))
 	for index := range comments {
 		ids[index] = comments[index].ID
 	}
-	rows, err := q.Query(ctx, commentSideTablesQuery, ids)
+	rows, err := q.Query(ctx, inboxsql.CommentSideTablesAtCut, ids, mentionCut(ctx))
 	if err != nil {
 		return err
 	}
@@ -836,69 +873,59 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
-// commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
-// one statement. Both tables can have rows without a match in the other. Keep them separate so an
-// attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
-// commentDeliveryColumns and a mention's commentMentionColumns, and each ends with its kind, the
-// column named mention, false for an attempt and true for a mention, which scanCommentSideTables
-// finds by that name.
-const commentSideTablesQuery = `
-	select ` + commentDeliveryColumns + `, false as mention
-	from comment_deliveries
-	where comment_id = any($1::uuid[])
-	union all
-	select ` + commentMentionColumns + `, true
-	from comment_mentions
-	where comment_id = any($1::uuid[])
-	order by comment_id, target, attempt
-`
-
 type commentSideRows struct {
 	mentions   []model.Mention
 	deliveries []model.CommentDelivery
 }
 
-// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
+// scanCommentSideTables reads the side-table rows into each comment's mentions and
 // delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
 // and then the row as that kind: a mention's comment id, target, delivery and resolved session id
-// from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination
-// skips the kind after commentDeliveryColumns. pgx's Scan decodes the row Next read each time it
-// is called and skips a nil destination, so one row is scanned twice.
+// from inboxsql.CommentMentionColumns, or an attempt by scanCommentDelivery. A nil extra
+// destination skips the kind after inboxsql.CommentDeliveryColumns. pgx's Scan decodes the
+// row Next read each time it is called, so one row is scanned twice.
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	fields := rows.FieldDescriptions()
 	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
-	var isMention bool
-	kind := make([]any, len(fields))
-	if kindColumn >= 0 {
-		kind[kindColumn] = &isMention
-	}
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
 		if kindColumn < 0 {
 			return nil, errors.New("read comment side tables: no column is named mention")
 		}
-		if err := rows.Scan(kind...); err != nil {
+		if err := addCommentSideRow(rows, kindColumn, len(fields), sides); err != nil {
 			return nil, err
 		}
-		if isMention {
-			var commentID string
-			var mention model.Mention
-			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
-				return nil, err
-			}
-			side := sides[commentID]
-			side.mentions = append(side.mentions, mention)
-			sides[commentID] = side
-			continue
-		}
-		delivery, err := scanCommentDelivery(rows, nil)
-		if err != nil {
-			return nil, err
-		}
-		side := sides[delivery.CommentID]
-		side.deliveries = append(side.deliveries, delivery)
-		sides[delivery.CommentID] = side
 	}
 	return sides, rows.Err()
+}
+
+// addCommentSideRow reads one row of inboxsql.CommentSideTables into sides, the row's kind first,
+// from its column kindColumn of fields, then the row as that kind.
+func addCommentSideRow(row pgx.Row, kindColumn, fields int, sides map[string]commentSideRows) error {
+	var isMention bool
+	kind := make([]any, fields)
+	kind[kindColumn] = &isMention
+	if err := row.Scan(kind...); err != nil {
+		return err
+	}
+	if isMention {
+		var commentID string
+		var mention model.Mention
+		if err := row.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
+			nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+			return err
+		}
+		side := sides[commentID]
+		side.mentions = append(side.mentions, mention)
+		sides[commentID] = side
+		return nil
+	}
+	delivery, err := scanCommentDelivery(row, nil)
+	if err != nil {
+		return err
+	}
+	side := sides[delivery.CommentID]
+	side.deliveries = append(side.deliveries, delivery)
+	sides[delivery.CommentID] = side
+	return nil
 }

@@ -465,7 +465,7 @@ func (r *sessionRig) registerHolder(t *testing.T, role, holder string) {
 // claimRole writes holder's claim of role in the role-claim bucket, a hard claim that takes the
 // role from whoever held it.
 func (r *sessionRig) claimRole(role, holder string) error {
-	_, err := r.roles.SetRole(holder, holderMachineID, role, false)
+	_, _, err := r.roles.SetRole(holder, holderMachineID, role, false)
 	return err
 }
 
@@ -3927,7 +3927,9 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 // build takes (delivery.intakeHoldName), and so what holds every process but one off it; a name
 // of each process's own would hold nobody off. The Legion state intake's hold is of that shape
 // too, and one per durable like the delivery durables' two: it runs through the same held durable
-// (delivery.NewHeldDurable) in every process with NATS.
+// (delivery.NewHeldDurable) in every process with NATS. So is the CI intake's hold of dispatch-ci,
+// which every process with NATS tries for by that name (delivery.StartCIIntake). The names are in
+// the query's order.
 func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	t.Helper()
 	rows, err := pair.database.Pool.Query(context.Background(),
@@ -3939,8 +3941,8 @@ func requireOneHoldPerDurable(t *testing.T, pair *dispatchPair) {
 	if err != nil {
 		t.Fatalf("read the intakes' holds: %v", err)
 	}
-	want := make([]string, 0, len(deliveryDurables)+1)
-	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
+	want := make([]string, 0, len(deliveryDurables)+2)
+	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchCIDurable, bus.DispatchLegionStateDurable) {
 		want = append(want, "delivery-intake-"+durable)
 	}
 	if !slices.Equal(held, want) {
@@ -4486,8 +4488,8 @@ const (
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
-// issue-ask-repair's first leased pass is one IssueAskRepairInterval (10 min) in, the
-// boot's repair taking no lease; suggestion-outcomes is held only by the keyed writes'
+// issue-ask-repair takes the lease for a full first sweep at startup, with no held work on this
+// fixture to make the two startup sweeps overlap; suggestion-outcomes is held only by the keyed writes'
 // maintenance sweep now (api.RunMaintenanceSweep, the suggestion outcome sweep taking no lease),
 // which no longer touches write_suggestions, the table this row once held it by, and whose first
 // leased pass is one MaintenanceSweepInterval (1 min) in on a phase of each process's own
@@ -4611,7 +4613,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	requireLeasedOncePerPeriod(t, pair, "search-term-stats")
 	for _, unobserved := range []struct{ lease, why string }{
 		{"refs-forms-result", "a timer loop whose passes, on a database owing nothing, are one read of each of refs_forms_owed, refs_decisions_forms_owed, refs_store_forms_owed and refs_result_forms_owed and one count of each, with one such pass of the bootstrap queue refs_decisions_forms_seed_owed, which the duty then stops reading, so whether the two processes' passes meet is luck"},
-		{"issue-ask-repair", "its first leased pass is one IssueAskRepairInterval (10 min) after each process started"},
+		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
 		{"delivery-reconcile", "its first pass is jittered over ReconcileInterval (5 min) and each process draws its own"},
@@ -5353,17 +5355,17 @@ const (
 	fleetBuildC2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 )
 
-// fleetQuiet is how long a step that must announce nothing is watched: two passes of the
-// announcer (startup.Interval, five seconds) and a second more, so every live process has passed
-// at least once since the step and a pass that would announce has had its chance to.
-const fleetQuiet = 2*5*time.Second + time.Second
-
 // server.started goes out once each time every live process comes to serve one build, never per
 // process start: two processes stamped C1 put one envelope on the stream; B restarted on C1 puts
 // none; B replaced by a C2 binary while A still runs C1 is a roll halfway through and puts none;
 // A replaced by C2 completes it and puts one for C2. Each process's /healthz fleet_commit follows
-// the announcements, whichever build that process itself runs. Each announcement row the two
-// builds' own main wrote lists refs.TupleKinds, the relation kinds graph_edges' tuple arm renders.
+// the announcements, whichever build that process itself runs. Each announcement row stores the
+// tuple kinds and the event kinds and fields that the server passes to its announcer.
+//
+// Each process announces at the change of the registry's members that makes the fleet agree, and
+// each step is read after the pass it caused that would have announced: the new process's first
+// pass, after its registration, which sets its fleet_commit from null (waitForFleetCommit). The
+// announcements are then read once every one is published (requireFleetAnnounced).
 func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -5401,33 +5403,29 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	}
 
 	a, b := start(c1), start(c1)
-	waitForAnnouncements(t, announced, fleetBuildC1)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	b = replace(b, "B", c1)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1)
+	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	b = replace(b, "B", c2)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1)
 	waitForFleetCommit(t, fleetBuildC1, a, b)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1)
 
 	a = replace(a, "A", c2)
-	waitForAnnouncements(t, announced, fleetBuildC1, fleetBuildC2)
-	requireAnnouncedBuildLists(t, pair.database, fleetBuildC1, fleetBuildC2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
-	time.Sleep(fleetQuiet)
-	requireAnnouncements(t, announced(), fleetBuildC1, fleetBuildC2)
+	requireFleetAnnounced(t, pair.database, announced, fleetBuildC1, fleetBuildC2)
 }
 
 // requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
 // per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step
-// and plan events as its emits, and an empty emits_fields, not null. The rows are the ones the
-// server's own main wrote through the announcer it wires, so a main that passes the announcer
-// another list, or none, fails here where a test that builds its own announcer cannot. The emits
-// are held to the two kinds by name, not to model.RecordEventTypes, so a build whose list loses
-// one fails too.
+// and plan events as its emits, and handoff.recorded's waits_for as its emits_fields. The rows are
+// the ones the server's own main wrote through the announcer it wires, so a main that passes the
+// announcer another list, or none, fails here where a test that builds its own announcer cannot.
+// Both lists are held by name, not to model.RecordEventTypes and model.RecordEventFields, so a
+// build whose list loses one fails too.
 func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
@@ -5455,6 +5453,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded"}
+	fields := []string{"handoff.recorded:waits_for"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -5467,21 +5466,29 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
 				i, row.commit, row.emits, emits)
 		}
-		if row.fields == nil || len(row.fields) != 0 {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want an empty list, not null: this build adds no field to an existing event, and says so",
-				i, row.commit, row.fields)
+		if !slices.Equal(row.fields, fields) {
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
+				i, row.commit, row.fields, fields)
 		}
 	}
 }
 
-// waitForAnnouncements waits up to thirty seconds for the stream to hold as many server.started
-// envelopes as commits names, then requires them to be those (requireAnnouncements).
-func waitForAnnouncements(t *testing.T, announced func() []contracts.Envelope, commits ...string) {
+// requireFleetAnnounced waits until server_build_announcements holds no unpublished row, then
+// requires its rows to be one per commit of commits, each with the build's lists
+// (requireAnnouncedBuildLists), and the stream to hold their envelopes and no other
+// (requireAnnouncements). A process's fleet_commit names an announcement once its insert has
+// committed, before the pass publishes it, so the stream is read once every row is published.
+func requireFleetAnnounced(t *testing.T, database *store.Store, announced func() []contracts.Envelope, commits ...string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for len(announced()) < len(commits) && time.Now().Before(deadline) {
-		time.Sleep(200 * time.Millisecond)
-	}
+	testwait.Until(t, "every row of server_build_announcements to be published", func() (int, bool) {
+		var unpublished int
+		if err := database.Pool.QueryRow(context.Background(),
+			`select count(*) from server_build_announcements where published_at is null`).Scan(&unpublished); err != nil {
+			t.Fatalf("count the unpublished announcements: %v", err)
+		}
+		return unpublished, unpublished == 0
+	})
+	requireAnnouncedBuildLists(t, database, commits...)
 	requireAnnouncements(t, announced(), commits...)
 }
 
@@ -5504,13 +5511,13 @@ func requireAnnouncements(t *testing.T, got []contracts.Envelope, commits ...str
 	}
 }
 
-// waitForFleetCommit waits up to fleetQuiet for every one of processes to report want as its
-// /healthz fleet_commit: each refreshes it on its announcer's pass.
+// waitForFleetCommit waits for every one of processes to report want as its /healthz
+// fleet_commit. A process sets it at its announcer's first pass, after its registration, and again
+// at each pass a change of the registry's members or an announcement's insert wakes.
 func waitForFleetCommit(t *testing.T, want string, processes ...*dispatchProcess) {
 	t.Helper()
-	deadline := time.Now().Add(fleetQuiet)
 	for _, process := range processes {
-		for {
+		testwait.Until(t, fmt.Sprintf("%s to answer fleet_commit %s", process.url("/healthz"), want), func() (string, bool) {
 			response, err := http.Get(process.url("/healthz"))
 			if err != nil {
 				t.Fatalf("GET /healthz: %v", err)
@@ -5523,14 +5530,12 @@ func waitForFleetCommit(t *testing.T, want string, processes ...*dispatchProcess
 			if err != nil {
 				t.Fatalf("decode /healthz: %v", err)
 			}
-			if health.FleetCommit != nil && *health.FleetCommit == want {
-				break
+			fleet := "null"
+			if health.FleetCommit != nil {
+				fleet = *health.FleetCommit
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("/healthz fleet_commit = %v, want %s", health.FleetCommit, want)
-			}
-			time.Sleep(200 * time.Millisecond)
-		}
+			return fleet, fleet == want
+		})
 	}
 }
 
@@ -7938,22 +7943,24 @@ func (p *dispatchProcess) sendInBackground(method, path, body string) {
 	go func() { _, _ = p.trySend(method, path, body, asUser(dispatchTestLogin)) }()
 }
 
-// sweepWait is the hang guard on the surviving process's delivery sweep sending what a killed
-// process left owed. The sweep is a pass of the maintenance loop (api.RunMaintenanceSweep), which
-// the processes of these rows run at quickMaintenanceSweep: attempts back-dated just after a tick
-// wait that tick out, and when the killed process had already served that tick's period - one
-// pass per period across the processes, duty.Exclusive - the survivor's next tick serves instead,
-// so two ticks is the longest wait the row has. The rest is the pass itself: its request-key and
-// DPoP sweeps, and the sends, each bounded by the listener client's five-second window. A row
-// that reaches this bound waited for a sweep that never ran.
-const sweepWait = 30 * time.Second
+// relayWait is the hang guard on the surviving process's relay sending what a killed process left
+// pending. A kill releases no publisher hold, so the survivor takes it once the killed process's
+// hold lapses, within six seconds of that process's last renewal (publisherHoldOptions in
+// internal/dispatch/outbox), and its relay then takes each pending intent at once: an attempt that
+// carries the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
+// internal/dispatch/api), so no claim lease is waited out and no delivery sweep is involved
+// (dispatch://INFRA-7343). The rest is the sends, each bounded by the listener client's
+// five-second window. A row that reaches this bound waited for a relay that never sent.
+const relayWait = 30 * time.Second
 
-// A process killed while it delivers leaves its attempts pending: a direct message and a comment
-// mention whose own request was sending them, and a broadcast recipient a background worker was
-// sending. The other process's delivery sweep sends each one once its claim has lapsed, under the
-// attempt and the idempotency key the killed process used, so the session gets each once. The
-// subtest kills the process earlier, after the message is stored and before anything is resolved
-// or claimed: the attempt the storing transaction wrote is what the survivor sends.
+// A process killed while it relays leaves its attempts pending, each with its delivery intent
+// pending under the claim the write wrote: a direct message, a comment mention and a broadcast
+// recipient, which the relay of the process that holds the publisher hold sends whichever process
+// served the write (dispatch://INFRA-7343). The other process takes the hold once the killed one's
+// lapses and relays each one under the attempt and the idempotency key the killed process used,
+// so the session gets each once. The second subtest kills the holder earlier, while its relay
+// resolves the message's session and before any send: the attempt and intent the storing
+// transaction wrote are what the survivor sends.
 func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -7961,6 +7968,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		sends := listener.hold(listenerSend)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "RSM")
 		pair.a.createProject(t, project, "Resumed deliveries")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned while sending", "spec")
@@ -7976,25 +7984,27 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 			resumeSession.SessionID), http.StatusCreated)
 		broadcast := sends.next(t, "the broadcast recipient's send")
 
-		pair.a.kill(t)
+		// The holder's relay made the three sends the listener holds, so its kill abandons them.
+		holder.kill(t)
 		requireAbandoned(t, direct, mention, broadcast)
 		sends.Release()
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait,
+		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the direct message", direct.subject),
 			mentionDelivery("the mention", mention.subject),
 			messageDelivery("the broadcast recipient's message", broadcast.subject),
 		)
 	})
 
-	t.Run("killed before the claim", func(t *testing.T) {
+	t.Run("killed before the send", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		lookups := listener.hold(listenerRegistry)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
+		// The holder's relay resolves the message's session: its registry read is the one held.
 		lookup := lookups.next(t, "the direct message's registry read")
-		pair.a.kill(t)
+		holder.kill(t)
 		requireAbandoned(t, lookup)
 		lookups.Release()
 		var messageID string
@@ -8003,35 +8013,28 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		).Scan(&messageID); err != nil {
 			t.Fatalf("read the stored message: %v", err)
 		}
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait,
+		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the message stored before the kill", messageID+":steer"))
 	})
 }
 
 // contextEndedLine is the line Dispatch writes under DISPATCH_TEST_HOOKS when a request's context
-// ends while its route's handler still runs (api's reportsContextEnd). It names each listener send
-// the handler had in flight as sends.<idempotency key>=live, =ended for one whose context was
-// cancelled, or its context's error for one whose context ended another way.
+// ends while its route's handler still runs (api's reportsContextEnd).
 const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
 
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener
-// holds the send it made, which is after its commit, and waits for the client to return. The send
-// is answered only once Dispatch has had the request's cancellation, so the answer reaches only a
+// holds the send its write led to, which is after its commit, and waits for the client to return.
+// The send is the outbox's relay's, made on a context of the relay's own in whichever process
+// holds the publisher hold (api/relay_intent.go): no request sends a delivery itself. It is
+// answered only once Dispatch has had the request's cancellation, so the answer reaches only a
 // send that outlives its request: for a POST answered before the cut, once the client has read the
 // answer to its end, which follows the end of the request's context; for a POST the cut stopped,
 // once p logs that its context ended while its handler ran (contextEndedLine, for the connection
 // the POST went out on); and for a POST whose handler had returned and whose answer was still on
 // the way, once p writes its access-log line, which that handler's return writes just before
-// net/http ends the context, the one of the three that comes before the context's end.
-//
-// underRequest says the held send is the request's own, made while its handler runs and holding
-// it, as the direct message's is, so the cut ends its context while that handler runs: for such a
-// send the test waits for that line alone and requires it to name the held send live. A send its
-// process makes on a context of its own, as the mention sender does, is named on no line, so for
-// it the release comes on whichever of the three comes first. It answers the send's idempotency
+// net/http ends the context: whichever of the three comes first. It answers the send's idempotency
 // key.
-func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string, underRequest bool) string {
+func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string) string {
 	t.Helper()
 	sends := listener.hold(listenerSend)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -8071,29 +8074,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	// Content-Length of an answer the server buffered, or the last chunk of a chunked one, which a
 	// flush leaves to finishRequest as well. A layer that set a Content-Length and put the whole body
 	// on the wire before its handler returned would let the EOF come first.
-	switch {
-	case testwait.Receive(t, "POST "+path+" to return after its cancellation", answered):
-		if underRequest {
-			t.Fatalf("POST %s was answered while the listener held its send under %s", path, held.subject)
-		}
-	case underRequest:
-		line := testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (string, bool) {
-			lines := p.logLines(ended...)
-			if len(lines) == 0 {
-				return "", false
-			}
-			return lines[len(lines)-1], true
-		})
-		switch named := groupCancelLogFields(line)["sends."+held.subject]; named {
-		case "live":
-		case "ended":
-			t.Fatalf("Dispatch's listener call for %s ended with its request's context (POST %s from %s): %s", held.subject, path, remote, line)
-		case "":
-			t.Fatalf("Dispatch's line that the context of POST %s from %s ended names no send under %s, which the listener holds: its recorder missed the send: %s", path, remote, held.subject, line)
-		default:
-			t.Fatalf("Dispatch's listener call for %s ended with its own context's error %q, which is not its request's end (POST %s from %s): %s", held.subject, named, path, remote, line)
-		}
-	default:
+	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
 			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
 			return logged, logged
@@ -8119,12 +8100,13 @@ func sweepPastGiveUp(t *testing.T) time.Duration {
 }
 
 // A request cut off after its commit - a closed tab, a front door's pod roll - must not take the
-// send it was making with it: the direct message and the mention each reach their session once
-// and read sent, with no Retry. Only the request's own send can deliver them. Nothing back-dates
-// an attempt, and the one timer that sends an attempt whose claim has lapsed
-// (model.DeliveryClaimLapse, a minute), the delivery sweep, makes no pass in these processes before
-// the row gives up. The direct message's claim can lapse while its send is held: nothing renews it
-// during the one try, and Dispatch can take longer than the lease to have the cancellation.
+// send its write committed with it: the direct message and the mention each reach their session
+// once and read sent, with no Retry. Neither request sends anything itself: each write commits a
+// delivery intent, and the outbox's relay sends it after the commit, on a context of its own in
+// whichever process holds the publisher hold, so no cut request can end that send. Only that send
+// can deliver them: the relay renews its claim on the attempt while it holds the hold
+// (outbox/intents_claims.go), so no adoption pass takes the held attempt, and the delivery sweep
+// sends no delivery (api/delivery_sweep.go).
 func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -8142,9 +8124,9 @@ func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testin
 	issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then cut off", "spec")
 
 	direct := cancelOnceHeld(t, pair.a, listener, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
-		`{"body":"Cut off after its commit","delivery":"steer"}`, true)
+		`{"body":"Cut off after its commit","delivery":"steer"}`)
 	mention := cancelOnceHeld(t, pair.a, listener, "/api/v1/issues/"+issue+"/comments",
-		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID), false)
+		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
 	requireDeliveredOnce(t, pair, listener, 15*time.Second,
 		messageDelivery("the direct message", direct),
 		mentionDelivery("the mention", mention),
@@ -8191,10 +8173,10 @@ func sendDuringTakeOver(t *testing.T, p *dispatchProcess, database *store.Store,
 	return takeOverDeliveries(t, database, messageBody, commentBody)
 }
 
-// requireWaitingOutTheTakeOver waits up to ten seconds for both deliveries' senders to be waiting
-// out the take-over: each attempt is still pending under a claim, and the session has been read
-// at least five times during the take-over - the two first resolutions and at least three tries
-// after them.
+// requireWaitingOutTheTakeOver waits up to ten seconds for the relay to be waiting out the
+// take-over for both deliveries: each attempt is still pending under a claim, and the session has
+// been read at least five times during the take-over - the two first tries and at least three
+// tries after them.
 func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener *fakeListener, deliveries ...deliveryUnderTest) {
 	t.Helper()
 	claimed := func(delivery deliveryUnderTest) bool {
@@ -8221,17 +8203,18 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 			for _, delivery := range deliveries {
 				t.Errorf("%s reads %v", delivery.what, delivery.attempts(t, database))
 			}
-			t.Fatalf("the senders were not waiting out the take-over within 10s: %d reads of the session during it, "+
+			t.Fatalf("the relay was not waiting out the take-over within 10s: %d reads of the session during it, "+
 				"want at least 5 with every attempt pending under its claim", listener.readsDuringTakeOver(resumeSession.SessionID))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// quickTakeoverWindow is how long a sender keeps trying a listener being replaced in the subtest
-// that only waits that window out (DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW), in place of the
-// twelve seconds a deployment runs (api's listenerTakeoverWindow). The subtests that drive a
-// take-over keep the twelve seconds: their senders' tries are paced against it.
+// quickTakeoverWindow is how long the relay keeps trying a send a listener being replaced answers
+// "no live session" in the subtest that only waits that window out
+// (DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW), in place of the twelve seconds a deployment runs (api's
+// listenerTakeoverWindow, counted from the relay's first try of the intent). The subtests that
+// drive a take-over keep the twelve seconds: the relay's tries are paced against it.
 const quickTakeoverWindow = time.Second
 
 // While the active listener is replaced, its successor refuses connections, then answers 503
@@ -8242,31 +8225,29 @@ const quickTakeoverWindow = time.Second
 // never knows waits the take-over window out as well, and is then queued rather than failed "no
 // live session": since R5 (dispatch://INFRA-3740), Dispatch queues it on that session's own
 // subject, so a released Legion role that comes back under the id reads it from its consumer.
-// And a process killed while it waits leaves its attempts pending under the claim it renewed
-// last, which the other process's delivery sweep sends.
+// Its create answers the relay's outcome where the relay has one within a second and `pending`
+// otherwise (dispatch://INFRA-7343, R5), so the queued state is read off the attempt row.
+// And the publisher hold's holder killed while its relay waits leaves its attempts pending under
+// the claim it renewed last, which the other process's relay sends once it has taken the hold.
 func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	t.Run("sent during the take-over", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
-		// No attempt here is back-dated, so the delivery sweep owes none and only each request's
-		// own sender can deliver.
+		// No attempt here is back-dated and no process is killed, so the relay of the process that
+		// holds the publisher hold is the one sender (dispatch://INFRA-7343).
 		pair := startPair(t, listener.processEnv())
 		project := uniqueProjectKey(t, "TKO")
 		pair.a.createProject(t, project, "Listener take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
 
-		// A sender tries at once, then 0.25, 0.75, 1.75, 3.75, 5.75 and 7.75 s after its first try
-		// (takeoverRetry), and each try sends only once its own registry read found the session, so a
-		// try meets the send-only 503 only when its read and its send both fall in that phase. From
-		// 1.75 s on two reads are two seconds and a try apart, which a 2.5 s span holds only while
-		// every try is quick. So the starting gate holds that phase until a send under each
-		// delivery's key has met the 503, with 2.5 s as its least span. A sender's first try after
-		// 2 s meets it, at most two seconds and a try after its last; the listener then holds no
-		// session for 1.5 s from the later of 4.5 s and the gate's opening, and a sender's next try
-		// lands at most two seconds and a try after that. That is about 8 s after the take-over
-		// began, later by as much as the gate opened past 4.5 s, against the row's 10 s bound, which
-		// begins once both deliveries are stored.
+		// The relay tries at once, then backs off by 1, 2 and 4 s after failed tries
+		// (recordIntentRetry), so the next tries start about 1, 3 and 7 s after the first.
+		// The take-over refuses connections for 1 s, answers 503 on every route for 1 s,
+		// and then answers 503 on sends for at least 2.5 s. The starting gate keeps that
+		// phase open until both delivery keys have met it, even if a try starts late.
+		// The listener then holds no session for 1.5 s. After storing both deliveries, the
+		// row waits up to 10 s and checks that the relay sent each once.
 		listener.holdStartingGate()
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "sent during a take-over")
@@ -8307,18 +8288,32 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 			`{"body":"To nobody","delivery":"steer"}`, http.StatusCreated), &message); err != nil {
 			t.Fatalf("decode the message: %v", err)
 		}
-		took := time.Since(started)
-		if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 || message.Deliveries[0].State != "queued" ||
-			message.Deliveries[0].EnvelopeID == nil || message.Deliveries[0].Error != nil ||
-			message.Deliveries[0].SessionID != "never-known" {
-			t.Fatalf("deliveries = %#v, want attempt 1 queued for never-known, naming its envelope and no error",
+		if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 ||
+			(message.Deliveries[0].State != "queued" && message.Deliveries[0].State != "pending") ||
+			message.Deliveries[0].Error != nil || message.Deliveries[0].SessionID != "never-known" {
+			t.Fatalf("deliveries = %#v, want attempt 1 for never-known queued or still pending, with no error",
 				message.Deliveries)
 		}
-		if took > 15*time.Second {
-			t.Fatalf("the send to a session the listener never knows answered %v after it was made, want within 15s: "+
-				"it waits out the %v take-over window and settles queued", took, quickTakeoverWindow)
-		}
+		// The create commits the attempt and its delivery intent and waits a second for the
+		// relay's outcome (dispatch://INFRA-7343, R5), and the relay waits the take-over window
+		// out before it settles: the answer is `pending` where that window outlasts the wait, and
+		// the row reads queued, naming its envelope, once the relay has settled it.
 		gone := messageDelivery("the message to nobody", message.ID+":steer")
+		type attemptRead struct{ state, envelope string }
+		var read attemptRead
+		testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "attempt 1 of "+gone.what+" to leave pending", func() bool {
+			if err := pair.database.Pool.QueryRow(context.Background(), `
+				select state, coalesce(envelope_id, '') from message_deliveries where message_id = $1 and attempt = 1
+			`, message.ID).Scan(&read.state, &read.envelope); err != nil {
+				t.Fatalf("read attempt 1 of %s: %v", gone.what, err)
+			}
+			return read.state != "pending"
+		})
+		if took := time.Since(started); read.state != "queued" || read.envelope == "" || took > 15*time.Second {
+			t.Fatalf("%s reads attempt 1 %s naming the envelope %q %v after the send was made, want it queued "+
+				"naming its envelope within 15s: the relay waits the %v take-over window out and settles it queued",
+				gone.what, read.state, read.envelope, took, quickTakeoverWindow)
+		}
 		if states := gone.attempts(t, pair.database); !slices.Equal(states, []string{"1:queued"}) {
 			t.Fatalf("%s reads %v, want attempt 1 alone, queued", gone.what, states)
 		}
@@ -8332,7 +8327,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 				held = append(held, stored.item.EventID+" under "+stored.item.DedupeKey)
 			}
 		}
-		want := *message.Deliveries[0].EnvelopeID + " under " +
+		want := read.envelope + " under " +
 			contracts.AgentSendDedupeKey("never-known", message.ID+":steer")
 		if !slices.Equal(held, []string{want}) {
 			t.Fatalf("the stream holds %q on %s, want the one envelope attempt 1 names, %q", held, subject, want)
@@ -8342,6 +8337,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Run("killed during the wait", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "TKK")
 		pair.a.createProject(t, project, "Killed during a take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then killed", "spec")
@@ -8349,10 +8345,9 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		listener.takeOver(time.Hour, 0, 0, 0)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "killed during a take-over")
 		requireWaitingOutTheTakeOver(t, pair.database, listener, direct, mention)
-		pair.a.kill(t)
+		holder.kill(t)
 		listener.endTakeOver()
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait, direct, mention)
+		requireDeliveredOnce(t, pair, listener, relayWait, direct, mention)
 	})
 }
 

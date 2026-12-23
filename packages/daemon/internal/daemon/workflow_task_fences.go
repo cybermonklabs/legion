@@ -210,15 +210,12 @@ func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, iss
 	return entry != 0 && now == entry && merger.Entry.Given != "" && merger.Ref.Generation() == issue.Generation, nil
 }
 
-// lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
-// read-only transaction: a look's task holds only while the check is open, it is the check look
-// names, look is its current look and is open, the issue is out of the workflow, and lookID is
-// non-empty and matches the check's current look id (record.ReadLookHolds, record.LookHolds).
-func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look supervise.CheckLook, lookID string) (bool, error) {
+// lookHolds fences a saved delivery on the claim's reporting role as well as the current look.
+func (w *workflowRuntime) lookHolds(ctx context.Context, key string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error) {
 	var holds bool
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		holds, err = record.ReadLookHolds(ctx, w.records, tx, key, look, lookID)
+		holds, err = record.ReadLookHolds(ctx, w.records, tx, key, role, look, lookID)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read %s for the production check look of its task: %w", key, err)

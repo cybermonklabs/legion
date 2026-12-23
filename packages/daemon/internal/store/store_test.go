@@ -839,7 +839,8 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 
 // migrateThrough applies each embedded migration whose stamp is at most version and returns the
 // count applied. It builds a stamp-bounded fixture, not a shipped release, and does not undo any
-// higher-stamped migration already applied.
+// higher-stamped migration already applied. Passing the prefix to Migrate as a set lets it read
+// recorded versions once, while still applying each missing migration in its own transaction.
 func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
@@ -847,18 +848,15 @@ func migrateThrough(t *testing.T, store *Store, version int) int {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	applied := 0
-	for _, migration := range all {
+	for i, migration := range all {
 		if migration.Version > version {
+			all = all[:i]
 			break
 		}
-		ran, err := store.apply(ctx, migration)
-		if err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-		if ran {
-			applied++
-		}
+	}
+	applied, err := store.pool.pg.Migrate(ctx, all)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return applied
 }
@@ -927,6 +925,11 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 		}
 	}
 }
+
+// startFreshVersion names the migration that adds plan_tasks.start_fresh:
+// record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
+// it first (applyVersion).
+const startFreshVersion = 20261222023602
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

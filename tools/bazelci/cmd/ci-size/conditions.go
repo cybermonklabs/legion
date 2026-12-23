@@ -10,14 +10,6 @@ import (
 	actionlint "github.com/sjawhar/legion/tools/bazelci/internal/actionlintexpr"
 )
 
-// R1's trace: each `if:` of ci.yaml and of each workflow it calls, with each input read as the
-// expression the calling job passes, each env value as the expression of the nearest env: that
-// sets it, and each key of a computed matrix as the matrix's expression, until nothing changes. A
-// condition that reads a matrix value holding an expression the trace does not put in, such as
-// one nested in an object-valued entry, is REVIEW at least: the trace cannot vouch for it.
-
-// reviewedConditions are the forms R1 allows, each matched as a whole: they decide whether a job
-// runs at all, never which tests it runs.
 var reviewedConditions = []struct{ form, scope, reason string }{
 	{"needs.gate.outputs.decision == 'check'", "any job, in either operand order, joined to the condition by && and || alone, as inside an event guard such as (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check'); under a negation it fails", "the gate's decision: gate.py's decide_run writes draft, held, stale or check from the draft flag, the current head, merge-window:held and the runs at that head, and reads no approval, changed file or selection"},
 	{"needs.targets.outputs.reach-<job>", "its class's jobs; where CI_EXEMPT_RIG_JOB names a job, the rig class's in the rig image job and the named rig job alone", "the planning job's output for one class: true where the class's legs hold a requested test or an assigned build; read in another class's job, it fails"},
@@ -31,11 +23,9 @@ func parseExpr(src string) (actionlint.ExprNode, error) {
 	return n, nil
 }
 
-// An expression may span lines, as GitHub's reader takes it.
 var wholeExpr = regexp.MustCompile(`(?s)^\s*\$\{\{\s*(.*?)\s*\}\}\s*$`)
 var someExpr = regexp.MustCompile(`(?s)\$\{\{\s*(.*?)\s*\}\}`)
 
-// bare is a YAML value as an expression: the expression it holds, or a string literal.
 func bare(v any) string {
 	switch x := v.(type) {
 	case nil:
@@ -62,7 +52,6 @@ func bare(v any) string {
 	return "''"
 }
 
-// condition is a raw `if:` as an expression: a string without ${{ }} is an expression too.
 func condition(v any) string {
 	if s, ok := v.(string); ok && !strings.Contains(s, "${{") {
 		return s
@@ -70,13 +59,12 @@ func condition(v any) string {
 	return bare(v)
 }
 
-// scope is what a traced condition reads its references from.
 type scope struct {
-	inputs         map[string]string // nil for ci.yaml, whose inputs are the event's
+	inputs         map[string]string
 	envs           []map[string]any
-	matrix         map[string]string   // key to expression; "*" to the whole context's, which a key not listed reads
-	untracedKeys   map[string]bool     // matrix keys whose values hold an expression the trace does not put in; "*" for every key
-	untracedInputs map[string][]string // inputs whose passed expression reads such a matrix value: those reads
+	matrix         map[string]string
+	untracedKeys   map[string]bool
+	untracedInputs map[string][]string
 }
 
 func deref(n actionlint.ExprNode) (root string, props []string, ok bool) {
@@ -95,16 +83,12 @@ func deref(n actionlint.ExprNode) (root string, props []string, ok bool) {
 	return "", nil, false
 }
 
-// pass is what the passes of one trace share: each key of a computed matrix read, each read of a
-// matrix value the trace does not follow, and the caller expressions put in for an input, which
-// the caller already traced in its own scope, so that a later pass leaves them as they are.
 type pass struct {
 	matrixHit []string
 	untraced  []string
 	final     map[actionlint.ExprNode]bool
 }
 
-// substitute makes one pass of replacements.
 func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode, bool) {
 	if ps.final[n] {
 		return n, false
@@ -159,7 +143,6 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 			}
 		}
 		if stop {
-			// The chain's receivers are this same read, shorter: one record of it is enough.
 			return n, false
 		}
 	}
@@ -175,8 +158,6 @@ func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode
 	case *actionlint.ArrayDerefNode:
 		return &actionlint.ArrayDerefNode{Receiver: sub(x.Receiver)}, changed
 	case *actionlint.IndexAccessNode:
-		// A context's index that is not a string literal stays as written: replacing the
-		// references inside it could turn it into a literal that the next pass resolves.
 		if root, _, _ := chain(x.Operand); contexts[root] {
 			if _, literal := x.Index.(*actionlint.StringNode); !literal {
 				return &actionlint.IndexAccessNode{Operand: sub(x.Operand), Index: x.Index}, changed
@@ -261,9 +242,6 @@ func isString(n actionlint.ExprNode, want string) bool {
 	return ok && s.Value == want
 }
 
-// reviewed matches a reviewed form as a whole; reach holds the reach outputs that the condition's
-// job may read. The gate comparison matches where positive says it stands joined to the condition
-// by && and || alone, so that it can only let the job run on a check decision.
 func reviewed(n actionlint.ExprNode, reach []string, positive bool) (string, bool) {
 	if x, ok := n.(*actionlint.CompareOpNode); ok && positive && x.Kind == actionlint.CompareOpNodeKindEq &&
 		(isRef(x.Left, "needs.gate.outputs.decision") && isString(x.Right, "check") ||
@@ -278,8 +256,6 @@ func reviewed(n actionlint.ExprNode, reach []string, positive bool) (string, boo
 	return "", false
 }
 
-// reachOutputs gives the reach outputs that job id's condition may read: its own class's, and in
-// a rig image job of the rig job that exempt names, the rig class's.
 func reachOutputs(jobs map[string]any, id, exempt string) []string {
 	out := []string{"reach-" + strings.ToLower(id)}
 	if rigImageJobs(jobs, exempt)[id] {
@@ -292,7 +268,6 @@ var changedFiles = map[string]bool{"files": true, "commits": true, "filter": tru
 
 var contexts = map[string]bool{"inputs": true, "env": true, "needs": true, "matrix": true, "steps": true, "jobs": true}
 
-// judge classifies a traced condition: its failures, and what it reads that a reviewer reads.
 func judge(n actionlint.ExprNode, reach []string) (fails, reviews []string) {
 	add := func(list *[]string, s string) {
 		for _, x := range *list {
@@ -331,7 +306,6 @@ func judge(n actionlint.ExprNode, reach []string) (fails, reviews []string) {
 	return fails, reviews
 }
 
-// judgeChain reads one reference.
 func judgeChain(n actionlint.ExprNode, fail, review func(string)) {
 	root, props, ok := chain(n)
 	for _, p := range props {
@@ -357,8 +331,6 @@ func judgeChain(n actionlint.ExprNode, fail, review func(string)) {
 	}
 }
 
-// chain reads a reference: its root and properties, ok false when an index is not a string
-// literal.
 func chain(n actionlint.ExprNode) (string, []string, bool) {
 	switch x := n.(type) {
 	case *actionlint.VariableNode:
@@ -407,8 +379,6 @@ type traced struct {
 	tag, place, text, reason string
 }
 
-// matrixScope reads a job's matrix: each key whose value is an expression, or the whole matrix
-// where it is one.
 func matrixScope(job map[string]any) map[string]string {
 	out := map[string]string{}
 	switch m := ciruns.Map(job["strategy"])["matrix"].(type) {
@@ -424,10 +394,6 @@ func matrixScope(job map[string]any) map[string]string {
 	return out
 }
 
-// untracedKeys gives the keys of a job's matrix whose values hold an expression that matrixScope
-// does not give whole: one nested in an axis's list or objects, one in an include entry, and a
-// string that traceable refuses. "*" stands for every key where include, or the whole matrix, is
-// such an expression, since it can set any key.
 func untracedKeys(job map[string]any, sc scope, ats []evalAt) map[string]bool {
 	out := map[string]bool{}
 	m := ciruns.Map(job["strategy"])["matrix"]
@@ -462,11 +428,6 @@ func untracedKeys(job map[string]any, sc scope, ats []evalAt) map[string]bool {
 	return out
 }
 
-// traceable says whether bare's expression for a string stands for all of it: the patterns take
-// each ${{ in it, what bare makes of them parses, and no value that the count's normalise step
-// (literal) gives it at any of ats holds ${{. Checking what is left, not what matched, keeps a
-// form the patterns miss from passing as traced; checking the value keeps the trace and the count
-// to one rule.
 func traceable(s string, sc scope, ats []evalAt) bool {
 	if strings.Contains(someExpr.ReplaceAllString(s, ""), "${{") {
 		return false
@@ -482,14 +443,11 @@ func traceable(s string, sc scope, ats []evalAt) bool {
 	return true
 }
 
-// evalAt is one event, with one combination of the inputs a dispatch can carry, at which the
-// count reads a value.
 type evalAt struct {
 	event string
 	combo map[string]any
 }
 
-// evalAts gives each event of ci.yaml with each of its input combinations, as countJobs reads them.
 func evalAts(g *ciruns.Graph) []evalAt {
 	var out []evalAt
 	for _, event := range eventsOf(g) {
@@ -504,7 +462,6 @@ func evalAts(g *ciruns.Graph) []evalAt {
 	return out
 }
 
-// conditions traces every `if:` of ci.yaml and of the workflows it calls, through each call.
 func conditions(g *ciruns.Graph) []traced {
 	var out []traced
 	ats := evalAts(g)
@@ -537,8 +494,6 @@ func conditions(g *ciruns.Graph) []traced {
 	return out
 }
 
-// stepName names a step in a place, and in an advisorySteps entry: by its name, else its id, else
-// its place in the job.
 func stepName(step map[string]any, i int) string {
 	if name := ciruns.Str(step["name"]); name != "" {
 		return name

@@ -128,10 +128,14 @@ func (r jjRead) withRevset(verb, revset, template string) (string, error) {
 // reached at the operation that made it, such as a fetch or import that brought it into the clone.
 // Every other candidate counts as work, including one made by a snapshot, a commit or `jj new`.
 // jj's evolution log names the operation that made each commit (`jj evolog`), and at_operation
-// reads origin's refs as they stood at it. A candidate the log names no operation for counts: jj
-// renders an entry whose operation it does not hold as an error in the operation's place, never as
-// an id. r is the read's jj (jjRead); every command here is --ignore-working-copy, after the read's
-// one snapshot.
+// reads origin's refs as they stood at it. jj's initial Git import records no synthetic
+// predecessors, so its commits have no evolution operation. For those candidates, origin's refs
+// at that import can still prove they were fetched. Only an import directly after the initial
+// workspace's creation, whose parent is the root operation, and whose recorded command is
+// the clone's `jj git init --colocate` supplies that proof. Pruning can reparent a later import
+// onto that workspace operation, so its graph shape alone does not establish initial provenance. Without proof the candidate counts as work, including
+// when operation history has been pruned. r is the read's jj (jjRead); every command here is
+// --ignore-working-copy, after the read's one snapshot.
 func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	listed, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", lessMerged(sideHeadCandidates, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
 	if err != nil {
@@ -163,12 +167,28 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 			madeBy[id] = op
 		}
 	}
+	var initialImport string
+	if slices.ContainsFunc(candidates, func(id string) bool { return madeBy[id] == "" }) {
+		imports, err := r.run(r.command("op", "log", "-R", r.dir, "--ignore-working-copy", "--no-graph", "-T", `if(description == "import git refs" && attributes.contains(" git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`)...)
+		if err != nil {
+			return nil, fmt.Errorf("read the initial Git import: %w", err)
+		}
+		for _, id := range OutputLines(imports) {
+			if !operationID.MatchString(id) {
+				return nil, fmt.Errorf("jj answered %q for a Git import, not an operation id", id)
+			}
+			initialImport = id
+		}
+	}
 	var ops []string
 	byOp := map[string][]string{}
 	for _, id := range candidates {
 		op := madeBy[id]
 		if op == "" {
-			continue
+			op = initialImport
+			if op == "" {
+				continue
+			}
 		}
 		if _, seen := byOp[op]; !seen {
 			ops = append(ops, op)
@@ -290,8 +310,9 @@ func leftBehindRevset(mergedHead string) string {
 // a role made of the head itself with `jj edit`: that commit holds the merged pull request's
 // change, not one of this workspace's, so the read answers it unchanged. With no head that command
 // does not run. Then the read lists the side heads the clone made, which jj's evolution log and
-// origin's refs at each one's making tell from a commit a fetch left visible, in at most three
-// commands, two of them only where a side head is visible (ownSideHeads). The next command lists
+// origin's refs at each one's making tell from a commit a fetch left visible (ownSideHeads).
+// Where jj's initial import omitted evolution records, the read also finds that import's
+// operation to check its origin refs. The next command lists
 // the work. It answers the working copy's commit, whether that commit holds a change, and every
 // work commit (workRevsetWith, lessMerged), newest first. Each command whose revision names every
 // side head (the evolution log, the query of origin at their making, the work list and its
@@ -401,8 +422,15 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 // here, though the ordinary read leaves it out: after origin rewrote or deleted a branch and a
 // role fetched, jj keeps the branch's old commits visible with no bookmark
 // (git.abandon-unreachable-commits = false), and this read does not distinguish them from a side
-// head a role made. A pod whose disk holds such commits is kept until a role runs again and the
-// ordinary read applies.
+// head a role made. So a pod whose disk holds such commits is kept, never deleted, wherever the
+// daemon asks for this read: the release of a pod no claim owns holds it as unowned_unpushed_work,
+// the idle release as unpushed_work, and an update round keeps it and ends with no replacement,
+// whatever drift opened the round (internal/daemon's roundKeeps). The daemon asks for this read of
+// a pod a pause's hold stands over unused, and of a pod in which a project's pause stopped a role
+// for as long as that pod runs, however many roles of the issue have run since (internal/daemon's
+// roundClock.needsAllHeads, pods.IdleView.PauseStopCovers). So a pod in which a pause stopped a
+// role, and whose disk holds such a commit, stays until an act that does not wait for this read,
+// such as a close of the issue's tree, takes it.
 //
 // mergedHeads, refused before any command as ReadWork refuses them (CheckMergedHeads), are left out
 // with their ancestors from both halves, for the reason lessMerged gives: from jj's (allWorkRevset
