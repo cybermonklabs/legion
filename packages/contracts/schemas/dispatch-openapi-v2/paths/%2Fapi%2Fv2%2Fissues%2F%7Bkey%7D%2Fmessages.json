@@ -163,7 +163,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/MessageWithTreesWithWriteAdvice"
+              "$ref": "#/components/schemas/IssueMessageResponseWithWriteAdvice"
             }
           }
         }

@@ -99,7 +99,7 @@ func (r *cmRun) apply(s cmStep) {
 		r.log("%s's re-read finds %s", cmComments[s.comment], r.names(r.tries[s.comment].read.found))
 	case cmRereadAnswers, cmRereadFails:
 		try := r.tries[s.comment]
-		delete(r.tries, s.comment)
+		r.tries[s.comment] = nil
 		answer := cmReadAnswer{claims: try.read.found}
 		if s.kind == cmRereadFails {
 			r.readFailures++
@@ -116,7 +116,7 @@ func (r *cmRun) apply(s cmStep) {
 		r.runTry(r.tries[s.comment])
 	case cmTryAnswers:
 		try := r.tries[s.comment]
-		delete(r.tries, s.comment)
+		r.tries[s.comment] = nil
 		try.g.tried = true
 		try.g.ended = nil
 		if try.took && try.answer.waits {
@@ -173,12 +173,16 @@ func (r *cmRun) apply(s cmStep) {
 			if r.cmRefreshWrites(*row, claim.claimedAt) {
 				row.claim = now
 				stmt.written = append(stmt.written, mentionClaim{key: claim.key, claimedAt: now})
-				names = append(names, claim.key.comment)
+				if r.tracing {
+					names = append(names, claim.key.comment)
+				}
 			}
 		}
-		slices.Sort(names)
 		stmt.wrote = true
-		r.log("the refresh's statement commits, writing %s on %v", r.name(now), names)
+		if r.tracing {
+			slices.Sort(names)
+			r.log("the refresh's statement commits, writing %s on %v", r.name(now), names)
+		}
 	case cmRefreshFailsUncommitted:
 		r.outages++
 		r.log("the refresh's statement fails before it commits: it writes nothing")
@@ -212,7 +216,7 @@ func (r *cmRun) apply(s cmStep) {
 		r.sweepClaims(s.comment)
 	case cmSweepHandsOver:
 		sweep := r.sweeps[s.comment]
-		delete(r.sweeps, s.comment)
+		r.sweeps[s.comment] = nil
 		r.log("the delivery sweep hands %s, claim %s, to the sender", cmComments[s.comment], r.name(sweep.item.claimed))
 		r.sender.enqueue(context.Background(), sweep.item)
 		r.settle()
@@ -220,15 +224,7 @@ func (r *cmRun) apply(s cmStep) {
 	if r.fault != "" {
 		return
 	}
-	if !slices.Contains(r.broke, "stale") {
-		r.checkClaims()
-	}
-	if !slices.Contains(r.broke, "dropped") {
-		r.checkDropped()
-	}
-	if !slices.Contains(r.broke, "unnamed") {
-		r.checkHeldReport()
-	}
+	r.checkStep()
 }
 
 // refreshG is the refresh's goroutine.
@@ -259,14 +255,14 @@ func (r *cmRun) enabled() []cmStep {
 	if r.ended() || r.fault != "" {
 		return nil
 	}
-	var steps []cmStep
+	steps := r.choices[:0]
 	if !r.rows[1].committed {
 		steps = append(steps, cmStep{kind: cmCommit, comment: 1})
 	}
 	mayFail := r.readFailures < r.v.readFailures
 	// Time moves on only while nothing that began a slot ago is still to end, and while no
 	// goroutine waits for the lock and no hand-off waits, which take less than a slot.
-	waits := len(r.sweeps) > 0
+	waits := r.sweeps[0] != nil || r.sweeps[1] != nil
 	for i, g := range r.gs {
 		if g.lock != nil {
 			steps = append(steps, cmStep{kind: cmLockRuns, g: i})
@@ -339,5 +335,6 @@ func (r *cmRun) enabled() []cmStep {
 			steps = append(steps, cmStep{kind: cmSweepClaims, comment: c})
 		}
 	}
+	r.choices = steps
 	return steps
 }

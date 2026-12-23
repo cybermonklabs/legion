@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// migrationNamesRead is bus.StreamConsumerNamesSubject written out, so a change to the constant
+// fails this test rather than moves it along.
+const migrationNamesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
+
 // The read of a page of the notification stream's consumer names is in Listener's and Dispatch's
 // grants, and so in ListenerHost and WebhookListener, which are built on Listener, and in no other
 // set: not Host, a session's set or Edge. On one server that holds each user to its grant as

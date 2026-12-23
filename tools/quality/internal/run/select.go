@@ -53,7 +53,6 @@ func Select(t Tool, env Env, changes []gitx.Change) (base, head []string, whole 
 	return base, head, whole, nil
 }
 
-// ofClasses is the paths whose class at side is one of classes, in their order.
 func ofClasses(env Env, side string, paths, classes []string) ([]string, error) {
 	got, err := env.Classes(side, paths)
 	if err != nil {

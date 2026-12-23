@@ -75,6 +75,7 @@ go_library(
         "project_scope.go",
         "proxy_port.go",
         "publish_in_process.go",
+        "raise_holder_epochs.go",
         "recipients.go",
         "registration_memory.go",
         "registration_path.go",
@@ -177,6 +178,7 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -677,6 +679,11 @@ go_test(
         "role_claim_stamp_test.go",
         "role_claim_sweep_route_test.go",
         "role_claim_unreadable_test.go",
+        "role_epoch_answers_test.go",
+        "role_epoch_frames_test.go",
+        "role_epoch_helpers_test.go",
+        "role_epoch_raise_test.go",
+        "role_epoch_routes_test.go",
         "role_frame_test.go",
         "role_grant_guard_test.go",
         "role_handoff_copy_behind_test.go",
@@ -1116,7 +1123,10 @@ go_test(
         "go",
         "source_tree",
     ],
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
 )
 
 # WRITER_INVENTORY, in listener_test's race binary (shared), with the declared go and module proxy
