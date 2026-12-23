@@ -29,17 +29,18 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	pooled, err := p.pool.Acquire(ctx)
+	cut, atCut := asof.CutFrom(ctx)
+	source := p.pgxFor(ctx)
+	var bindAt *asof.Cut
+	if atCut {
+		source, bindAt = p.pool, &cut
+	}
+	pooled, err := source.Acquire(ctx)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
 	release := poolguard.Hold(ctx)
 	conn := pooled.Conn()
-	cut, atCut := asof.CutFrom(ctx)
-	var bindAt *asof.Cut
-	if atCut {
-		bindAt = &cut
-	}
 	if err := prepareOneTrip(ctx, conn, statements, rewrites, bindAt); err != nil {
 		pooled.Release()
 		release()
