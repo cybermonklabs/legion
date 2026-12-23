@@ -292,7 +292,6 @@ go_test(
     ],
 )
 
-# Test PostgreSQL wire accounting and clock readings on fixed inputs.
 # gazelle:exclude pgclock_test.go
 # gazelle:exclude pgwire_test.go
 # keep
