@@ -2842,9 +2842,10 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 // the stream refused, as still in process, a send of the same call that nothing had answered
 // (ErrUnacknowledged).
 type StoredAck struct {
-	Sequence  uint64
-	Duplicate bool
-	Resent    bool
+	Sequence        uint64
+	Duplicate       bool
+	Resent          bool
+	copiedFileBytes int
 }
 
 // PublishStoredAck publishes item to the notification stream on subject, under Nats-Msg-Id msgID,
@@ -2886,23 +2887,14 @@ func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, it
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header())
 }
 
-// PublishStoredEachWithin retains the envelope only on the notification stream. A nonzero TTL
-// shortens its broker lifetime; a refusal of that TTL fails the publish.
-func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, ttl time.Duration, published func(string, bool, bool)) (uint64, error) {
-	header := nats.Header{nats.ExpectedStreamHdr: {Stream}}
-	if ttl != 0 {
-		header.Set("Nats-TTL", ttl.String())
-	}
-	msgID := ""
-	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
-		msgID = item.DedupeKey
-	}
-	ack, err := c.publishAckOnAs(ctx, item, true, header, msgID)
+func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
+	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
+	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
 	if err != nil {
 		return 0, err
 	}
 	if published != nil {
-		published(item.Topic, ack.Duplicate, ack.Resent)
+		published(item.Topic, ack.Duplicate, ack.Resent, ack.copiedFileBytes)
 	}
 	return ack.Sequence, nil
 }
@@ -2955,7 +2947,12 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg)
+	ack, err := c.sendStoredWithin(ctx, msg)
+	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
+		// A file-backed JetStream record stores its 22-byte header, four-byte NATS header length and eight-byte checksum.
+		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
+	}
+	return ack, err
 }
 
 // ErrUnacknowledged is wrapped by the error of a stored publish that failed and may still have put
@@ -3098,7 +3095,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, msg)), mayHold)
 	}
-	if msg.Header.Get(nats.ExpectedStreamHdr) == Stream && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
+	if msg.Header.Get(nats.ExpectedStreamHdr) != "" && (ack == nil || ack.Stream != expected || ack.Sequence == 0) {
 		return StoredAck{}, fmt.Errorf("%w: missing %s stream sequence for %q", ErrUnacknowledged, expected, msg.Subject)
 	}
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil

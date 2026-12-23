@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -20,7 +21,7 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 		t.Run(tc.event, func(t *testing.T) {
 			t.Parallel()
 			rig := newCILaneRig(t, nil, WithCICopies(true))
-			setCICopyTTL(t, rig.js)
+			addCopyStream(t, rig.js, 12*time.Hour)
 			stored := func(t *testing.T, delivery string, withIDs bool, held int) map[string]any {
 				t.Helper()
 				raw := bodyVariant(t, githubFixtureBody(t, tc.fixture), func(body map[string]any) {
@@ -39,9 +40,13 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 				}
 				messages := rig.notificationMessages(t)
 				if len(messages) != held+2 || !contracts.IsGitHubCIReceiptSubject(messages[held+1].Subject) {
-					t.Fatalf("the notification stream holds %d messages, want the marker and receipt after %d", len(messages), held)
+					t.Fatalf("the notification stream holds %d messages, want the reference and receipt after %d", len(messages), held)
 				}
-				newest := messages[held]
+				copies := rig.streamMessages(t, "ENVOY_CI_COPIES")
+				if len(copies) != held/2+1 {
+					t.Fatalf("copy stream holds %d messages, want %d", len(copies), held/2+1)
+				}
+				newest := copies[len(copies)-1]
 				var envelope contracts.Envelope
 				if err := json.Unmarshal(newest.Data, &envelope); err != nil {
 					t.Fatal(err)
@@ -50,7 +55,7 @@ func TestAnOversizedCheckCopysMarkerKeepsTheRepositorysIDs(t *testing.T) {
 				if err := json.Unmarshal([]byte(envelope.Payload), &payload); err != nil {
 					t.Fatal(err)
 				}
-				if payload["body_omitted"] == nil || payload["delivery"] != delivery || !strings.Contains(newest.Subject, ".ci."+tc.event+".") {
+				if payload["body_omitted"] == nil || payload["delivery"] != delivery || !strings.HasSuffix(newest.Subject, "."+tc.event+".rerequested") && !strings.HasSuffix(newest.Subject, "."+tc.event+".requested") {
 					t.Fatalf("the stream holds %s on %s, want the marker of %s's copy on its ci.%s subject", envelope.Payload, newest.Subject, delivery, tc.event)
 				}
 				return payload

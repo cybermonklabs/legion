@@ -1578,6 +1578,13 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
+	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	if err != nil {
+		return relayPaused
+	}
+	if !found {
+		return rewind(relayRewindMismatch)
+	}
 	if ctx.Err() != nil {
 		return relayEnded
 	}
@@ -1731,6 +1738,15 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
 			m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason)
+			continue
+		}
+		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		if err != nil {
+			m.giveBackWithheld(sessionID, msg, err)
+			continue
+		}
+		if !found {
+			m.acknowledgeWithheld(sessionID, streamID, msg, "ci_copy_absent")
 			continue
 		}
 		if owed == "" {

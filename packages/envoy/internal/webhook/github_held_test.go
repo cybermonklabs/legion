@@ -239,7 +239,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 
 func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
-	const topic = "notifications.github.example-org.example-repo.ci.check_run.completed"
+	const topic = "envoy.ci.copies.example-org.example-repo.check_run.completed"
 	for _, row := range []struct {
 		name            string
 		heldErr         error

@@ -75,9 +75,9 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
+	startCluster := testnats.FileStoreLimit(2 << 40).StartClusterWithCallout
 	if runtime.GOOS == "linux" {
-		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
+		startCluster = testnats.FileStoreLimit(2 << 40).StartClusterWithCalloutOnMemoryFilesystem
 	}
 	cluster := startCluster(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
@@ -147,6 +147,10 @@ func madeLines() []string {
 		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 		"made stream OBJ_envoy_intake_bodies",
+		"made stream ENVOY_CI_COPIES",
+		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
+		"made stream ENVOY_CI_RECEIPTS",
+		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 	}
 }
 
@@ -213,6 +217,10 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"stream OBJ_envoy_intake_bodies is missing",
+		"stream ENVOY_CI_COPIES is missing",
+		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
+		"stream ENVOY_CI_RECEIPTS is missing",
+		"consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
@@ -600,6 +608,8 @@ func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	for _, subject := range writes {
 		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") ||
 			strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable+".") ||
+			subject == "$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci.envoy.ci.copies.>" ||
+			subject == "$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.envoy.ci.receipts.>" ||
 			strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.IntakeDeliveriesStream+"."+topology.IntakeGitHubDurable+".") ||
 			strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.IntakeDeliveriesStream+"."+topology.IntakeSlackDurable+"."), subject)
 	}

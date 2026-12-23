@@ -19,7 +19,7 @@ func ciEventsAdmits(publish []string, subject string) bool {
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
-	created := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.MSG.GET." + stream,

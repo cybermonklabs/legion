@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"os/exec"
 	"testing"
 
@@ -54,7 +53,7 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 				}
 				return info.Config.Retention.String(), info.Config.Retention == row.want
 			})
-			ci, err := js.Publish("notifications.github.example.repo.ci.workflow_job.completed", []byte("ci"))
+			ci, err := js.Publish("notifications.github.example.repo.ci.receipt", []byte("receipt"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +65,7 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 				t.Fatalf("the review is not stored: %v", err)
 			}
 			if _, err := js.GetMsg(bus.Stream, ci.Sequence); err != nil {
-				t.Fatalf("the CI copy before %s acknowledged it: %v; want it stored", bus.ClickHouseDurable, err)
+				t.Fatalf("the CI receipt before %s acknowledged it: %v; want it stored", bus.ClickHouseDurable, err)
 			}
 			sub, err := js.PullSubscribe("", bus.ClickHouseDurable, nats.Bind(bus.Stream, bus.ClickHouseDurable))
 			if err != nil {
@@ -90,13 +89,8 @@ func TestTheListenerBinaryHoldsTheRetentionDurableAndSwitchesWhenAsked(t *testin
 					acked = acked || meta.Sequence.Stream >= ci.Sequence
 				}
 			}
-			if row.want == nats.InterestPolicy {
-				testwait.Eventually(t, "the CI copy to leave once "+bus.ClickHouseDurable+" acknowledged it", func() bool {
-					_, err := js.GetMsg(bus.Stream, ci.Sequence)
-					return errors.Is(err, nats.ErrMsgNotFound)
-				})
-			} else if _, err := js.GetMsg(bus.Stream, ci.Sequence); err != nil {
-				t.Fatalf("the CI copy under limits retention after %s acknowledged it: %v; want it stored", bus.ClickHouseDurable, err)
+			if _, err := js.GetMsg(bus.Stream, ci.Sequence); err != nil {
+				t.Fatalf("the CI receipt after %s acknowledged it: %v; want it kept by %s", bus.ClickHouseDurable, err, bus.RetentionDurable)
 			}
 			if _, err := js.GetMsg(bus.Stream, review.Sequence); err != nil {
 				t.Fatalf("the review after %s acknowledged it: %v; want it kept by %s", bus.ClickHouseDurable, err, bus.RetentionDurable)
