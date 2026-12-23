@@ -32,16 +32,10 @@ type Items interface {
 	ItemText(kind, issue, id string) (string, bool)
 }
 
-// pageOrigin stands for the dashboard's origin, which a dashboard path in an answer is read
-// against, as the browser reads it against its own, and pageOrigins is it as the one origin text
-// reads a dashboard URL of.
 const pageOrigin = "http://dispatch.invalid"
 
 var pageOrigins = text.ServerOrigins(pageOrigin, nil, nil)
 
-// issueTabLink is a link to a tab of an issue's page, which the bar draws as the issue's title: by
-// its reference (dispatch://DEMO-3/plan) or by its dashboard path (/issues/DEMO-3/plan), the tab
-// read as text reads one (text.IssueTab).
 var issueTabLink = regexp.MustCompile(`^(dispatch://|/issues/)(` + text.IssueKeyShape + `)/([a-z]+)$`)
 
 // Target is what a link names as the bar reads its href: the item a reference or a dashboard path
@@ -97,9 +91,6 @@ func (t Target) Words(items Items) string {
 	return words
 }
 
-// drawn is what the bar draws for the target (Words), and, for a target the bar draws as an issue
-// items holds - the issue, its spec or a tab of its page - that issue's key and title; "" for both
-// for any other target.
 func (t Target) drawn(items Items) (string, string, string) {
 	ref := t.ref
 	switch {
@@ -113,7 +104,6 @@ func (t Target) drawn(items Items) (string, string, string) {
 			return ref.IssueKey + " · " + statusText(status) + " · " + title, ref.IssueKey, title
 		}
 	case ref.Kind == "artifact" && ref.Session == "" && ref.IssueKey != "" && ref.ID == "spec":
-		// The bar titles a link to an issue's spec with the issue's title.
 		if _, title, found := items.IssueChip(ref.IssueKey); found {
 			return title, ref.IssueKey, title
 		}
@@ -208,9 +198,6 @@ func (t Target) Short() string {
 	return written
 }
 
-// shortSessionID is how the bar writes a session by its id where it has no title (the contracts'
-// shortSessionId): session: and its first eight characters, and the Legion daemon's identity
-// whole.
 func shortSessionID(id string) string {
 	if strings.HasPrefix(id, "legion-daemon:") {
 		return id
@@ -232,16 +219,8 @@ func statusText(status string) string {
 	return status
 }
 
-// titleHeadlineMax is how many characters of an ask's, a comment's or a message's text the bar
-// titles a link to it with (the web's TITLE_HEADLINE_MAX).
 const titleHeadlineMax = 60
 
-// itemHeadline is the title the bar gives a link to an ask, a comment or a message, from its text
-// (the web's useMarkdownHeadline): the words of the text as Dispatch reads it for display in the
-// mode of its kind (texttrees.ModeOfKind: a comment's and a message's body draw an HTML comment,
-// such as a session's footer, as nothing), on one line, a reference outside code written as its
-// short form, cut to titleHeadlineMax characters at the last space in their second half (the
-// web's textHead), or at the limit where none is there, with an ellipsis after a cut.
 func itemHeadline(kind, markdown string) string {
 	var words strings.Builder
 	plainWords(&words, pmdoc.ReadForDisplay(markdown, texttrees.ModeOfKind(kind)), false)
@@ -263,9 +242,6 @@ func itemHeadline(kind, markdown string) string {
 	return strings.TrimRightFunc(string(runes[:end]), unicode.IsSpace) + "…"
 }
 
-// plainWords writes the words of a display tree's descendants as the web's plainWords reads them:
-// a text as it reads, its references shortened outside code; an inline HTML tag as its characters;
-// and every other node a space.
 func plainWords(out *strings.Builder, node *pmdoc.Node, code bool) {
 	for _, child := range node.Children {
 		switch child.Type {
@@ -295,9 +271,6 @@ func hasMark(marks []pmdoc.Mark, name string) bool {
 	return false
 }
 
-// shortenReferences is text with each dispatch:// reference in it that names an item written as
-// its short form. The references are where the server's text package finds them
-// (text.DispatchSpans), so the punctuation that trails one stays as text around it.
 func shortenReferences(written string) string {
 	spans := text.DispatchSpans(written)
 	if len(spans) == 0 {

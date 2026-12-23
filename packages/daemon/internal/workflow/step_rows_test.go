@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rowStep is the step a phases row runs (record.PhaseRow.StepTask, StepPlace), which with the issue
-// and the role is the row's key: ("", 0) for a row of no step, (task, 0) for the retro's and the
-// merge's rows.
 type rowStep struct {
 	task  string
 	place int
 }
 
-// rolesRows is every phases row of key's role, by the step it runs, so a row of no step and the
-// retro's row, both at place 0, are two rows here.
 func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) map[rowStep]record.PhaseRow {
 	t.Helper()
 	rows := map[rowStep]record.PhaseRow{}
@@ -220,9 +215,6 @@ func TestTheRetroBesideTheMergeKeepsNoRowBesideTheImplementersStep(t *testing.T)
 	}
 }
 
-// raisedRuns runs act and answers each run of key's role whose start raised an entry in act: the
-// run of each place whose highest entry rose (record.Store.EntryRuns), a place's first entry among
-// them.
 func raisedRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, act func()) []record.Run {
 	t.Helper()
 	before := roleEntryRuns(t, pool, key, role)
@@ -236,7 +228,6 @@ func raisedRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, a
 	return raised
 }
 
-// raisedRun is the one run of raisedRuns, failing the test where act raised none or more than one.
 func raisedRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, act func()) record.Run {
 	t.Helper()
 	raised := raisedRuns(t, pool, key, role, act)
@@ -246,11 +237,6 @@ func raisedRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, ac
 	return raised[0]
 }
 
-// readsOfRole is role's row of key as the engine reads it on the walk of its run (phaseRowIn) and
-// as the completion route reads it, from the stored plan's task, the place it stands at and its
-// steps, and the phase the issue stands in (record.PhaseRowAt), with the run of the role's entry
-// each reads there (entryRunIn; record.RunPlaceAt and record.EntryRunAt, as the route's roleEntry
-// reads it), all in one transaction.
 func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (engineRow, routeRow record.PhaseRow, engineEntry, routeEntry record.Run) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -285,9 +271,6 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	return engineRow, routeRow, engineEntry, routeEntry
 }
 
-// readsTheRaisedRun fails the test unless the engine and the completion route both read role's
-// row of key as the row of the step of raised, the run whose start raised an entry of the role
-// (raisedRun), and that run's entry as the one the role stands on there.
 func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, raised record.Run, entry string) {
 	t.Helper()
 	engineRow, routeRow, engineEntry, routeEntry := readsOfRole(t, pool, engine, key, role)
@@ -332,8 +315,6 @@ func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 	t.Parallel()
 	retro, merge := record.TaskPlace{Kind: record.PlaceRetro}, record.TaskPlace{Kind: record.PlaceMerge}
-	// entered fails the test unless act raised the entry of key's role on the run of its step at
-	// place of task a, wrote the row of that step, and the engine and the route read both.
 	entered := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, at record.TaskPlace, entry string, act func()) {
 		t.Helper()
 		raised := raisedRun(t, pool, key, role, act)
@@ -411,9 +392,6 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		engine := textEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		// approves is the reviewer's completion of round n and its approval, which moves the task
-		// into its merge, failing the test where it raised an entry of the implementer's: the retro
-		// it gives beside the merge, or gave at an approval before, is a task of no phase.
 		approves := func(n int) func() {
 			return func() {
 				if raised := raisedRuns(t, pool, root.Key, claim.RoleImplementer, func() {

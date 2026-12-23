@@ -14,12 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// returnToNeedsFail is the refusal of a returnTo on what names it, as returnToRefusal writes it.
 func returnToNeedsFail(what string) string {
 	return what + " names returnTo, and only the completion of a step that failed, with the verdict fail, names the step its task returns to: send it again without returnTo; nothing was recorded"
 }
 
-// completionKeys is the key of each completion of key the intake processed, in order.
 func completionKeys(t *testing.T, h *harness, key string) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), "select event_id from processed_events where event_id like $1 order by event_id", "handoff:"+key+":%")
@@ -92,8 +90,6 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 	if want := []int{1, 2, 0}; !reflect.DeepEqual(named, want) {
 		t.Fatalf("the completions' ReturnTo = %v, want %v", named, want)
 	}
-	// The seed stands the issue on the default plan, whose one task its completion's key names
-	// (recordtest.SeedAt, answerCompletion), at entry 0 and with no commit.
 	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:0::fail"
 	if got, want := completionKeys(t, h, "LEGION-208"), []string{today, today + ":1", today + ":2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the completion keys = %q, want %q", got, want)

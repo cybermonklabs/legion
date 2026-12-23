@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The state the fixture builds (populatedState) carries two step records: LEGION-208's architect,
-// whose last call ended, and its implementer, whose call has a start and no end — the shape a
-// turn that stopped moving leaves behind.
-
-// stepsServed is the `step` of every claim view of a state body, by the call each names, and how
-// many views the body holds: the two are read apart so a body that carries no claim view at all
-// cannot pass for one whose records were stripped.
 func stepsServed(t *testing.T, body []byte) (calls []string, views int) {
 	t.Helper()
 	for _, view := range claimViews(t, body) {
@@ -50,9 +43,6 @@ func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
 	if len(wantCalls) == 0 || wantViews == 0 {
 		t.Fatalf("the fixture's state %s carries no claim view with a step record; this test proves nothing", full)
 	}
-	// A caller below deploymentRolesContract is served no worker of a role of the issue's plan
-	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds, and every pod a
-	// row places is below that contract.
 	_, olderViews := stepsServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
@@ -60,9 +50,7 @@ func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
 		remote string
 		claims []supervise.Claim
 		stall  bool
-		// roles is whether the caller is served this daemon's own body, the workers of the roles
-		// of the deployment among it.
-		roles bool
+		roles  bool
 	}{
 		{name: "a pod whose plugin is the contract before this one", remote: statePodAddr + ":41000", claims: podClaims(stallRecordContract - 1)},
 		{name: "a pod below PodUpdateContract, below every one of them", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},
@@ -100,8 +88,6 @@ func TestTheStateServedToAPodBeforeTheStallRecordContractLeavesTheNextCallersSta
 	behind := stateAsked(t, handler, statePodAddr+":41000")
 	operator := stateAsked(t, handler, "192.0.2.1:41000")
 
-	// Read through the claim views rather than as text: the settings block of this fixture
-	// carries a deployment's own `step` key, which says nothing of a claim.
 	if calls, _ := stepsServed(t, behind); len(calls) > 0 {
 		t.Fatalf("the pod before the contract was served the calls %v, want no step record: %s", calls, behind)
 	}
@@ -139,7 +125,6 @@ func TestTheOperatorsControllerClaimCarriesItsStepRecord(t *testing.T) {
 		t.Fatalf("the controller's step = %+v, want the open %s call it names with its arguments measured", view.Step, step.Tool)
 	}
 
-	// The listing an operator reads carries it as one object under `step`.
 	encoded, err := json.Marshal(OperatorClaims{Claims: []OperatorClaim{view}})
 	if err != nil {
 		t.Fatalf("marshal the operator claim list: %v", err)

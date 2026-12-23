@@ -29,12 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// reviewGitHub is GitHub's REST API for acme/widgets as a review round reads and writes it: the
-// open pull request #42 at headSHA that a completing implementer lists on its branch, and each pull
-// request's reviews, which a submission creates (POST pulls/{number}/reviews) and a retry lists
-// (GET). Each review it creates is the review App's (owedReviewApp). lose answers the next create
-// 502 after GitHub took it, as a reply lost on its way back is; posted is called inside each
-// create, before it answers.
 type reviewGitHub struct {
 	url      string
 	mu       sync.Mutex
@@ -96,9 +90,6 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 	return g
 }
 
-// create is GitHub's create of a review on pull request number: it keeps the review, with the next
-// id, the review App as its author and the state its event submits, and answers it, or answers 502
-// where lose stands. The body it was asked with is kept with the pull request's number as "pull".
 func (g *reviewGitHub) create(t *testing.T, w http.ResponseWriter, r *http.Request, number string) {
 	var asked map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
@@ -153,14 +144,12 @@ func (g *reviewGitHub) create(t *testing.T, w http.ResponseWriter, r *http.Reque
 	_, _ = w.Write(review)
 }
 
-// creates is every review create GitHub was asked for, its body as sent.
 func (g *reviewGitHub) creates() []map[string]any {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]map[string]any(nil), g.created...)
 }
 
-// reviewTokens supplies the identity carried by a real review App lease.
 type reviewTokens struct{ handoffTokens }
 
 func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -169,9 +158,6 @@ func (t reviewTokens) Token(ctx context.Context, role appauth.AppRole, owner str
 	return lease, err
 }
 
-// newReviewHarness serves the daemon's routes with the workflow deciding every fact they apply, a
-// completion through the workflow core's runner over the same engine, the review App named
-// owedReviewApp, over reviewGitHub.
 func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workflow.Engine, *reviewGitHub) {
 	t.Helper()
 	h := newHarness(t)
@@ -196,8 +182,6 @@ func newReviewHarness(t *testing.T, clock ...func() time.Time) (*harness, *workf
 	return h, engine, github
 }
 
-// inReview records LEGION-208 with its open pull request #42 at headSHA, takes the implementer's
-// and the tester's completions there, and answers the reviewer, which has taken its task.
 func inReview(t *testing.T, h *harness) liveClaim {
 	t.Helper()
 	owedIssue(t, h)
@@ -205,20 +189,16 @@ func inReview(t *testing.T, h *harness) liveClaim {
 	return tested(t, h, tester)
 }
 
-// submitReview posts body to the review route, written as a map so a daemon without the route's
-// request type is asked it too.
 func submitReview(h *harness, body map[string]any) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/reviews/submit", body, nil)
 }
 
-// submittedAnswer is the route's 200 answer.
 type submittedAnswer struct {
 	ReviewID int64  `json:"reviewId"`
 	Head     string `json:"head"`
 }
 
-// submitted holds recorder to the route's 200 and answers its body.
 func submitted(t *testing.T, recorder *httptest.ResponseRecorder) submittedAnswer {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -229,7 +209,6 @@ func submitted(t *testing.T, recorder *httptest.ResponseRecorder) submittedAnswe
 	return answer
 }
 
-// reviewerDecision is the decision LEGION-208's reviewer row holds, nil for none.
 func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
 	t.Helper()
 	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
@@ -381,8 +360,6 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 	assertIssuePhase(t, h, phase.Reviewing)
 }
 
-// assignedSideHead is the head a review assignment records for acme/widgets#77, a side pull
-// request no record of an issue names.
 const assignedSideHead = "7777777777777777777777777777777777777777"
 
 // A review assignment of the issue (an architect's assign_review) records a side pull request for its

@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// inEngineFact runs fn in one transaction opened as a fact's is (store.TransactScoped): commit
-// hooks, the engine's open fact and its settle before the commit. It is how the admission pass
-// calls the engine's moves of a parent into awaiting_children and back (workflow's
-// StopForChildren and ReturnFromChildren), which the API's harness has no admission pass to call.
 func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
 	if err := store.TransactScoped(engine.OpenFact(context.Background()), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -42,19 +38,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	t.Run(staleCompletionAfterTheReturn, staleTesterCompletionAfterTheReturn)
 }
 
-// staleCompletionAfterTheReturn is the name of the case staleTesterCompletionAfterTheReturn runs.
 const staleCompletionAfterTheReturn = "the stopped tester's completion from before the wait is refused after the return at the same head, and the return's task's completion is taken"
 
-// staleTesterCompletionAfterTheReturn is a parent whose tester is in the middle of testing when an
-// admission pass finds a child open under it and stops the tester into awaiting_children, holding
-// testing; the tester's claim still serves the stopped entry, since the retirement of its task
-// leaves that (supervise's RetireStoppedTask). Once no child is open the return takes the held
-// testing back as testing, on an entry of its own raised as a move back out of awaiting_children
-// (record.RunEntry.MovedBack). The workflow core reads a tester's completion as one of the phase
-// the issue stands in, so what refuses the stopped round's completion is its entry rule: it is
-// behind an entry a move back raised, and the core refuses it HANDOFF_STALE_ENTRY at the very head
-// the record holds, moving nothing and spending no key. The completion of the return's own task is
-// taken.
 func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	const parent, child = "LEGION-208", "LEGION-301"
 	h, engine, _ := newEntryHarness(t)
@@ -68,7 +53,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		t.Fatalf("record the pull request: %v", err)
 	}
 
-	// The implementer's round ends at the head, and the tester takes the testing task.
 	implementer := newLiveClaim(t, h, parent, claim.RoleImplementer)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
 		Report: implementer.report("implement", 1)}))
@@ -76,8 +60,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	tester := newLiveClaim(t, h, parent, claim.RoleTester)
 	stopped := takeStart(t, h, tester.token, parent, claim.RoleTester)
 
-	// A child is released under the parent: the admission pass stops the tester in the middle of
-	// testing and the parent waits, holding testing.
 	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(ctx, tx, parent)
 		if err != nil {
@@ -91,7 +73,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 	})
 	assertIssuePhase(t, h, phase.AwaitingChildren)
 
-	// The child is finished: the next pass takes the parent back.
 	inEngineFact(t, h, engine, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(ctx, tx, parent)
 		if err != nil {
@@ -100,8 +81,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		return engine.ReturnFromChildren(ctx, tx, *issue)
 	})
 
-	// Before the return's task reaches the tester, the stopped round's turn reports its completion
-	// at the head the record holds. Refused, with nothing moved and nothing recorded.
 	before := recordedCompletions(t, h, claim.RoleTester)
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Commit: headSHA, Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
@@ -121,7 +100,6 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		t.Fatalf("the tester stands on entry %d, want the return's %d above the stopped %d", entry, stopped+1, stopped)
 	}
 
-	// The return's task reaches the tester, and the completion of its own round is taken.
 	if returned := takeStart(t, h, tester.token, parent, claim.RoleTester); returned != stopped+1 {
 		t.Fatalf("the tester took entry %d, want the return's %d", returned, stopped+1)
 	}
