@@ -13,7 +13,7 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nc, err := transport.Upgrade(w, r, clock.Real())
-	if err == nil && l.track(nc) {
+	if err == nil && l.trackOrClose(nc) {
 		l.serve(nc)
 	}
 }

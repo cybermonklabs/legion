@@ -451,6 +451,12 @@ type Config struct {
 	Warnings []string
 }
 
+// APITLSRequested reports whether either TLS file was configured. A partial pair must not
+// make the daemon fall back to plaintext.
+func (c *Config) APITLSRequested() bool {
+	return c.TLSCertFile != "" || c.TLSKeyFile != ""
+}
+
 const (
 	defaultPort         = 13370
 	defaultBind         = "127.0.0.1"

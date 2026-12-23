@@ -182,7 +182,7 @@ func Run(ctx context.Context, cfg Config) error {
 	var err error
 	if strings.HasPrefix(cfg.Connect, "wss://") {
 		address = cfg.Connect
-		if err = transport.Address(address); err == nil {
+		if err = transport.ValidateAddress(address); err == nil {
 			wss, err = transport.NewDialer(cfg.StreamCAFile)
 		}
 	} else {
@@ -911,7 +911,7 @@ func namedInPart(what string, flags ...namedFlag) error {
 func tcpAddress(addr string) (string, error) {
 	address, ok := strings.CutPrefix(addr, "tcp://")
 	if !ok || address == "" {
-		return "", fmt.Errorf("connect %q is not tcp://host:port or wss://host:port/stream", addr)
+		return "", fmt.Errorf("connect %q is not tcp://host:port or wss://host:port"+transport.Path, addr)
 	}
 	if _, _, err := net.SplitHostPort(address); err != nil {
 		return "", fmt.Errorf("connect %q is not tcp://host:port: %w", addr, err)

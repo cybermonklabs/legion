@@ -332,9 +332,9 @@ func parseAddr(addr string) (network, address string, err error) {
 		return "tcp", hostPort, nil
 	}
 	if strings.HasPrefix(addr, "wss://") {
-		return "wss", addr, transport.Address(addr)
+		return "wss", addr, transport.ValidateAddress(addr)
 	}
-	return "", "", fmt.Errorf("worker stream address %q must be unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>/stream", addr)
+	return "", "", fmt.Errorf("worker stream address %q must be unix:///<path>, tcp://<host>:<port> or wss://<host>:<port>"+transport.Path, addr)
 }
 
 // listen binds the address, taking over a unix socket file no listener serves any more.
@@ -384,21 +384,22 @@ func (l *Listener) accept() {
 			continue
 		}
 		delay = 0
-		if l.track(nc) {
+		if l.trackOrClose(nc) {
 			go l.serve(nc)
 		}
 	}
 }
 
-func (l *Listener) track(nc net.Conn) bool {
+func (l *Listener) trackOrClose(nc net.Conn) bool {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.closed {
+		l.mu.Unlock()
 		nc.Close()
 		return false
 	}
 	l.accepted[nc] = struct{}{}
 	l.wg.Add(1)
+	l.mu.Unlock()
 	return true
 }
 

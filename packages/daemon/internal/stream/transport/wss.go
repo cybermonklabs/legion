@@ -30,8 +30,8 @@ const (
 	pingWriteTimeout = 5 * time.Second
 )
 
-// Address accepts only the TLS endpoint; it cannot carry credentials or redirect the worker to a different path.
-func Address(value string) error {
+// ValidateAddress accepts only the TLS endpoint; it cannot carry credentials or change the path.
+func ValidateAddress(value string) error {
 	u, err := url.Parse(value)
 	if err == nil && strings.HasPrefix(value, "wss://") && u.User == nil &&
 		u.Hostname() != "" && u.EscapedPath() == Path && !strings.ContainsAny(value, "?#") {
@@ -39,7 +39,7 @@ func Address(value string) error {
 			return nil
 		}
 	}
-	return errors.New("worker stream address must be wss://<host>:<port>/stream without credentials, query or fragment")
+	return errors.New("worker stream address must be wss://<host>:<port>" + Path + " without credentials, query or fragment")
 }
 
 // Dialer trusts the configured worker-stream authority, not the system trust store or a proxy.
@@ -64,7 +64,7 @@ func NewDialer(caFile string) (*Dialer, error) {
 }
 
 func (d *Dialer) DialContext(ctx context.Context, address string) (net.Conn, error) {
-	if err := Address(address); err != nil {
+	if err := ValidateAddress(address); err != nil {
 		return nil, err
 	}
 	var raw *writeBound
@@ -125,6 +125,22 @@ type writeBound struct {
 	mu         sync.Mutex
 	frame, rpc time.Time
 	writing    bool
+}
+
+func (b *writeBound) setWriting(writing bool) {
+	b.mu.Lock()
+	b.writing = writing
+	b.mu.Unlock()
+}
+
+func (b *writeBound) setRPCDeadline(t time.Time) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.rpc = t
+	if b.writing {
+		return b.apply()
+	}
+	return nil
 }
 
 func (b *writeBound) SetWriteDeadline(t time.Time) error {
@@ -202,13 +218,9 @@ func (c *conn) Read(p []byte) (int, error) {
 }
 
 func (c *conn) Write(p []byte) (int, error) {
-	c.raw.mu.Lock()
-	c.raw.writing = true
-	c.raw.mu.Unlock()
+	c.raw.setWriting(true)
 	err := c.ws.WriteMessage(websocket.BinaryMessage, p)
-	c.raw.mu.Lock()
-	c.raw.writing = false
-	c.raw.mu.Unlock()
+	c.raw.setWriting(false)
 	if err != nil {
 		return 0, err
 	}
@@ -227,13 +239,7 @@ func (c *conn) LocalAddr() net.Addr               { return c.ws.LocalAddr() }
 func (c *conn) RemoteAddr() net.Addr              { return c.ws.RemoteAddr() }
 func (c *conn) SetReadDeadline(t time.Time) error { return c.ws.SetReadDeadline(t) }
 func (c *conn) SetWriteDeadline(t time.Time) error {
-	c.raw.mu.Lock()
-	defer c.raw.mu.Unlock()
-	c.raw.rpc = t
-	if c.raw.writing {
-		return c.raw.apply()
-	}
-	return nil
+	return c.raw.setRPCDeadline(t)
 }
 func (c *conn) SetDeadline(t time.Time) error {
 	return errors.Join(c.SetReadDeadline(t), c.SetWriteDeadline(t))

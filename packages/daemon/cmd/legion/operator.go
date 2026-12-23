@@ -291,7 +291,7 @@ func daemonAddress(configPath string, port int) (string, *config.Config, error) 
 	if err != nil {
 		return "", nil, err
 	}
-	if cfg != nil && cfg.TLSCertFile != "" {
+	if cfg != nil && cfg.APITLSRequested() {
 		if port == 0 {
 			return cfg.DaemonURL, cfg, nil
 		}

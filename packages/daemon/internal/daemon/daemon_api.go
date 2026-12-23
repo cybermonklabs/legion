@@ -153,7 +153,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
 	var workerStream http.Handler
-	tlsEnabled := cfg.TLSCertFile != "" || cfg.TLSKeyFile != ""
+	tlsEnabled := cfg.APITLSRequested()
 	if tlsEnabled {
 		workerStream = s.stream
 	}

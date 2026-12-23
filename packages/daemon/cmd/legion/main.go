@@ -1992,7 +1992,7 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	base := "http://" + net.JoinHostPort(dialHost(entry.Bind), strconv.Itoa(entry.Port))
-	if cfg, err := config.LoadForLookup(entry.ConfigPath, nil); err == nil && cfg.TLSCertFile != "" {
+	if cfg, err := config.LoadForLookup(entry.ConfigPath, nil); err == nil && cfg.APITLSRequested() {
 		base = cfg.DaemonURL
 	}
 	if _, err := get(ctx, base+"/healthz", ""); err != nil {
