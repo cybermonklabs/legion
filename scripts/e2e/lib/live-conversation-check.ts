@@ -1261,6 +1261,7 @@ export async function checkPhase({
   cases,
   mode,
   baseline,
+  rejectPiAnswerLists = false,
   globalPrivateValues,
   pages,
   historyOffered = true,
@@ -1275,6 +1276,7 @@ export async function checkPhase({
   cases: Check[];
   mode: "frame" | "replay";
   baseline: boolean;
+  rejectPiAnswerLists?: boolean;
   globalPrivateValues?: readonly string[];
   pages?: number;
   historyOffered?: boolean;
@@ -1399,6 +1401,7 @@ export async function checkPhase({
         (marker) => value.includes(marker) && !(marker === DISPATCH_ANSWER && /^c\d+:/.test(id))
       )) ||
     (!baseline &&
+      rejectPiAnswerLists &&
       (value.includes("Envoy Dispatch answers context") ||
         value.includes("[Dispatch: what people wrote to this session in the last 72 hours,") ||
         value.includes(

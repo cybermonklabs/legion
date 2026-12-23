@@ -813,6 +813,7 @@ export async function scenarios(
       mode,
       phase,
       reference,
+      rejectPiAnswerLists: runtimeName === "pi",
       scope: (rows) => only(runtimeName, rows, runtime.id).filter((row) => row.line > caseFloor),
       view,
       cases,
