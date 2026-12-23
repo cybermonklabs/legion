@@ -61,7 +61,7 @@ const (
 //
 // rate is the pace it is parked at, which decides when the turn comes: one interval of that
 // rate and the jitter's half-interval after the burst is spent (pacedDeps). Every test here
-// takes the shipped rate but one, which needs its turn to fall inside another bound of the
+// takes wakeRate but one, which needs its turn to fall inside another bound of the
 // claim's (refreshWakeRate).
 func refreshParked(t *testing.T) (*harness, WakeWaiting) {
 	t.Helper()
@@ -76,7 +76,7 @@ func refreshParkedIdle(t *testing.T) (*harness, WakeWaiting) {
 	return refreshParkedAt(t, wakeRate, StateIdle)
 }
 
-// refreshWakeRate is twice the shipped rate, which puts the turn of a second wake 7.5s out
+// refreshWakeRate is twice wakeRate, which puts the turn of a second wake 7.5s out
 // rather than 11.25s: inside the stop deadline a held suspension is bounded by (testStop,
 // holdSuspension), so a test of what the turn does to that hold reads the turn rather than the
 // deadline that would otherwise have run first.
@@ -161,7 +161,7 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 // resume brings it up on this daemon's plugin by itself, which is the whole of what the refresh
 // was for, so nothing of the lane is owed afterwards.
 //
-// The pace is twice the shipped one so that the turn comes before the hold's own stop deadline
+// The pace is twice wakeRate so that the turn comes before the hold's own stop deadline
 // (refreshWakeRate, testStop): that deadline would suspend the claim by itself a few seconds
 // later, and a test that let it fire would read the same claim whatever the turn did.
 func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {

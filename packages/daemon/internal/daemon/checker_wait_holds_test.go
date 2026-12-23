@@ -51,7 +51,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 	}
 	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
-		// Pause needs the real wake pacer. Its burst leaves room for setup and failed launches.
+		// The burst leaves room for setup and failed launches.
 		r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 60, len(names)*4
 	}}, plans, names...)
 	for _, issue := range rig.issues {

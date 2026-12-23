@@ -203,8 +203,8 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // states. A stop the machine makes of a claim that holds a task no turn has taken already owes it
 // a launch (supervise's holdsTask), which brings it back at the resume.
 // A start owed once the pause has ended, with no pause open after it, is logged as a released held
-// row (decision 23), and the outbox runs it at once through the pacing; a later open pause holds
-// it, and that pause's resume logs it.
+// row (decision 23), and the outbox runs it at once, subject to any configured pacing. A later
+// open pause holds it, and that pause's resume logs it.
 //
 // A stop that commits after its pause has ended, with no later pause open, owes the role a launch
 // whatever the stop met (afterResume): the machine decided it while the resume's transaction was
@@ -554,14 +554,13 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 
 // Resumed is what follows a resume's commit once the flag is cleared (pause.Effects, decision 22),
 // in its order: every machine of the project is posted the end of the pause
-// (supervise.ResumePause), which drops a hold of that pause, lets a launch its gate held into the
-// wake pacing and sends the task the claim holds where it may now go; each operator's spawn the
+// (supervise.ResumePause), which drops a hold of that pause, releases a launch its gate held and
+// sends the task the claim holds where it may now go; each operator's spawn the
 // pause stopped owing a launch is resumed by rule (resumeOwedSpawns); the hold of each pod with a
 // live role ends (endLiveHolds); every outbox lane of the project with a row is woken, so the rows
 // the pause held run now (outbox.wakeUnfinished); and one admission pass is applied
-// (applyResumePass). Every launch goes through the pacing: each held row launches its role when
-// it runs, and an operator's spawn, whose launch no row can carry, is launched by the rule's
-// resume, which the pacing paces as it paces every resume of the rule.
+// (applyResumePass). Each held row launches its role when it runs. An operator's spawn, whose
+// launch no row can carry, launches by rule. A configured wake rate paces either kind of launch.
 func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	for _, m := range p.supervisor.supervised() {
 		token := m.Published().Token

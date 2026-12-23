@@ -165,8 +165,8 @@ func (a *Admission) readStallFloor(ctx context.Context, tx pgx.Tx) (stallFloor, 
 // ended. A root whose architect the pause held no launch of is absent. The pause owes an
 // architect it stops a launch where the architect holds a task it did not finish or a launch the
 // pacing had parked, and it holds each wake of an architect that arrives while it stands; the
-// resume lets each such launch out through the pacing, so the architect could take no turn
-// before that let-out. A launch that still waits in the pacing's queue has no let-out yet, and
+// resume lets each such launch out, subject to any configured pacing. The architect could take
+// no turn before that let-out. A launch that still waits in the pacing's queue has no let-out yet, and
 // reads as let out at now, the reading's own moment, so no time counts while it waits.
 func (a *Admission) readPauseLetOuts(ctx context.Context, tx pgx.Tx, floor stallFloor, now time.Time) (map[string]time.Time, error) {
 	if floor.pause == 0 {
