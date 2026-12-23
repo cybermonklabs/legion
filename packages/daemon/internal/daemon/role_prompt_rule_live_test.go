@@ -866,7 +866,7 @@ func descendantCarrying(root int, word string) int {
 // composer gives: the controller's two (ControllerPromptPaths) are held by the steps that run them
 // (controllerCarriesItsComposition, operatorControllerRuns), and no step of this proof runs the
 // compositions of a repository role file in `mode: replace` (ComposeReplaced,
-// ControllerReplacedPromptPaths) or of a role the deployment or a plan defines (ComposeStep).
+// ControllerReplacedPromptPaths) or of a role a plan defines (ComposeStep).
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
 	ran := func(composition string) bool {
