@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Listing, outOfDefaultProjectNames, rowsOfListing } from "../configurations";
@@ -32,21 +35,30 @@ const e2eDirectory = fileURLToPath(new URL("..", import.meta.url));
 // in e2e/configurations.ts). They carry `default: false`, so a listing that names no project
 // holds none of their rows. This listing adds all three groups to the union below.
 //
-// Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN, DISPATCH_E2E_WEB_DIST_B
-// and DISPATCH_E2E_TWO_PROCESS_WITNESS and never the ambient ones, so this file reads the same
-// suite wherever it runs. That is also what lets the fourth be taken unconditionally: it names no
-// process count, so it is a one-process run, and two-process mode - whose project list declares
-// the multiprocess project alone - would refuse it. Measured at this head, that listing under
-// DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s) "chromium-alone", "firefox-alone",
-// "webkit-alone", "chromium-bus" not found. Available projects: "chromium"`.
+// Each listing names its own DISPATCH_E2E_PROCESSES, DISPATCH_E2E_SIGNIN, DISPATCH_E2E_WEB_DIST_B,
+// DISPATCH_E2E_BINARY_B and DISPATCH_E2E_TWO_PROCESS_WITNESS and never the ambient ones, so this
+// file reads the same suite wherever it runs. That is also what lets the fourth be taken
+// unconditionally: it names no process count, so it is a one-process run, and two-process mode -
+// whose project list declares the multiprocess project alone - would refuse it. Measured at this
+// head, that listing under DISPATCH_E2E_PROCESSES=2 exits 1 with `Error: Project(s)
+// "chromium-alone", "firefox-alone", "webkit-alone", "chromium-bus" not found. Available projects:
+// "chromium"`.
 //
 // The B the two-process listing names is A's own dist, as a path from packages/envoy, which is how
 // e2e/harness-processes.ts's `webDistOf` reads it. A listing reads no dist, so any path would list
 // the two-builds spec, but e2e/cross-build.multiprocess.e2e.ts refuses, as it loads, a B dist other
-// than A's with no B binary beside it.
+// than A's with no B binary beside it. That listing also names a binary B, which a listing never
+// runs, so it lists the file that pairs this build's page with a server of the previous release
+// (`previousReleaseServerSpecs`, a gate of e2e/playwright.config.ts). The binary's directory holds
+// an empty `web/assets`: e2e/cross-build.multiprocess.e2e.ts reads B's dist beside the binary as it
+// loads, to name the rows a previous build can run.
+const listedBuildB = mkdtempSync(join(tmpdir(), "no-browser-rows-b-"));
+mkdirSync(join(listedBuildB, "web", "assets"), { recursive: true });
+afterAll(() => rmSync(listedBuildB, { force: true, recursive: true }));
 const defaultListing = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 const multiprocessListing = retained(
   listing(import.meta.url, "e2e/playwright.config.ts", {
+    DISPATCH_E2E_BINARY_B: join(listedBuildB, "envoy-dispatch"),
     DISPATCH_E2E_PROCESSES: "2",
     DISPATCH_E2E_TWO_PROCESS_WITNESS: "1",
     DISPATCH_E2E_WEB_DIST_B: "../dispatch/web/dist",
@@ -167,7 +179,8 @@ test(
     if (realUnexplained.length === 0 && realStale.length === 0) {
       console.log(
         "no-browser rows: read the default, DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WEB_DIST_B " +
-          "DISPATCH_E2E_TWO_PROCESS_WITNESS=1, DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 " +
+          "DISPATCH_E2E_BINARY_B DISPATCH_E2E_TWO_PROCESS_WITNESS=1, DISPATCH_E2E_SIGNIN=oidc " +
+          "DISPATCH_E2E_PROCESSES=2 " +
           "and wall-clock- and bus-project " +
           `listings (${plainFiles.length}, ${multiprocessFiles.length}, ${signInFiles.length} and ` +
           `${clockFiles.length} files, ${listed.length} together); scanned ` +

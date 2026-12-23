@@ -953,11 +953,12 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
     const client = before.clientID;
     const from = before.state.get(client) ?? 0;
     // The first tab's own update stays unsent: its frame is held, its row stored. Its editor
-    // cannot build a requirement that holds a list, so as it draws the edit its binding deletes
-    // the requirement (y-prosemirror's `createNodeFromYElement`), in a transaction of deletions
+    // cannot build a requirement that holds a bare list item, which no rule of it admits, a
+    // content shape's wider one among them, so as it draws the edit its binding deletes the
+    // requirement (y-prosemirror's `createNodeFromYElement`), in a transaction of deletions
     // alone. The tab's pending sync keeps that repair off the socket while the edit is unanswered
     // (`PendingSync.filterOutgoing`): sent, it would delete the requirement on Dispatch A and
-    // leave the second tab's restored list in a deleted parent, which the check does not judge
+    // leave the second tab's restored item in a deleted parent, which the check does not judge
     // (`page_update_check.go`, `membershipLocations.of`). The hold below covers any frame of the
     // edit's clocks or deletions all the same. Once Dispatch A refuses the first tab's update it
     // reads nothing more from that socket, so what is released behind it lands nowhere.
@@ -966,10 +967,10 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
         (clocks) => clocks.client === client && clocks.to > from
       )
     );
-    // The first tab's editor takes an invalid update, a list inside the requirement, into its
-    // document as an edit of its own: the editor's schema draws no list in a requirement, so the
-    // edit is made on the editor's Yjs document, which the page's pending sync records and its
-    // provider sends.
+    // The first tab's editor takes an invalid update, a bare list item inside the requirement,
+    // into its document as an edit of its own: the editor's schema draws no such item, so the edit
+    // is made on the editor's Yjs document, which the page's pending sync records and its provider
+    // sends.
     const to = await documentEditor(first.page).evaluate((dom, text) => {
       const handle = window.__dispatchEditorHandles?.get(dom);
       const state = handle?.view.state as unknown as
@@ -991,10 +992,8 @@ test("a second tab restores the first tab's stored refused row, sends it once, s
       const Element = paragraph.constructor as new (name: string) => Y.XmlElement;
       const Text = words.constructor as new () => Y.XmlText;
       sync.doc.transact(() => {
-        const list = new Element("bullet_list");
-        requirement.insert(requirement.length, [list]);
         const item = new Element("list_item");
-        list.insert(0, [item]);
+        requirement.insert(requirement.length, [item]);
         const line = new Element("paragraph");
         item.insert(0, [line]);
         const listed = new Text();
