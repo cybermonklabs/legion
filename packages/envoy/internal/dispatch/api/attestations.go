@@ -21,7 +21,9 @@ import (
 // left out, null or "" for none. task_block_id and attester_block_id name the block identities of
 // the attested and the attesting task, part of the key; a write of the release before names
 // neither, and a Dispatch of the release before drops them, so the deploy order is Dispatch before
-// the daemon (docs/site/src/content/docs/dispatch/server/processes.md, "Request bodies").
+// the daemon (docs/site/src/content/docs/dispatch/server/processes.md, "Request bodies"). repo and
+// pull_request name the pull request whose head read_head is; they are stated together or not at
+// all, and when stated they are part of the key.
 type attestationInput struct {
 	Actor           *model.Actor `json:"actor"`
 	TaskBlockID     string       `json:"task_block_id,omitempty"`
@@ -33,12 +35,14 @@ type attestationInput struct {
 	ReadHead        *string      `json:"read_head" required:"true"`
 	Verdict         *string      `json:"verdict" enum:"pass,fail,read" required:"true"`
 	Report          *string      `json:"report"`
+	Repo            *string      `json:"repo"`
+	PullRequest     *int         `json:"pull_request"`
 }
 
 // write takes the issue, generation, task slugs and place from the path, and the optional block
-// IDs and the whole fact from the body. It refuses missing required members and generation or
-// place values that are not whole numbers. The store checks the remaining forms and ranges
-// (workflowstore.PutAttestation).
+// IDs, the optional pull request and the whole fact from the body. It refuses missing required
+// members, a pull request stated by half, and generation or place values that are not whole
+// numbers. The store checks the remaining forms and ranges (workflowstore.PutAttestation).
 func (input attestationInput) write(r *http.Request) (workflowstore.AttestationWrite, error) {
 	var missing []string
 	for _, member := range []struct {
@@ -63,10 +67,17 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	if err != nil {
 		return workflowstore.AttestationWrite{}, fmt.Errorf("place %q is not a whole number: it is the place of the attesting step in its task, from 1", r.PathValue("place"))
 	}
+	if (input.Repo == nil) != (input.PullRequest == nil) {
+		return workflowstore.AttestationWrite{}, errors.New("repo and pull_request must be stated together or not at all")
+	}
+	var pull *workflowstore.StepPullRequest
+	if input.Repo != nil {
+		pull = &workflowstore.StepPullRequest{Repo: *input.Repo, Number: *input.PullRequest}
+	}
 	return workflowstore.AttestationWrite{
 		Issue: r.PathValue("key"), Generation: generation, Task: r.PathValue("task"), Attester: r.PathValue("attester"),
 		TaskBlockID: input.TaskBlockID, AttesterBlockID: input.AttesterBlockID,
-		Place: place, Step: *input.Step, Entry: *input.Entry, Attempt: *input.Attempt,
+		Place: place, PullRequest: pull, Step: *input.Step, Entry: *input.Entry, Attempt: *input.Attempt,
 		SourceHead: *input.SourceHead, ReadHead: *input.ReadHead, Verdict: *input.Verdict, Report: deref(input.Report),
 	}, nil
 }

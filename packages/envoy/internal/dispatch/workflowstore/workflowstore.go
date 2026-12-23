@@ -31,10 +31,10 @@
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
 // own, and may write only a run it made itself (PutOwnAcceptance). Each run answers the actor that
 // made it (Step.MadeBy), which tells the two apart. The daemon also records each attestation, the
-// verdict one testing or review step gave on the work of one task, as one KindAttestation node.
-// Writes compare attempt first, then entry, and replace the fact only within that node's key
-// (PutAttestation). A read uses the registered plan of each generation to select the visible
-// evidence (IssueAttestations).
+// verdict one testing or review step gave on the work of one task, as one KindAttestation node, or
+// one KindPullRequestAttestation node where it names a pull request. Writes compare attempt first,
+// then entry, and replace the fact only within that node's key (PutAttestation). A read uses the
+// registered plan of each generation to select the visible evidence (IssueAttestations).
 //
 // This package and prioritystore use graphstore's vocabulary. Their table columns match
 // the corresponding columns in graph_nodes and graph_tuples.
@@ -49,15 +49,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds and the supertags of the three nodes this store writes, a step's run, a plan and an
+// The kinds and the supertags of the nodes this store writes, a step's run, a plan and an
 // attestation, and the kinds of the nodes their relations reach: the issue each is part of and the
-// handoff a run reported.
+// handoff a run reported. An attestation that names a pull request is a node of
+// KindPullRequestAttestation, and one that names none a node of KindAttestation: every earlier
+// Dispatch reads only KindAttestation, so a build rolled back below the pull request's fields lists
+// none of the named ones, rather than each as a verdict without a pull request.
 const (
-	KindStep        = "step"
-	KindPlan        = "plan"
-	KindAttestation = "attestation"
-	KindIssue       = "issue"
-	KindHandoff     = "handoff"
+	KindStep                   = "step"
+	KindPlan                   = "plan"
+	KindAttestation            = "attestation"
+	KindPullRequestAttestation = "pull_request_attestation"
+	KindIssue                  = "issue"
+	KindHandoff                = "handoff"
 )
 
 // RoleAcceptance is the role of a run that accepts a task's work: the daemon's run of the

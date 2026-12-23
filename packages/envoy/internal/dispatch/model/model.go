@@ -4641,7 +4641,8 @@ type StepPlanDocument struct {
 // /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
 // both serve, writes it). The key names the issue and the plan's generation, the attested
 // and attesting task slugs, and the place of the attesting step in its task. The optional
-// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
+// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs, and the optional Repo
+// and PullRequest, both nil for none, name the pull request whose head ReadHead is. Step is the
 // attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
 // the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
 // (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
@@ -4654,6 +4655,8 @@ type AttestationRecord struct {
 	TaskBlockID     string    `json:"task_block_id,omitempty"`
 	AttesterBlockID string    `json:"attester_block_id,omitempty"`
 	Place           int       `json:"place"`
+	Repo            *string   `json:"repo"`
+	PullRequest     *int      `json:"pull_request"`
 	Step            string    `json:"step"`
 	Entry           int64     `json:"entry"`
 	Attempt         int64     `json:"attempt"`
@@ -4666,10 +4669,10 @@ type AttestationRecord struct {
 }
 
 // IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
-// verdicts by generation, attested task, attesting task and place. If the latest plan of a
-// generation gives any task a block ID, a verdict needs both block IDs and both must match.
-// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
-// An issue with no matching evidence answers [].
+// verdicts by generation, attested task, attesting task, place, repository and pull request number.
+// If the latest plan of a generation gives any task a block ID, a verdict needs both block IDs
+// and both must match. If that plan has no block IDs or has not arrived, only verdicts without
+// block IDs are visible. An issue with no matching evidence answers [].
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`

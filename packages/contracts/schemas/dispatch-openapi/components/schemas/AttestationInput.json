@@ -25,7 +25,19 @@
         "integer"
       ]
     },
+    "pull_request": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "read_head": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "repo": {
       "type": [
         "null",
         "string"
