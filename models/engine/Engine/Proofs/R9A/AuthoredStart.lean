@@ -19,9 +19,10 @@ private theorem nativeOwns {s : RuleRunner.State} {t : TimedFleet.State} {e key 
   | architect =>
     have native : Original.allowsNormal s.native ∧ Original.permitsCompetingStart s ∧
         Original.permitsEpoch s.fleet key ∧
-        (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) := by
+        (RuleRunner.nativeDeciderOwns s.native.drain s.fleet key ∨ Original.authorsForeignStart = true) ∧
+        (world s).workerIdUnclaimed id := by
       simpa only [RuleRunner.Rules.permitsNativeFleet, configured] using permits
-    obtain owner | disabled := native.2.2.2
+    obtain owner | disabled := native.2.2.2.1
     · exact ⟨owner, fun wrong => by cases wrong⟩
     · cases disabled
   | worker =>
@@ -64,15 +65,19 @@ theorem architectStartRoute {e : RuleRunner.Event} {key : EscalationKey} {id : S
 private theorem ownsPlain {s t : RuleRunner.State} {p label key id role limits}
     (configured : s.native.limits = some limits) (launch : StartEvent label key id role)
     (step : RuleRunner.Step Original s p (.fleet label) t) : OwnsLaunch s key id role := by
-  cases step <;> exact nativeOwns configured launch (by assumption)
+  cases step <;> first
+  | exact nativeOwns configured launch (by assumption)
+  | cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem ownsGap {s t : RuleRunner.State} {p label key id role limits}
     (configured : s.native.limits = some limits) (launch : StartEvent label key id role)
     (step : RuleRunner.Step Original s p (.gap (.fleet label)) t) : OwnsLaunch s key id role := by
   cases step
-  obtain ⟨next, allowed⟩ : ∃ next, Original.permitsNativeGap s (.fleet label) next := ⟨_, by assumption⟩
-  apply nativeOwns (t := next) configured launch
-  simpa only [RuleRunner.Rules.permitsNativeGap, configured] using allowed
+  case gap =>
+    obtain ⟨next, allowed⟩ : ∃ next, Original.permitsNativeGap s (.fleet label) next := ⟨_, by assumption⟩
+    apply nativeOwns (t := next) configured launch
+    simpa only [RuleRunner.Rules.permitsNativeGap, configured] using allowed
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem ownedAtLabel (r : Runner Original) (n : Nat) {label key id role limits}
     (configured : (r.state n).native.limits = some limits)

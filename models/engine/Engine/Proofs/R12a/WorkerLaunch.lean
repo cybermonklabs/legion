@@ -133,7 +133,7 @@ private theorem workDecision (merge : OpaqueMerge.State) :
 
 private theorem exactRequest (merge : OpaqueMerge.State) : commitDuty.effect.ready (world (workAuthored merge)) := by
   exact ⟨choiceOwed, row, put (fun _ => none) request (some work),
-    rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩, rfl, rfl⟩
+    rfl, rfl, rfl, rfl, ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩, rfl, rfl⟩
 
 private theorem queueWork (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (workAuthored merge) .daemon (.fleet (.base (.work (.enqueue 6 commitDuty)))) (sent merge) := by
@@ -173,7 +173,7 @@ theorem configuredFirstWorkCommit (merge : OpaqueMerge.State) :
   let updated : V3.WorkRecord := put ((world s).dispatch.work 0) request (some work)
   have core : Move (world s) .dispatch (.workCommitted 4 authored) (world t) :=
     .commitWork _ 4 authored choiceOwed row updated rfl rfl rfl rfl
-      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl⟩ rfl rfl
+      ⟨rfl, rfl, rfl, rfl, Or.inl rfl, rfl, rfl, rfl, fun _ _ _ known => by cases known⟩ rfl rfl
   have fstep : Fleet.Step s.fleet.fleet .dispatch act t.fleet.fleet :=
     .work _ _ _ _ (.execute _ 6 commitDuty _ rfl rfl core) trivial
   have permit : Original.permitsDrainFleet s (.base act) t.fleet := by
