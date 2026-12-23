@@ -63,7 +63,6 @@ const (
 	FieldNoRequestKey = "NoRequestKey"
 )
 
-// readFields is each field of routeDecl and routeRow the reader reads into a declaration.
 var readFields = map[string][]string{
 	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldRecovery, FieldOAuthScopes, FieldShape, FieldTestHook},
 	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldRecovery, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
@@ -150,10 +149,7 @@ var Analyzer = &analysis.Analyzer{
 // and the pass of each package that imports a package carrying it carries it in turn.
 type Table struct {
 	Declarations []Declaration
-	// Unreadable is each call of declareRoute or declareRow the reader could not read as a
-	// declaration at all, each of the two functions the package does not declare, and each field of
-	// routeDecl and routeRow the reader neither reads nor names in Unmodelled.
-	Unreadable []Unread
+	Unreadable   []Unread
 }
 
 func (*Table) AFact() {}
@@ -173,52 +169,23 @@ func (t *Table) String() string {
 
 // Declaration is one route as its file declares it.
 type Declaration struct {
-	// Site is the declareRoute or declareRow call.
-	Site report.Site
-	// Row is a routeRow of declareRow; false for a routeDecl of declareRoute.
-	Row bool
-	// Method is the HTTP method, the value of the net/http constant the declaration names.
-	Method string
-	// Pattern is the pattern as the declaration writes it: a routeDecl's whole /api/v1 pattern, a
-	// routeRow's version-free one ("" for the index at /api/v2 itself).
-	Pattern string
-	// Handler is the full name (types.Func.FullName) of the package's method that serves the
-	// route: the one its Handler names, or the one its Recovery binding's writer factory returns.
-	// It is empty where that factory returns a function literal, which HandlerAt names.
-	Handler string
-	// HandlerAt is the func keyword of the function literal that serves a route whose Recovery
-	// binding's writer factory returns one; the zero Site for every other route.
-	HandlerAt report.Site
-	// Scopes are the OAuthScopes the declaration names, in its order.
-	Scopes []string
-	// TestHook is a routeDecl that the server mounts only with Deps.TestHooksEnabled.
-	TestHook bool
-	// OfINFRA979 marks a routeRow of the INFRA-979 tree, which neither path decodes.
-	OfINFRA979 bool
-	// OnlyV2 is a routeRow whose Versions is onlyV2, served at /api/v2 alone.
-	OnlyV2 bool
-	// NoRequestKey is a routeRow declared with NoRequestKey, which register never keys.
+	Site         report.Site
+	Row          bool
+	Method       string
+	Pattern      string
+	Handler      string
+	HandlerAt    report.Site
+	Scopes       []string
+	TestHook     bool
+	OfINFRA979   bool
+	OnlyV2       bool
 	NoRequestKey bool
-	// Query is the type of the struct the route's query keys are declared by, as
-	// types.TypeString writes it: a routeDecl's Shape.Params, a routeRow's Query; "" for none.
-	Query string
-	// BodyKind is the name of the bodyKind constant a routeRow's Body.Kind names; "" where the
-	// declaration names none.
-	BodyKind string
-	// Request is the type of the request body as apiRoute.shape gives it: a routeDecl's
-	// Shape.Request, and a routeRow's Body.Type for a bodyJSON or a bodyUpload body and its
-	// Shape.Request for any other; "" for none, and for a routeRow whose Body is unread.
-	Request string
-	// Multipart is what apiRoute.shape says of multipart/form-data: a routeDecl's
-	// Shape.Multipart, and for a routeRow whether its body is bodyUpload where it is bodyJSON or
-	// bodyUpload, and its Shape.Multipart otherwise; false for a routeRow whose Body is unread.
-	Multipart bool
-	// Arms are a union body's arms (bodyStateUnion, bodyKindUnion), sorted by the value of the
-	// member that picks one; nil for every other body.
-	Arms []Arm
-	// Unread is each field of the declaration the reader could not read, whose value above is
-	// left at its zero.
-	Unread []Unread
+	Query        string
+	BodyKind     string
+	Request      string
+	Multipart    bool
+	Arms         []Arm
+	Unread       []Unread
 }
 
 // Arm is one arm of a union body: the value of the member that picks it, and the type it is
@@ -304,29 +271,18 @@ func (d *Declaration) String() string {
 	return text.String()
 }
 
-// packagePath is the path of a package as a type or a function's full name writes it, which short
-// leaves out.
 var packagePath = regexp.MustCompile(`(?:[\w.\-]+/)+`)
 
-// short is name with the directories of each package path left out: "(*api.server).listUsers".
 func short(name string) string {
 	return packagePath.ReplaceAllString(name, "")
 }
 
 // Unread is a declaration, or one field of one, in a form the reader does not know.
 type Unread struct {
-	// Site is where it is: the field's value, or the call of a declaration read not at all. It is
-	// the zero Site for a function of the two the package does not declare.
-	Site report.Site
-	// Field is the field the reader could not read (FieldMethod and the rest), or "" for a
-	// declaration it could not read at all.
+	Site  report.Site
 	Field string
-	// Why says what the reader found and what it knows instead.
-	Why string
-	// pos is Site as a position of the pass of package api, the one that read the table (Pos).
-	// It is unexported because it means nothing in another pass's file set, and a package fact
-	// carries no unexported field.
-	pos token.Pos
+	Why   string
+	pos   token.Pos
 }
 
 // Pos is where the unread declaration or field is in the pass of package api, which reads the
@@ -341,14 +297,10 @@ func (u Unread) Pos() token.Pos {
 // at its /api/v1 pattern and at its /api/v2/_test pattern (testHookRoutes), a routeRow at
 // /api/v1, but where its Versions is onlyV2, and at /api/v2 (mountRow).
 type Route struct {
-	// Method and Pattern are what the server mounts the route at, the whole pattern.
-	Method  string
-	Pattern string
-	// V2 is a route mounted under /api/v2 (apiRoute.Version).
-	V2 bool
-	// Columns is the mount of a routeRow (apiRoute.columns).
-	Columns bool
-	// Declaration is the declaration the route is mounted from.
+	Method      string
+	Pattern     string
+	V2          bool
+	Columns     bool
 	Declaration *Declaration
 }
 
@@ -411,8 +363,6 @@ func (t *Table) Routes() []Route {
 	return routes
 }
 
-// testHookV2Pattern is api's testHookV2Pattern: the /api/v2 path of a hook at pattern,
-// /api/v2/_test and the hook's /api/v1 path without /api/v1 and without its /_test segment.
 func testHookV2Pattern(pattern string) string {
 	rest := strings.TrimPrefix(pattern, "/api/v1")
 	rest = strings.Replace(rest, "/_test", "", 1)
@@ -421,32 +371,20 @@ func testHookV2Pattern(pattern string) string {
 
 // Result is what the reader gives the rules of one pass.
 type Result struct {
-	// Table is the table the pass sees: on the pass of package api, the one it read; on any other,
-	// the one a package it imports carries; nil where none does.
-	Table *Table
-	// Declared is each declaration of Table with its syntax and what go/types says of it, one per
-	// Table.Declarations in its order: on the pass of package api alone.
+	Table    *Table
 	Declared []Declared
 }
 
 // Declared is one declaration of the pass's own files.
 type Declared struct {
 	Declaration *Declaration
-	// Call is the declareRoute or declareRow call.
-	Call *ast.CallExpr
-	// File is the name of the file that holds it.
-	File string
-	// Fields are the fields of its routeDecl or routeRow literal, by name.
-	Fields map[string]ast.Expr
-	// Handler is the method that serves the route, and Literal the function literal that does
-	// where its Recovery binding's writer factory returns one; both nil where the reader could not
-	// read it.
-	Handler *types.Func
-	Literal *ast.FuncLit
-	// Query and Request are the types Declaration.Query and Declaration.Request name; nil for
-	// none.
-	Query   types.Type
-	Request types.Type
+	Call        *ast.CallExpr
+	File        string
+	Fields      map[string]ast.Expr
+	Handler     *types.Func
+	Literal     *ast.FuncLit
+	Query       types.Type
+	Request     types.Type
 }
 
 // HandlerPos is where the function that serves the route is declared: its literal's func keyword,
@@ -471,8 +409,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return read.result, nil
 }
 
-// carried is the table a package the pass's package imports carries, which the pass carries in
-// turn; nil where none does.
 func carried(pass *analysis.Pass) *Table {
 	for _, imported := range pass.Pkg.Imports() {
 		table := new(Table)
@@ -484,24 +420,18 @@ func carried(pass *analysis.Pass) *Table {
 	return nil
 }
 
-// reader reads the declarations of the pass of package api.
 type reader struct {
 	pass   *analysis.Pass
 	result *Result
-	// values is the value of each package-level variable of the package's non-test files that is
-	// declared one name to one value, which a declaration may name for its scopes or its arms.
 	values map[*types.Var]ast.Expr
 	// bodies is the body of each function and method of the package's non-test files, by its
 	// object: what the reader reads a Recovery binding's writer factory from.
 	bodies map[*types.Func]*ast.BlockStmt
 }
 
-// declaredForm is how a route file writes each kind of declaration, which an Unread of a whole
-// declaration names.
 const declaredForm = "the reader knows a route as `var _ = declareRoute(routeDecl{…})` and `var _ = declareRow(func(s *server) routeRow { …; return routeRow{…} })`, " +
 	"the function's last statement its only return and no statement of it a defer, each literal's fields named"
 
-// table reads every declaration of the pass's non-test files.
 func (r *reader) table() {
 	var files []*ast.File
 	for _, file := range r.pass.Files {
@@ -534,8 +464,6 @@ func (r *reader) table() {
 		}
 	}
 	for _, file := range files {
-		// Each call that is a package-level variable's value is one the package initializes
-		// before any of its functions runs; any other call is no declaration the reader knows.
 		atPackageLevel := map[*ast.CallExpr]bool{}
 		for _, declaration := range file.Decls {
 			if general, ok := declaration.(*ast.GenDecl); ok && general.Tok == token.VAR {
@@ -574,13 +502,9 @@ func (r *reader) table() {
 			default:
 				r.declaration(r.pass.Fset.File(file.Pos()).Name(), call, kind == "declareRow")
 			}
-			// A call inside this one's argument, such as one in a row's function, is no
-			// package-level variable's value, and the walk goes on to list it.
 			return true
 		})
 	}
-	// Each Declared points at its own entry of the table, which is whole once every declaration
-	// is read.
 	for index := range r.result.Declared {
 		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
@@ -589,9 +513,6 @@ func (r *reader) table() {
 	}
 }
 
-// coverFields lists as unreadable each field of the package's struct name that the reader neither
-// reads (readFields) nor names in Unmodelled, at the field. A package that declares no such
-// struct lists nothing here: its declare function's absence, or its declarations', says so.
 func (r *reader) coverFields(name string) {
 	declared, ok := r.pass.Pkg.Scope().Lookup(name).(*types.TypeName)
 	if !ok {
@@ -612,20 +533,15 @@ func (r *reader) coverFields(name string) {
 	}
 }
 
-// unreadable lists what the reader could not read at all: a declaration, a declare function the
-// package lacks, or a field of routeDecl or routeRow it neither reads nor names in Unmodelled.
 func (r *reader) unreadable(at token.Pos, why string) {
 	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why, pos: at})
 }
 
-// site is at as a report.Site, the zero Site where at is token.NoPos.
 func (r *reader) site(at token.Pos) report.Site {
 	site, _ := report.SiteOf(r.pass, at)
 	return site
 }
 
-// literal is the routeDecl or routeRow literal call declares, or nil where call writes it in a
-// form the reader does not know.
 func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	argument := ast.Unparen(call.Args[0])
 	if row {
@@ -653,11 +569,6 @@ func (r *reader) literal(call *ast.CallExpr, row bool) *ast.CompositeLit {
 	return literal
 }
 
-// returnsOnly reports whether last is the only way body's function gives its row: no other return
-// and no defer, outside the function literals body holds, whose returns and defers end those
-// functions alone. Another return would declare a row the reader never reads whenever the function
-// takes it, and a deferred call runs after last, where it can change a named result or recover a
-// panic into a zero row.
 func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
 	only := true
 	ast.Inspect(body, func(node ast.Node) bool {
@@ -674,7 +585,6 @@ func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
 	return only
 }
 
-// declaration reads the declaration call makes in file.
 func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	literal := r.literal(call, row)
 	if literal == nil {
@@ -781,8 +691,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 					"and whose Arms are a map literal, or a package-level variable holding one, of string constants to such values")
 			}
 		}
-		// An unreadable Body leaves what it decides at its zero: its kind, its arms, and the
-		// request and multipart its kind picks.
 		if bodyRead {
 			switch declaration.BodyKind {
 			case "bodyJSON", "bodyUpload":
@@ -802,13 +710,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	r.result.Table.Declarations = append(r.result.Table.Declarations, *declaration)
 }
 
-// routeShape is what the reader reads of a routeShape: the request it declares.
 type routeShape struct {
 	params, request types.Type
 	multipart       bool
 }
 
-// shape reads a routeShape literal, and is false where it cannot.
 func (r *reader) shape(expression ast.Expr) (shape routeShape, ok bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {
@@ -836,7 +742,6 @@ func (r *reader) shape(expression ast.Expr) (shape routeShape, ok bool) {
 	return shape, true
 }
 
-// keyed is each field of literal by its name, and false where an element names no field.
 func keyed(literal *ast.CompositeLit) (map[string]ast.Expr, bool) {
 	fields := make(map[string]ast.Expr, len(literal.Elts))
 	for _, element := range literal.Elts {
@@ -853,7 +758,6 @@ func keyed(literal *ast.CompositeLit) (map[string]ast.Expr, bool) {
 	return fields, true
 }
 
-// constantOf is the constant expression names, a name or a qualified name, or nil.
 func (r *reader) constantOf(expression ast.Expr) *types.Const {
 	switch name := ast.Unparen(expression).(type) {
 	case *ast.Ident:
@@ -866,7 +770,6 @@ func (r *reader) constantOf(expression ast.Expr) *types.Const {
 	return nil
 }
 
-// httpMethod is the method a Method constant of net/http names.
 func (r *reader) httpMethod(expression ast.Expr) (string, bool) {
 	object := r.constantOf(expression)
 	if object == nil || object.Pkg() == nil || object.Pkg().Path() != "net/http" || !strings.HasPrefix(object.Name(), "Method") || object.Val().Kind() != constant.String {
@@ -875,7 +778,6 @@ func (r *reader) httpMethod(expression ast.Expr) (string, bool) {
 	return constant.StringVal(object.Val()), true
 }
 
-// pattern is the value of a string literal or of a string constant.
 func (r *reader) pattern(expression ast.Expr) (string, bool) {
 	expression = ast.Unparen(expression)
 	if literal, ok := expression.(*ast.BasicLit); ok && literal.Kind == token.STRING {
@@ -888,8 +790,6 @@ func (r *reader) pattern(expression ast.Expr) (string, bool) {
 	return "", false
 }
 
-// handler is the method of the package that a method expression or a method value names, or
-// nil.
 func (r *reader) handler(expression ast.Expr) *types.Func {
 	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
 	if !ok {
@@ -906,8 +806,6 @@ func (r *reader) handler(expression ast.Expr) *types.Func {
 	return method
 }
 
-// recoveryForm is why the reader could not read the handler of a route declared with a Recovery
-// binding, which an Unread of its Handler gives.
 const recoveryForm = "a Recovery the reader cannot read: it knows a Recovery as a call of bindRecoveryRoute, or a function literal whose body is a single return of one, " +
 	"either perhaps ending in .onlyWhen(…), whose writer factory, bindRecoveryRoute's second argument, is a function literal or a function or method of package api " +
 	"whose body is a single return of a function literal or of a method of package api"
@@ -961,8 +859,6 @@ func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit) {
 	}
 }
 
-// returned is the one value the single statement of body returns, without its parentheses; nil
-// for a body of any other form.
 func returned(body *ast.BlockStmt) ast.Expr {
 	if len(body.List) != 1 {
 		return nil
@@ -1000,8 +896,6 @@ func (r *reader) function(expression ast.Expr) *types.Func {
 	return function.Origin()
 }
 
-// method is the method name of the package's type typeName, nil where the package declares no
-// such type or the type no such method.
 func (r *reader) method(typeName, name string) *types.Func {
 	declared, ok := r.pass.Pkg.Scope().Lookup(typeName).(*types.TypeName)
 	if !ok {
@@ -1012,7 +906,6 @@ func (r *reader) method(typeName, name string) *types.Func {
 	return method
 }
 
-// boolean is the value of a boolean constant expression.
 func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil || value.Kind() != constant.Bool {
@@ -1021,8 +914,6 @@ func (r *reader) boolean(expression ast.Expr) (bool, bool) {
 	return constant.BoolVal(value), true
 }
 
-// onlyV2 is whether a constant Versions is the package's onlyV2; false where Versions is no
-// constant or the package declares no constant onlyV2 to compare it with.
 func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
 	value := r.pass.TypesInfo.Types[expression].Value
 	if value == nil {
@@ -1035,8 +926,6 @@ func (r *reader) onlyV2(expression ast.Expr) (bool, bool) {
 	return constant.Compare(value, token.EQL, only.Val()), true
 }
 
-// typeOf is the type of the value expression holds, nil for the literal nil, and false where its
-// type is an interface, whose value's own type the reader cannot tell.
 func (r *reader) typeOf(expression ast.Expr) (types.Type, bool) {
 	held := r.pass.TypesInfo.TypeOf(expression)
 	switch {
@@ -1050,8 +939,6 @@ func (r *reader) typeOf(expression ast.Expr) (types.Type, bool) {
 	return held, true
 }
 
-// literalValue is expression as a composite literal: itself, or the value of the package-level
-// variable it names.
 func (r *reader) literalValue(expression ast.Expr) (*ast.CompositeLit, bool) {
 	expression = ast.Unparen(expression)
 	if name, ok := expression.(*ast.Ident); ok {
@@ -1063,8 +950,6 @@ func (r *reader) literalValue(expression ast.Expr) (*ast.CompositeLit, bool) {
 	return literal, ok
 }
 
-// scopes is the string constants of a scope set: a literal, or a package-level variable holding
-// one.
 func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
 	literal, ok := r.literalValue(expression)
 	if !ok {
@@ -1081,8 +966,6 @@ func (r *reader) scopes(expression ast.Expr) ([]string, bool) {
 	return scopes, true
 }
 
-// body reads a routeRow's Body: the name of the bodyKind constant its Kind names, its arms, and
-// the type its Type holds; ok is false where it cannot read one of them.
 func (r *reader) body(expression ast.Expr) (kind string, arms []Arm, held types.Type, ok bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {

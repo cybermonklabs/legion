@@ -20,9 +20,7 @@ import (
 // closure stores in it, and a function passed as an argument is passed on to the rule, which
 // decides whether the callee runs it.
 type Program struct {
-	// Packages is each package of the closure, sorted by path.
-	Packages []*Package
-	// Functions is each function of the closure, by package and then in each summary's order.
+	Packages  []*Package
 	Functions []*Func
 
 	byRef           map[Ref]*Func
@@ -35,49 +33,25 @@ type Program struct {
 
 // Func is one function of the program.
 type Func struct {
-	// Package is the package that declares it, and Function its summary.
-	Package  *Package
-	Function *Function
-	// Name is its name in the rules' messages and censuses: "<package name>.<Function.Name>" for
-	// a declared function ("docs.Service.SettleCopiesOf"), "the function literal at
-	// <file>:<line> in <declaring name>" for a literal, its declaring name "package <package
-	// name>" in a package-level declaration.
-	Name string
-	// Declaring is the declared function whose body holds a literal; nil for a declared
-	// function and for a literal of a package-level declaration.
+	Package   *Package
+	Function  *Function
+	Name      string
 	Declaring *Func
-	// Calls is each call of its body, in Function.Calls' order.
-	Calls []*CallSite
+	Calls     []*CallSite
 }
 
 // CallSite is one call of a function, resolved.
 type CallSite struct {
-	// Func is the function whose body holds it, and Call its summary.
-	Func *Func
-	Call *Call
-	// Callee is the function or method the call names, by its package's path and its name
-	// there, an interface method by its interface's; zero for a call that names none.
-	Callee Ref
-	// Name is the name of what the call names (calledFunctionName): "<package name>.<name>", a
-	// function of a package outside the closure, whose name no summary carries, "<package
-	// path>.<name>", and an interface method by its interface's name; empty for a call that names
-	// none.
-	Name string
-	// Named is what the call names runs: the function's body, the literal's, or the method of
-	// each type of the closure that implements the interface. Stored is what the variable or
-	// field it runs through holds. Passed is each function passed to it as an argument, and
-	// Handed each function the closure stores in a variable or field of a function type passed to
-	// it as an argument.
-	Named  []*Func
-	Stored []*Func
-	Passed []*Func
-	Handed []*Func
-	// Arguments is each argument that passes a function, by its index, with the functions it
-	// passes: written in place, or stored in the variable or field it names; sorted by index.
+	Func      *Func
+	Call      *Call
+	Callee    Ref
+	Name      string
+	Named     []*Func
+	Stored    []*Func
+	Passed    []*Func
+	Handed    []*Func
 	Arguments []Argument
-	// Field is the key of the struct field a method call selects its receiver from
-	// (Call.Field); empty for any other call.
-	Field string
+	Field     string
 }
 
 // Argument is one argument of a call, by its index, and the functions it passes.
@@ -86,7 +60,6 @@ type Argument struct {
 	Funcs []*Func
 }
 
-// argument adds funcs to what the argument at index passes, keeping Arguments sorted by index.
 func (c *CallSite) argument(index int, funcs []*Func) {
 	at, found := slices.BinarySearchFunc(c.Arguments, index, func(argument Argument, index int) int { return argument.Index - index })
 	if !found {
@@ -144,8 +117,6 @@ func (p *Package) Site(at Pos) report.Site {
 	return report.Site{Path: p.Files[at.File], Line: at.Line, Column: at.Column}
 }
 
-// concrete is one type of the closure that is no interface, as an interface call is resolved to
-// it: each method of its pointer's method set by Id, with its signature and what runs it.
 type concrete struct {
 	pkg     *Package
 	methods map[string]concreteMethod
@@ -156,7 +127,6 @@ type concreteMethod struct {
 	fn  int
 }
 
-// newProgram merges packages and resolves each call of each function they keep.
 func newProgram(packages []*Package) *Program {
 	p := &Program{
 		Packages:        packages,
@@ -232,7 +202,6 @@ func newProgram(packages []*Package) *Program {
 	return p
 }
 
-// name is fn's name as Func.Name gives it.
 func (p *Program) name(fn *Func, nodes []*Func) string {
 	pkg := fn.Package
 	if fn.Function.Name != "" {
@@ -331,7 +300,6 @@ func (p *Program) Package(path string) *Package {
 	return p.Packages[index]
 }
 
-// callee is what value names, by path and name, and its name as CallSite.Name gives it.
 func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
 	switch {
 	case value.Func > 0 && value.Func <= len(pkg.Functions):
@@ -342,7 +310,6 @@ func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
 		return Ref{Path: pkg.Path, Name: fn.Function.Name}, fn.Name
 	case value.Func < 0 && -value.Func <= len(pkg.Refs):
 		ref := pkg.Refs[-value.Func-1]
-		// A package outside the closure has no summary to carry its name, so its path names it.
 		name := ref.Path + "." + ref.Name
 		if held := p.Package(ref.Path); held != nil {
 			name = held.Name + "." + ref.Name
@@ -363,13 +330,10 @@ func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
 	return Ref{}, ""
 }
 
-// sortPackages sorts packages by path.
 func sortPackages(packages []*Package) {
 	slices.SortFunc(packages, func(a, b *Package) int { return strings.Compare(a.Path, b.Path) })
 }
 
-// resolve is what value runs: the function it names, or the implementations of the interface
-// method it names.
 func (p *Program) resolve(pkg *Package, value Value) []*Func {
 	switch {
 	case value.Func != 0:
@@ -382,7 +346,6 @@ func (p *Program) resolve(pkg *Package, value Value) []*Func {
 	return nil
 }
 
-// function is the function a Value's Func names in pkg, or nil.
 func (p *Program) function(pkg *Package, index int) *Func {
 	switch {
 	case index > 0 && index <= len(pkg.Functions):
@@ -393,9 +356,6 @@ func (p *Program) function(pkg *Package, index int) *Func {
 	return nil
 }
 
-// implementing is the method of each type of the closure that implements iface, for its method
-// at index: a type whose pointer's method set holds every method of the interface, by Id and
-// signature.
 func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func {
 	if index < 0 || index >= len(iface.Methods) {
 		return nil
@@ -424,7 +384,6 @@ func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func
 	return found
 }
 
-// appendNew appends each of more that list does not hold yet.
 func appendNew(list []*Func, more ...*Func) []*Func {
 	for _, fn := range more {
 		if !slices.Contains(list, fn) {
@@ -496,7 +455,6 @@ func (p *Program) String() string {
 	return strings.Join(parts, " | ")
 }
 
-// short is fn's name in a rendering: its Func.Name, a literal's as "<declaring name>.func@<line>".
 func short(fn *Func) string {
 	if fn.Function.Name != "" {
 		return fn.Name
@@ -508,7 +466,6 @@ func short(fn *Func) string {
 	return fmt.Sprintf("%s.func@%d", where, fn.Function.At.Line)
 }
 
-// render is one function of String.
 func (p *Program) render(fn *Func) string {
 	f := fn.Function
 	var items []string
@@ -588,15 +545,12 @@ func (p *Program) render(fn *Func) string {
 		switch {
 		case name != "":
 		case site.Call.Names.Func > 0 && len(site.Named) == 1:
-			// A literal called in place.
 			name = short(site.Named[0])
 		default:
 			name = site.Call.Expr
 		}
 		item := fmt.Sprintf("%d %s", index, name)
 		if site.Call.Names.Interface > 0 || site.Call.Var > 0 {
-			// What a call of an interface method or through a variable runs is the closure's to
-			// say; what a call of a function runs is that function.
 			runs := []string{}
 			for target := range site.Runs() {
 				runs = append(runs, short(target))
