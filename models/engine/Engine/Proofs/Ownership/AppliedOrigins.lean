@@ -40,7 +40,7 @@ private theorem worldWaitEvent {s t : World} {p e issue wait}
     · subst issue
       have sameWait : w = wait := by
         have h := wrote.2
-        simp only [put, ite_eq_left (rfl : w.key.issue = w.key.issue)] at h
+        simp only [put] at h
         exact Option.some.inj h
       subst wait
       exact ⟨rfl, rfl⟩
@@ -52,7 +52,6 @@ private theorem engineReportEvent {s t : V7.State} {p a id report}
     (move : V7.Step s p a t) (wrote : ReportWrite s.world t.world id report) : a = .engine (.reportRecorded id) := by
   cases move <;> try exact (stableReport rfl wrote).elim
   case engine => exact congrArg V7.Action.engine (worldReportEvent (by assumption) wrote)
-  case stopForChild => exact (stableReport rfl wrote).elim
 
 private theorem engineWaitEvent {s t : V7.State} {p a issue wait}
     (move : V7.Step s p a t) (wrote : WaitWrite s.world t.world issue wait) :
@@ -61,7 +60,6 @@ private theorem engineWaitEvent {s t : V7.State} {p a issue wait}
   case engine =>
     obtain ⟨event, scope⟩ := worldWaitEvent (by assumption) wrote
     exact ⟨congrArg V7.Action.engine event, scope⟩
-  case stopForChild => exact (stableWait rfl wrote).elim
 
 private theorem admissionDoesNotRecord {s t : Admission.State} {p e}
     (move : Admission.Step s p e t) (valid : Fleet.allowAdmission e) :
@@ -94,11 +92,13 @@ private theorem fleetReportEvent {s t : Fleet.State} {p e id report}
       cases duty <;> simp [DispatchDuty.effect, EngineDuty.action] at label
       subst_vars
       exact ⟨_, rfl, sent⟩
+    all_goals exact (‹Fleet.allowWork _› : False).elim
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> try exact (stableReport rfl wrote).elim <;> try contradiction
     case accept =>
       cases ‹TerminalCommit _ _ _› <;> exact (stableReport rfl wrote).elim
 
+    all_goals exact (‹Fleet.allowTerminal _› : False).elim
 private theorem fleetWaitEvent {s t : Fleet.State} {p e issue wait}
     (move : Fleet.Step s p e t) (wrote : WaitWrite s.engine.world t.engine.world issue wait) :
     e = .engine (.engine (.waitAccepted issue)) ∧ wait.key.issue = issue := by
@@ -114,29 +114,34 @@ private theorem fleetWaitEvent {s t : Fleet.State} {p e issue wait}
       expose_names
       have label := worldWaitEvent commit wrote
       cases duty <;> cases label.1
+    all_goals exact (‹Fleet.allowWork _› : False).elim
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> try exact (stableWait rfl wrote).elim <;> try contradiction
     case accept => cases ‹TerminalCommit _ _ _› <;> exact (stableWait rfl wrote).elim
 
+    all_goals exact (‹Fleet.allowTerminal _› : False).elim
 private theorem fleetGrantEvent {s t : Fleet.State} {p e id grant}
     (move : Fleet.Step s p e t) (fresh : s.grantReplies id = none)
     (written : t.grantReplies id = some (.committed grant)) : e = .admission (.reply id) := by
-  cases move <;> try exact (Option.noConfusion (fresh.symm.trans written))
+  cases move <;> try (change s.grantReplies id = some _ at written; rw [fresh] at written; cases written)
   case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> try exact (Option.noConfusion (fresh.symm.trans written))
+    cases ‹Admission.Step _ _ _ _› <;>
+      try (change s.grantReplies id = some _ at written; rw [fresh] at written; cases written)
     case answer =>
       expose_names
       by_cases same : id = id_1
       · subst id
         rfl
-      · simp [Fleet.State.applyAdmission, put, same, fresh] at written
+      · change put s.grantReplies id_1 (some (s.admission.answer r).1) id = some (.committed grant) at written
+        rw [put, ite_eq_right same, fresh] at written
+        cases written
+    all_goals exact (‹Fleet.allowAdmission _› : False).elim
 
 private theorem timedReportEvent {s t : TimedFleet.State} {p e id report}
     (step : TimedFleet.Step s p e t) (wrote : ReportWrite (NativeDrain.world s) (NativeDrain.world t) id report) :
     ∃ transport, e = .base (.work (.answer transport)) ∧ s.fleet.workRequests transport = some (.deliver id) := by
   obtain ⟨transport, label, request⟩ := fleetReportEvent (TimedFleet.projectsFleet step) wrote
-  cases e <;> try cases label
-  exact ⟨transport, congrArg TimedFleet.Event.base label, request⟩
+  cases e <;> first | exact ⟨transport, congrArg TimedFleet.Event.base label, request⟩ | cases label
 
 private theorem timedWaitEvent {s t : TimedFleet.State} {p e issue wait}
     (step : TimedFleet.Step s p e t) (wrote : WaitWrite (NativeDrain.world s) (NativeDrain.world t) issue wait) :
@@ -248,7 +253,11 @@ private theorem nativeOrigin {s t : RuleRunner.State} {p event} (step : RuleRunn
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact closedOrigin rfl rfl rfl
     case delivery => cases ‹False›
-    case finalized => expose_names; exact trainNoNewReceipt recorded
+    case finalized =>
+      expose_names
+      cases recorded
+      unfold NativeFinalization.recordFleet
+      split <;> exact closedOrigin rfl rfl rfl
   case finalization => exact trainNoNewReceipt (by assumption)
   case eligibility =>
     expose_names
@@ -281,21 +290,22 @@ theorem waitAppliedHasCapture (r : Runner Original) (n issue id deadline : Nat)
     ∃ event, (r.event n).capturedFleet = some event ∧
       NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) event issue (.wait deadline, id) = true := by
   have h := applied
-  simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at h
+  simp only [AppliedFleetEffect, reduceCtorEq, false_and, false_or, exists_false] at h
   obtain ⟨wait, exactDeadline, exactId, absent, stored⟩ := h
   obtain ⟨label, exactIssue⟩ := (originAt r n).wait issue wait ⟨absent, stored⟩
-  have changed : (world (r.state n)).daemon.acceptedWaits issue ≠
-      (world (r.state (n+1))).daemon.acceptedWaits issue := fun stable => absent (stable.trans stored)
-  exact ⟨_, label, by simp [NativeDrain.captureCommit, NativeDrain.world, changed, stored, exactId, exactIssue, exactDeadline]⟩
+  have sameDeadline := OpaqueModeDrain.Kind.wait.inj exactDeadline
+  subst deadline
+  exact ⟨_, label, by simp [NativeDrain.captureCommit, NativeDrain.world, stored, exactId, exactIssue, absent]⟩
 
 theorem admissionAppliedHasCapture (r : Runner Original) (n issue id generation : Nat)
     (applied : AppliedFleetEffect r n issue id (.admissionGrant generation)) :
     ∃ event, (r.event n).capturedFleet = some event ∧
       NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n+1))) event issue (.admissionGrant generation, id) = true := by
   have h := applied
-  simp only [AppliedFleetEffect, reduceCtorEq, false_and, true_and, false_or, or_false, exists_false] at h
+  simp only [AppliedFleetEffect, reduceCtorEq, false_and, false_or, or_false, exists_false] at h
   obtain ⟨other, exactGen, res, g, x, request, scope, observed, epoch, unanswered, committed⟩ := h
   subst other
+  have epoch := (OpaqueModeDrain.Kind.admissionGrant.inj exactGen).symm
   have label := (originAt r n).grant id g unanswered committed
   exact ⟨_, label, by simp [NativeDrain.captureCommit, NativeDrain.world, request, scope, observed,
     epoch, unanswered, committed]⟩

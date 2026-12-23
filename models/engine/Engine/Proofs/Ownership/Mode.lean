@@ -427,11 +427,11 @@ private theorem handoverKeepsOrdinary (s : NativeDrain.State) (f : TimedFleet.St
   intro addr d ordinary found
   by_cases same : i = issue
   · subst i
-    change (if addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2 then
-      some (.grantHandedOver generation) else (s.rows issue).dispositions addr) = some d at found
-    split at found
-    · exact (ordinary generation (Option.some.inj found).symm).elim
-    · exact found
+    by_cases allowed : addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2
+    · have sameWrite : some (.grantHandedOver generation : OpaqueModeDrain.Disposition) = some d := by
+        simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using found
+      exact (ordinary generation (Option.some.inj sameWrite).symm).elim
+    · simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using found
   · simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, same] using found
 
 private theorem attachedDispositions (s : RuleRunner.NativeState) (f : TimedFleet.State) (issue i : IssueId)
@@ -444,9 +444,10 @@ private theorem attachedDispositions (s : RuleRunner.NativeState) (f : TimedFlee
       split <;> exact stable
     cases event <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
       try exact ordinaryFrame rfl <;> try exact handoverKeepsOrdinary _ _ _ _ _ _
+    case finishSwitch => exact handoverKeepsOrdinary s.drain f issue i _ mode.epoch
     case abortSwitch =>
-      cases mode.phase <;>
-        first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary _ _ _ _ _ _
+      cases mode.phase <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
+        first | exact ordinaryFrame rfl | exact handoverKeepsOrdinary s.drain f issue i _ mode.epoch
   · exact ordinaryFrame rfl
 
 private theorem drainDispositions {rules : Rules} {s t : RuleRunner.State} {p e}

@@ -190,15 +190,13 @@ private theorem handsExactAddresses (s : NativeDrain.State) (f : TimedFleet.Stat
   intro i ⟨kind, id⟩ effect wrote
   by_cases owns : i = issue
   · subst i
-    change (if kind = .admissionGrant generation ∧ s.canHandoverGrant f issue generation id then
-      some (⟨id, .admissionGrant generation, mode, generation⟩ : OpaqueModeDrain.Effect)
-      else (s.rows issue).effects (kind, id)) = some effect at wrote
-    split at wrote
-    · rename_i h
-      have exactRow := Option.some.inj wrote
+    by_cases allowed : kind = .admissionGrant generation ∧ s.canHandoverGrant f issue generation id
+    · have exactRow : (⟨id, .admissionGrant generation, mode, generation⟩ : OpaqueModeDrain.Effect) = effect :=
+        Option.some.inj (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using wrote)
       subst effect
-      exact congrArg (fun k : OpaqueModeDrain.Kind => (k, id)) h.1.symm
-    · exact old issue (kind, id) effect wrote
+      exact congrArg (fun k : OpaqueModeDrain.Kind => (k, id)) allowed.1.symm
+    · exact old issue (kind, id) effect
+        (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using wrote)
   · exact old i (kind, id) effect (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, owns] using wrote)
 
 private theorem setRowsExactAddresses (s : NativeDrain.State) (i : Nat) (row : NativeDrain.Rows)
@@ -227,10 +225,10 @@ private theorem attachedExactAddresses (s : RuleRunner.NativeState) (f : TimedFl
     suffices rows : ExactAddresses (s.drain.switchAttachedGrants f i mode e) by split <;> exact rows
     cases e <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
       try exact old <;> try exact handsExactAddresses _ _ _ _ _ old
+    case finishSwitch => exact handsExactAddresses s.drain f i mode.epoch _ old
     case abortSwitch =>
-      cases h : mode.phase <;>
-        simp only [h] <;>
-        first | exact old | exact handsExactAddresses _ _ _ _ _ old
+      cases mode.phase <;> simp only [NativeDrain.State.switchAttachedGrants] <;>
+        first | exact old | exact handsExactAddresses s.drain f i mode.epoch _ old
   · exact old
 
 private theorem fleetExactAddresses {rules : Rules} {s : RuleRunner.State} {t : TimedFleet.State} {e}
@@ -347,14 +345,14 @@ private theorem handoverWrite {s : NativeDrain.State} {f : TimedFleet.State} {ow
   classical
   by_cases atOwner : issue = owner
   · subst owner
-    change (if addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2 then
-      some (.grantHandedOver generation) else (s.rows issue).dispositions addr) = _ at after
-    split at after
-    · rename_i h
-      have equal := OpaqueModeDrain.Disposition.grantHandedOver.inj (Option.some.inj after)
+    by_cases allowed : addr = s.oldGrantAddr f issue addr.2 ∧ s.canHandoverGrant f issue generation addr.2
+    · have sameWrite : some (.grantHandedOver generation : OpaqueModeDrain.Disposition) =
+          some (.grantHandedOver new) := by
+        simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using after
+      have equal := OpaqueModeDrain.Disposition.grantHandedOver.inj (Option.some.inj sameWrite)
       subst new
-      exact ⟨rfl, rfl, h.1, h.2⟩
-    · exact (before after).elim
+      exact ⟨rfl, rfl, allowed.1, allowed.2⟩
+    · exact (before (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, allowed] using after)).elim
   · have stable : (s.rows issue).dispositions addr = some (.grantHandedOver new) := by
       simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, atOwner] using after
     exact (before stable).elim
@@ -392,11 +390,12 @@ private theorem differentOrdinaryWrite {s : NativeDrain.State} {i issue : Nat} {
   intro wrote
   by_cases branch : issue = i
   · subst issue
-    change put (s.rows i).dispositions old (some d) addr = _ at wrote
+    have updated : put (s.rows i).dispositions old (some d) addr = some (.grantHandedOver new) := by
+      simpa [NativeDrain.State.setRows, NativeDrain.Rows.dispose] using wrote
     by_cases hit : addr = old
-    · rw [put, ite_eq_left hit] at wrote
-      exact (ordinary (Option.some.inj wrote)).elim
-    · rwa [put, ite_eq_right hit] at wrote
+    · rw [put, ite_eq_left hit] at updated
+      exact (ordinary (Option.some.inj updated)).elim
+    · rwa [put, ite_eq_right hit] at updated
   · simpa [NativeDrain.State.setRows, branch] using wrote
 
 private theorem fromNativeHandover {s t : NativeDrain.State} {f g p e} {issue : Nat} {addr new}
@@ -416,6 +415,13 @@ private theorem fromNativeHandover {s t : NativeDrain.State} {f g p e} {issue : 
   case authorizeStartCancellation =>
     expose_names
     exact (fresh (by by_cases same : issue = i <;> simpa [NativeDrain.State.setRows, same] using wrote)).elim
+  case transfer =>
+    expose_names
+    have ordinary : OpaqueModeDrain.Disposition.transferred effect.kind.deadline ≠ .grantHandedOver new :=
+      by intro different; cases different
+    apply (fresh ?_).elim
+    apply differentOrdinaryWrite (s := s) (i := i) (old := a) ordinary
+    by_cases same : issue = i <;> simpa [NativeDrain.State.setRows, same] using wrote
   all_goals exact (fresh (differentOrdinaryWrite (by intro mismatch; cases mismatch) wrote)).elim
 
 private theorem originalHandoverOrigin {s t : RuleRunner.State} {p e}
@@ -427,7 +433,7 @@ private theorem originalHandoverOrigin {s t : RuleRunner.State} {p e}
     change ((s.native.afterAttachedMode s.fleet _ t e).drain.rows issue).dispositions addr = _ at wrote
     unfold RuleRunner.NativeState.afterAttachedMode NativeDrain.State.followAttached at wrote
     split at wrote
-    · have back : ((s.native.drain.switchAttachedGrants s.fleet _ t e).rows issue).dispositions addr =
+    · have back : ((s.native.drain.switchAttachedGrants s.fleet issue_1 t e).rows issue).dispositions addr =
           some (.grantHandedOver new) := by
         split at wrote <;> exact wrote
       cases move <;> try exact (fresh back).elim
@@ -488,7 +494,8 @@ theorem handoverDispositionSafety (r : Runner Original) (input : InputTrace) (bo
   | some effect =>
     have index := congrArg Prod.snd (effectRowHasExactAddress r boot n i addr effect known)
     refine ⟨by simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using unset, effect,
-      by simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using known, _, ?_, ?_⟩
+      by simpa [project, ProjectedModeLedger, NativeDrain.State.ledger, configured] using known,
+      ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch - 1, ?_, ?_⟩
     · rw [index]
       exact sameAddr
     · rwa [index]
