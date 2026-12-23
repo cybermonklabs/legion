@@ -149,8 +149,6 @@ func closeCases() []closeCase {
 		{"before_merge subject's fail", caseFacts(caseAnswer(caseCheck("c1", dispatch.CheckBeforeMerge,
 			dispatch.PassStands{Answer: dispatch.PassStandsNo, Subjects: []dispatch.PassStandsSubject{
 				subjectAt("h7", true, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)}})), nil), listed(record.CheckStateFail)},
-		{"before_merge not yet due", caseFacts(caseAnswer(caseCheck("c1", dispatch.CheckBeforeMerge,
-			dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNotYetDue})), nil), listed(record.CheckStateUnknown)},
 		{"before_merge on branches still open", caseFacts(caseAnswer(func() dispatch.CheckBlock {
 			c := caseCheck("c1", dispatch.CheckBeforeMerge, dispatch.PassStands{Answer: dispatch.PassStandsYes,
 				Subjects: []dispatch.PassStandsSubject{subjectAt("h9", false, dispatch.PassStandsYes, "")}})
@@ -415,7 +413,6 @@ func reached(seen map[string]bool, f record.CloseFacts, w record.CloseWait) {
 		mark("counted at the merge head", c.When == dispatch.CheckBeforeMerge && a.AtMergeHead != nil)
 		mark("counted at applicable subjects", w.Done() && c.When == dispatch.CheckBeforeMerge &&
 			len(c.Branches) == 0 && strings.TrimSpace(c.CIRepo) == "" && len(c.PassStands.Subjects) > 0 &&
-			c.PassStands.Reason != dispatch.PassStandsReasonNotYetDue &&
 			!slices.ContainsFunc(c.ComparedWith, func(b CheckBasis) bool {
 				return strings.EqualFold(b.Commit, f.Merge.Head)
 			}) && !slices.ContainsFunc(c.PassStands.Subjects, func(s PassStandsSubject) bool {

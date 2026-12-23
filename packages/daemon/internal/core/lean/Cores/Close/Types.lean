@@ -174,7 +174,6 @@ def ReasonProgramNotNamed := "program_not_named"
 def ReasonNoDeploy := "no_deploy"
 def ReasonDeployNotMerged := "deploy_not_merged"
 def ReasonNoResultFromDeploy := "no_result_from_deploy"
-def ReasonNotYetDue := "not_yet_due"
 
 def BasisNamed := "named"
 def BasisBranch := "branch"

@@ -120,15 +120,15 @@ theorem readAtMergeHead_block {f : CloseFacts} {c x : CheckBlock} {m : Option (L
     simp only [hm] at h
     by_cases hknown : (!known || merge.head == "") = true
     · simp [hknown] at h
-    by_cases hdeferred : (c.passStands.reason == ReasonNotYetDue ||
-        (c.passStands.answer == PassStandsUnknown && c.passStands.reason == ReasonReadFailed)) = true
-    · simp only [hknown, hdeferred, Bool.false_eq_true, ite_false, ite_true, Prod.mk.injEq, Option.some.injEq] at h
+    by_cases hreadFailed : (c.passStands.answer == PassStandsUnknown &&
+        c.passStands.reason == ReasonReadFailed) = true
+    · simp only [hknown, hreadFailed, Bool.false_eq_true, ite_false, ite_true, Prod.mk.injEq, Option.some.injEq] at h
       rw [← h.1]
     by_cases hopen : ((!c.branches.isEmpty ||
         ((f.subjectAtHead c merge).isNone && !f.mergeHeadIsBasis c merge)) &&
         c.passStands.subjects.any (fun subject => !subject.basis.merged)) = true
-    · simp [hknown, hdeferred, hopen] at h
-    simp only [hknown, hdeferred, hopen, Bool.false_eq_true, ite_false] at h
+    · simp [hknown, hreadFailed, hopen] at h
+    simp only [hknown, hreadFailed, hopen, Bool.false_eq_true, ite_false] at h
     repeat' split at h
     all_goals
       first

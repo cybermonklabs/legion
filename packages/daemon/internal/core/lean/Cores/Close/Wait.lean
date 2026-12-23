@@ -128,8 +128,7 @@ def readAtMergeHead (check : CheckBlock) (atMergeHead : Option (List CheckBlock)
   match f.checkMerge check with
   | (merge, known) =>
     if !known || merge.head == "" then (none, false)
-    else if check.passStands.reason == ReasonNotYetDue ||
-        (check.passStands.answer == PassStandsUnknown && check.passStands.reason == ReasonReadFailed) then
+    else if check.passStands.answer == PassStandsUnknown && check.passStands.reason == ReasonReadFailed then
       (some check, true)
     else
       let atHead := f.subjectAtHead check merge

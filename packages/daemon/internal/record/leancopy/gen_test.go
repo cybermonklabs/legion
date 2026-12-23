@@ -48,7 +48,7 @@ var (
 	genReasons  = []string{"", dispatch.PassStandsReasonFail, dispatch.PassStandsReasonNoResult, dispatch.PassStandsReasonPassAndFail,
 		dispatch.PassStandsReasonNotPlaced, dispatch.PassStandsReasonReadFailed, dispatch.PassStandsReasonProgramNotNamed,
 		dispatch.PassStandsReasonNoDeploy, dispatch.PassStandsReasonDeployNotMerged, dispatch.PassStandsReasonNoResultFromDeploy,
-		dispatch.PassStandsReasonNotYetDue, dispatch.PassStandsReasonNoPullRequestOnBranches, "other"}
+		dispatch.PassStandsReasonNoPullRequestOnBranches, "other"}
 	genKinds  = []string{dispatch.CheckBasisBranch, dispatch.CheckBasisBranch, dispatch.CheckBasisNamed, dispatch.CheckBasisPullRequest, ""}
 	genBlocks = []string{"c1", "c2", "c3"}
 	genTexts  = []string{"", "check", "é", "日本"}

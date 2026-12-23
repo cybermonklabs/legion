@@ -295,7 +295,11 @@ func (r *statesProof) appRequireCompared(issue *statesIssue, id string, want ...
 		results := r.appResults(issue)
 		check, ok := statesAppCheck(results, id)
 		got := statesAppHeads(check)
-		return ok && slices.Equal(got, want) && check.PassStands.Reason != "not_yet_due", fmt.Sprintf("%s compared %v, reason %q, want %v", id, got, check.PassStands.Reason, want)
+		if len(want) == 0 {
+			return ok && len(got) == 0 && check.PassStands.Reason == dispatch.PassStandsReasonNoPullRequestOnBranches,
+				fmt.Sprintf("%s compared %v, reason %q, want no applicable pull requests", id, got, check.PassStands.Reason)
+		}
+		return ok && slices.Equal(got, want), fmt.Sprintf("%s compared %v, want %v", id, got, want)
 	})
 }
 
@@ -344,7 +348,8 @@ func (r *statesProof) appRetract(id string) {
 func (r *statesProof) appRequireAnswer(issue *statesIssue, id, answer string) {
 	r.appWait("result-answer", func() (bool, string) {
 		check, found := statesAppCheck(r.appResults(issue), id)
-		return found && check.PassStands.Answer == answer && check.PassStands.Reason != "not_yet_due", fmt.Sprintf("%s = %+v, want %s", id, check.PassStands, answer)
+		return found && check.PassStands.Answer == answer && check.PassStands.Reason == "",
+			fmt.Sprintf("%s = %+v, want answer %q with no aggregate reason", id, check.PassStands, answer)
 	})
 }
 
@@ -488,10 +493,10 @@ func (r *statesProof) appMergeOrder() {
 		r.appResult(issue, "k6", "pass", a.pull.head)
 		r.appResult(issue, "k7", "pass", b.pull.head)
 		r.appResult(issue, "k1", "pass", c.pull.head)
-		r.appRequireAnswer(issue, "k6", "yes")
-		r.appRequireAnswer(issue, "k7", "yes")
+		r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
+		r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
 		r.appRequireCompared(issue, "k1", c.pull.head)
-		r.appRequireAnswer(issue, "k1", "yes")
+		r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
 		first, second := a, b
 		if row.reverse {
 			first, second = b, a
@@ -505,10 +510,10 @@ func (r *statesProof) appMergeOrder() {
 			r.appRequireMerged(issue, id, pull)
 			r.appRequireCompared(issue, "k6", a.pull.head)
 			r.appRequireCompared(issue, "k7", b.pull.head)
-			r.appRequireAnswer(issue, "k6", "yes")
-			r.appRequireAnswer(issue, "k7", "yes")
+			r.appRequireAnswer(issue, "k6", dispatch.PassStandsYes)
+			r.appRequireAnswer(issue, "k7", dispatch.PassStandsYes)
 			r.appRequireCompared(issue, "k1", c.pull.head)
-			r.appRequireAnswer(issue, "k1", "yes")
+			r.appRequireAnswer(issue, "k1", dispatch.PassStandsYes)
 		}
 	}
 }
@@ -552,7 +557,7 @@ func (r *statesProof) appNoInterim() {
 	defer r.appClose(c, false)
 	r.appRequireSet(issue, c, "k1")
 	r.appRequireCompared(issue, "k1", c.pull.head)
-	r.appRequireAnswer(issue, "k1", "no")
+	r.appRequireAnswer(issue, "k1", dispatch.PassStandsNo)
 	check, ok := statesAppCheck(r.appResults(issue), "k1")
 	if !ok || len(check.PassStands.Subjects) != 1 ||
 		check.PassStands.Subjects[0].Basis.Commit != c.pull.head ||
