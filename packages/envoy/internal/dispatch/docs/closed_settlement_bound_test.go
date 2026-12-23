@@ -25,19 +25,6 @@ const (
 
 var errEverySettlementFails = errors.New("the test fails every settlement of this document")
 
-// TestTheResumptionArmsNoMoreThanItsBoundInOnePass seeds, in the order of their pending rows, 5
-// documents outside the Proof schema and 50 whose version write fails, then 120 others, by turns
-// on CORE-2, which is closed, and on CORE-1, which is open: the bound is one bound over both
-// issues. The passes go as settlementResumeBatch = 50 makes them:
-//
-//  1. the 55 failing documents are all untried, so the pass takes the 50 marked first;
-//  2. the 5 failing documents not yet tried and the 45 others marked first;
-//  3. the next 50 others;
-//  4. the last 25 others, and then the tried documents, oldest tried_at first: the 25 marked first
-//     of the 50 pass 1 tried, which share its tried_at.
-//
-// So the 120 others have all settled after ⌈120/50⌉ + 1 = 4 passes, and no pass arms more than 50.
-// The failing documents still owe a settlement at the end.
 // If this test fails because it is brittle, delete it.
 func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 	t.Parallel()
@@ -87,14 +74,6 @@ func TestTheResumptionArmsNoMoreThanItsBoundInOnePass(t *testing.T) {
 	requireStillFailing(t, database, failing)
 }
 
-// TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass runs the resumption on two
-// services of one database (newProcessPair), one pass on each. It seeds, in the order of their
-// pending rows, 5 documents outside the Proof schema and 55 whose version write fails, then 40
-// others, all on DOC-1. Pass 1 runs on task A and takes the 50 failing documents marked first.
-// Pass 2 runs on task B, which ran none of them: it takes the 10 failing documents no pass has
-// tried and the 40 others, since what pass 1 tried is in the rows, not in task A's memory. So the
-// 40 have all settled after ⌈40/50⌉ + 1 = 2 passes. Read from B's record of its passes, pass 2 ran
-// there, and A's record shows it armed nothing more.
 // If this test fails because it is brittle, delete it.
 func TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass(t *testing.T) {
 	t.Parallel()

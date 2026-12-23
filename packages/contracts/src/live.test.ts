@@ -47,13 +47,6 @@ import {
   type LiveUnsubscribe,
 } from "./dispatch-api";
 
-// The frames Dispatch sends, in fixtures/live, are written by the Dispatch server's own diff and
-// event feed (TestTheLiveFixturesAreWhatTheDiffWrites, packages/envoy/internal/dispatch/api), so
-// each is what the live socket sends; the page's own frames there are read by the socket's own
-// decoding (TestTheClientLiveFixturesAreFramesTheSocketReads). These tests hold them to the Live*
-// and DeliveryLive* contract key for key: each list below must name every key of its type, or the
-// type check fails, so a key the contract gains or loses fails here until the server matches it.
-
 function allOf<U extends string>() {
   return <const L extends readonly U[]>(
     list: L & ([Exclude<U, L[number]>] extends [never] ? unknown : never)
@@ -139,7 +132,6 @@ const ITEM_CHANGE_KEYS = allOf<keyof DeliveryLiveItemChanges<DeliveryLiveList>>(
   "remove",
 ]);
 const LISTS = allOf<DeliveryLiveList>()(["prs", "runs", "session_groups"]);
-/** The maps a timeline body holds, every map a view sends. */
 const TIMELINE_MAPS = allOf<DeliveryLiveMap>()([
   "issue_titles",
   "session_titles",
@@ -155,7 +147,6 @@ const LEGION_BOARD_KEYS = allOf<keyof LegionBoardResponse>()([
   "settings",
   "computed_at",
 ]);
-/** A Legion board's fields sent whole: every field but its computed_at, since it has no map. */
 const LEGION_WHOLE = allOf<Exclude<keyof LegionBoardResponse, "computed_at">>()([
   "project",
   "header",
@@ -237,7 +228,6 @@ test("a delta frame carries lists by id, maps by key, counts two levels deep, an
     expect(count === null || Number.isInteger(count)).toBe(true);
   }
   expect(delta.maps.issue_titles).toEqual({ "ACME-2": null });
-  // octocat's count holds at 2 (#1 left, #4 merged), so only hubot's, which fell to none, is sent.
   expect(delta.counts.facet_counts.author).toEqual({ hubot: null });
   expect(delta.items.prs.remove).toEqual(["acme/widgets#1", "acme/widgets#2"]);
   expect(Object.keys(delta.set).sort()).toEqual(["measures", "waiting", "window"]);
@@ -262,14 +252,12 @@ test("a legion view's snapshot is the board's GET body with a revision for every
   expect(frame.seq).toMatch(/^\d+$/);
   expect(keysOf(frame.body)).toEqual(sorted(LEGION_BOARD_KEYS));
   expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
-  // The board has no list, no map and no count map: every field but computed_at is sent whole.
   expect(frame.revs.items).toEqual({});
   expect(frame.revs.maps).toEqual({});
   expect(frame.revs.counts).toEqual({});
   expect(keysOf(frame.revs.fields)).toEqual(sorted(LEGION_WHOLE));
   const telemetry = frame.body.telemetry as LegionBoardTelemetry;
   expect(keysOf(telemetry)).toEqual(sorted(LEGION_TELEMETRY_KEYS));
-  // The event store's numbers are rows of its views, each naming the project and issue it is of.
   for (const row of [...telemetry.segments, ...telemetry.stages]) {
     expect(row.issue_key.startsWith(`${row.project}-`)).toBe(true);
   }
@@ -286,8 +274,6 @@ test("a legion view's delta sends whole each field that moved", () => {
   for (const field of Object.keys(legionDelta.set)) {
     expect(LEGION_WHOLE).toContain(field as (typeof LEGION_WHOLE)[number]);
   }
-  // This fixture's change moves the cards (ACME-3 took a slot), the header's slot count with
-  // them, and the event store's numbers of the issues the board shows.
   expect(Object.keys(legionDelta.set).sort()).toEqual(["columns", "header", "telemetry"]);
   expect(keysOf(legionDelta.revs.fields)).toEqual(keysOf(legionDelta.set));
   for (const revision of leaves(legionDelta.revs.fields, 1)) expect(revision).toMatch(REVISION);
@@ -341,7 +327,6 @@ test("an agent frame names its event, and its responder verdict is the one Dispa
   expect(keysOf(agent)).toEqual(sorted(SERVER_FRAME_KEYS.agent));
   expect(agent.type).toBe("agent");
   expect(AGENT_EVENTS).toContain(agent.event as LiveAgentFrame["event"]);
-  // Replay and live output data come from the session. Dispatch writes the responder verdict.
   expect(agent.event).toBe("responder");
   expect(keysOf(agent.data)).toEqual(sorted(RESPONDER_KEYS));
   expect(agent.data).toEqual({ v: AGENT_STREAM_PROTOCOL, responding: true });
@@ -365,14 +350,11 @@ test("the page's frames carry every key of their types, and the socket reads eac
   expect(keysOf(subscribeEvents)).toEqual(subscribeKeys);
   expect(keysOf(subscribeEvents.view)).toEqual(sorted(eventsViewKeys));
   expect(keysOf(subscribeEvents.resume)).toEqual(sorted(EVENTS_RESUME_KEYS));
-  // An agent view takes no resume.
   expect(keysOf(subscribeAgent)).toEqual(subscribeKeys.filter((key) => key !== "resume"));
   expect(keysOf(subscribeAgent.view)).toEqual(sorted(agentViewKeys));
   expect(keysOf(unsubscribe)).toEqual(sorted(CLIENT_FRAME_KEYS.unsubscribe));
 });
 
-// A page names its build by its entry chunk, the path the build registry records: one pattern,
-// which the server's retirement and the page's build check both read.
 test("an entry chunk is one /assets/index-*.js path and nothing else", () => {
   const matches = [
     "/assets/index-DlehwQaL.js",

@@ -198,13 +198,6 @@ var contextSubjectBuilders = map[string]func(args []any) (string, error){
 	},
 }
 
-// Every key of a context's records is its vector at a one-byte, a 254-byte and a bound-length
-// session id, and each refused argument is refused: the ckey is the length-prefixed digest of
-// envoy-context-key-v1, the session id and the context id, distinct for every (sid, ctx) pair, two
-// contexts of one session among them; the head key names both in full and is exactly as long as
-// the head subject; a topic-text key is 161 bytes as a subject whatever the session id's length; a
-// part index is decimal with no leading zero. The topic digest, the head, sync and
-// retirement-request subjects are their vectors, and SubjectProject answers no project for each.
 func TestContextRecordKeyVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -397,11 +390,6 @@ func filterTakes(pattern, subject string) bool {
 	return len(want) == len(got)
 }
 
-// A session's slot key s.<sid> and read-fence key r.<sid> are their vectors at a one-byte, a
-// 254-byte and a bound-length session id. Neither is taken by a filter of the head source, which
-// takes every head key and the sync key, so the source of the bucket into ENVOY_NOTIFICATIONS
-// stores neither; each is shorter than the session's head key, so neither moves the native
-// session-id bound; and each builder refuses a session id a byte past the bound.
 func TestContextSlotAndFenceKeyVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -527,14 +515,6 @@ func challengeFields(a native.ContextChallenge) map[string]any {
 	return fields
 }
 
-// Each change codec writes its vector's bytes from its record and reads its record back from them:
-// a commit answer naming registration_seq and registration_stream, a part request whose items give
-// back their bytes unchanged (one of them no UTF-8 text), a manifest of each kind, a part answer and
-// a refusal answer of each of the nine words, retired and unknown among them; a manifest padded
-// with white space to exactly ContextManifestMaxBytes, or its acknowledges to the binding's
-// maximum, decodes to the record its canonical text encodes; and each refused vector is refused,
-// for its reason where it names one, a body that is not UTF-8 and a manifest a byte past its
-// maximum among them.
 func TestContextChangeCodecVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -684,13 +664,6 @@ func TestContextChangeCodecVectors(t *testing.T) {
 	}
 }
 
-// TestContextChallengeVectors runs the binding and challenge answer vectors, which
-// src/envoy-native-context-records.test.ts runs too: each encodes to its value from its record and
-// decodes back to its record, a retired binding with its retirement's pair and an unknown one with
-// none, an answer with and without generation_seen; each decodes from its members in any order, or
-// padded with white space to exactly its maximum (a binding in a challenge answer to the
-// binding's), to the record its canonical text encodes; and each refused vector is refused, for its
-// reason where it names one, each form a byte past its maximum among them.
 func TestContextChallengeVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -770,9 +743,6 @@ func TestContextChallengeVectors(t *testing.T) {
 	}
 }
 
-// TestContextWatermarkAndRetirementPairVectors runs the watermark and retirement-pair vectors,
-// which src/envoy-native-context-records.test.ts runs too: each piece encodes on its own to its
-// value from its record and decodes back to its record, and each refused vector is refused.
 func TestContextWatermarkAndRetirementPairVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -818,10 +788,6 @@ func TestContextWatermarkAndRetirementPairVectors(t *testing.T) {
 	}
 }
 
-// TestContextHistoryVectors runs the history vectors: each history is the length-prefixed digest
-// of ContextHistoryTag over the current identity and each restore's identity and restored_through
-// in chain order, every vector's another, and an identity that is no stream identity or a
-// restored_through past JSONSequenceMax is refused.
 func TestContextHistoryVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -845,10 +811,6 @@ func TestContextHistoryVectors(t *testing.T) {
 	}
 }
 
-// TestGapChallengeRecordKeyVectors runs the record keys of the challenge form: a challenge's report
-// is keyed by its binding's canonical text, at included, so a binding decoded from its members in
-// any order gives the canonical text's key, and a binding read a nanosecond later or against
-// another history another key.
 func TestGapChallengeRecordKeyVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -921,13 +883,6 @@ func filledContextItems(bodyBytes int) []native.ContextPartItem {
 	}
 }
 
-// The largest legal case of each form, built with the real encoders, fits its stated maximum, and
-// each encoder refuses a value past it: a number past JSONSequenceMax, a body a byte past
-// ContextPartRequestMaxBytes and a manifest of one topic more than ContextManifestMaxTopics. The
-// binding at 509 bytes, the challenge answer at 624 and the manifest that acknowledges it at 43,130
-// are the largest with 16-digit numbers, within the declared 517, 632 and 43,144, which count
-// 20-digit numbers. The binding_orders, challenge_orders and manifest_orders vectors reach each
-// maximum exactly with white space.
 func TestContextChangeCodecSizes(t *testing.T) {
 	t.Parallel()
 	maxima := []int{native.ContextCommitAnswerMaxBytes, native.ContextBindingMaxBytes, native.ContextChallengeMaxBytes, native.ContextPartRequestMaxBytes, native.ContextManifestMaxBytes, native.ContextManifestMaxTopics, native.ContextPartAnswerMaxBytes, native.ContextRefusalMaxBytes}

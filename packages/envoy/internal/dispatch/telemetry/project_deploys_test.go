@@ -12,21 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// projectDeploysMigration is the migration of the views these tests read.
 const projectDeploysMigration = "20261222073103_project_deploys.up.sql"
 
-// The project deploys fixture: Dispatch's deploy.written of each write of a deploy row, published
-// through its outbox on each project that names the deploy's repository, every time set by hand on
-// 2026-12-15 so each answer below is a hand count. TL names acme/widgets and acme/gadgets, PV (a
-// project not marked public) names acme/widgets alone.
-//
-//   - Deploy 1: worker at 1111…, deployed 12:00 by ann through the route (written 12:00).
-//   - Deploy 2: the delivery timeline's production run 555 at 2222…, its job done at 13:00, attempt
-//     unknown (written 13:02); its rerun moves the row to attempt 2, done at 13:30 (written 13:32).
-//   - Deploy 3: worker at 3333…, generation 4 with its image digest and config fingerprint,
-//     deployed 14:00 by the deploy workflow's session (written 14:00).
-//   - Deploys 4 and 5: api at 4444… and 5555…, both deployed 15:00 (written 15:00 and 15:01).
-//   - Deploy 6: gizmo at 6666… in acme/gadgets, deployed 16:00 (written on TL alone).
 func projectDeploysFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(hm string) time.Time { return f.at("2026-12-15T" + hm + ":00Z") }
@@ -66,7 +53,6 @@ func projectDeploysFixture(t *testing.T) *timelineFixture {
 	return f
 }
 
-// projectDeploysStore is a migrated store holding the fixture above.
 func projectDeploysStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
@@ -74,13 +60,6 @@ func projectDeploysStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// TL's deploys against a hand count: six deploys, the rerun's row as its second write left it
-// (attempt 2, done 13:30), the newest of each program current, of api's two deployed at one time the
-// greater id. So TL's current rows of acme/widgets are api at 5555…, delivery at 2222… and worker at
-// 3333…, the lines `dispatch deploys --repo acme/widgets` prints, and no issue of TL needs to check
-// a program live for them. The controls: the view made again with the oldest write of each deploy
-// gives the rerun's first row; one that breaks a tie of deployed_at by the smaller id makes api's
-// 4444… current; and events.issue_deploys, which reads deploy.recorded alone, holds none of them.
 func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 	store := projectDeploysStore(t)
 
@@ -127,9 +106,6 @@ func TestEveryDeployOfAProjectsRepositories(t *testing.T) {
 	}
 }
 
-// legion_reader reads none of TL's deploys until TL is marked public, and then
-// events.project_deploys_public gives TL's six rows and none of PV's. Control: legion_dispatch_reader
-// reads both projects' rows before.
 func TestLegionReaderReadsTheDeploysOfAPublicProjectAlone(t *testing.T) {
 	store := projectDeploysStore(t)
 

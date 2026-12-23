@@ -8,7 +8,6 @@ go_library(
     srcs = [
         "buckets.go",
         "callout.go",
-        "callout_image.go",
         "campaign.go",
         "catchup_callout.go",
         "catchup_cluster.go",
@@ -25,7 +24,6 @@ go_library(
         "grant.go",
         "handshake_hold.go",
         "hooks.go",
-        "image.go",
         "leader_reads.go",
         "legacykeys.go",
         "lost_at_the_drop.go",

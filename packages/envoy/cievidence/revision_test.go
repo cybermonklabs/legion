@@ -67,9 +67,6 @@ func inflate(t *testing.T, text []byte) []byte {
 	return plain
 }
 
-// TestARevisionDecodesToTheRecordItCarries holds a revision to the record it carries, whole,
-// through its text on its head's subject: every check run, queued, in progress and completed,
-// every status, its range, settled, complete and whether it answers a read.
 func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 	queued := everyFieldRun(9301)
 	queued.Status, queued.Conclusion, queued.CompletedAt, queued.Unresolved, queued.Read = cievidence.RunQueued, "", time.Time{}, false, nil
@@ -103,15 +100,6 @@ func TestARevisionDecodesToTheRecordItCarries(t *testing.T) {
 	}
 }
 
-// TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject holds DecodeRevision to refusing, with a
-// *cievidence.NotARevisionError, every message on a head's subject that is not a revision of that
-// head as the contract writes it: a text that does not decompress, a JetStream API answer a caller
-// had the server store there among them, one that decompresses to more than 16 MiB, one with a
-// byte after the end of its compressed stream, a value of another kind, a revision of another
-// head, a repeated decoded member name in any object at any depth, a member the contract does not
-// know or one it lacks, and a revision that breaks a rule of the contract. A revision whose JSON
-// is exactly 16 MiB, or valid JSON with reordered members, whitespace, and identical member names
-// in separate objects, decodes.
 func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	valid := revisionOf(everyFieldRun(9401))
 	valid.Record.Statuses = []cievidence.Status{everyFieldStatus("ci/preview", 7201, cievidence.StateSuccess)}
@@ -300,11 +288,6 @@ func TestDecodeRevisionRefusesWhatIsNotARevisionOfItsSubject(t *testing.T) {
 	}
 }
 
-// TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory bounds allocated bytes, not allocation
-// count: copying full path prefixes alone costs over 8 MiB for these objects and 6 MiB for these
-// arrays. The fixtures hold less than 36 KiB and 18 KiB of JSON, respectively. The 4 MiB bound
-// leaves room for decompression, JSON decoding and stack growth without permitting those copies.
-// The test runs in its own process so unrelated goroutines do not contribute to TotalAlloc.
 func TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory(t *testing.T) {
 	const child = "LEGION_CIEVIDENCE_ALLOC_CHILD"
 	if os.Getenv(child) != "1" {
@@ -357,9 +340,6 @@ func TestDecodeRevisionKeepsDiagnosticPathsInLinearMemory(t *testing.T) {
 	}
 }
 
-// TestARevisionKeepsItsInclusiveRecordSequenceRange holds a revision to the range of record
-// changes it carries, from its first carried change to its last, both kept through its text, and
-// to covering a change only of its own head, at either end of the range or inside it.
 func TestARevisionKeepsItsInclusiveRecordSequenceRange(t *testing.T) {
 	joined := revisionOf(everyFieldRun(9501))
 	joined.LowestSeq, joined.Seq = 1765100000000100, 1765100000000300
@@ -399,8 +379,6 @@ func TestARevisionKeepsItsInclusiveRecordSequenceRange(t *testing.T) {
 	}
 }
 
-// TestRevisionNewerOrdersBySequence holds RevisionNewer to the sequence of two revisions of one
-// head, and to no order between two heads.
 func TestRevisionNewerOrdersBySequence(t *testing.T) {
 	held := revisionOf(everyFieldRun(9601))
 	held.LowestSeq, held.Seq = 150, 200

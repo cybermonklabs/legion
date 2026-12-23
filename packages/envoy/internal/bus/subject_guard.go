@@ -14,13 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// ErrSubjectExists is a guarded create over a subject whose last message is a value: it wrote
-// nothing, or its write was refused and the subject read again holds a value (CreateIfAbsent). The
-// error CreateIfAbsent answers is a *SubjectExistsError.
 var ErrSubjectExists = errors.New("the subject holds a value")
 
-// SubjectExistsError is ErrSubjectExists for one subject of one stream, whose value is at Seq: a
-// writer tells another writer's value from its own earlier attempt's by that value.
 type SubjectExistsError struct {
 	Stream, Subject string
 	Seq             uint64
@@ -32,16 +27,10 @@ func (e *SubjectExistsError) Error() string {
 
 func (e *SubjectExistsError) Is(target error) bool { return target == ErrSubjectExists }
 
-// ErrCreateUnknown wraps a guarded create's refused write whose subject, read again, holds no value:
-// the write that refused it may still be in flight (10164), so nothing is known of the subject, and
-// the caller reads it again before it decides, taking it neither as done nor as another writer's.
 var ErrCreateUnknown = errors.New("the guarded create's write was refused and its subject holds no value")
 
-// ErrUnreadableSubject is a subject the stream's leader lists in its index but whose last message
-// it cannot read (ReadSubject). The error ReadSubject answers is an *UnreadableSubjectError.
 var ErrUnreadableSubject = errors.New("the stream's leader lists the subject but cannot read its last message")
 
-// UnreadableSubjectError is ErrUnreadableSubject for one subject of one stream.
 type UnreadableSubjectError struct {
 	Stream, Subject string
 }
@@ -52,9 +41,6 @@ func (e *UnreadableSubjectError) Error() string {
 
 func (e *UnreadableSubjectError) Is(target error) bool { return target == ErrUnreadableSubject }
 
-// RegisterUnreadableSubjects adds envoy_unreadable_subject_total to registry and answers it, for
-// the JetStreamAPI of every guard the binary runs. A nil registry adds none and answers nil, which
-// counts nothing (metrics.Counter.Add).
 func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
@@ -63,11 +49,8 @@ func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 		"Subjects a stream's leader lists in its index but whose last message it cannot read, by stream and writer; each read wrote nothing")
 }
 
-// CatchupWriter is the writer label of envoy_unreadable_subject_total under which catch-up counts:
-// its service's guards and readers, and its sender budget's guard.
 const CatchupWriter = "catchup"
 
-// JetStreamAPI is what ReadSubject and CreateIfAbsent reach a stream through.
 type JetStreamAPI struct {
 	Requests interface {
 		RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error)
@@ -84,9 +67,6 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 	return prefix + "." + kind + "." + stream
 }
 
-// RegisterUnreadableSeries exports api.Unreadable's series of stream and writer at 0 until its
-// first count. A caller registers each stream and writer it guards at its start, so an alert on
-// the series' increase sees its first unreadable record.
 func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
 }
@@ -95,29 +75,12 @@ func unreadableLabels(stream, writer string) [][2]string {
 	return [][2]string{{"stream", stream}, {"writer", writer}}
 }
 
-// SubjectRead is what a stream's leader holds on one subject.
 type SubjectRead struct {
 	Listed bool
 	Seq    uint64
 	Marker bool
 }
 
-// ReadSubject reads what stream's leader holds on subject, one literal subject. A subject the
-// leader's index does not list holds no message. A listed one is read for its last message, a
-// value or a KV delete or purge marker. A listed subject whose last message the leader cannot read
-// is an *UnreadableSubjectError, counted on api.Unreadable under stream and writer. Every other
-// failure is answered, named with the stream and the subject, and uncounted. A ctx with no deadline
-// is bounded by RequestTimeout.
-//
-// Each read is a request the stream's leader answers: a direct get is answered by any copy, so
-// one of a damaged record answers the old value or nothing by which copy took it. The index read
-// is needed because STREAM.MSG.GET answers "no message found" (10037) both for a subject never
-// written and for one whose block the leader cannot open. Where it answers so for a listed
-// subject, both are read once more: a message that left between the reads, by its age or a
-// filtered purge, leaves the index too, and a write can land after the read, while a block the
-// leader cannot open keeps its subject listed and its message unread. So only a second "no message
-// found" for a subject still listed is unreadable, and the read sends four requests at most. A
-// read through a recording client's APIRequester is kept (RecordConditionalSendsForTest).
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	if recorder, owner := api.recording(); recorder != nil {
 		return recorder.subjectRead(owner, stream, subject, func() (SubjectRead, error) { return readSubject(ctx, api, stream, subject, writer) })
@@ -125,7 +88,6 @@ func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	return readSubject(ctx, api, stream, subject, writer)
 }
 
-// readSubject makes ReadSubject's read, which a recording client keeps.
 func readSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -219,24 +181,6 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 	return read, nil
 }
 
-// CreateIfAbsent makes write, a write to subject in stream that expects the subject's last
-// sequence to be the one it is handed, only where stream's leader holds no value on the subject
-// (ReadSubject): at 0 where the subject is not listed, and at the marker's sequence where its last
-// message is a KV delete or purge marker, as nats.go's KV Create writes over a marker. Over a value
-// it writes nothing and answers a *SubjectExistsError, and over a record the leader cannot read it
-// writes nothing and answers ReadSubject's *UnreadableSubjectError; every other error of
-// ReadSubject is answered before any write.
-//
-// A write the stream refuses as wrong last sequence (ErrWrongLastSequence) is no proof that another
-// writer won: the leader answers 10164 while another write on the subject is in flight, and a
-// leader whose read of the subject failed answers 10071 as for a stored value
-// (nats-io/nats-server#9072). A 10071 that names sequence 0 can only be such a failed read, since a
-// stored message names a sequence above 0, and is an *UnreadableSubjectError at once. After any
-// other refusal the subject is read once more (ReadSubject): a value then is a *SubjectExistsError,
-// another writer's or this writer's own earlier attempt's, which the writer tells apart by the
-// value; an unreadable record is ReadSubject's *UnreadableSubjectError, and any other failure of
-// that read is its own error; no value is the write's refusal wrapped with ErrCreateUnknown. Every
-// other answer of write is answered as it is.
 func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {
 	var none A
 	read, err := ReadSubject(ctx, api, stream, subject, writer)
@@ -263,8 +207,6 @@ func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subjec
 	return none, fmt.Errorf("%w: %w", ErrCreateUnknown, err)
 }
 
-// refusedAtZero reports whether err holds the stream's 10071 refusal naming last sequence 0, in its
-// description "wrong last sequence: 0".
 func refusedAtZero(err error) bool {
 	var refusal *jetstream.APIError
 	if !errors.As(err, &refusal) || refusal.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence {
