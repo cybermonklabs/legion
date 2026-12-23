@@ -1,7 +1,8 @@
 # rowbench.sh (after lib.sh, corpus.sh, copy.sh, gcs.sh, copy-restore.sh, copy-tools-h6.sh,
 # copy-restore-serial.sh, kept-settle.sh, copy-templates-h6.sh and evidence.sh; prepare-attribution.sh
 # rowbench writes the run script): the issue row statement's variants timed with pgbench -M prepared
-# on the attribution Job's saved copy, at the head's schema. A diagnostic, not a reading.
+# on the attribution Job's saved copy, the head's at the head's schema and the base's at its own.
+# A diagnostic, not a reading.
 #
 # One Postgres, with the attribution Job's settings. The copy is restored as the attribution Job
 # restores it (rb), cloned before any server migrates it (rb_base), and gated; the head's server, its
@@ -11,9 +12,10 @@
 # of the attribution Job's head starts. With every statement logged on the database, one start of
 # the head over rb, its worker off, reads each of the three issues in each form once, and one start
 # of the base over rb_base the same; each read's one row statement bind gives its text and its
-# parameters (rowbench.py capture). rowbench.py then builds the six variants from the head's own text,
-# checks them on rb's rows and on fixtures in a clone of rb, times the variants that pass, all on rb
-# and this Postgres, and judges them. Lines start with $P-.
+# parameters (rowbench.py capture). rowbench.py then builds the variants from the head's own text,
+# checks them on the copy's rows and on fixtures in a clone of rb, times the variants that pass on
+# this one Postgres, and judges them: the base's statement on rb_base, at the base build's schema, is
+# the reference, and on rb a figure beside it; every other variant runs on rb. Lines start with $P-.
 : "${ROWBENCH_SEED:?ROWBENCH_SEED draws the order of each block}"
 : "${CSHAPED_SCRIPT_COMMIT:?prepare-attribution.sh names the commit this script came from}"
 [ "$HARNESS" = "$CSHAPED_SCRIPT_COMMIT" ] ||
@@ -149,9 +151,9 @@ python3 "$CSHAPED_DIR/rowbench.py" build /work || fail "build the variants"
 # ---- the gate, then the timed blocks
 psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U postgres -d "$DB" -f /work/rowbench-function.sql > /dev/null || fail "create G2's function in $DB"
 clone "$DB" "$CHECK_DB"
-python3 "$CSHAPED_DIR/rowbench.py" check /work "$DB" "$CHECK_DB" || fail "the variants' check"
+python3 "$CSHAPED_DIR/rowbench.py" check /work "$DB" "$BASE_DB" "$CHECK_DB" || fail "the variants' check"
 q postgres "drop database $CHECK_DB" > /dev/null || fail "drop $CHECK_DB"
 q postgres checkpoint > /dev/null || fail "checkpoint"
-python3 "$CSHAPED_DIR/rowbench.py" run /work "$DB" || fail "the timed blocks"
+python3 "$CSHAPED_DIR/rowbench.py" run /work || fail "the timed blocks"
 python3 "$CSHAPED_DIR/rowbench.py" judge /work || fail "the judgement"
 say "DONE"

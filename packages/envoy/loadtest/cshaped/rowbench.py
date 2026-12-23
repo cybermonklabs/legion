@@ -2,14 +2,15 @@
 """rowbench.py: the issue row statement's variants timed under pgbench -M prepared, for rowbench.sh.
 A diagnostic, not a reading.
 
-  capture <pg log> <reads tsv> <dir>  each capture read's one row statement bind: text and parameters
-  build <dir>                         the six variants, the G2 function and one pgbench script each
-  check <dir> <db> <fixture db>       the variants' answers on the copy's rows, the candidates' on fixtures
-  run <dir> <db>                      the interleaved blocks of steady runs and fresh connections
-  judge <dir>                         medians, p90s and each variant's difference from the base
+  capture <pg log> <reads tsv> <dir>       each capture read's one row statement bind: text and parameters
+  build <dir>                              the variants, the G2 function and one pgbench script each
+  check <dir> <db> <base db> <fixture db>  the variants' answers on the copy's rows, the candidates' on fixtures
+  run <dir>                                the interleaved blocks of steady runs and fresh connections
+  judge <dir>                              medians, p90s and each variant against the base and against full
 
 Every file is <dir>/rowbench-*. Lines start with $P-.
 """
+import array
 import csv
 import functools
 import glob
@@ -32,10 +33,16 @@ HOST = '127.0.0.1'
 PORT = os.environ.get('ROWBENCH_PG_PORT', '5432')
 ROW_MARK = 'with recursive subjects as (select $1::text as key)'
 FUNCTION = 'rowbench.catalog_rows'
-# The base first: it is every difference's reference. measure_plans.py's names for the rest.
-VARIANTS = ['base', 'full', 'plain', 'without_g2', 'g2_function', 'one_lookup_and_g2_function']
+# The base build's statement on its own schema first: it is the reference of every difference from
+# the base. measure_plans.py's names for the head's variants.
+VARIANTS = ['base', 'base_on_head_schema', 'full', 'plain', 'without_g2', 'g2_function', 'one_lookup_and_g2_function']
 WITH_COUNT = ['full', 'without_g2', 'g2_function', 'one_lookup_and_g2_function']
 CANDIDATES = ['g2_function', 'one_lookup_and_g2_function']
+# Each line names its variant's role. plain drops the count column and without_g2 the catalog
+# check, so neither can ever be a fix.
+ROLES = {'base': 'reference', 'base_on_head_schema': 'figure', 'full': 'head', 'plain': 'diagnostic',
+         'without_g2': 'ablation', 'g2_function': 'candidate', 'one_lookup_and_g2_function': 'candidate'}
+REFERENCES = ['base', 'full']
 FRESH_EXECUTIONS = 6
 TAG = 'rowbench-measured'
 
@@ -260,6 +267,7 @@ def build(d):
     reads = json.load(open(path(d, 'capture.json')))['reads']
     try:
         variants, function, keys = build_variants(head, base)
+        variants['base_on_head_schema'] = base
         counts = {name: params_of(text) for name, text in variants.items()}
     except ValueError as e:
         fail(f'build: {e}')
@@ -302,7 +310,7 @@ def build(d):
 
 
 def variant_params(s, name):
-    return s['base_params'] if name in ('base', 'plain') else s['head_params']
+    return s['base_params'] if name in ('base', 'base_on_head_schema', 'plain') else s['head_params']
 
 
 # ---- check
@@ -311,12 +319,16 @@ def bind_arg(value):
     return "'" + value.replace('\\', '\\\\').replace("'", "''") + "'"
 
 
-def psql(db, script):
-    proc = subprocess.run(['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '--csv', '-t', '-h', HOST, '-p', PORT,
+def psql(db, script, header=False):
+    proc = subprocess.run(['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '--csv', *([] if header else ['-t']), '-h', HOST, '-p', PORT,
                            '-U', 'postgres', '-d', db], input=script, capture_output=True, text=True)
     if proc.returncode:
         raise RuntimeError(proc.stderr.strip()[-2000:])
     return list(csv.reader(io.StringIO(proc.stdout)))
+
+
+def short(value):
+    return json.dumps(value if len(value) <= 40 else value[:40] + '...')
 
 
 def bound(sql, params):
@@ -349,35 +361,62 @@ def renumber(sql, used):
     return sql.replace('$__', '$')
 
 
-def check(d, db, fixture_db):
-    """The gate before any timing. On the copy's own rows every variant answers as the head's full
-    statement does (the base and the plain statement without its last column). In a rolled-back
-    transaction on a clone of the copy, check_variants.py's seven fixture cases give each statement
-    with the count column a count; a candidate rewrite answers each as full does. without_g2 is an
-    ablation, so its fixture answers are reported and gate nothing."""
+def check(d, db, base_db, fixture_db):
+    """The gate before any timing. On the copy's own rows on db every variant answers as the head's
+    full statement does: the base's statement and the plain one without full's last column. On
+    base_db, at the base build's own schema, the base's statement must answer one row as wide as on
+    db, or nothing is timed; a build's start writes values such as timestamps and ids there, which
+    change no work the statement does, so the columns whose values differ are a figure that gates
+    nothing. In a rolled-back transaction on a clone of db, check_variants.py's seven fixture cases
+    give each statement with the count column a count; a candidate rewrite answers each as full
+    does. without_g2 is an ablation, so its fixture answers are reported and gate nothing."""
     variants = {name: open(path(d, f'variant-{name}.sql')).read() for name in VARIANTS}
+    databases = {name: base_db if name == 'base' else db for name in VARIANTS}
     meta = json.load(open(path(d, 'sets.json')))
     keys, sets = meta['keys'], meta['sets']
-    out = {'copy_rows': {}, 'fixtures': {}}
+    out = {'databases': databases, 'copy_rows': {}, 'base_across_databases': {}, 'fixtures': {}}
     excluded = {}
     for s in sets:
-        rows = {}
+        rows, headers, errors = {}, {}, {}
         for name in VARIANTS:
             try:
-                rows[name] = psql(db, bound(variants[name], variant_params(s, name)))
+                got = psql(databases[name], bound(variants[name], variant_params(s, name)), header=True)
+                headers[name], rows[name] = (got[0], got[1:]) if got else ([], [])
             except RuntimeError as e:
                 rows[name] = None
-                excluded.setdefault(name, []).append(f'{s["id"]} copy rows: error {e}')
+                errors[name] = f'error {e}'
+                excluded.setdefault(name, []).append(f'{s["id"]} copy rows on {databases[name]}: error {e}')
         reference = rows['full']
         if not reference or len(reference) != 1:
             fail(f'check {s["id"]}: the full statement answered {reference!r}, want one row')
-        for name in VARIANTS:
+        for name in VARIANTS[1:]:
             want = reference if name in WITH_COUNT else [reference[0][:-1]]
             same = rows[name] == want
-            out['copy_rows'][f'{s["id"]}/{name}'] = {'same': same, 'rows': rows[name]}
-            say(f'CHECK copy-rows set={s["id"]} variant={name} same_as_full={str(same).lower()} columns={len(rows[name][0]) if rows[name] else 0}')
+            out['copy_rows'][f'{s["id"]}/{name}'] = {'db': databases[name], 'same': same, 'rows': rows[name]}
+            say(f'CHECK copy-rows set={s["id"]} variant={name} role={ROLES[name]} db={databases[name]} '
+                f'{"same_as_full" if name in WITH_COUNT else "same_as_full_less_its_count"}={str(same).lower()} '
+                f'columns={len(rows[name][0]) if rows[name] else 0}')
             if not same and rows[name] is not None:
-                excluded.setdefault(name, []).append(f'{s["id"]} copy rows differ from full')
+                excluded.setdefault(name, []).append(f'{s["id"]} copy rows on {databases[name]} differ from full on {db}')
+        base, figure = rows['base'], rows['base_on_head_schema']
+        width = len(figure[0]) if figure and len(figure) == 1 else len(reference[0]) - 1
+        if base is None:
+            fail(f'check {s["id"]}: base on {base_db}, the reference of every comparison against the base, {errors["base"]}, so nothing is timed')
+        if len(base) != 1:
+            fail(f'check {s["id"]}: base on {base_db}, the reference of every comparison against the base, answered {len(base)} rows, want 1, so nothing is timed')
+        if len(base[0]) != width:
+            fail(f'check {s["id"]}: base on {base_db}, the reference of every comparison against the base, answered {len(base[0])} columns, '
+                 f'base_on_head_schema on {db} {width}, so nothing is timed')
+        out['copy_rows'][f'{s["id"]}/base'] = {'db': base_db, 'rows': base}
+        if figure and len(figure) == 1:
+            differ = [{'column': i + 1, 'name': headers['base'][i], base_db: a, db: b} for i, (a, b) in enumerate(zip(base[0], figure[0])) if a != b]
+            shown = '; '.join(f'{c["column"]}:{c["name"]} {base_db}={short(c[base_db])} {db}={short(c[db])}' for c in differ)
+            say(f'CHECK base-across-databases set={s["id"]} a figure that gates nothing: base on {base_db} against base_on_head_schema on {db} '
+                f'differing_columns={len(differ)}{": " + shown if differ else ""}')
+        else:
+            differ = None
+            say(f'CHECK base-across-databases set={s["id"]} a figure that gates nothing: base_on_head_schema on {db} answered no single row to compare')
+        out['base_across_databases'][s['id']] = differ
         script = 'begin;\n'
         for case, expected, steps in FIXTURE_CASES:
             for sql, used in steps:
@@ -407,8 +446,8 @@ def check(d, db, fixture_db):
     timed = [name for name in VARIANTS if name not in excluded]
     for name, why in excluded.items():
         say(f'CHECK excluded variant={name} (not timed): {"; ".join(why)}')
-    if 'base' not in timed or 'full' not in timed:
-        fail('check: the base or the full statement did not pass, so no difference can be timed')
+    if 'full' not in timed:
+        fail(f'check: full, a reference of every comparison, did not pass, so nothing is timed: {"; ".join(excluded["full"])}')
     out['timed'] = timed
     out['excluded'] = excluded
     with open(path(d, 'equivalence.json'), 'w') as f:
@@ -441,17 +480,18 @@ def scalar(db, sql):
     return proc.stdout.strip()
 
 
-def autovacuum(db):
+def autovacuum(dbs):
     workers = scalar('postgres', "select string_agg(pid || ':' || coalesce(datname, '-'), ' ' order by pid) "
                                  "from pg_catalog.pg_stat_activity where backend_type = 'autovacuum worker'")
-    counts = scalar(db, "select string_agg(relname || ':' || autovacuum_count || '/' || autoanalyze_count, ' ' order by relname) "
-                        "from pg_catalog.pg_stat_all_tables where autovacuum_count + autoanalyze_count > 0")
+    counts = ' '.join(f'{db}:[' + scalar(db, "select string_agg(relname || ':' || autovacuum_count || '/' || autoanalyze_count, ' ' order by relname) "
+                                             "from pg_catalog.pg_stat_all_tables where autovacuum_count + autoanalyze_count > 0") + ']'
+                      for db in dbs)
     return workers, counts
 
 
 class Runner:
-    def __init__(self, d, db):
-        self.d, self.db = d, db
+    def __init__(self, d, databases):
+        self.d, self.databases = d, databases
         self.tmp = tempfile.mkdtemp(prefix='rowbench-', dir=os.environ.get('TMPDIR'))
         self.plans = path(d, 'plans-raw.log')
         self.env = dict(os.environ, PGOPTIONS='-c jit=off')
@@ -468,7 +508,7 @@ class Runner:
                '-D', 'rb_i=0', '-D', f'rb_n={transactions}', '-D', f'rb_label={label}', '-D', f'rb_plans_file={self.plans}']
         for i, value in enumerate(variant_params(s, name), 1):
             cmd += ['-D', f'p{i}={value}']
-        cmd += ['-l', f'--log-prefix={prefix}', '-h', HOST, '-p', PORT, '-U', 'postgres', self.db]
+        cmd += ['-l', f'--log-prefix={prefix}', '-h', HOST, '-p', PORT, '-U', 'postgres', self.databases[name]]
         proc = subprocess.run(cmd, env=self.env, capture_output=True, text=True)
         self.out.write(f'== {label} exit={proc.returncode}\n{proc.stdout}{proc.stderr}')
         files = glob.glob(prefix + '.*')
@@ -487,19 +527,23 @@ class Runner:
         return label
 
 
-def run(d, db):
+def run(d):
+    """The timed blocks, each variant on the database the gate checked it on."""
     sz = sizes()
     seed = os.environ.get('ROWBENCH_SEED', '')
     if not re.fullmatch(r'[0-9]+', seed):
         fail(f'ROWBENCH_SEED={seed} is no whole number')
     sets = json.load(open(path(d, 'sets.json')))['sets']
-    timed = json.load(open(path(d, 'equivalence.json')))['timed']
+    gate = json.load(open(path(d, 'equivalence.json')))
+    timed, databases = gate['timed'], gate['databases']
+    dbs = sorted({databases[name] for name in timed})
     for f in ('plans-raw.log', 'steady-raw.log', 'fresh-raw.log', 'pgbench.out', 'order.tsv', 'blocks.tsv'):
         open(path(d, f), 'w').close()
-    runner = Runner(d, db)
+    runner = Runner(d, databases)
     rng = random.Random(int(seed))
     units = [(s, name) for s in sets for name in timed]
-    say(f'RUN seed={seed} blocks={sz["blocks"]} sets={len(sets)} variants={",".join(timed)} steady_tx={sz["steady_tx"]} '
+    say(f'RUN seed={seed} blocks={sz["blocks"]} sets={len(sets)} units_per_set={len(timed)} '
+        f'variants={",".join(f"{n}@{databases[n]}" for n in timed)} steady_tx={sz["steady_tx"]} '
         f'steady_drop={sz["steady_drop"]} fresh_conns={sz["fresh_conns"]} fresh_executions={FRESH_EXECUTIONS} '
         f'pgbench=-M prepared -c 1 -j 1 PGOPTIONS=-c jit=off')
     order = open(path(d, 'order.tsv'), 'a')
@@ -507,7 +551,7 @@ def run(d, db):
     probes = 0
     for b in range(sz['blocks']):
         started = time.time()
-        workers0, counts0 = autovacuum(db)
+        workers0, counts0 = autovacuum(dbs)
         took = {}
         for reading in ('steady', 'fresh'):
             seq = units[:]
@@ -528,7 +572,7 @@ def run(d, db):
                 if have != probes:
                     fail(f'{labels[-1]}: {have} plan probes recorded, want {probes}')
             took[reading] = round(time.time() - t0, 1)
-        workers1, counts1 = autovacuum(db)
+        workers1, counts1 = autovacuum(dbs)
         blocks.write(f'{b}\t{started:.3f}\t{time.time():.3f}\t{workers0}\t{workers1}\t{counts0}\t{counts1}\n')
         blocks.flush()
         say(f'BLOCK {b} steady_s={took["steady"]} fresh_s={took["fresh"]} autovacuum_workers=[{workers0}]->[{workers1}] '
@@ -569,11 +613,12 @@ def mid_ranks2(magnitudes):
     return ranks
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=4096)
 def null_cdf(ranks):
     """The signed-rank statistic's null distribution over these doubled ranks, cumulative: each
     sign assignment of the ranks equally likely. An interval tries hundreds of shifts whose ranks
-    are mostly one multiset, so each multiset is counted once."""
+    are mostly one multiset, so each multiset is counted once; ties make many rarer multisets,
+    whose distributions the cache's bound keeps from filling memory."""
     total = sum(ranks)
     dist = [0.0] * (total + 1)
     dist[0] = 1.0
@@ -584,7 +629,7 @@ def null_cdf(ranks):
                 nxt[s] += w / 2
                 nxt[s + r] += w / 2
         dist = nxt
-    return tuple(itertools.accumulate(dist))
+    return array.array('d', itertools.accumulate(dist))
 
 
 def signed_rank_p(values):
@@ -630,10 +675,10 @@ def us(x):
     return 'none' if x is None else f'{float(x):.1f}'
 
 
-def compare(per_block, name):
-    """The variant's difference from the base, block by block, over the blocks both ran: its
+def compare(per_block, name, ref):
+    """The variant's difference from ref, block by block, over the blocks both ran: its
     Hodges-Lehmann estimate, the 95% interval by inverting the signed-rank test, and that test's p."""
-    diffs = [v[name] - v['base'] for _, v in sorted(per_block.items()) if name in v and 'base' in v]
+    diffs = [v[name] - v[ref] for _, v in sorted(per_block.items()) if name in v and ref in v]
     if not diffs:
         return None
     p, nonzero = signed_rank_p(diffs)
@@ -643,31 +688,49 @@ def compare(per_block, name):
             'convex': convex, 'p_two_sided': p, 'nonzero': nonzero, 'diffs_us': [float(x) for x in diffs]}
 
 
-def compared(line, entry):
-    for stat_name in ('median', 'p90'):
-        c = entry.get(stat_name + '_vs_base')
-        if c:
-            line += (f' {stat_name}_minus_base_hl_us={c["hl_us"]:.1f} ci95_us=[{us(c["ci95_us"][0])}, {us(c["ci95_us"][1])}]'
-                     f'{"" if c["convex"] else " (not convex)"} p={c["p_two_sided"]:.6g} blocks={c["blocks"]}')
-    return line
-
-
 def summarize(entry, samples, name):
     """entry's pooled median and p90 over samples' values, and per block each statistic's
-    difference from the base; samples maps a block to its variants' values."""
+    difference from each reference; samples maps a block to its variants' values."""
     for stat_name, stat in (('median', median), ('p90', p90)):
         per_block = {b: {n: stat(vs) for n, vs in by_name.items() if vs} for b, by_name in samples.items()}
-        pooled = [v for by_name in samples.values() for v in by_name.get(name, [])]
+        pooled = [v for by_name in samples.values() for v in by_name.get(name, ())]
         entry[stat_name + '_us'] = float(stat(pooled)) if pooled else None
         entry[stat_name + '_by_block_us'] = [float(per_block[b][name]) for b in sorted(per_block) if name in per_block[b]]
-        if name != 'base':
-            entry[stat_name + '_vs_base'] = compare(per_block, name)
+        for ref in REFERENCES:
+            if name != ref:
+                entry[f'{stat_name}_vs_{ref}'] = compare(per_block, name, ref)
+
+
+def comparison_lines(kind, subject, entry):
+    """<kind>-VS-BASE and <kind>-VS-FULL lines, one a statistic. The reference names the line and
+    each of its keys, so a reader cannot take one comparison for the other."""
+    lines = []
+    for ref in REFERENCES:
+        for stat_name in ('median', 'p90'):
+            c = entry.get(f'{stat_name}_vs_{ref}')
+            if c:
+                lines.append(f'{kind}-VS-{ref.upper()} {subject} stat={stat_name} vs_{ref}_hl_us={c["hl_us"]:.1f} '
+                             f'vs_{ref}_ci95_us=[{us(c["ci95_us"][0])}, {us(c["ci95_us"][1])}]{"" if c["convex"] else " (not convex)"} '
+                             f'vs_{ref}_p={c["p_two_sided"]:.6g} blocks={c["blocks"]} nonzero={c["nonzero"]}')
+    return lines
+
+
+def subject(sid, name, databases, fixtures):
+    """A line's set, variant, role and database; for the ablation, the set's fixture cases where it
+    answers otherwise than full, which keep it from ever being a fix."""
+    text = f'set={sid} variant={name} role={ROLES[name]} db={databases[name]}'
+    if ROLES[name] == 'ablation':
+        differ = [f'{key.split("/", 1)[1]}:{name}={f["answers"][name]},full={f["answers"]["full"]}'
+                  for key, f in sorted(fixtures.items()) if key.startswith(sid + '/') and f['answers'][name] != f['answers']['full']]
+        text += ' never_a_candidate=' + (';'.join(differ) or 'catalog_check_removed(no_fixture_case_differed)')
+    return text
 
 
 def judge(d):
     sz = sizes()
     sets = json.load(open(path(d, 'sets.json')))['sets']
-    timed = json.load(open(path(d, 'equivalence.json')))['timed']
+    gate = json.load(open(path(d, 'equivalence.json')))
+    timed, databases, fixtures = gate['timed'], gate['databases'], gate['fixtures']
     # pgbench numbers a connection's transactions from 1. steady[sid][block][variant]: the kept
     # latencies, the first steady_drop and the probe's last transaction left out;
     # fresh[sid][position][block][variant]: one latency a connection, the probe's seventh left out.
@@ -676,7 +739,10 @@ def judge(d):
         b, sid, name, _, rest = line.rstrip('\n').split('\t')
         f = rest.split()
         if sz['steady_drop'] < int(f[1]) <= sz['steady_tx']:
-            steady.setdefault(sid, {}).setdefault(int(b), {}).setdefault(name, []).append(int(f[2]))
+            by = steady.setdefault(sid, {}).setdefault(int(b), {})
+            if name not in by:
+                by[name] = array.array('l')
+            by[name].append(int(f[2]))
     for line in open(path(d, 'fresh-raw.log')):
         b, sid, name, _, rest = line.rstrip('\n').split('\t')
         f = rest.split()
@@ -688,15 +754,16 @@ def judge(d):
         reading, _, sid, name = f[0].split('.')[:4]
         plans.setdefault((reading, sid, name), []).append(
             (int(f[2]), int(f[4]), int(f[6]), f[8]) if len(f) == 9 and f[1:8:2] == ['statements', 'generic_plans', 'custom_plans', 'plan_cache_mode'] else line.strip())
-    result = {'sizes': sz, 'timed': timed, 'sets': {}}
+    result = {'sizes': sz, 'timed': timed, 'databases': {n: databases[n] for n in timed}, 'roles': {n: ROLES[n] for n in timed}, 'sets': {}}
     lines = []
     for s in sets:
         sid = s['id']
         res = result['sets'][sid] = {'members': s['members'], 'primary': s['primary'], 'steady': {}, 'fresh': {}}
         lines.append(f'SET {sid} members={"+".join(s["members"])} primary={str(s["primary"]).lower()}')
         for name in timed:
+            subj = subject(sid, name, databases, fixtures)
             e = res['steady'][name] = {'runs': sum(1 for by in steady.get(sid, {}).values() if name in by),
-                                       'kept': sum(len(by.get(name, [])) for by in steady.get(sid, {}).values())}
+                                       'kept': sum(len(by.get(name, ())) for by in steady.get(sid, {}).values())}
             summarize(e, steady.get(sid, {}), name)
             pl = plans.get(('steady', sid, name), [])
             ok = [x for x in pl if isinstance(x, tuple)]
@@ -705,22 +772,24 @@ def judge(d):
             e['plans'] = {'generic_settled_runs': settled, 'custom_only_runs': custom,
                           'other': sorted({str(x) for x in pl if not (isinstance(x, tuple) and x[0] == 1 and (x[1] == 0 or (x[2] == 5 and x[1] == sz['steady_tx'] + 1 - 5)))}),
                           'plan_cache_mode': sorted({x[3] for x in ok})}
-            lines.append(compared(f'STEADY set={sid} variant={name} runs={e["runs"]} kept_tx={e["kept"]} median_us={us(e["median_us"])} '
-                                  f'p90_us={us(e["p90_us"])} plan_cache_mode={",".join(e["plans"]["plan_cache_mode"]) or "none"} '
-                                  f'generic_settled_runs={settled} custom_only_runs={custom} other_runs={len(pl) - settled - custom}', e))
+            lines.append(f'STEADY {subj} runs={e["runs"]} kept_tx={e["kept"]} median_us={us(e["median_us"])} p90_us={us(e["p90_us"])} '
+                         f'plan_cache_mode={",".join(e["plans"]["plan_cache_mode"]) or "none"} '
+                         f'generic_settled_runs={settled} custom_only_runs={custom} other_runs={len(pl) - settled - custom}')
+            lines += comparison_lines('STEADY', subj, e)
         for position in range(1, FRESH_EXECUTIONS + 1):
             samples = fresh.get(sid, {}).get(position, {})
             for name in timed:
+                subj = f'{subject(sid, name, databases, fixtures)} position={position}'
                 e = res['fresh'].setdefault(name, {})[str(position)] = {'connections': sum(len(by.get(name, [])) for by in samples.values())}
                 summarize(e, samples, name)
-                lines.append(compared(f'FRESH set={sid} variant={name} position={position} connections={e["connections"]} '
-                                      f'median_us={us(e["median_us"])} p90_us={us(e["p90_us"])}', e))
+                lines.append(f'FRESH {subj} connections={e["connections"]} median_us={us(e["median_us"])} p90_us={us(e["p90_us"])}')
+                lines += comparison_lines('FRESH', subj, e)
         for name in timed:
             counts = {}
             for x in plans.get(('fresh', sid, name), []):
                 counts[str(x)] = counts.get(str(x), 0) + 1
             res['fresh'][name]['plans_after'] = counts
-            lines.append(f'FRESH-PLANS set={sid} variant={name} after={FRESH_EXECUTIONS + 1} executions '
+            lines.append(f'FRESH-PLANS {subject(sid, name, databases, fixtures)} after={FRESH_EXECUTIONS + 1} executions '
                          f'(statements, generic_plans, custom_plans, plan_cache_mode): ' + ' '.join(f'{k}x{v}' for k, v in sorted(counts.items())))
     with open(path(d, 'judgement.json'), 'w') as f:
         json.dump(result, f, indent=1)
@@ -731,7 +800,7 @@ def judge(d):
 
 
 def main():
-    commands = {'capture': (capture, 3), 'build': (build, 1), 'check': (check, 3), 'run': (run, 2), 'judge': (judge, 1)}
+    commands = {'capture': (capture, 3), 'build': (build, 1), 'check': (check, 4), 'run': (run, 1), 'judge': (judge, 1)}
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
         fail('usage: rowbench.py capture|build|check|run|judge ...')
     fn, want = commands[sys.argv[1]]
