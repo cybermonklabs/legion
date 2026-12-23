@@ -66,6 +66,7 @@ import {
   type Live,
   nothingWritten,
   owedUnknownMark,
+  postedUnknownMark,
   supersedesCannotTell,
   type WriteClass,
 } from "./attempt-record"
@@ -545,6 +546,10 @@ export interface UserTurnRouter {
   ): Promise<PreparedUserTurn | undefined>
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
   lateWatched?(messageId: string): readonly string[]
+  /** Whether the attempt's cannot-tell reply is on its way to Dispatch, which a Stop treats as
+   *  posted: Dispatch may already hold it, and a withdrawal recorded over it would say Not run of
+   *  a Send that may have run. */
+  cannotTellPosting?(key: string): boolean
   withdrawnLate?(messageId: string, reason: string): boolean
   answerGivenUp?(delivery: DispatchDelivery, drop: InboxDrop): Promise<boolean>
   answerCardCannotTell?(delivery: DispatchDelivery): Promise<boolean>
@@ -2600,6 +2605,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   const unrecordedReplies = new Set<string>()
+  const cannotTellPosts = new Map<string, Promise<void>>()
 
   const replyRecorded = async (
     key: string,
@@ -2728,13 +2734,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     delivery: DispatchDelivery,
     cause: CannotTellCause,
   ): Promise<void> => {
-    await records.oweCannotTell(handledAttemptKey(delivery.id, delivery.attempt), cause)
-    await errorReplyRecorded(
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    await records.oweCannotTell(key, cause)
+    const posting = errorReplyRecorded(
       delivery,
       NATIVE_WRITE_UNKNOWN_REPLY,
-      (key) => recordAnswerPosted(records, key, { state: "cannot-tell", cause }),
+      () => recordAnswerPosted(records, key, { state: "cannot-tell", cause }),
       "transcript_unread",
     )
+    cannotTellPosts.set(key, posting)
+    try {
+      await posting
+    } finally {
+      if (cannotTellPosts.get(key) === posting) cannotTellPosts.delete(key)
+    }
   }
 
   const postOwedReply = async (
@@ -3690,23 +3703,32 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         .filter((late) => late.messageId === messageId && !late.row && !late.take)
         .map((late) => late.key)
     },
+    cannotTellPosting: (key) => cannotTellPosts.has(key),
     withdrawnLate(messageId, reason) {
       if (state.kind !== "record") return false
-      const marked = state.attemptsOf(messageId).filter((key) => {
-        const record = state.record(key)
-        return record?.state === "cannot-tell" && record.cause === "unknown" && record.posted
-      })
+      const keys = state.attemptsOf(messageId)
+      const posted = keys.filter((key) => postedUnknownMark(state.record(key)))
+      // A mark whose cannot-tell reply is on its way is answered late once that post lands.
+      const marked =
+        posted.length > 0
+          ? posted
+          : keys.filter((key) => cannotTellPosts.has(key) && owedUnknownMark(state.record(key)))
       const [key] = marked
       const attempt = key === undefined ? undefined : parseAttemptKey(key)
       if (marked.length !== 1 || key === undefined || attempt === undefined) return false
       const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
+      const posting = cannotTellPosts.get(key)
       void writes.track(
-        actOnAttempt(key, async () => {
-          await state.oweWithdrawnLate(key)
-          await errorReplyRecorded(target, bridgeWithdrewReply(reason), () =>
-            recordAnswerPosted(state, key, { state: "refused" }),
-          )
-        }).catch((error: unknown) => {
+        (async () => {
+          await posting?.catch(() => undefined)
+          await actOnAttempt(key, async () => {
+            if (!postedUnknownMark(state.record(key))) return
+            await state.oweWithdrawnLate(key)
+            await errorReplyRecorded(target, bridgeWithdrewReply(reason), () =>
+              recordAnswerPosted(state, key, { state: "refused" }),
+            )
+          })
+        })().catch((error: unknown) => {
           warn(replyWarning(attempt.messageId, error))
         }),
       )

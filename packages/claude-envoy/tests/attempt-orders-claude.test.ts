@@ -522,47 +522,59 @@ for (const [name, labels] of [
 // The same Send, whose cannot-tell reply a pass posts once its bound has passed, before the second
 // Stop: that reply answers it, and Dispatch would record the Stop's naming over it, so the second
 // Stop names nothing, and the bridge's removal of the line posts its late withdrawal reply, with
-// the Stop's turn, over the cannot-tell reply. Control: a Stop that names such a Send again.
-test("in a pane, a second Stop whose cancel removes the line of a Send left unknown whose cannot-tell reply has posted names nothing, and posts the bridge's withdrawal reply", async () => {
-  const variant = { kind: "plain", mode: "bridge" } as const
-  const order = labelledOrder({ host: "claude", ...variant }, [
-    "frame@0.1",
-    "accept(0/accept/1)",
-    "answer(0/accept/1)",
-    "line-unreached@0.1",
-    "write-unanswered@0.1",
-    "stop@0.1",
-    "stop-answer@0.1",
-    "clock@0.1",
-    "pass@0.1",
-    "recover(0/recover/1)",
-    "reply(0/reply/1)",
-    "reply-answer(0/reply/1)",
-    "stop@0.2",
-    "stop-answer@0.1",
-  ])
-  const driver = await ClaudeOrderDriver.start(variant, directory)
-  const result = await runOrder(order, driver)
-  expect(result.observed).toMatchObject({
-    sees: "stop-failed",
-    written: 0,
-    replyPosts: 2,
-    dispatch: { writeReceipt: "none", stored: "stop-error" },
+// the Stop's turn, over the cannot-tell reply. The same holds while that reply is on its way:
+// Dispatch may already hold it, so the Stop names nothing, and the late reply follows once the
+// post's answer comes back. Controls: a Stop that names such a Send while its reply is on its way,
+// and a removal that finds no mark to answer late.
+for (const [name, labels] of [
+  [
+    "has posted",
+    ["recover(0/recover/1)", "reply(0/reply/1)", "reply-answer(0/reply/1)", "stop@0.2"],
+  ],
+  ["is on its way to Dispatch", ["recover(0/recover/1)", "stop@0.2"]],
+  [
+    "is stored and Dispatch's answer to it is on its way",
+    ["recover(0/recover/1)", "reply(0/reply/1)", "stop@0.2"],
+  ],
+] as const) {
+  test(`in a pane, a second Stop whose cancel removes the line of a Send left unknown whose cannot-tell reply ${name} names nothing, and the bridge's withdrawal reply follows`, async () => {
+    const variant = { kind: "plain", mode: "bridge" } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      "line-unreached@0.1",
+      "write-unanswered@0.1",
+      "stop@0.1",
+      "stop-answer@0.1",
+      "clock@0.1",
+      "pass@0.1",
+      ...labels,
+      "stop-answer@0.1",
+    ])
+    const driver = await ClaudeOrderDriver.start(variant, directory)
+    const result = await runOrder(order, driver)
+    expect(result.observed).toMatchObject({
+      sees: "stop-failed",
+      written: 0,
+      replyPosts: 2,
+      dispatch: { writeReceipt: "none", stored: "stop-error" },
+    })
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "stop-answer")
+        .map(({ body: { withdrawn_attempts: named } }) => named),
+    ).toEqual([[], []])
+    expect(
+      driver.dispatch.posts
+        .filter((post) => post.route === "reply")
+        .map(({ body: { error } }) => error),
+    ).toEqual([
+      NATIVE_WRITE_UNKNOWN_REPLY,
+      bridgeWithdrewReply("withdrawn by a stop of turn turn-running"),
+    ])
   })
-  expect(
-    driver.dispatch.posts
-      .filter((post) => post.route === "stop-answer")
-      .map(({ body: { withdrawn_attempts: named } }) => named),
-  ).toEqual([[], []])
-  expect(
-    driver.dispatch.posts
-      .filter((post) => post.route === "reply")
-      .map(({ body: { error } }) => error),
-  ).toEqual([
-    NATIVE_WRITE_UNKNOWN_REPLY,
-    bridgeWithdrewReply("withdrawn by a stop of turn turn-running"),
-  ])
-})
+}
 
 // Beside the mod, a Send handed over with its handoff record written whose write request never
 // reaches the mod was written by nothing, so the plugin clears that record before it saves the

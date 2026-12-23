@@ -415,6 +415,11 @@ export function owedUnknownMark(record: AttemptRecord | undefined): boolean {
   return record?.state === "cannot-tell" && record.cause === "unknown" && record.posted !== true
 }
 
+/** Whether the record is a Stop's unknown mark whose cannot-tell answer has posted. */
+export function postedUnknownMark(record: AttemptRecord | undefined): boolean {
+  return record?.state === "cannot-tell" && record.cause === "unknown" && record.posted === true
+}
+
 /** The record with the evidence beside it placed, in the order no two pieces of it can contradict:
  *  a withdrawal over every state; an owed answer kept; the attempt's own row over a guarded
  *  bridge's hold and a Stop's unknown mark; the hold over the mark. */
