@@ -175,7 +175,7 @@ func readLatestVersionState(ctx context.Context, q store.Queryer, artifactID str
 		  left join document_version_states s on s.artifact_id = v.artifact_id and s.version = v.number
 		  left join lateral (
 		        select t.totals from document_version_totals t
-		         where s.version is not null and t.artifact_id = v.artifact_id
+		         where t.artifact_id = v.artifact_id
 		           and t.markdown_sha256 = `+versions.TextSHA256Of("v")+`
 		           and t.schema_version = $2 and t.renderer_version = $3
 		  ) t on true
@@ -206,12 +206,13 @@ func readLatestVersionState(ctx context.Context, q store.Queryer, artifactID str
 
 // totalsAheadOf is rendering, a load's rendering of doc, whose tree is tree, holding the totals of
 // its blocks taken from the latest version's by the delta of the blocks changed since that version
-// (pmdoc.Layout.WithTotalsSince), where no version stored the totals of rendering itself. Where
-// they cannot be taken it answers rendering holding the cause, which the agent edit that measures
-// every block of it counts that measure with (measureOwedIndexTotals): wholeCauseNoVersionState
-// where the version recorded no state or one that does not describe doc, the cause a room's splice
-// declines for where the delta is not exact, wholeCauseOtherRenderer where another renderer wrote
-// the row, and none - the owed index - where the version's own totals are not stored.
+// (pmdoc.Layout.WithTotalsSince), where no version stored the totals of rendering itself. A latest
+// version whose own totals are not stored leaves rendering as it is: its block index is owed, and
+// the agent edit that measures every block counts that measure as the owed index
+// (measureOwedIndexTotals). Where the totals cannot be taken it answers rendering holding the cause
+// that edit counts its measure with: wholeCauseNoVersionState where the version recorded no state
+// or one that does not describe doc, wholeCauseOtherRenderer where another renderer wrote the row,
+// and the cause a room's splice declines for where the delta is not exact.
 //
 // doc is read with no lock of its own taken (crdt.YXmlFragment.ChildrenHolding, EachChildItem):
 // the caller holds it where nothing else writes it, a room's document before its load publishes
@@ -227,12 +228,12 @@ func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc 
 		return &out, nil
 	}
 	switch {
+	case latest.totals == nil:
+		return rendering, nil
 	case latest.state == nil:
 		return declined(wholeCauseNoVersionState)
 	case latest.state.rendererVersion != pmdoc.RendererVersion:
 		return declined(wholeCauseOtherRenderer)
-	case latest.totals == nil:
-		return rendering, nil
 	}
 	change, ok := changeSinceVersion(doc, latest.state)
 	if !ok || change.versionBlocks != change.blocks.Blocks() || change.loadBlocks != len(tree.Children) {

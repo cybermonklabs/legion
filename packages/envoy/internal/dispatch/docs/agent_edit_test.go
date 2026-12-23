@@ -2196,9 +2196,8 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("load the document's room: %v", err)
 				}
-				// The document's first version is the one createDocument wrote, which stamps
-				// no renderer version: this row is the plain warm edit, whose latest version
-				// this renderer version wrote, so it pays no re-read of that version.
+				// The document's latest version is this renderer version's: this row is the plain
+				// warm edit, which pays no re-read of that version.
 				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 			},
 			ops:  editAlpha,
@@ -2209,10 +2208,31 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 			document: document,
 			written:  true,
 			prepare: func(t *testing.T, service *Service, artifactID string) {
-				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+				// Version 1 is the raw-SQL fixture's, which records no state, and the stored
+				// document holds the row's seed past it. Its totals are stored, as the index pass
+				// of a later build stores them, so the room's load is ahead of a version whose
+				// totals stand, and what it lacks is that version's state.
+				ctx := context.Background()
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+				markdown := versionMarkdown(t, service.store, artifactID, 1)
+				tree, err := pmdoc.ParseRendering(markdown)
+				if err != nil {
+					t.Fatalf("parse version 1: %v", err)
+				}
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the totals write: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				if _, err := recordVersionTotals(ctx, tx, artifactID, 1, markdown, tree, nil); err != nil {
+					t.Fatalf("store version 1's totals: %v", err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit version 1's totals: %v", err)
+				}
+				if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 					t.Fatalf("load the document's room: %v", err)
 				}
-				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 			},
 			ops:    editAlpha,
 			want:   map[string]string{"path": "warm", "whole_renders": "1"},
