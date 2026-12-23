@@ -666,8 +666,7 @@ func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	// own mark, which the tick's grammar arm set beside it when it owed the document a re-index
 	// (oweDocumentIndex). A version recorded with no block reads to the roll forward as an earlier
 	// build's index (rederive).
-	other := newSeamService(t, testServiceDeps(database))
-	if indexed, _, _, err := other.indexOwedDocument(ctx, owedDocument{id: indexedElsewhere, version: 1}, nil); err != nil || !indexed {
+	if indexed, _, _, err := blockIndexProcess(t, database, "").indexOwedDocument(ctx, owedDocument{id: indexedElsewhere, version: 1}, nil); err != nil || !indexed {
 		t.Fatalf("index %s elsewhere: indexed=%t (%v)", indexedElsewhere, indexed, err)
 	}
 

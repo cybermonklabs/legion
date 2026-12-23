@@ -112,31 +112,29 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 // its use (lookUpPersonalToken), as each one does on a tour slow enough to pass that minute.
 func ageTokenUses(t *testing.T, tour *routeTour) {
 	t.Helper()
-	rows, err := tour.database.Pool.Query(context.Background(), `
-		with writing as (
-			update agent_tokens set last_used_at = now() - interval '2 minutes' returning id::text
-		), reading as (
-			update agent_read_tokens set last_used_at = now() - interval '2 minutes' returning id::text
-		)
-		select id from writing union all select id from reading`)
-	if err != nil {
-		t.Fatalf("age the tokens' last use: %v", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the aged tokens: %v", err)
-	}
-	for _, id := range ids {
-		tour.served.deps.IdentityCache.ForgetToken(id)
+	for _, table := range personalTokenTables {
+		rows, err := tour.database.Pool.Query(context.Background(),
+			`update `+pgx.Identifier{table}.Sanitize()+` set last_used_at = now() - interval '2 minutes' returning id::text`)
+		if err != nil {
+			t.Fatalf("age the last use of the tokens in %s: %v", table, err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the aged tokens of %s: %v", table, err)
+		}
+		for _, id := range ids {
+			tour.served.deps.IdentityCache.ForgetToken(id)
+		}
 	}
 }
 
 // refusedWriteProblems is what is wrong with what a refused request left in the database, none for
-// nothing. No table but dpop_proofs and session_owners may change. The authentication layer spends
-// a broker caller's proof before any route runs, and must (else the refused request's proof could
-// be sent again), so dpop_proofs gains exactly that request's proof where it carried one, and
-// nothing where it did not; it loses nothing. The same layer ties a broker token's session to the
-// person it names wherever the process holds no memory of that tie (recordSessionToken), so
+// nothing. No table but dpop_proofs and session_owners may change, and no column but a personal
+// token's use stamp, which the fingerprint leaves out (personalTokenTables). The authentication
+// layer spends a broker caller's proof before any route runs, and must (else the refused request's
+// proof could be sent again), so dpop_proofs gains exactly that request's proof where it carried
+// one, and nothing where it did not; it loses nothing. The same layer ties a broker token's session
+// to the person it names wherever the process holds no memory of that tie (recordSessionToken), so
 // session_owners gains at most wantTie, the request's own session's tie ("<session> <person>",
 // expectedTie), and nothing where wantTie is empty; it loses none. session_owners has no unique
 // key, so the ties are also counted: its row count (the fingerprint's "<count>:<digest>") grows by

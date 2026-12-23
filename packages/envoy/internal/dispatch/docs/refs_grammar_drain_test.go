@@ -269,9 +269,18 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 	}
 	settle(t, database, notes)
 	// The earlier release indexed that version: its blocks are recorded, and the bare key its text
-	// writes is no edge, since its grammar read none.
-	if indexed, _, _, err := earlierBuild(t, database).indexOwedDocument(ctx, owedDocument{id: notes, version: 1}, nil); err != nil || !indexed {
+	// writes is no edge, since its grammar read none. This build's index records the blocks, and
+	// the edge its own grammar writes beside them goes after it.
+	if indexed, _, _, err := blockIndexProcess(t, database, "").indexOwedDocument(ctx, owedDocument{id: notes, version: 1}, nil); err != nil || !indexed {
 		t.Fatalf("index the version as the earlier release does: indexed=%t (%v)", indexed, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		with edge as (
+			delete from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = 'CORE-2'
+		)
+		delete from block_refs where artifact_id = $1::uuid and to_kind = 'issue' and to_id = 'CORE-2'
+	`, notes); err != nil {
+		t.Fatalf("delete the edge the earlier release's grammar never wrote: %v", err)
 	}
 	// The grammar's seed (20261103205042_refs_grammar_seed) queues each document the release
 	// before stored, its own text and its scope, and that release's index leaves the scope settled.
@@ -287,6 +296,9 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 	}
 	if owed := owedTexts(t, database); len(owed) != 1 || owed[0] != "artifact "+notes {
 		t.Fatalf("the queue holds %v, want the document alone", owed)
+	}
+	if state := derivedOf(t, database, notes); state.version == nil || *state.version != 1 || state.blocks == 0 || state.mentioned || !state.owedWins {
+		t.Fatalf("the earlier release left the notes at %s, want version 1 with its blocks, no mention of CORE-2 and its windows owed: this row proves nothing of the drain", state)
 	}
 
 	first := reconcileBlockIndex(t, service, "")
