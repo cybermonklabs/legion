@@ -212,6 +212,9 @@ type Service struct {
 	// headerBounds are the header bounds a write of envoy_context_records is held to before it is
 	// sent (checkHeaderBlock): R7's where nil, and lower only in a test.
 	headerBounds atomic.Pointer[headerBounds]
+	// collections is what the replica's collection passes keep from one pass to the next
+	// (collector.pass).
+	collections passMemory
 	// githubWithheld counts the GitHub copies a stored read held back, by reason
 	// (repositoryVisible).
 	githubWithheld *metrics.Counter

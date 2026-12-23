@@ -1,11 +1,15 @@
 package catchup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -133,7 +137,11 @@ func (c collector) markedPass(ctx context.Context) (bool, error) {
 }
 
 // pass runs one collection pass over the whole bucket. Only a failed scan ends it; each context a
-// step leaves is logged, and the next pass meets it again.
+// step leaves is logged, and the next pass meets it again. After the steps it deletes the orphan
+// index keys the scan met (collectOrphans), and keeps for the next pass the bucket identity it read
+// and each context it met and did not finish. A key that names no head fails the pass once its steps
+// have run, but an orphan index key whose value names no head of its key is counted, logged and
+// kept, and fails no pass.
 func (c collector) pass(ctx context.Context) error {
 	c.s.hooks.passEnters(ctx)
 	defer c.s.hooks.passExits(ctx)
@@ -142,10 +150,44 @@ func (c collector) pass(ctx context.Context) error {
 		return err
 	}
 	_ = p.steps(ctx)
+	_ = p.collectOrphans(ctx)
+	c.s.collections.keep(p.identity, p.unfinished())
+	if p.unnamedIndex > 0 {
+		c.s.logger.Warn("catch-up's collection pass kept index keys whose value names no head of their key", "keys", p.unnamedIndex)
+	}
 	if p.unnamed > 0 {
 		return fmt.Errorf("%d context-record keys have no identifiable head", p.unnamed)
 	}
 	return nil
+}
+
+// passMemory is the bucket identity the replica's last collection pass read, and each context, by
+// its ckey, that a pass under that identity met and did not finish. The first pass of a replica,
+// and each pass that reads another identity, meets every head the bucket's index lists; a later pass
+// under the same identity meets each context kept here again, until a pass finishes it, so a context
+// whose keys are all younger than refreshAge is still met after a restore that a stalled source or a
+// failed read left it in.
+type passMemory struct {
+	mu       sync.Mutex
+	identity string
+	left     map[string]head
+}
+
+// recall is the contexts a pass that read identity meets beside those its scan meets, and every
+// false where the last pass read another identity, or there was none.
+func (m *passMemory) recall(identity string) (map[string]head, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if identity == "" || m.identity != identity {
+		return nil, true
+	}
+	return m.left, false
+}
+
+func (m *passMemory) keep(identity string, left map[string]head) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.identity, m.left = identity, left
 }
 
 // collectionState is how far a pass has taken one context it met.
@@ -166,7 +208,8 @@ const (
 )
 
 // collectedKey is one key the scan read: its key and subject, the revision and time it holds, and
-// what the key is.
+// what the key is, an index key's kind being its first token. data is the value of an orphan index
+// key, which names the head the key belonged to.
 type collectedKey struct {
 	key      string
 	subject  string
@@ -175,18 +218,23 @@ type collectedKey struct {
 	kind     string
 	digest   string
 	part     uint64
+	data     []byte
 }
 
-// collection is one context a pass met: the time the scan read its keys at, the keys it found older
-// than refreshAge, young the count of those it found holding a value no older than that, each of
-// which keeps the head key, the head the steps decide from, the bucket source's API prefix the
-// second step's reads of ENVOY_NOTIFICATIONS found, under which the fourth step reads the head
-// subject's records, and the head that holds the pass's collection record.
+// collection is one context a pass met: its ckey, the time the scan read its keys at, the keys it
+// found older than refreshAge, young the count of those it found holding a value no older than that,
+// each of which keeps the head key, the digests whose follower index keys the pass knows (the
+// context's texts', its follows', its commits' of the last deleteAge and those the scan met), the
+// head the steps decide from, the bucket source's API prefix the second step's reads of
+// ENVOY_NOTIFICATIONS found, under which the fourth step reads the head subject's records, and the
+// head that holds the pass's collection record.
 type collection struct {
 	sid, cid string
+	ckey     string
 	scanned  time.Time
 	keys     []collectedKey
 	young    int
+	digests  map[string]bool
 	h        head
 	prefix   string
 	recorded *head
@@ -195,15 +243,36 @@ type collection struct {
 
 // collectionPass is one collection pass: the client its scan and its waits read on, the connection
 // each step takes for one context, the bucket's identity the scan read, the contexts it met in the
-// order it met them, and whether one of its waits timed out, after which it waits no more.
+// order it met them, by ckey those it did not take through the steps but the next pass meets again,
+// the digests of the follower index keys the scan met under each ckey, the index keys it met whose
+// ckey names no head, the keys it met that name no head, the orphan index keys whose value names no
+// head of their key, and whether one of its waits timed out, after which it waits no more.
 type collectionPass struct {
-	c        collector
-	scanConn *bus.Client
-	attempt  func() (*bus.Client, error)
-	identity string
-	contexts []*collection
-	unnamed  int
-	timedOut bool
+	c            collector
+	scanConn     *bus.Client
+	attempt      func() (*bus.Client, error)
+	identity     string
+	contexts     []*collection
+	meetAgain    map[string]head
+	indexed      map[string][]string
+	orphans      []collectedKey
+	unnamed      int
+	unnamedIndex int
+	timedOut     bool
+}
+
+// unfinished is each context the pass met and did not finish, by its ckey: those a step left or did
+// not prove, and those of meetAgain, whose keys the scan could not read or whose orphan index key
+// found its head holding a value.
+func (p *collectionPass) unfinished() map[string]head {
+	left := map[string]head{}
+	maps.Copy(left, p.meetAgain)
+	for _, a := range p.contexts {
+		if a.state != collectionDone {
+			left[a.ckey] = head{sid: a.sid, cid: a.cid}
+		}
+	}
+	return left
 }
 
 // steps runs the second to the fifth step, and answers why each left context was left.
@@ -224,13 +293,17 @@ func (p *collectionPass) leave(a *collection, step string, err error) error {
 // a key of the first read belongs to and each head of the second that holds a creation record or a
 // retirement carrying collect, so the next pass meets a context whose keys a pass deleted before its
 // head. An index key belongs to the context its ckey names, the last token of a follower index key
-// and the second of a pattern index key. A read that answers "no message" ends either read only
-// where scanEnded proves no message after it; otherwise the scan fails. h.sync and each generation
-// key belong to no context. It reads each met context's keys (read), and creates the generation key
-// of the bucket's current generation (generationKey).
+// and the second of a pattern index key; one whose ckey names no head is an orphan, which the pass
+// deletes after its steps once it is older than deleteAge (collectOrphans). A pass that reads a
+// bucket identity its replica's last pass did not read meets every head the bucket's index lists,
+// and a later pass under that identity meets again each context an earlier one did not finish
+// (passMemory). A read that answers "no message" ends either read only where scanEnded proves no
+// message after it; otherwise the scan fails. h.sync and each generation key belong to no context.
+// It reads each met context's keys (read), and creates the generation key of the bucket's current
+// generation (generationKey).
 func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 	s := c.s
-	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned}
+	p := &collectionPass{c: c, scanConn: s.store, attempt: s.pinned, meetAgain: map[string]head{}, indexed: map[string][]string{}}
 	if err := p.generationKey(ctx); err != nil && ctx.Err() == nil {
 		s.logger.Warn("catch-up's collection pass did not create the generation key; the next pass reads it again", "error", err)
 	}
@@ -288,17 +361,21 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 		}
 		h, ckey, ok := headKeyOf(msg.Subject)
 		if !ok {
-			indexed, _, _, index := listenerwire.ParseCatchupIndexKey(key)
+			indexed, digest, pattern, index := listenerwire.ParseCatchupIndexKey(key)
 			if ckey, _, _ = strings.Cut(key, "."); index {
 				ckey = indexed
 			}
 			if h, ok = named[ckey]; !ok {
-				// An index key is deleted apart from its head, so it can outlive the head its
-				// ckey names; such a key is an orphan, not a key the pass cannot place.
-				if !index {
+				switch {
+				case !index:
 					p.unnamed++
+				case s.now().Sub(msg.Time) > c.deleteAge:
+					p.orphans = append(p.orphans, collectedKey{key: key, subject: msg.Subject, revision: msg.Sequence, at: msg.Time, kind: indexKind(pattern), digest: digest, data: msg.Data})
 				}
 				continue
+			}
+			if index && !pattern {
+				p.indexed[ckey] = append(p.indexed[ckey], digest)
 			}
 		}
 		meet(h, ckey)
@@ -327,6 +404,15 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 			meet(h, ckey)
 		}
 	}
+	if left, every := s.collections.recall(p.identity); every {
+		for _, ckey := range slices.Sorted(maps.Keys(named)) {
+			meet(named[ckey], ckey)
+		}
+	} else {
+		for _, ckey := range slices.Sorted(maps.Keys(left)) {
+			meet(left[ckey], ckey)
+		}
+	}
 	for _, h := range order {
 		a, err := p.read(ctx, h.sid, h.cid)
 		if err != nil {
@@ -334,6 +420,9 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 				return nil, ctx.Err()
 			}
 			s.logger.Warn("catch-up's collection pass could not read a context's keys; the next pass meets it again", "session", h.sid, "context", h.cid, "error", err)
+			if ckey, err := native.ContextCkey(h.sid, h.cid); err == nil {
+				p.meetAgain[ckey] = h
+			}
 			continue
 		}
 		p.contexts = append(p.contexts, a)
@@ -385,49 +474,90 @@ func (c collector) headKeys(ctx context.Context, conn *bus.Client) (map[string]h
 	return named, nil
 }
 
-// read reads at the leader on the scan's client each key of the context cid of session sid, keeping
-// those older than refreshAge, with their revisions and stored times, and counting the rest. A read
-// that answers "no message" ends the keys only where scanEnded proves no key after it; otherwise the
-// read fails.
+// read reads at the leader on the scan's client the keys of the context cid of session sid: each key
+// under its <ckey> and each of its pattern index keys, by the listing of w.<ckey>.>, and the follower
+// index key of each digest that one of its texts or a follower index key the scan met under its ckey
+// names, each by its own subject (readKey), never by a listing of f.*.<ckey>. It keeps the keys older
+// than refreshAge, with their revisions and stored times, and counts the rest, among them a follower
+// index key the leader's index lists whose two reads answer "no message", since it may hold a value.
+// A listing's read that answers "no message" ends the keys only where scanEnded proves no key after
+// it; otherwise the read fails.
 func (p *collectionPass) read(ctx context.Context, sid, cid string) (*collection, error) {
 	ckey, err := native.ContextCkey(sid, cid)
 	if err != nil {
 		return nil, err
 	}
 	now := p.c.s.now()
-	a := &collection{sid: sid, cid: cid, scanned: now}
-	prefix := keyPrefix()
+	a := &collection{sid: sid, cid: cid, ckey: ckey, scanned: now, digests: map[string]bool{}}
 	last, err := p.c.s.bucketLast(ctx, p.scanConn)
 	if err != nil {
 		return nil, err
 	}
+	for _, filter := range []string{ckey + ".>", listenerwire.CatchupPatternIndexKeyToken + "." + ckey + ".>"} {
+		if err := p.readListed(ctx, a, filter, last, now); err != nil {
+			return nil, err
+		}
+	}
+	for _, digest := range p.indexed[ckey] {
+		a.digests[digest] = true
+	}
+	for _, digest := range slices.Sorted(maps.Keys(a.digests)) {
+		key, err := listenerwire.CatchupFollowerIndexKey(digest, ckey)
+		if err != nil {
+			return nil, err
+		}
+		msg, read, err := p.c.s.readKey(ctx, p.scanConn, contextRecordsStream, keyPrefix()+key, ReadMissKey)
+		switch {
+		case errors.Is(err, errReadMissPersisting):
+			a.young++
+		case err != nil:
+			return nil, fmt.Errorf("read the key %s: %w", key, err)
+		case read != keyFound:
+		case now.Sub(msg.Time) <= p.c.refreshAge:
+			a.young++
+		default:
+			a.keys = append(a.keys, collectedKey{key: key, subject: msg.Subject, revision: msg.Sequence, at: msg.Time, kind: listenerwire.CatchupFollowerIndexKeyToken, digest: digest})
+		}
+	}
+	return a, nil
+}
+
+// readListed reads at the leader on the scan's client each key of a under filter, its <ckey>.> or
+// w.<ckey>.>, through the bucket's last sequence last, as read keeps and counts them, and adds the
+// digest of each text it finds to a's known digests.
+func (p *collectionPass) readListed(ctx context.Context, a *collection, filter string, last uint64, now time.Time) error {
+	prefix := keyPrefix()
 	for from := uint64(1); from <= last; {
-		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, prefix+ckey+".>", from)
+		msg, err := p.scanConn.NextBySubject(ctx, contextRecordsStream, prefix+filter, from)
 		if errors.Is(err, bus.ErrNoMessage) {
-			if err := scanEnded(ctx, p.scanConn, contextRecordsStream, prefix+ckey+".>", from, last); err != nil {
-				return nil, fmt.Errorf("read the keys of %s.%s: %w", sid, cid, err)
+			if err := scanEnded(ctx, p.scanConn, contextRecordsStream, prefix+filter, from, last); err != nil {
+				return fmt.Errorf("read the keys of %s.%s: %w", a.sid, a.cid, err)
 			}
-			break
+			return nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("read the keys of %s.%s from %d: %w", sid, cid, from, err)
+			return fmt.Errorf("read the keys of %s.%s from %d: %w", a.sid, a.cid, from, err)
 		}
 		if msg.Sequence > last {
-			break
+			return nil
 		}
 		from = msg.Sequence + 1
 		if markerMessage(msg) {
 			continue
 		}
+		k, ok := contextKeyOf(a.sid, a.cid, strings.TrimPrefix(msg.Subject, prefix), msg)
+		if ok && k.kind == native.ContextTopicKeyToken {
+			a.digests[k.digest] = true
+		}
 		if now.Sub(msg.Time) <= p.c.refreshAge {
 			a.young++
 			continue
 		}
-		if k, ok := contextKeyOf(sid, cid, strings.TrimPrefix(msg.Subject, prefix), msg); ok {
+		if ok {
 			a.keys = append(a.keys, k)
 		}
 	}
-	return a, nil
+	return nil
 }
 
 // generationKey creates, on the pinned connection, the key of the bucket's current generation when
@@ -623,11 +753,14 @@ func (p *collectionPass) headDue(ctx context.Context, conn *bus.Client, a *colle
 // key, and the revision and stored time of each key the scan found older than deleteAge, and decides
 // from those reads alone. A head newer than the one proved is proved by its own record or by the last
 // sourced revision, else the context is left. Each needed key the scan found older than refreshAge
-// is stored again (storeKeyAgain) only while the head holds the revision decided from; each unneeded
-// key whose revision is the scan's and whose stored time read again is older than deleteAge is
-// chosen. It writes the collection record, conditional on the head's revision, as a settling write,
-// and deletes the chosen keys, each conditional on the revision it read again. A refused record, a
-// bucket identity other than the scan's or a connection that ends leaves the context.
+// is stored again (storeKeyAgain) only while the head holds the revision decided from, and the index
+// keys of each topic the head needs them for are stored where they hold no value, another value or
+// one older than refreshAge (storeIndexKeys); each unneeded key whose revision is the scan's and
+// whose stored time read again is older than deleteAge is chosen, an index key among them. It writes
+// the collection record, conditional on the head's revision, as a settling write, and deletes the
+// chosen keys, each conditional on the revision it read again, before the fifth step deletes the
+// head. A refused record, a bucket identity other than the scan's or a connection that ends leaves
+// the context.
 func (p *collectionPass) collect(ctx context.Context) error {
 	var left []error
 	for _, a := range p.contexts {
@@ -669,16 +802,23 @@ func (p *collectionPass) collectOne(ctx context.Context, a *collection) error {
 	}
 	a.h = h
 	now := s.now()
-	needed, storeAgain, headNeeded, err := p.needs(ctx, conn, a, now)
+	needed, indexed, storeAgain, headNeeded, err := p.needs(ctx, conn, a, now)
 	if err != nil {
 		return err
+	}
+	if storeAgain {
+		for _, digest := range indexed {
+			if err := p.storeIndexKeys(ctx, conn, a, digest, h); err != nil {
+				return fmt.Errorf("store the index keys of the topic %s: %w", digest, err)
+			}
+		}
 	}
 	var chosen []collectedKey
 	kept := 0
 	for _, k := range a.keys {
 		if needed(k) {
 			kept++
-			if !storeAgain {
+			if !storeAgain || indexKey(k) {
 				continue
 			}
 			if err := p.storeKeyAgain(ctx, conn, a, k, h); err != nil {
@@ -771,6 +911,64 @@ func (p *collectionPass) storeKeyAgain(ctx context.Context, conn *bus.Client, a 
 	return nil
 }
 
+// storeIndexKeys stores the index keys of the topic whose digest is digest, which a's head h needs
+// them for: its follower index key and, where the context's text of the topic holds a * token, its
+// pattern index key, each built from the head key's sid and ctx, a pattern value with the text's
+// topic too, never copied from what the key holds. A key that holds the built value and is no older
+// than refreshAge is left; one that holds another value is stored at once, however young; an older
+// one is stored again; and one that holds no value is stored only once R1's two reads (readKey) find
+// its subject unlisted or holding a marker, a listed key whose reads both answer "no message" being
+// left to a later pass. Each store is one put fenced on h's revision (storeAgain), so a head moved
+// since the step's read stores nothing and ends the attempt on the context. A text that holds no
+// value builds no pattern index key.
+func (p *collectionPass) storeIndexKeys(ctx context.Context, conn *bus.Client, a *collection, digest string, h head) error {
+	s := p.c.s
+	followerKey, err := listenerwire.CatchupFollowerIndexKey(digest, a.ckey)
+	if err != nil {
+		return err
+	}
+	follower, err := listenerwire.EncodeCatchupFollowerIndex(a.sid, a.cid)
+	if err != nil {
+		return err
+	}
+	keys := []topicKey{{subject: keyPrefix() + followerKey, value: follower}}
+	textKey, err := native.ContextTopicKey(a.sid, a.cid, digest)
+	if err != nil {
+		return err
+	}
+	text, read, err := s.readKey(ctx, conn, contextRecordsStream, keyPrefix()+textKey, ReadMissKey)
+	switch {
+	case errors.Is(err, errReadMissPersisting):
+	case err != nil:
+		return fmt.Errorf("read the text %s: %w", textKey, err)
+	case read == keyFound && textHolds(text.Data, digest):
+		topic, err := listenerwire.DecodeCatchupTopicText(text.Data)
+		if err != nil {
+			return err
+		}
+		built, err := topicKeys(a.sid, a.cid, topic)
+		if err != nil {
+			return err
+		}
+		keys = built[1:]
+	}
+	for _, k := range keys {
+		msg, read, err := s.readKey(ctx, conn, contextRecordsStream, k.subject, ReadMissKey)
+		switch {
+		case errors.Is(err, errReadMissPersisting):
+			continue
+		case err != nil:
+			return fmt.Errorf("read the index key %s: %w", k.subject, err)
+		case read == keyFound && bytes.Equal(msg.Data, k.value) && s.now().Sub(msg.Time) <= p.c.refreshAge:
+			continue
+		}
+		if err := s.storeAgain(ctx, conn, a.sid, a.cid, strings.TrimPrefix(k.subject, keyPrefix()), k.value, h.revision); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // landedByReads reports whether h, a head the fourth step read after the one proved, has landed, by
 // the second step's reads alone, under both streams' recovery state read before and after them.
 func (p *collectionPass) landedByReads(ctx context.Context, conn *bus.Client, h head, bucket bus.StreamStatus) (bool, error) {
@@ -811,54 +1009,88 @@ func (p *collectionPass) keyAgain(ctx context.Context, conn *bus.Client, k colle
 	return k, true, nil
 }
 
-// needs is which of the context's keys the head in force needs, whether the step stores a needed key
-// again, and whether the head needs its head key. A head with no value names no key: a creation
-// record's change was abandoned or has not committed, and a marker or no message holds no commit. A
-// retirement older than deleteAge needs nothing, and a younger one keeps what it needs but stores
-// none of it again, so a retired context's keys age from the retirement on. Any other head needs its
-// authority parts, the texts of its follows and of its registration's accepted set, and the texts
-// that a commit of the last deleteAge touched.
-func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (needed func(collectedKey) bool, storeAgain, headNeeded bool, err error) {
+// needs is which of the context's keys the head in force needs, the digests of the topics whose
+// index keys it needs, whether the step stores a needed key again, and whether the head needs its
+// head key. A head with no value names no key: a creation record's change was abandoned or has not
+// committed, and a marker or no message holds no commit. A retirement older than deleteAge needs
+// nothing, and a younger one keeps what it needs but stores none of it again, so a retired context's
+// keys age from the retirement on. Any other head needs its authority parts, the texts of its
+// follows and of its registration's accepted set, the index keys of its follows, never of its
+// accepted set, and the texts and index keys of the topics that a commit of the last deleteAge
+// touched, which are read only where a text or an index key the scan found is not needed otherwise.
+// The digests of the head's follows and of those commits' topics join a's known digests.
+func (p *collectionPass) needs(ctx context.Context, conn *bus.Client, a *collection, now time.Time) (needed func(collectedKey) bool, indexed []string, storeAgain, headNeeded bool, err error) {
 	none := func(collectedKey) bool { return false }
 	v := a.h.value
 	if v == nil {
-		return none, false, a.h.creation == nil, nil
+		return none, nil, false, a.h.creation == nil, nil
+	}
+	followed := map[string]bool{}
+	for _, digest := range v.Follows {
+		followed[digest] = true
+		a.digests[digest] = true
 	}
 	storeAgain = true
 	if v.Status == listenerwire.CatchupStatusRetired {
 		passed, err := p.retirementPassed(ctx, conn, a, now)
 		if err != nil {
-			return nil, false, true, err
+			return nil, nil, false, true, err
 		}
 		if passed {
-			return none, false, false, nil
+			return none, nil, false, false, nil
 		}
 		storeAgain = false
 	}
-	keep := map[string]bool{}
-	for _, digest := range v.Follows {
-		keep[digest] = true
-	}
+	accepted := map[string]bool{}
 	for _, digest := range v.Registration.Accepted {
-		keep[digest] = true
+		accepted[digest] = true
 	}
+	touched := map[string]bool{}
 	for _, k := range a.keys {
-		if k.kind == native.ContextTopicKeyToken && !keep[k.digest] {
-			if err := p.touched(ctx, conn, a, now, keep); err != nil {
-				return nil, false, true, err
+		if (k.kind == native.ContextTopicKeyToken && !followed[k.digest] && !accepted[k.digest]) || (indexKey(k) && !followed[k.digest]) {
+			if err := p.touched(ctx, conn, a, now, touched); err != nil {
+				return nil, nil, false, true, err
 			}
 			break
 		}
 	}
+	for digest := range touched {
+		a.digests[digest] = true
+	}
+	indexNeeded := func(digest string) bool { return followed[digest] || touched[digest] }
+	for digest := range followed {
+		indexed = append(indexed, digest)
+	}
+	for digest := range touched {
+		if !followed[digest] {
+			indexed = append(indexed, digest)
+		}
+	}
+	slices.Sort(indexed)
 	return func(k collectedKey) bool {
-		switch k.kind {
-		case native.ContextTopicKeyToken:
-			return keep[k.digest]
-		case native.ContextAuthorityKeyToken:
+		switch {
+		case k.kind == native.ContextTopicKeyToken:
+			return indexNeeded(k.digest) || accepted[k.digest]
+		case indexKey(k):
+			return indexNeeded(k.digest)
+		case k.kind == native.ContextAuthorityKeyToken:
 			return k.part < v.Parts
 		}
 		return false
-	}, storeAgain, true, nil
+	}, indexed, storeAgain, true, nil
+}
+
+// indexKey reports whether k is a follower or a pattern index key.
+func indexKey(k collectedKey) bool {
+	return k.kind == listenerwire.CatchupFollowerIndexKeyToken || k.kind == listenerwire.CatchupPatternIndexKeyToken
+}
+
+// indexKind is the kind of an index key, a pattern index key's where pattern.
+func indexKind(pattern bool) string {
+	if pattern {
+		return listenerwire.CatchupPatternIndexKeyToken
+	}
+	return listenerwire.CatchupFollowerIndexKeyToken
 }
 
 // retirementDating is what a pass dates the retirement in force by: the stored time of its record on
@@ -1065,6 +1297,79 @@ func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k coll
 	}
 }
 
+// collectOrphans deletes each orphan index key the scan met, one whose ckey names no head and whose
+// revision is more than deleteAge old, on an attempt of its own after the pass's steps. The head
+// subject is the one the key's value names; a value that does not decode, or names a context whose
+// ckey is not the key's, names no head of the key's: the key is counted in unnamedIndex, logged and
+// kept. The head's absence is confirmed by R1's guard reads (confirmOrphanHead); only then is the key
+// deleted conditional on the revision the scan read (deleteKey), so a store of the key since, a
+// registration's among them, refuses the delete. A head that holds a value deletes nothing, and the
+// next pass meets its context. A head subject the leader cannot read deletes nothing and leaves the
+// key to the next pass.
+func (p *collectionPass) collectOrphans(ctx context.Context) error {
+	if len(p.orphans) == 0 {
+		return nil
+	}
+	conn, err := p.attempt()
+	if err != nil {
+		return err
+	}
+	bucket, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return fmt.Errorf("read the identity of %s: %w", contextRecordsStream, err)
+	}
+	if bucket.ID != p.identity {
+		return errGenerationChanged
+	}
+	var left []error
+	for _, k := range p.orphans {
+		var sid, cid string
+		if k.kind == listenerwire.CatchupPatternIndexKeyToken {
+			sid, cid, _, err = listenerwire.DecodeCatchupPatternIndex(k.key, k.data)
+		} else {
+			sid, cid, err = listenerwire.DecodeCatchupFollowerIndex(k.key, k.data)
+		}
+		if err != nil {
+			p.unnamedIndex++
+			p.c.s.logger.Warn("catch-up's collection pass leaves an index key whose value names no head of its key", "key", k.key, "error", err)
+			continue
+		}
+		absent, err := p.confirmOrphanHead(ctx, conn, sid, cid)
+		if err != nil {
+			p.c.s.logger.Warn("catch-up's collection pass leaves an orphan index key to the next pass", "key", k.key, "error", err)
+			left = append(left, fmt.Errorf("confirm the head of the orphan index key %s: %w", k.key, err))
+			continue
+		}
+		if !absent {
+			if ckey, err := native.ContextCkey(sid, cid); err == nil {
+				p.meetAgain[ckey] = head{sid: sid, cid: cid}
+			}
+			continue
+		}
+		if _, err := p.deleteKey(ctx, conn, k); err != nil {
+			left = append(left, err)
+		}
+	}
+	return errors.Join(left...)
+}
+
+// confirmOrphanHead reports whether the head key of the context cid of session sid holds no value,
+// by R1's guard reads of its subject at the leader (bus.ReadSubject): true for a subject the leader's
+// index does not list or whose last message is a delete or purge marker, false for a value. A
+// listed subject whose last message the leader cannot read is ReadSubject's
+// *bus.UnreadableSubjectError, which it counts on envoy_unreadable_subject_total.
+func (p *collectionPass) confirmOrphanHead(ctx context.Context, conn *bus.Client, sid, cid string) (bool, error) {
+	subject, err := native.ContextHeadKeySubject(sid, cid)
+	if err != nil {
+		return false, err
+	}
+	read, err := bus.ReadSubject(ctx, p.c.s.guardAPI(conn), contextRecordsStream, subject, bus.CatchupWriter)
+	if err != nil {
+		return false, err
+	}
+	return !read.Listed || read.Marker, nil
+}
+
 // deleteHeads is step 5, once in each pass: while a due head holds the pass's collection record, it
 // waits once until the last sourced revision reaches the pass's last collection record, at most
 // landing_wait, or only reads it after a wait of the pass timed out. Each due head whose record is
@@ -1245,27 +1550,44 @@ func (p *collectionPass) deleteSessionKeys(ctx context.Context, conn *bus.Client
 	return nil
 }
 
-// emptyPrefix reads at the leader of the bucket's stream every key under the context's <ckey>
-// (StreamStatus), then each key's last message (readKey), and reports whether no key holds a value:
-// a delete or purge marker holds none. A listed key whose read answers "no message" is read again
-// while the index lists it, and counts as holding a value once the index no longer lists it, since
-// that proves no absence; one whose marker expired after the listing keeps the head until a pass
-// that no longer lists it.
+// emptyPrefix reads at the leader of the bucket's stream every key under the context's <ckey> and
+// every pattern index key under w.<ckey> (StreamStatus), then each key's last message (readKey), and
+// each known follower index key of the context by its own subject (readKey), and reports whether no
+// key holds a value: a delete or purge marker holds none. A listed key whose read answers "no
+// message" is read again while the index lists it, and counts as holding a value once the index no
+// longer lists it, since that proves no absence; one whose marker expired after the listing keeps
+// the head until a pass that no longer lists it. A known follower index key that the index does not
+// list holds no value.
 func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *collection) (bool, error) {
 	ckey, err := native.ContextCkey(a.sid, a.cid)
 	if err != nil {
 		return false, err
 	}
-	status, err := conn.StreamStatus(ctx, contextRecordsStream, keyPrefix()+ckey+".>")
-	if err != nil {
-		return false, fmt.Errorf("read the keys of %s.%s: %w", a.sid, a.cid, err)
-	}
-	for subject := range status.Subjects {
-		_, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
+	for _, filter := range []string{keyPrefix() + ckey + ".>", keyPrefix() + listenerwire.CatchupPatternIndexKeyToken + "." + ckey + ".>"} {
+		status, err := conn.StreamStatus(ctx, contextRecordsStream, filter)
 		if err != nil {
-			return false, fmt.Errorf("read the key %s: %w", subject, err)
+			return false, fmt.Errorf("read the keys of %s.%s under %s: %w", a.sid, a.cid, filter, err)
 		}
-		if read != keyMarker {
+		for subject := range status.Subjects {
+			_, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
+			if err != nil {
+				return false, fmt.Errorf("read the key %s: %w", subject, err)
+			}
+			if read != keyMarker {
+				return false, nil
+			}
+		}
+	}
+	for _, digest := range slices.Sorted(maps.Keys(a.digests)) {
+		key, err := listenerwire.CatchupFollowerIndexKey(digest, ckey)
+		if err != nil {
+			return false, err
+		}
+		_, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, keyPrefix()+key, ReadMissKey)
+		if err != nil {
+			return false, fmt.Errorf("read the key %s: %w", key, err)
+		}
+		if read == keyFound {
 			return false, nil
 		}
 	}
@@ -1329,14 +1651,21 @@ func headKeyOf(subject string) (head, string, bool) {
 	return head{sid: sid, cid: cid}, ckey, true
 }
 
-// contextKeyOf reads key, a key under the context's <ckey>, as a topic text, an authority part or a
-// staged part, which the contracts' builder must give back exactly.
+// contextKeyOf reads key, a key under the context's <ckey> or one of its pattern index keys, as a
+// topic text, an authority part, a staged part or a pattern index key, which the contracts' builder
+// must give back exactly.
 func contextKeyOf(sid, cid, key string, msg bus.SubjectMessage) (collectedKey, bool) {
 	k := collectedKey{key: key, subject: msg.Subject, revision: msg.Sequence, at: msg.Time}
 	tokens := strings.Split(key, ".")
 	var built string
 	var err error
 	switch {
+	case len(tokens) == 3 && tokens[0] == listenerwire.CatchupPatternIndexKeyToken:
+		k.kind, k.digest = listenerwire.CatchupPatternIndexKeyToken, tokens[2]
+		var ckey string
+		if ckey, err = native.ContextCkey(sid, cid); err == nil {
+			built, err = listenerwire.CatchupPatternIndexKey(ckey, k.digest)
+		}
 	case len(tokens) == 3 && tokens[1] == native.ContextTopicKeyToken:
 		k.kind, k.digest = native.ContextTopicKeyToken, tokens[2]
 		built, err = native.ContextTopicKey(sid, cid, k.digest)

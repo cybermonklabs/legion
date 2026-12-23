@@ -260,8 +260,8 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 		t.Fatal(err)
 	}
 	collected := r.writer.Head(rigSession, c.ctx)
-	if collected.Value == nil || collected.Value.Collect == nil || collected.Value.Collect.Keys != 3 {
-		t.Fatalf("collection record = %+v; want the head, authority and text counted", collected)
+	if collected.Value == nil || collected.Value.Collect == nil || collected.Value.Collect.Keys != 4 {
+		t.Fatalf("collection record = %+v; want the head, authority, text and the text's follower index key counted", collected)
 	}
 	r.writer.Landed(rigSession, c.ctx, collected.Revision)
 	if err := attempt.DeleteHeads(testnats.Context(t)); err != nil {
@@ -272,8 +272,10 @@ func TestCollectionDeletesRetiredKeysAfterItsRecordAndTheHeadLast(t *testing.T) 
 	topicMarker := collectionDeleted(t, r, collectionTopic(t, c.ctx, "notifications.test.collect.retired"), "72h")
 	authority, _ := native.ContextAuthorityKey(rigSession, c.ctx, 0)
 	partMarker := collectionDeleted(t, r, authority, "72h")
-	if headMarker.Sequence <= topicMarker.Sequence || headMarker.Sequence <= partMarker.Sequence {
-		t.Fatalf("head deletion %d was not last: text %d, authority %d", headMarker.Sequence, topicMarker.Sequence, partMarker.Sequence)
+	follower, _ := indexKeysOf(t, c, "notifications.test.collect.retired", false)
+	followerMarker := collectionDeleted(t, r, follower, "72h")
+	if headMarker.Sequence <= topicMarker.Sequence || headMarker.Sequence <= partMarker.Sequence || headMarker.Sequence <= followerMarker.Sequence {
+		t.Fatalf("head deletion %d was not last: text %d, authority %d, follower index key %d", headMarker.Sequence, topicMarker.Sequence, partMarker.Sequence, followerMarker.Sequence)
 	}
 	deleteSeq := r.writer.Landed(rigSession, c.ctx, headMarker.Sequence)
 	if collectSeq := r.writer.Landed(rigSession, c.ctx, collected.Revision); deleteSeq <= collectSeq {
@@ -428,18 +430,30 @@ func TestCollectionKeepsLostAndASecondCollectorFinishesAnAbandonedCreation(t *te
 	}
 }
 
+// (g3): a context retired more than 72 hours ago, which followed a topic that holds a * token and
+// one that does not, loses its follower and pattern index keys before its head, and registers again
+// while the head key's delete marker stands: its creation record is stored conditional on the
+// marker's revision, and the registration commits without waiting for the marker to expire.
 func TestCollectionMarkersExpireAndRegistrationReplacesAStandingMarker(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
 	c := r.contextOf(1, rigSession, 0)
-	c.registered()
+	const plain, pattern = "notifications.test.collect.marker.plain", "notifications.test.collect.marker.*.pattern"
+	c.registered(plain, pattern)
 	c.retired()
 	clock.advance(73 * time.Hour)
 	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{MarkerTTL: "10s"})
 	collectionPass(t, collector)
 	headKey, _ := native.ContextHeadKey(rigSession, c.ctx)
 	marker := collectionDeleted(t, r, headKey, "10s")
+	plainFollower, _ := indexKeysOf(t, c, plain, false)
+	patternFollower, patternKey := indexKeysOf(t, c, pattern, true)
+	for _, key := range []string{plainFollower, patternFollower, patternKey} {
+		if deleted := collectionDeleted(t, r, key, "10s"); deleted.Sequence >= marker.Sequence {
+			t.Errorf("the index key %s was deleted at %d, after the head at %d", key, deleted.Sequence, marker.Sequence)
+		}
+	}
 	const again = "notifications.test.collect.registered.again"
 	c.registered(again)
 	h := r.writer.Head(rigSession, c.ctx)
@@ -1184,9 +1198,13 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 			key, _ := native.ContextAuthorityKeySubject(c.sid, c.ctx, n)
 			wanted[key] = true
 		}
-		digest, _ := native.TopicDigest("notifications.test.collect.registration.124")
+		const followed = "notifications.test.collect.registration.124"
+		digest, _ := native.TopicDigest(followed)
 		key, _ := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
 		wanted[key] = true
+		// The last registration follows its topic, which keeps the topic's follower index key.
+		follower, _ := indexKeysOf(t, c, followed, false)
+		wanted["$KV."+native.ContextRecordsBucket+"."+follower] = true
 		// A session that holds a head keeps its read-fence key, which its contexts' challenges stored,
 		// and its slot record.
 		wanted[fenceSubject(t, c.sid)] = true
@@ -4976,8 +4994,10 @@ func corruptRecordRegistration(t *testing.T, r *rig, c *contextClient) {
 // keys of three contexts before the target's: one whose head key does not decode, so the second
 // step's read of it answers unavailable; one whose head answers unavailable only to the fourth
 // step (a corrupt record, an input of (24h)); and one whose confirmation is refused, by a write of
-// its head that the test makes from BucketWriting, just before the replica's write. The target's
-// head key turns 48 hours old just after the first pass starts, so that pass skips it. The next
+// its head that the test makes from BucketWriting, just before the replica's write. The replica's
+// first pass, which meets every head the bucket's index lists, runs before any of these keys is
+// written; the passes below are later ones under the same bucket identity. The target's head key
+// turns 48 hours old just after the first of them starts, so that pass skips it. The next
 // pass, an hour later, spends earlierPagesTake of the service's clock on the earlier pages, the
 // test moving the clock at the refused write, then goes on past the three contexts and writes the
 // target's witness, within two hours of its turning 48 hours old and before its hour mark, and the
@@ -5019,6 +5039,7 @@ func TestAPassWritesTheWitnessOfAHeadOnItsLastPagePastUnavailableAndRefusedKeys(
 		refusal <- err
 	}
 	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{PassTimer: timers.hook, BucketWriting: writing}})
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
 	before := time.Now()
 	for _, c := range []*contextClient{unreadable, unavailable, refused} {
 		const topic = "notifications.test.collect.earlier.page"

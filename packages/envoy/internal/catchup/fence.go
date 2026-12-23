@@ -185,13 +185,14 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 }
 
 // storeAgain is step 2's store again of key, a topic text or authority part of context cid of
-// session sid that the step read at the leader holding data, more than textRestoreAge old: one put
-// that expects the head key's subject at headRevision, the revision the step read (fencedHead), so
-// its age starts again and its revision moves, which refuses a delete a collector chose before it.
-// Every send carries data, whatever the key holds by then, so a key a collector deleted after the
-// step's read is put back from the value the step read. A refused send, one another write on the
-// head subject refused while in flight and an unacknowledged send are sent again while the head is
-// unchanged, until ctx ends.
+// session sid that the step read at the leader holding data, more than textRestoreAge old, and the
+// collector's store of an index key the head needs with the value built for it (storeIndexKeys):
+// one put that expects the head key's subject at headRevision, the revision the step read
+// (fencedHead), so its age starts again and its revision moves, which refuses a delete a collector
+// chose before it. Every send carries data, whatever the key holds by then, so a key a collector
+// deleted after the step's read is put back from the value the step read. A refused send, one
+// another write on the head subject refused while in flight and an unacknowledged send are sent
+// again while the head is unchanged, until ctx ends.
 func (s *Service) storeAgain(ctx context.Context, conn *bus.Client, sid, cid, key string, data []byte, headRevision uint64) error {
 	subject := keyPrefix() + key
 	headKey, err := native.ContextHeadKeySubject(sid, cid)
