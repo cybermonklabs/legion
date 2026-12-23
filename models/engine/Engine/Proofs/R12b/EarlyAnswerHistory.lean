@@ -424,10 +424,36 @@ private theorem releasesWaiting (merge : OpaqueMerge.State) :
   exact ⟨capture s releaseLabel t, .fleet _ actual (modeUnattached rfl) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial⟩ drain, ⟨issue, rfl, rfl, Or.inl rfl⟩, fun absent => by cases absent⟩
 
+private theorem keepsPrematureFleet {s t : RuleRunner.State} {p e}
+    (actual : RuleRunner.Step Original s p (.fleet e) t)
+    (native : prematureRules.permitsNativeFleet s e t.fleet) :
+    RuleRunner.Step prematureRules s p (.fleet e) t := by
+  cases actual with
+  | fleet move mode gap permits parent _ drain =>
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap permits parent native drain
+  | admission move mode gap permits parent _ drain =>
+    exact .admission _ move mode gap permits parent native drain
+  | parent move mode gap permits _ drain =>
+    exact .parent _ move mode gap permits native drain
+
+private theorem prematureRegister (merge : OpaqueMerge.State) :
+    RuleRunner.Path prematureRules (configuredArchitect merge) (registeredUnanswered merge) := by
+  have authoredEdge := keepsPrematureFleet (author merge false)
+    ⟨trivial, ask, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, originalSlot merge, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  have committedEdge := keepsPrematureFleet (commit merge false) ⟨trivial, trivial⟩
+  have declaredEdge := keepsPrematureFleet (declare merge false)
+    ⟨trivial, ask, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, originalSlot merge, ⟨rfl, rfl⟩,
+      Or.inl ⟨⟨issue, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩⟩
+  have registeredEdge := keepsPrematureFleet (registerUnanswered merge)
+    ⟨trivial, 2, ask, rfl, rfl, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩, originalSlot merge⟩
+  exact .next (.next (.next (.next .initial authoredEdge) committedEdge) declaredEdge) registeredEdge
+
 /-- An unanswered, authored wait remains on its current run. The original
 retains its admitted reservation while the selected fault removes it. -/
 theorem prematureReleaseAtRegisteredWait (merge : OpaqueMerge.State) :
     ∃ s good bad, RuleRunner.Path Original (configuredArchitect merge) s ∧
+      RuleRunner.Path prematureRules (configuredArchitect merge) s ∧
       CurrentWait s key 2 ∧ (world s).dispatch.personAnswers 2 = none ∧
       reservation ∈ (fleet s).occupied ∧ (fleet s).grantReplies reservation.id = some (.committed ⟨0, 2⟩) ∧
       RuleRunner.Step Original s .daemon (.fleet .tick) good ∧ reservation ∈ (fleet good).occupied ∧
@@ -437,7 +463,7 @@ theorem prematureReleaseAtRegisteredWait (merge : OpaqueMerge.State) :
   obtain ⟨bad, release, current, removed⟩ := releasesWaiting merge
   exact ⟨registeredUnanswered merge, good, bad,
     .next (.next (.next (.next .initial (author merge false)) (commit merge false)) (declare merge false))
-      (registerUnanswered merge),
+      (registerUnanswered merge), prematureRegister merge,
     ⟨ask, rfl, rfl, rfl, rfl, rfl, issue, rfl, rfl, Or.inl rfl⟩,
     rfl, List.mem_cons_self .., rfl, tick, keeps, release, current, removed⟩
 
