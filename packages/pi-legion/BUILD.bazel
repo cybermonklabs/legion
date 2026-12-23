@@ -292,13 +292,15 @@ bun_test(
 _CONTROLLER_P0_TICK = "controller-p0 T36: "
 
 # label-texts.sh checks that its five fixture sources exist even when it runs the prebuilt test
-# binaries, so T36's lane takes those files alone.
+# binaries, and T36 compares the controller's system prompt with roles/controller.md's first
+# heading, so T36's lane takes those six files alone.
 tree_files(
     name = "controller_p0_fixture_sources",
     testonly = True,
     srcs = [
         "//packages/daemon/internal/api:test_go_srcs",
         "//packages/daemon/internal/daemon:test_go_srcs",
+        "//packages/daemon/internal/prompts:markdown",
         "//packages/daemon/internal/workflow:test_go_srcs",
     ],
     paths = [
@@ -306,6 +308,7 @@ tree_files(
         "packages/daemon/internal/daemon/rig_daemon_live_test.go",
         "packages/daemon/internal/daemon/rig_daemon_test.go",
         "packages/daemon/internal/daemon/rig_launch_test.go",
+        "packages/daemon/internal/prompts/roles/controller.md",
         "packages/daemon/internal/workflow/rig_world_test.go",
     ],
 )
