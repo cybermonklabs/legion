@@ -4,8 +4,10 @@ package readiness
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -91,13 +93,34 @@ func CheckAssets(ctx context.Context, q store.Queryer, dashboardBuild string, as
 	return true, nil
 }
 
-// Check reads all prerequisites at the same snapshot, without taking write locks or writing rows.
+// checkStatementBound and checkTransactionBound bound each statement of Check and its whole
+// transaction, inside the 5 s every transaction of the server keeps: it reads small tables
+// (schema_migrations, the passes' receipts and backfill markers, the dashboard's links) for /readyz
+// and envoy-dispatch migrate wait.
+const (
+	checkStatementBound   = 3500 * time.Millisecond
+	checkTransactionBound = 4500 * time.Millisecond
+)
+
+// checkBegin is Check's BEGIN (pgx.TxOptions.BeginQuery): REPEATABLE READ and read-only, with the
+// bounds set before the first statement is parsed, which under REPEATABLE READ takes the snapshot.
+// transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
+// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+var checkBegin = strings.Join([]string{
+	"begin isolation level repeatable read read only",
+	"set local transaction_timeout = 0",
+	"set local transaction_timeout = " + strconv.FormatInt(checkTransactionBound.Milliseconds(), 10),
+	store.StatementTimeoutSetting(checkStatementBound),
+}, "; ")
+
+// Check reads all prerequisites at the same snapshot, without taking write locks or writing rows,
+// in a transaction checkBegin bounds.
 func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 	migrations, err := embeddedMigrations()
 	if err != nil {
 		return Report{}, fmt.Errorf("read embedded migrations: %w", err)
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: checkBegin})
 	if err != nil {
 		return Report{}, fmt.Errorf("begin the release readiness check: %w", err)
 	}
