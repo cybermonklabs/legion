@@ -644,6 +644,12 @@ function plannerOutline(): TreeNode {
   };
 }
 
+function plannerThread(): CommentWithTrees {
+  return commentRecord("message-1", BOB, "A message", {
+    mentions: [{ delivery: "steer", session_id: PLANNER.id, target: `session:${PLANNER.id}` }],
+  });
+}
+
 function renderWithPlannerComment() {
   reads.comments.push(commentRecord("comment-3", PLANNER, "The relay is fixed"));
   return renderPage({}, plannerOutline());
@@ -2266,7 +2272,5 @@ const UNTITLED_TESTER: IssueCollaboratorAgent = {
   session_id: "untitled-tester",
   title: null,
 };
-
-
 
 const JUST_NOW = "just now";

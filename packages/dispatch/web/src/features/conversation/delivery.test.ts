@@ -143,7 +143,6 @@ test("the mode-change clause is offered only for a send that may have landed, an
   expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
 });
 
-
 test("a session's delivery modes are the listed capabilities that are modes, in list order, once", () => {
   expect(deliveryModesOf([])).toEqual([]);
   expect(deliveryModesOf(["future-capability"])).toEqual([]);

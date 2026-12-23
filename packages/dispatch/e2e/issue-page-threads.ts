@@ -460,7 +460,11 @@ export async function seedThreads(
   const status = await createComment(key, { body: "Status: the plan is written." }, as(PLANNER));
   const agents = await createComment(
     key,
-    { body: "Which reads does the list send?", delivery: "aside", mentions: [{ target: `session:${PLANNER.id}` }] },
+    {
+      body: "Which reads does the list send?",
+      delivery: "aside",
+      mentions: [{ target: `session:${PLANNER.id}` }],
+    },
     as(REVIEWER)
   );
   const agentsReply = await createComment(
@@ -492,7 +496,11 @@ export async function seedThreads(
 
   const fourth = await createComment(
     key,
-    { body: "Does Agents list the agents' notes?", delivery: "aside", mentions: [{ target: "role:planner" }] },
+    {
+      body: "Does Agents list the agents' notes?",
+      delivery: "aside",
+      mentions: [{ target: "role:planner" }],
+    },
     { login: OTHER }
   );
   const fourthReply = await createComment(
@@ -549,7 +557,11 @@ export async function seedThreads(
 
   const third = await createComment(
     key,
-    { body: "How many rows does a page draw?", delivery: "aside", mentions: [{ target: "role:reviewer" }] },
+    {
+      body: "How many rows does a page draw?",
+      delivery: "aside",
+      mentions: [{ target: "role:reviewer" }],
+    },
     { login: OTHER }
   );
 
@@ -1094,7 +1106,6 @@ export function authorName(actor: Actor, project: string): string {
   if (actor.kind === "session") return agentRoleWord(actor.origin?.session_title ?? actor.id);
   return actor.id;
 }
-
 
 export interface ExpectedRow {
   readonly id: string;

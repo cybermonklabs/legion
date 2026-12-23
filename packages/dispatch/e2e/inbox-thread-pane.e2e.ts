@@ -3,10 +3,9 @@
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
-  takeDirectPost,
-  createDirectPost,
   createArtifactComment,
   createComment,
+  createDirectPost,
   createIssue,
   createProject,
   createProjectDocument,
@@ -15,6 +14,7 @@ import {
   listMyReplies,
   markThreadRead,
   putAgentState,
+  takeDirectPost,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
 import {

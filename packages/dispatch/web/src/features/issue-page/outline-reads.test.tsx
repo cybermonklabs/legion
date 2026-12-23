@@ -87,7 +87,7 @@ test("the outline's reads are settled once each read and each document's blocks 
       await waitFor(() => expect(api.listComments).toHaveBeenCalled());
       if (last === "comments") blocks.resolve([] as never);
       else comments.resolve(TWO_THREADS as never[]);
-      await waitInAct(20);
+      await waitFor(() => expect(client.isFetching()).toBe(1));
       expect(held.second?.readsSettled, `settled with the ${last} read still out`).toBe(false);
       if (last === "comments") comments.reject(new Error("the comments' read failed"));
       else blocks.reject(new Error("the spec's blocks read failed"));

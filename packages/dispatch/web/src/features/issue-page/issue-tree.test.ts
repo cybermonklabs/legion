@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { renderHook, waitFor } from "@testing-library/react";
+import { movedThreads } from "../../__tests__/comment-fixture";
 import type {
   Artifact,
   ArtifactBlock,

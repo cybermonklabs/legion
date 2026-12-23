@@ -1610,7 +1610,6 @@ test("a failed capability read does not keep an immediately sent mention from go
   }
 });
 
-
 test("opening the picker refetches the live agents", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner, worker]);

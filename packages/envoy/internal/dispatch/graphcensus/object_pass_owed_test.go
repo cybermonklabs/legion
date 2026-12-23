@@ -81,7 +81,7 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 				from post;
 			`)
 		}},
-		{name: "a reply to a message", owed: true, write: func(t *testing.T) {
+		{name: "a reply to a message whose comment names no node", owed: true, write: func(t *testing.T) {
 			executeStatements(t, database, `
 				select set_config('dispatch.mirroring', 'on', true);
 				with reply as (

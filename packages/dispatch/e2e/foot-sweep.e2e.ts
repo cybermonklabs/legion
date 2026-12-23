@@ -45,8 +45,8 @@ import {
 } from "./agents";
 import {
   createAsk,
-  createIssue,
   createComment,
+  createIssue,
   listIssues,
   seedAgentStreamConversations,
 } from "./api";

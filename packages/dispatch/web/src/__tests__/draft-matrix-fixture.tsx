@@ -15,6 +15,7 @@ import type {
   DispatchEvent,
   Handoff,
   IssueAskThreadRow,
+  MessageRead,
   MyReplyRow,
   UserState,
 } from "../api/types";

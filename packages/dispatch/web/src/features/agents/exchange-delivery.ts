@@ -1,4 +1,3 @@
-
 import type { AgentComment, AgentCommentRow, CommentDelivery } from "../../api/types";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { buildIssuePath } from "../refs/page-routes";

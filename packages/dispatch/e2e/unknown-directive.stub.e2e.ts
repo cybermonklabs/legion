@@ -6,8 +6,8 @@
 import { expect } from "@playwright/test";
 
 import { createAsk, createComment, createIssue, createProject } from "./api";
-import { openedTurnThread } from "./editor";
 import { seedDecisionMessage } from "./decision-bodies";
+import { openedTurnThread } from "./editor";
 import { stubbed } from "./stub/stub-test";
 
 const agent = {
@@ -73,9 +73,7 @@ test("Conversation draws an unknown or broken block as formatted markdown with i
   for (const turn of scene.container) {
     const collapsed = page.locator(`[data-turn="${turn}"]`);
     await expect(collapsed).toHaveCount(1);
-    const card = turn.startsWith("comment:")
-      ? await openedTurnThread(page, collapsed)
-      : collapsed;
+    const card = turn.startsWith("comment:") ? await openedTurnThread(page, collapsed) : collapsed;
     await expect(card).toHaveCount(1);
     await expect(card.locator("strong").filter({ hasText: /^bold$/ })).toBeVisible();
     await expect(card.locator("strong").filter({ hasText: /^inner$/ })).toBeVisible();
@@ -88,9 +86,7 @@ test("Conversation draws an unknown or broken block as formatted markdown with i
   for (const { lines, turn } of scene.broken) {
     const collapsed = page.locator(`[data-turn="${turn}"]`);
     await expect(collapsed).toHaveCount(1);
-    const card = turn.startsWith("comment:")
-      ? await openedTurnThread(page, collapsed)
-      : collapsed;
+    const card = turn.startsWith("comment:") ? await openedTurnThread(page, collapsed) : collapsed;
     await expect(card).toHaveCount(1);
     await expect(card.locator("strong").filter({ hasText: /^bold$/ })).toBeVisible();
     for (const line of lines) {

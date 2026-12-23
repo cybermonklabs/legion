@@ -537,7 +537,6 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
   };
 }
 
-
 function markEach<T>(
   items: readonly T[] | null | undefined,
   mark: (item: T) => T | undefined

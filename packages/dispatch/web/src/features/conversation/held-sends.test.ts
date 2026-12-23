@@ -14,6 +14,7 @@ import { createElement, type ReactNode } from "react";
 import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
+  type KeptTab,
   keptTab,
   keyMinted,
   pressedLongAgo,
@@ -32,6 +33,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
+import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
 import { editBlocks } from "./block-spans";
 import {
   type HeldSend,

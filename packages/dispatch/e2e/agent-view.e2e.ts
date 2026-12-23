@@ -695,11 +695,7 @@ test("the live view shows an unread reply from outside the fifty most active con
           body: `Busier question ${index}`,
           delivery: "aside",
         });
-        await replyToDirectPost(
-          busier.id,
-          { attempt: 1, body: `Busier answer ${index}` },
-          session
-        );
+        await replyToDirectPost(busier.id, { attempt: 1, body: `Busier answer ${index}` }, session);
       })
     );
   }

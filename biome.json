@@ -21,6 +21,7 @@
       "!!packages/contracts/fixtures/hash-gate",
       "!!packages/contracts/fixtures/historical-tree",
       "!!packages/contracts/fixtures/live",
+      "!!packages/contracts/fixtures/base-dispatch-frame-schema.json",
       "!!packages/contracts/fixtures/dispatch-frame-property.json",
       "!!packages/contracts/fixtures/dispatch-frame-verdicts.json",
       "!!packages/contracts/schemas/dispatch-frame.schema.json",

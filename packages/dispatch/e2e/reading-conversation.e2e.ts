@@ -69,20 +69,20 @@ test("event-line: an Activity event's line draws every form of the record's text
   await expectReadsReferences(line.locator(".dispatch-markdown"), world, "link");
 });
 
-// SLOW(>=2s): seeds the reading world, loads the Conversation, and opens its reply composer.
 test("reply-quote: the quote above a reply draws every form of its parent's references as a name inside its link", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
   const parent = await createComment(world.host.key, { body: readingText(world) }, readingAgent);
+  const reply = await createComment(world.host.key, {
+    body: "Reading it now.",
+    reply_to: parent.id,
+  });
 
   await page.goto(`/issues/${world.host.key}/conversation`);
-  const parentTurn = conversationTurn(page, "comment", parent.id);
-  await parentTurn.getByRole("button", { exact: true, name: "Reply" }).click();
-  const quote = page
-    .getByRole("form", { name: "Comment composer" })
-    .filter({ has: page.getByRole("textbox", { exact: true, name: "Comment" }) })
-    .locator(`a[href="/issues/${world.host.key}/comments/${parent.id}"] [data-markdown-preview]`);
+  const quote = conversationTurn(page, "comment", reply.id).locator(
+    "a[href] [data-markdown-preview]"
+  );
 
   await expectReadsReferences(quote, world, "inert");
 });

@@ -1,8 +1,8 @@
 /** @stack real posts on a closed issue and asserts the server accepted them */
 import { type FakeSession, getSentMessages, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
-  createIssue,
   createComment,
+  createIssue,
   createProject,
   getComment,
   getIssueArtifactText,

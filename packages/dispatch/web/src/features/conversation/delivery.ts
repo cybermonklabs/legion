@@ -82,7 +82,6 @@ export function deliveryOutcomeState(value: string): DeliveryOutcome["state"] {
   return DELIVERY_ATTEMPT_STATES.find((known) => known === value) ?? "sent";
 }
 
-
 export interface DeliveryOutcome {
   readonly state: DeliveryAttemptState;
   readonly createdAt: string;

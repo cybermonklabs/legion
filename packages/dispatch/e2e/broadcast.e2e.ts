@@ -15,8 +15,8 @@ import {
   setSessionSendStatus,
 } from "./agents";
 import {
-  createDirectPost,
   createBroadcast,
+  createDirectPost,
   getBroadcast,
   listBroadcasts,
   replyToDirectPost,
@@ -84,7 +84,6 @@ test("a broadcast lists recipient cards in the non-alphabetical order the sender
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
     }
     const composer = page.getByRole("region", { name: "Broadcast" });
-    await pickFromList(listTrigger(composer, "Delivery mode"), "Send");
     await expect(composer.getByText("Excluded: Reviewer (does not advertise Send)")).toBeVisible();
     await expect(
       composer.getByRole("heading", { name: "Broadcast to 3 of 4 selected" })

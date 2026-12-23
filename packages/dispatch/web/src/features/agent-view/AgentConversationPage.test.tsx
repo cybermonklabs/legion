@@ -75,7 +75,13 @@ import {
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { Agent, CommentWithTrees, Message, UserAgentState, UserAgentStates } from "../../api/types";
+import type {
+  Agent,
+  CommentWithTrees,
+  Message,
+  UserAgentState,
+  UserAgentStates,
+} from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
@@ -882,7 +888,10 @@ describe("Stop", () => {
       };
       await act(async () =>
         reread.resolve([
-          agentRow({ ...withdrawn, message: { ...withdrawn.message, deliveries: [first, second] } }),
+          agentRow({
+            ...withdrawn,
+            message: { ...withdrawn.message, deliveries: [first, second] },
+          }),
         ])
       );
       await afterFrameAndTasks();
@@ -935,7 +944,9 @@ describe("Stop", () => {
       const read = api.listAgentComments as Mock<typeof api.listAgentComments>;
       const firstRead = Promise.withResolvers<AgentCommentRow[]>();
       read.mockReturnValue(firstRead.promise);
-      await act(async () => firstAnswer.resolve(storedPost("sent-again-1", "Queued for the session")));
+      await act(async () =>
+        firstAnswer.resolve(storedPost("sent-again-1", "Queued for the session"))
+      );
       await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
       expect(heldNotDisabled(firstAgain, "the first Send again")).toBe(true);
       const reread = Promise.withResolvers<AgentCommentRow[]>();

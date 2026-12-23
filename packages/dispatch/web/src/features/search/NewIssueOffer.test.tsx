@@ -143,7 +143,7 @@ test(`Make a new issue from “${words}” hands the focus on at its press`, asy
     expect(screen.queryByRole("option", { name: `Make a new issue from “${words}”` })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
     await act(async () => answer.resolve(issue("CORE-7")));
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(bar.createComment).toHaveBeenCalledTimes(1));
   } finally {
     stopFixup();
     bar.restore();

@@ -1063,7 +1063,6 @@ test.each(["still out", "already refused"] as const)(
   }
 );
 
-
 test("an outcome follows the delivery read after the answer", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();

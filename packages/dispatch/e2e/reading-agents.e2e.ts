@@ -26,8 +26,8 @@
 import type { Comment } from "../web/src/api/types";
 import { agentRow, getSentMessages } from "./agents";
 import {
-  createDirectPost,
   createComment,
+  createDirectPost,
   listAgentComments,
   publishAgentStreamFrame,
   replyToCommentDelivery,
@@ -243,9 +243,7 @@ async function sentDelivery(body: string): Promise<{ attempt: number; id: string
   await expect
     .poll(async () => {
       const frame = (await getSentMessages()).find((sent) => sent.message === body);
-      const stored = (await listAgentComments(READING_SESSION_ID)).find(
-        (row) => row.body === body
-      );
+      const stored = (await listAgentComments(READING_SESSION_ID)).find((row) => row.body === body);
       if (frame === undefined || stored === undefined) return false;
       const { delivery } = JSON.parse(String(frame.payload)) as { delivery: { attempt: number } };
       found = { attempt: delivery.attempt, id: stored.id };

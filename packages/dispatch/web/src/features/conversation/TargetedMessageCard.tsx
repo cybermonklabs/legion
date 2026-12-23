@@ -75,7 +75,6 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
     : `Failed: ${attempt.error ?? "delivery failed"}`;
 }
 
-
 function deliveryHeadline(
   answeredBy: Actor | undefined,
   delivery: TargetedMessageAttempt | undefined,

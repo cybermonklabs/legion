@@ -808,7 +808,6 @@ test("a mention its session answered with an error is pointed at a new comment, 
   }
 });
 
-
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };
   const stub = stubLists({
@@ -3125,8 +3124,8 @@ for (const location of ["root", "reply"] as const) {
       const reread = Promise.withResolvers<CommentThreadPage>();
       const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
       const delivered = movedThreads([post([failed, success])]);
-      const attempt = delivered.find((row) => row.id === id)?.deliveries?.at(-1);
-      if (attempt === undefined) throw new Error("Expected the successful comment delivery");
+      const landed = delivered.find((row) => row.id === id)?.deliveries?.at(-1);
+      if (landed === undefined) throw new Error("Expected the successful comment delivery");
       const sent = Promise.withResolvers<CommentDelivery>();
       const retry = spyOn(api, "createCommentDelivery").mockReturnValue(sent.promise);
       const client = newQueryClient();
@@ -3149,7 +3148,7 @@ for (const location of ["root", "reply"] as const) {
 
         const notices = holdNotifications();
         try {
-          await act(async () => sent.resolve(attempt));
+          await act(async () => sent.resolve(landed));
           expect(list).toHaveBeenCalledTimes(2);
         } finally {
           notices.tell();
@@ -3162,7 +3161,7 @@ for (const location of ["root", "reply"] as const) {
         const surviving = [...scope.getAllByRole("button"), ...scope.getAllByRole("link")];
         expect<(Element | null)[]>(surviving).toContain(document.activeElement);
       } finally {
-        sent.resolve(attempt);
+        sent.resolve(landed);
         reread.resolve(commentThreadPage(delivered));
         view.unmount();
         retry.mockRestore();

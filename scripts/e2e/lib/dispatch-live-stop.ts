@@ -1766,19 +1766,15 @@ async function claudeIdle(proof: Proof, host: ClaudeHost, after: number): Promis
 }
 
 async function claudeAck(proof: Proof, host: ClaudeHost, id: string): Promise<void> {
-  const delivery = await until(
-    "the post's real relay delivery and acknowledgement",
-    UI_MS,
-    () => {
-      const delivery = proof.deliveries.find(
-        (row) => row.session === host.id && row.data.includes(id)
-      );
-      return delivery &&
-        proof.acknowledgements.some((ack) => ack.subject === delivery.reply && ack.data === "done")
-        ? delivery
-        : undefined;
-    }
-  );
+  const delivery = await until("the post's real relay delivery and acknowledgement", UI_MS, () => {
+    const delivery = proof.deliveries.find(
+      (row) => row.session === host.id && row.data.includes(id)
+    );
+    return delivery &&
+      proof.acknowledgements.some((ack) => ack.subject === delivery.reply && ack.data === "done")
+      ? delivery
+      : undefined;
+  });
   const stored = await proof.post(id);
   expect(
     stored.comment.deliveries.some(
