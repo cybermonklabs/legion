@@ -66,19 +66,6 @@ func FromEnvironment(lookup func(string) (string, bool)) (nats.Option, Keeper, e
 	return option, nil, err
 }
 
-// nkeyCredential is the nkey user FromEnvironment names when no service token is set: the trimmed
-// contents of the file NATS_NKEY_SEED_FILE names, else NATS_NKEY_SEED. A set variable is
-// authoritative, and the file pointer wins over the seed: an empty pointer, or a missing,
-// unreadable or blank file, is an error naming the variable, never a fallback to NATS_NKEY_SEED or
-// to no credential (Legion's X_FILE rule, the Legion daemon's config.ReadSecretPointer); so is a
-// blank NATS_NKEY_SEED, and a seed that is not a user nkey seed. A file that could not be read is
-// named by the variable and the system's reason alone (redact.File), never by its path or the
-// error's own text, which repeats it: the path is where a person who pasted the seed itself put
-// it. A file that was read is named by its path too. Neither set is a nil option. No error carries
-// the seed.
-// Deploy order: a process gets a seed only after its server has nkey users (the SRE's stage 1, with
-// the no_auth_user fallback); a server with no users sends no nonce, and nats.go then refuses the
-// nkey ("nats: nkeys not supported by the server") rather than connecting without it.
 func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
 	var seed, source string
 	if file, set := lookup(NkeySeedFileEnvVar); set {

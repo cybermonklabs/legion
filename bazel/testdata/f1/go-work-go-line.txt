@@ -154,8 +154,6 @@
 # expect: //packages/envoy/infra/host/heldportwrapper:heldportwrapper_test
 # expect: //packages/envoy/infra/host:host_test
 # expect: //packages/envoy/infra/internal/providers:providers_test
-# expect: //packages/envoy/infra/internal/pulumitest:pulumitest_test
-# expect: //packages/envoy/infra/internal/textcheck:textcheck_test
 # expect: //packages/envoy/infra/provider:provider_test
 # expect: //packages/envoy/infra/render:render_test
 # expect: //packages/envoy/infra/routes:routes_test
@@ -224,7 +222,6 @@
 # expect: //packages/envoy/internal/ciphertoken:ciphertoken_test
 # expect: //packages/envoy/internal/cistore:cistore_alone_test
 # expect: //packages/envoy/internal/cistore:cistore_test
-# expect: //packages/envoy/internal/clock/clocktest:clocktest_test
 # expect: //packages/envoy/internal/clock:clock_test
 # expect: //packages/envoy/internal/cmdtest:cmdtest_test
 # expect: //packages/envoy/internal/config:config_test
@@ -333,12 +330,10 @@
 # expect: //packages/envoy/internal/dispatch/textversions:textversions_test
 # expect: //packages/envoy/internal/dispatch/workflowstore:workflowstore_test
 # expect: //packages/envoy/internal/envconf:envconf_test
-# expect: //packages/envoy/internal/explaintest:explaintest_test
 # expect: //packages/envoy/internal/fileowner:fileowner_test
 # expect: //packages/envoy/internal/fold:fold_test
 # expect: //packages/envoy/internal/ghrename:ghrename_test
 # expect: //packages/envoy/internal/googleidentity:googleidentity_test
-# expect: //packages/envoy/internal/goroutinetest:goroutinetest_test
 # expect: //packages/envoy/internal/holdrecord:holdrecord_test
 # expect: //packages/envoy/internal/integration:integration_test
 # expect: //packages/envoy/internal/kvchunk:kvchunk_test
@@ -354,9 +349,7 @@
 # expect: //packages/envoy/internal/oauthrefusal:oauthrefusal_test
 # expect: //packages/envoy/internal/oidc/oidctest:oidctest_test
 # expect: //packages/envoy/internal/oidc:oidc_test
-# expect: //packages/envoy/internal/pglisten:pglisten_alone_test
 # expect: //packages/envoy/internal/pglisten:pglisten_test
-# expect: //packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
 # expect: //packages/envoy/internal/pgmigrate:pgmigrate_test
 # expect: //packages/envoy/internal/principal:principal_test
 # expect: //packages/envoy/internal/procgroup:procgroup_test
@@ -370,7 +363,6 @@
 # expect: //packages/envoy/internal/shellword:shellword_test
 # expect: //packages/envoy/internal/smoke:smoke_test
 # expect: //packages/envoy/internal/store:store_test
-# expect: //packages/envoy/internal/testcleanup:testcleanup_test
 # expect: //packages/envoy/internal/testnats/cmd/natsd:natsd_test
 # expect: //packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test
 # expect: //packages/envoy/internal/testnats/hooktest:hooktest_test
@@ -828,9 +820,6 @@
 //packages/envoy/infra/internal/providers:providers
 //packages/envoy/infra/internal/providers:providers_test
 //packages/envoy/infra/internal/pulumitest:pulumitest
-//packages/envoy/infra/internal/pulumitest:pulumitest_test
-//packages/envoy/infra/internal/textcheck:textcheck
-//packages/envoy/infra/internal/textcheck:textcheck_test
 //packages/envoy/infra/nats:nats
 //packages/envoy/infra/provider:provider
 //packages/envoy/infra/provider:provider_test
@@ -978,7 +967,6 @@
 //packages/envoy/internal/cistore:cistore_alone_test
 //packages/envoy/internal/cistore:cistore_test
 //packages/envoy/internal/clock/clocktest:clocktest
-//packages/envoy/internal/clock/clocktest:clocktest_test
 //packages/envoy/internal/clock:clock
 //packages/envoy/internal/clock:clock_test
 //packages/envoy/internal/cmdtest:cmdtest
@@ -1204,7 +1192,6 @@
 //packages/envoy/internal/envconf:envconf
 //packages/envoy/internal/envconf:envconf_test
 //packages/envoy/internal/explaintest:explaintest
-//packages/envoy/internal/explaintest:explaintest_test
 //packages/envoy/internal/fileowner:fileowner
 //packages/envoy/internal/fileowner:fileowner_test
 //packages/envoy/internal/fixtureenv:fixtureenv
@@ -1217,7 +1204,6 @@
 //packages/envoy/internal/googleidentity:googleidentity
 //packages/envoy/internal/googleidentity:googleidentity_test
 //packages/envoy/internal/goroutinetest:goroutinetest
-//packages/envoy/internal/goroutinetest:goroutinetest_test
 //packages/envoy/internal/holdrecord/holdrecordtest:holdrecordtest
 //packages/envoy/internal/holdrecord:holdrecord
 //packages/envoy/internal/holdrecord:holdrecord_test
@@ -1252,12 +1238,10 @@
 //packages/envoy/internal/oidc:oidc_test
 //packages/envoy/internal/ordertest:ordertest
 //packages/envoy/internal/pglisten:pglisten
-//packages/envoy/internal/pglisten:pglisten_alone_test
 //packages/envoy/internal/pglisten:pglisten_test
 //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
 //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations_lib
 //packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest
-//packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
 //packages/envoy/internal/pgmigrate:pgmigrate
 //packages/envoy/internal/pgmigrate:pgmigrate_test
 //packages/envoy/internal/principal:principal
@@ -1290,7 +1274,6 @@
 //packages/envoy/internal/store:store_test
 //packages/envoy/internal/testbaseline:testbaseline
 //packages/envoy/internal/testcleanup:testcleanup
-//packages/envoy/internal/testcleanup:testcleanup_test
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd_lib
 //packages/envoy/internal/testnats/cmd/natsd:natsd

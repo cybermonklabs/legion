@@ -78,7 +78,7 @@ func TestParseReadsCompleteServerVersions(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		version string
-		read    *reading // nil for a version Parse must not read
+		read    *reading
 	}{
 		{name: "reads 2.15.3", version: "2.15.3", read: &reading{2, 15, 3, false}},
 		{name: "reads v2.15.3", version: "v2.15.3", read: &reading{2, 15, 3, false}},

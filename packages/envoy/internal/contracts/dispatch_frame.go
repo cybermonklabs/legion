@@ -1,12 +1,5 @@
 package contracts
 
-// dispatch_frame.go reads a Dispatch envelope's payload by the shapes a host reads it by
-// (readDispatchPayload in packages/contracts/src/dispatch-api-targeted.ts): the JSON Schema
-// packages/contracts/scripts/gen-go-dispatch-frame.ts renders from those zod schemas (carried here
-// as dispatchFrameSchemaJSON), checked by a reader of the JSON Schema keywords that schema uses. A
-// keyword it does not know stops the program at its start, so a schema change the reader cannot
-// follow fails every test rather than passing a payload it did not check.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -17,7 +10,6 @@ import (
 	"strconv"
 )
 
-// jsonShape is one JSON Schema node of the Dispatch frame schema.
 type jsonShape struct {
 	types            []string
 	properties       map[string]*jsonShape
@@ -33,8 +25,6 @@ type jsonShape struct {
 	exclusiveMinimum *float64
 }
 
-// dispatchShapes is the schema's $defs: event, messageDelivery, commentDelivery, messagePayload and
-// commentPayload.
 var dispatchShapes = mustDispatchShapes(dispatchFrameSchemaJSON)
 
 func mustDispatchShapes(text string) map[string]*jsonShape {
@@ -59,7 +49,6 @@ func mustDispatchShapes(text string) map[string]*jsonShape {
 	return shapes
 }
 
-// readShape reads one schema node, refusing a keyword this reader does not check.
 func readShape(raw json.RawMessage) (*jsonShape, error) {
 	var node map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &node); err != nil {
@@ -75,9 +64,6 @@ func readShape(raw json.RawMessage) (*jsonShape, error) {
 		var err error
 		switch keyword {
 		case "$schema", "$comment", "description", "title", "readOnly", "format":
-			// Annotations, which JSON Schema validates nothing by (readOnly is an annotation: the
-			// schema marks a deleted item's origin with it); format is checked by the pattern zod
-			// writes beside it, and one without a pattern is refused below.
 		case "type":
 			var one string
 			if json.Unmarshal(value, &one) == nil {
@@ -143,7 +129,6 @@ func readShape(raw json.RawMessage) (*jsonShape, error) {
 	return shape, nil
 }
 
-// holds reports whether value, decoded with json.Decoder.UseNumber, has the shape.
 func (shape *jsonShape) holds(value any) bool {
 	if len(shape.types) > 0 && !slices.ContainsFunc(shape.types, func(kind string) bool { return jsonKind(value, kind) }) {
 		return false
@@ -195,8 +180,6 @@ func (shape *jsonShape) holds(value any) bool {
 	return true
 }
 
-// jsonKind reports whether value is of the JSON Schema type kind, an integer being a number with no
-// fraction as JavaScript reads one (1.0 is the integer 1).
 func jsonKind(value any, kind string) bool {
 	switch typed := value.(type) {
 	case nil:
@@ -219,8 +202,6 @@ func jsonKind(value any, kind string) bool {
 	return false
 }
 
-// jsonEqual reports whether value equals allowed, an enum member, as JavaScript's === does for the
-// strings, numbers, booleans and null an enum holds.
 func jsonEqual(value, allowed any) bool {
 	switch typed := allowed.(type) {
 	case float64:
@@ -275,7 +256,6 @@ func DispatchPayloadIsEvent(payload []byte) bool {
 	return false
 }
 
-// holdsPrototypeKey reports whether value holds an object with a "__proto__" key at any depth.
 func holdsPrototypeKey(value any) bool {
 	switch typed := value.(type) {
 	case map[string]any:

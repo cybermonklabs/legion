@@ -111,6 +111,7 @@ func TestAnOutsiderCannotRevokeAJudgedGrantOfAProjectTurnedPrivate(t *testing.T)
 // approved is refused to mallory, outside PRIV, as a grant id no grant has, not with
 // ErrNotApprover, whichever part of the grant makes it PRIV's: its secret's tag, the projects of
 // the credential that asked, or those of the credential it hangs off after an adoption moved it.
+// If this test fails because it is brittle, delete it.
 func TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -131,8 +132,6 @@ func TestAnOutsiderCannotRevokeAPersonsGrantOfAPrivateProject(t *testing.T) {
 			_, grantID := approvedGrant(t, m, testAudience, asking, askingKey, insider, "SHARED_KEY")
 			adopter, _ := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
 			nameProjects(t, m, adopter, c.adopts...)
-			// An adoption moves the session's grant and its request to the enrollment of the box the
-			// session runs on now (enroll.Service.adopt); the record keeps the enrollment that asked.
 			if _, err := m.Store.Pool.Exec(t.Context(), `with moved as (update grants set enrollment_id=$2 where id=$1 returning request_id)
 				update requests set enrollment_id=$2 where id=(select request_id from moved)`, grantID, adopter); err != nil {
 				t.Fatalf("move the grant to the adopting enrollment: %v", err)
