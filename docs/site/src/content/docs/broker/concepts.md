@@ -3073,7 +3073,7 @@ person); for a fleet machine's own session, the person its `BROKER_VM_EXCHANGE_A
 names; for a Legion worker pod, the assignee of the Dispatch issue its claim names, which the
 broker reads at `BROKER_JUDGE_DISPATCH_URL` and stops waiting for after three seconds. Where none
 of these names a person — a pod with no claim that acts for no person (a person's pod too, once it
-acts for its person no more), a broker with no judge settings, a Dispatch that did not answer in
+acts for its person no more), a broker with no `BROKER_JUDGE_DISPATCH_URL`, a Dispatch that did not answer in
 time, an issue nobody is assigned to, a machine whose fleet names nobody — it waits in every
 person's Inbox, so no request waits where nobody sees it. Where that person may not see the
 request, because it belongs to a private project they are not on, from when it was made or since,

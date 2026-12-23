@@ -1,4 +1,4 @@
--- packages/envoy/internal/cipher/store/migrations/0070_oauth_issuer_keys.up.sql
+-- packages/envoy/internal/cipher/store/migrations/0071_oauth_issuer_keys.up.sql
 -- The issuer key ring: every key that signs or verifies the broker's opaque tokens and codes
 -- (oauth_issuer_keys), the one committed signer (oauth_issuer_generation, whose row lock is the
 -- fence every credential write and every activation takes), and, on each credential table, the

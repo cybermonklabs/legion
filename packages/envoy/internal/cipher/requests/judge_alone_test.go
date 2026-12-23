@@ -141,6 +141,10 @@ func handOver(t *testing.T, m *Machine, recordID string) {
 // If this test fails because it is brittle, delete it.
 func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 	t.Parallel()
+	m, _, _ := newJudgeFixture(t)
+	retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"), adminSecret(),
+		policytest.Judged(policytest.Secret("DEEL_OTHER_KEY", fixtureOperator, policy.TierHuman, "other-v1"), 900, "grant for the release job"),
+		policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
 	for _, c := range []struct {
 		name    string
 		names   []string
@@ -158,10 +162,7 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 		{name: "a judge key on a broker that runs no judge", names: []string{"DEEL_API_KEY"}, noJudge: true, viewer: fixtureOperator},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			m, enr, key := newJudgeFixture(t)
-			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"), adminSecret(),
-				policytest.Judged(policytest.Secret("DEEL_OTHER_KEY", fixtureOperator, policy.TierHuman, "other-v1"), 900, "grant for the release job"),
-				policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
+			enr, key := newEnrollment(t, m.Store, "session", "box-"+t.Name(), new(fixtureOperator), nil)
 			var handed []PendingRequest
 			m.Judge = func(p PendingRequest) { handed = append(handed, p) }
 			if c.noJudge {

@@ -149,7 +149,7 @@ func isTokenRequest(seen proxyrulestest.Request) bool {
 	return seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens")
 }
 
-// profileFixture is a broker on a database of its own, with one live box session of checkOperator
+// profileFixture is a broker with one live box session of checkOperator
 // and the stand-in behind a real github-app minter. Its secrets are four github-app secrets of
 // one App — APP_KEY and OTHER_APP_KEY, human tier, which the policy sends to their owner and whose
 // profiles are therefore checked; AUTO_APP_KEY, agent tier, which the policy grants at once; and
@@ -174,7 +174,11 @@ var appNames = []string{"APP_KEY", "OTHER_APP_KEY", "AUTO_APP_KEY", "UNLISTED_AP
 // a profile of its own name whose github block is github's entry for it, or policytest.AppProfile's.
 func newProfileFixture(t *testing.T, installations map[string]int64, github map[string]string) *profileFixture {
 	t.Helper()
-	st := storetest.Open(t)
+	return newProfileFixtureOn(t, storetest.Open(t), installations, github)
+}
+
+func newProfileFixtureOn(t *testing.T, st *store.Store, installations map[string]int64, github map[string]string) *profileFixture {
+	t.Helper()
 	value := standInAppValue(t)
 	unlisted := policytest.TypeSecret("UNLISTED_APP_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubApp, value)
 	unlisted.Tags[policy.TagRequesters] = checkOutsider

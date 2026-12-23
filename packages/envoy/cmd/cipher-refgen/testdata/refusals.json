@@ -496,6 +496,29 @@
       "503 issuer_unavailable"
     ],
     "POST /v1/oauth/device_authorization": [],
+    "POST /v1/oauth/exchange/pane-sessions": [
+      "400 INVALID_REQUEST",
+      "400 SESSION_INVALID",
+      "401 MACHINE_TOKEN_EXPIRED",
+      "401 MACHINE_TOKEN_INVALID",
+      "403 MACHINE_REFUSED",
+      "403 PANE_REGISTRAR_NOT_LISTED",
+      "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
+    "POST /v1/oauth/exchange/pane-sessions/release": [
+      "400 INVALID_REQUEST",
+      "401 MACHINE_TOKEN_EXPIRED",
+      "401 MACHINE_TOKEN_INVALID",
+      "403 MACHINE_REFUSED",
+      "413 REQUEST_TOO_LARGE",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 ISSUER_UNAVAILABLE"
+    ],
     "POST /v1/oauth/exchange/pod-sessions": [
       "400 GENERATION_INVALID",
       "400 INVALID_REQUEST",

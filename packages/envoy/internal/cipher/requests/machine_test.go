@@ -141,14 +141,16 @@ func insertEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, ope
 		t.Fatalf("thumbprint: %v", err)
 	}
 	credentialID := uuid.New()
-	if _, err := st.Pool.Exec(ctx, `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
-		values ($1,$2,$3,'devbox-test',$4,'{}'::jsonb, now() + interval '30 days')`, credentialID, operator, service, uuid.NewString()); err != nil {
-		t.Fatalf("insert launcher_credentials: %v", err)
-	}
 	id := uuid.NewString()
-	if _, err := st.Pool.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at)
-		values ($1,$2,$3,$4,$5,$6,$7, now() + interval '1 hour')`, id, kind, runtimeID, operator, thumbprint, subject, credentialID); err != nil {
-		t.Fatalf("insert enrollments: %v", err)
+	if _, err := st.Pool.Exec(ctx, `with launcher as (
+		insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
+		values ($1,$2,$3,'devbox-test',$4,'{}'::jsonb, now() + interval '30 days')
+		returning id
+	)
+	insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at)
+	select $5,$6,$7,$2,$8,$9,id, now() + interval '1 hour' from launcher`,
+		credentialID, operator, service, uuid.NewString(), id, kind, runtimeID, thumbprint, subject); err != nil {
+		t.Fatalf("insert enrollment and launcher credential: %v", err)
 	}
 	return id, key
 }

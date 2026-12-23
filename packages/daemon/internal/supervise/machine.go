@@ -624,6 +624,9 @@ type Machine struct {
 	heldSend              string
 	refusedEarly          *StreamLateRefusal
 	unansweredPrompt      unansweredSend
+	asked                 askedTask
+	askConfirmed          string
+	askRetired            *Delivery
 	unsaved               bool
 	owedWrite             *owedClaimWrite
 	rowState              ClaimState
@@ -801,7 +804,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.shimCopy = restoredShimCopy(c)
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
-	m.askFirst, m.unansweredAsks = false, 0
+	m.askFirst, m.unansweredAsks, m.asked, m.askConfirmed, m.askRetired = false, 0, askedTask{}, "", nil
 	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.replaced, m.carried = "", false, "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
@@ -3312,6 +3315,7 @@ func (m *Machine) disarmAll() {
 
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.askFirst, m.heldSend, m.refusedEarly, m.unansweredPrompt = nil, false, false, "", nil, unansweredSend{}
+	m.asked = askedTask{}
 }
 
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {

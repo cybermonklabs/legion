@@ -78,7 +78,7 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	}
 	wantSubjects := []string{
 		oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeAccessToken,
-		oauthwire.SubjectTokenTypeRegisteredSession,
+		oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession,
 	}
 	slices.Sort(wantSubjects)
 	if !slices.Equal(document.SubjectTokenTypesSupported, wantSubjects) {
