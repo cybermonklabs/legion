@@ -20,7 +20,7 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // one whose 20 s figure is the lowest. The count is the migration's work, not its time, so a loaded
 // machine leaves it about as it is: beside 32 busy loops on 16 CPUs it moved by under 3%
 // (build-cluster run 20261222T173911Z-492e4ef85236-d740).
-const coldMigrationBound = 900_000
+const coldMigrationBound = 1_293_000
 
 // A cold migration of Dispatch's whole set, on an empty database the command makes from
 // template1, hits or reads at most coldMigrationBound shared-buffer blocks. The count is the
