@@ -1,7 +1,12 @@
 import type { IssueStatus } from "@legion/contracts";
 import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
 import type { PageOfIssueSummary } from "@legion/contracts/dispatch-api-v2";
-import { type InfiniteData, infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  infiniteQueryOptions,
+  queryOptions,
+  replaceEqualDeep,
+} from "@tanstack/react-query";
 
 import { ApiError, api, notOfferedYetError } from "./client";
 import type { Query } from "./paths";
@@ -46,9 +51,10 @@ async function readCell(
   { status, lane }: BoardCellAddress,
   limit: number,
   offset: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  fallback?: BoardClaimWarning
 ): Promise<BoardPage> {
-  const attempt = (claim = filters.claim) =>
+  const attempt = (claim = filters.claim, start = offset) =>
     api.get(
       "/api/v2/projects/{key}/issues",
       { key: project },
@@ -58,13 +64,13 @@ async function readCell(
         status: [status],
         ...(lane === undefined ? {} : { priority: [lane === null ? "none" : String(lane)] }),
         limit,
-        offset,
+        offset: start,
       },
       { signal }
     );
-  const read = (claim = filters.claim) =>
+  const read = (claim = filters.claim, start = offset) =>
     retryNoRoute(
-      () => attempt(claim),
+      () => attempt(claim, start),
       (error) => {
         if (
           !(error instanceof ApiError) ||
@@ -78,6 +84,9 @@ async function readCell(
       },
       { signal, exhausted: notOfferedYetError }
     );
+  if (fallback !== undefined) {
+    return { ...(await read("unclaimed")), claimWarning: fallback };
+  }
   try {
     return await read();
   } catch (error) {
@@ -91,11 +100,43 @@ async function readCell(
           ? "unreachable"
           : undefined;
     if (warning === undefined) throw error;
-    return { ...(await read("unclaimed")), claimWarning: warning };
+    return { ...(await read("unclaimed", 0)), claimWarning: warning };
   }
 }
 
-export type BoardPages = InfiniteData<BoardPage, number>;
+type BoardPageParam = number | { readonly offset: number; readonly warning: BoardClaimWarning };
+export type BoardPages = InfiniteData<BoardPage, BoardPageParam>;
+
+function hasBoardPages(value: unknown): value is BoardPages {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "pages" in value &&
+    Array.isArray(value.pages) &&
+    "pageParams" in value &&
+    Array.isArray(value.pageParams)
+  );
+}
+
+export function boardReadIsFallback(data: unknown): boolean {
+  if (hasBoardPages(data)) return data.pages.at(-1)?.claimWarning !== undefined;
+  return (data as BoardCount | undefined)?.claimWarning !== undefined;
+}
+
+function keepOneBoardPopulation(cached: unknown, next: unknown): unknown {
+  if (hasBoardPages(next) && next.pages.length > 1) {
+    // A later page may have restarted from zero after losing the roster. Drop
+    // the earlier population before React Query publishes this window.
+    const start = next.pages.findLastIndex((page) => page.offset === 0);
+    if (start > 0) {
+      return replaceEqualDeep(cached, {
+        pages: next.pages.slice(start),
+        pageParams: [0, ...next.pageParams.slice(start + 1)],
+      });
+    }
+  }
+  return replaceEqualDeep(cached, next);
+}
 
 export function boardCountQuery(project: string, filters: BoardFilters, cell: BoardCellAddress) {
   return queryOptions({
@@ -111,14 +152,27 @@ export function boardCountQuery(project: string, filters: BoardFilters, cell: Bo
 export function boardPageQuery(project: string, filters: BoardFilters, cell: BoardCellAddress) {
   return infiniteQueryOptions({
     queryKey: [...cellKey(project, filters, cell), "page"] as const,
-    initialPageParam: 0,
+    initialPageParam: 0 as BoardPageParam,
+    structuralSharing: keepOneBoardPopulation,
     queryFn: async (context) => {
       await boardMovesSettled(context, project);
-      return readCell(project, filters, cell, BOARD_PAGE_ROWS, context.pageParam, context.signal);
+      const param = context.pageParam;
+      return typeof param === "number"
+        ? readCell(project, filters, cell, BOARD_PAGE_ROWS, param, context.signal)
+        : readCell(
+            project,
+            filters,
+            cell,
+            BOARD_PAGE_ROWS,
+            param.offset,
+            context.signal,
+            param.warning
+          );
     },
-    getNextPageParam: ({ limit, offset, total }) => {
+    getNextPageParam: ({ limit, offset, total, claimWarning }): BoardPageParam | undefined => {
       const next = offset + limit;
-      return next < total ? next : undefined;
+      if (next >= total) return undefined;
+      return claimWarning === undefined ? next : { offset: next, warning: claimWarning };
     },
   });
 }

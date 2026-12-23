@@ -1,14 +1,16 @@
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 
-import { type BoardFilters, boardProjectKey } from "../../api/board-reads";
+import { type BoardFilters, boardProjectKey, boardReadIsFallback } from "../../api/board-reads";
 import { refreshQueries } from "../../api/query-refresh";
 import { useAgentRows } from "../refs/agent-registry";
+import { agentsQuery } from "../refs/agent-registry-data";
 
 export function useBoardClaimRoster(project: string, enabled: boolean) {
   const client = useQueryClient();
   const roster = useAgentRows(enabled);
+  const { dataUpdatedAt } = useQuery({ ...agentsQuery(), enabled: false, subscribed: enabled });
   const previous = useRef<{ project: string; signature: string } | undefined>(undefined);
   const signature = useMemo(() => {
     if (!enabled || roster.isPending) return undefined;
@@ -34,12 +36,15 @@ export function useBoardClaimRoster(project: string, enabled: boolean) {
     }
     const last = previous.current;
     previous.current = { project, signature };
-    if (last?.project !== project || last.signature === signature) return;
+    const changed = last?.project === project && last.signature !== signature;
+    if (!changed && roster.isError) return;
     refreshQueries(client, [
       {
         queryKey: boardProjectKey(project),
-        when: (_data, query) => (query.queryKey[3] as BoardFilters).claim === "takeable",
+        when: (data, query) =>
+          (query.queryKey[3] as BoardFilters).claim === "takeable" &&
+          (changed || boardReadIsFallback(data)),
       },
     ]);
-  }, [client, enabled, project, signature]);
+  }, [client, dataUpdatedAt, enabled, project, roster.isError, signature]);
 }

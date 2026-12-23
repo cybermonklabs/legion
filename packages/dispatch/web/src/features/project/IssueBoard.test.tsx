@@ -492,6 +492,51 @@ test("an Unclaimed Board adds a card when its holder ends without an issue event
   }
 });
 
+test("the first healthy roster read refreshes an existing Unclaimed fallback", async () => {
+  const roster = Promise.withResolvers<ReturnType<typeof runningAgent>[]>();
+  const registry = spyOn(api, "listAgents").mockReturnValue(roster.promise);
+  const free = issue({ key: "CORE-1", status: "todo", title: "Free card" });
+  const held = issue({
+    key: "CORE-2",
+    status: "todo",
+    title: "Formerly held card",
+    holder_state: "gone",
+    claim: { actor: { kind: "session", id: "departed" }, at: eventTime },
+  });
+  const rows = [free];
+  const { cleanup, queryClient } = renderBoard({}, false, rows, "/projects/CORE?unclaimed=1");
+  try {
+    const todo = within(await screen.findByRole("region", { name: "Project board" })).getByRole(
+      "region",
+      { name: "Todo" }
+    );
+    const page = boardPageQuery("CORE", { claim: "takeable" }, { status: "todo" });
+    await act(async () => {
+      queryClient.setQueryData(
+        page.queryKey,
+        (old) =>
+          old && {
+            ...old,
+            pages: old.pages.map((row) => ({ ...row, claimWarning: "unreachable" as const })),
+          }
+      );
+    });
+    expect(screen.getByTestId("unclaimed-unchecked")).toBeVisible();
+    rows.push(held);
+    await act(async () => {
+      roster.resolve([]);
+      await roster.promise;
+    });
+    expect(
+      await within(todo).findByRole("article", { name: "CORE-2 Formerly held card" })
+    ).toBeVisible();
+    expect(screen.queryByTestId("unclaimed-unchecked")).toBeNull();
+  } finally {
+    cleanup();
+    registry.mockRestore();
+  }
+});
+
 function focusTitleLink(card: Element, key: string): HTMLElement {
   const link = card.querySelector<HTMLElement>("[data-issue-link]");
   if (link === null) throw new Error(`${key}'s card draws no title link`);

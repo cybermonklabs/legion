@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
@@ -130,3 +130,50 @@ for (const refusal of ["ENVOY_UNAVAILABLE", "ENVOY_REFILLING"] as const) {
     }
   });
 }
+
+test("a second-page outage restarts at zero and keeps only unclaimed pages", async () => {
+  const client = new QueryClient();
+  const observer = new InfiniteQueryObserver(client, {
+    ...boardPageQuery("CORE", { claim: "takeable" }, cell),
+    enabled: false,
+    retry: false,
+  });
+  const sent: string[] = [];
+  const free = Array.from({ length: 75 }, (_, i) => ({ key: `CORE-${i + 1}`, claim: null }));
+  const takeable = [
+    ...free.slice(0, 25),
+    ...Array.from({ length: 25 }, (_, i) => ({ key: `LAPSED-${i + 1}` })),
+    ...free.slice(25),
+  ];
+  answerRequests(
+    http.get("/api/v2/projects/CORE/issues", ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      const claim = query.get("claim");
+      const offset = Number(query.get("offset"));
+      sent.push(`${claim}:${offset}`);
+      if (claim === "takeable" && offset > 0) {
+        return Response.json({ code: "ENVOY_UNAVAILABLE", error: "Roster lost" }, { status: 503 });
+      }
+      const rows = claim === "unclaimed" ? free : takeable;
+      return Response.json({
+        items: rows.slice(offset, offset + 50),
+        total: rows.length,
+        offset,
+        limit: 50,
+      });
+    })
+  );
+  try {
+    await observer.refetch({ throwOnError: true });
+    const fallback = await observer.fetchNextPage({ throwOnError: true });
+    expect(fallback.data?.pages).toMatchObject([
+      { offset: 0, total: 75, items: free.slice(0, 50) },
+    ]);
+    const tail = await observer.fetchNextPage({ throwOnError: true });
+    expect(tail.data?.pages.flatMap((page) => page.items ?? [])).toEqual(free);
+    expect(sent).toEqual(["takeable:0", "takeable:50", "unclaimed:0", "unclaimed:50"]);
+  } finally {
+    observer.destroy();
+    client.clear();
+  }
+});
