@@ -517,6 +517,17 @@ private def expireQueueState (s : State) (id : SessionId) (ticket : StartClock) 
   let duties := s.native.duties.captureFailedWorker s.fleet fleet .queueExpiry id
   { s with fleet, native := { s.native with duties } }
 
+-- A heartbeat is not progress. The control resets just the reported
+-- attempt's progress clock; it does not refund its accumulated budget.
+def Rules.afterWorkerClock (rules : Rules) (next : TimedFleet.State)
+    (event : NativeWorker.Event) : TimedFleet.State :=
+  match event with
+  | .heartbeat id =>
+    if rules.fleet = .restartsWorkerProgressOnHeartbeat then
+      NativeTiming.mapDaemon next fun d => { d with clocks := put d.clocks id (some next.now) }
+    else next
+  | _ => next
+
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
   | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
       (keepsMode : s.keepsMode t) (untracked : s.gap = none)
@@ -594,8 +605,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | workerClock (s : State) {p event workers next} (limits : NativeTiming.Limits)
       (configured : s.native.limits = some limits)
       (move : NativeWorker.Step limits s.native.spent s.native.sessionProvenance
-        s.native.workers s.fleet p event workers next) (keepsMode : s.keepsMode next) :
-      Step rules s p (.workerClock event) { s with fleet := next, native := { s.native with workers } }
+        s.native.workers s.fleet p event workers next)
+      (keepsMode : s.keepsMode (rules.afterWorkerClock next event)) :
+      Step rules s p (.workerClock event) {
+        s with fleet := rules.afterWorkerClock next event, native := { s.native with workers } }
   | workerDueSource (s : State) {p event source next}
       (move : WorkerDueSource.Step s.native.workers s.native.workerSources s.fleet p event source next)
       (keepsMode : s.keepsMode next) :
@@ -774,11 +787,27 @@ theorem Step.appliesStopReceipt {rules : Rules} {s t : State} {p stop}
 
 theorem Step.workerClockEffect {rules : Rules} {s t : State} {p e}
     (move : Step rules s p (.workerClock e) t) :
-    ∃ limits, s.native.limits = some limits ∧
+    ∃ limits next, s.native.limits = some limits ∧
       NativeWorker.Step limits s.native.spent s.native.sessionProvenance
-        s.native.workers s.fleet p e t.native.workers t.fleet := by
+        s.native.workers s.fleet p e t.native.workers next ∧ t.fleet = rules.afterWorkerClock next e := by
   cases move
-  exact ⟨_, by assumption, by assumption⟩
+  exact ⟨_, _, by assumption, by assumption, rfl⟩
+
+theorem originalHeartbeatLeavesFleet {s t : State} {p id}
+    (step : Step {} s p (.workerClock (.heartbeat id)) t) : t.fleet = s.fleet := by
+  obtain ⟨_, _, _, heartbeat, after⟩ := step.workerClockEffect
+  exact after.trans heartbeat.heartbeatExactly.2.2.1
+
+theorem resetHeartbeatChangesOnlyClock {s t : State} {p id}
+    (step : Step { fleet := .restartsWorkerProgressOnHeartbeat } s p (.workerClock (.heartbeat id)) t) :
+    t.fleet = NativeTiming.mapDaemon s.fleet (fun d =>
+      { d with clocks := put d.clocks id (some s.fleet.now) }) ∧ t.native.spent = s.native.spent := by
+  obtain ⟨_, _, _, heartbeat, after⟩ := step.workerClockEffect
+  refine ⟨?_, ?_⟩
+  · rw [after, heartbeat.heartbeatExactly.2.2.1]
+    rfl
+  · cases step
+    rfl
 
 theorem Step.workerDueEffect {rules : Rules} {s t : State} {p e}
     (move : Step rules s p (.workerDueSource e) t) :

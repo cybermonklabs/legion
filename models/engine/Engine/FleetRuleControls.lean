@@ -18,6 +18,7 @@ inductive Variant where
   | skipsArchitectRecovery
   | dropsReportObligation | acceptsUnapprovedLateReport
   | restartsDeadlineOnActivity
+  | restartsWorkerProgressOnHeartbeat
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
   deriving DecidableEq, Repr
