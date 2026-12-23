@@ -30,7 +30,7 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	r.readControllerTurn()
 	r.parentKeeps(before, mark, "the stale marked todo reading interrupted its parent's work")
 	r.assertClosedTodoReading(v)
-	if line := logLineWithFields(daemonLogged(t), staleMarkedTodoLine, "issue="+r.child,
+	if line := logLineWithFields(r.daemonLogged(), staleMarkedTodoLine, "issue="+r.child,
 		fmt.Sprintf("seq=%d", v), fmt.Sprintf("source_seq=%d", marked.seq)); line == "" {
 		t.Fatalf("no exact marked-source decision was logged after the real reading at %d", v)
 	}
