@@ -7,16 +7,6 @@ import (
 	"testing"
 )
 
-// role-init carries into a role's namespace the mounts under /tmp, and the other carried
-// directories, that a path reaches, and binds back the home's mounts the same way (mountsUnder).
-// Each case is a mount table as a kernel writes it, and the mount points a path under /tmp
-// reaches in it, worked out by hand, each mount above another first. A table's top mount has a
-// parent the table does not list, as Linux writes it and as gVisor does in a runsc container,
-// whose root filesystem is mounted over a dummy root mount that mountinfo leaves out; or it is its
-// own parent, as gVisor writes a namespace's root mount when the process's root is on that mount.
-// gVisor may number the mounts on one parent in any order (cloneMountTree walks a Go map), so a
-// table can list a mount after the mount that hides it. The rule reads no order, so a case also
-// lists a mount before the mount it sits on.
 func TestOnlyTheMountsAPathReachesAreCarried(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

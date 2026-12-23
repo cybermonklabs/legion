@@ -7,17 +7,8 @@ import (
 	"testing"
 )
 
-// statePublishedVersion is the version of the migration this file tests.
 const statePublishedVersion = 20261222164729
 
-// 20261222164729 adds state_published. Its way back, the last paragraph of the migration's header
-// (migrations.WayBack), is one transaction that deletes each queued worker_event row carrying a
-// tick, which the release before cannot decode (a tick after another event in one message among
-// them), drops the table and deletes the migration's version row, and runs again with no error.
-// Every other queued row comes through it whole: a worker_event row of a kind the release before
-// knows (a launch) and a row of another kind (a role message); and the state lane's own counter
-// (state_publication), which the release before reads, is left as it was. The roll forward makes
-// the table again, empty.
 func TestTheStatePublishedMigrationsWayBackKeepsEveryRowTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

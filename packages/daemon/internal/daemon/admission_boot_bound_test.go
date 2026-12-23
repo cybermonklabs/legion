@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// admissionReconcileSleeping lists one issue and delays its insert inside PostgreSQL, rather
-// than the HTTP read, so the test exercises the reconcile's transaction bound.
 func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxpool.Pool) {
 	t.Helper()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
@@ -59,14 +57,14 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 	return cfg, pool
 }
 
-// Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
-// an individual Dispatch request has its own, shorter deadline.
-func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
+func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	t.Parallel()
-	cfg, pool := admissionReconcileSleeping(t, 32)
+	const budget = 4 * time.Second
+	cfg, pool := admissionReconcileSleeping(t, int((budget+time.Second)/time.Second))
 	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.bootTimeout = budget
 	startDaemon(t, cfg, o)
 
 	var status string
@@ -78,8 +76,6 @@ func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.
 	}
 }
 
-// The reconcile's own PostgreSQL deadline is still a refusal. Only the catch-up opts into
-// retrying its attempt's own bound; a Dispatch client's HTTP timeout cannot exercise this.
 func TestBootRefusesAdmissionReconcilesOwnDeadline(t *testing.T) {
 	t.Parallel()
 	cfg, _ := admissionReconcileSleeping(t, 20)

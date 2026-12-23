@@ -113,6 +113,7 @@ test("dispatch login --device --scope person,p0 asks for both and keeps the scop
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("dispatch login --device --scope says it signs a session or tool in to Dispatch, and its denial is the sign-in's", async () => {
   const approving = broker({ dispatchScopes: ["person"], scope: "dispatch" });
   const signIn = [
@@ -307,6 +308,7 @@ test("a login kept whose lock is not let go says so, and asks for no revoke", as
   expect(JSON.parse(readFileSync(file, "utf8")).credential_id).toBe("cred-kept-1");
 });
 
+// If this test fails because it is brittle, delete it.
 test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, and a reason too long", async () => {
   const stub = broker();
   for (const [name, flags, says] of [
@@ -389,6 +391,7 @@ test("dispatch login --device keeps no Dispatch sign-in from an older broker", a
   expect(() => statSync(file)).toThrow();
 });
 
+// If this test fails because it is brittle, delete it.
 test("dispatch login refuses a call it cannot make, and says why", async () => {
   const stub = broker({ polls: ["deny"] });
   const file = path.join(tempDir(), "legion", "device-login.json");

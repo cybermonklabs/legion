@@ -69,7 +69,6 @@ import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import { codes, constants, types } from "micromark-util-symbol";
 import type { Code, Construct, Effects, Event, State, TokenizeContext } from "micromark-util-types";
 
-/** @type {Construct} */
 export const htmlFlowStrict: Construct = {
   concrete: true,
   name: "htmlFlowStrict",
@@ -77,14 +76,12 @@ export const htmlFlowStrict: Construct = {
   tokenize: tokenizeHtmlFlow,
 };
 
-/** @type {Construct} */
 const blankLineBefore: Construct = { partial: true, tokenize: tokenizeBlankLineBefore };
 const nonLazyContinuationStart: Construct = {
   partial: true,
   tokenize: tokenizeNonLazyContinuationStart,
 };
 
-/** @type {Resolver} */
 function resolveToHtmlFlow(events: Event[]): Event[] {
   let index = events.length;
 
@@ -95,62 +92,28 @@ function resolveToHtmlFlow(events: Event[]): Event[] {
   }
 
   if (index > 1 && events[index - 2][1].type === types.linePrefix) {
-    // Add the prefix start to the HTML token.
     events[index][1].start = events[index - 2][1].start;
-    // Add the prefix start to the HTML line token.
     events[index + 1][1].start = events[index - 2][1].start;
-    // Remove the line prefix.
     events.splice(index - 2, 2);
   }
 
   return events;
 }
 
-/**
- * @this {TokenizeContext}
- *   Context.
- * @type {Tokenizer}
- */
 function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, nok: State): State {
   const self = this;
-  /** @type {number} */
   let marker: number;
-  /** @type {boolean} */
   let closingTag: boolean;
-  /** @type {string} */
   let buffer: string;
-  /** @type {number} */
   let index: number;
-  /** @type {Code} */
   let markerB: Code;
 
   return start;
 
-  /**
-   * Start of HTML (flow).
-   *
-   * ```markdown
-   * > | <x />
-   *     ^
-   * ```
-   *
-   * @type {State}
-   */
   function start(code: Code): State | undefined {
-    // To do: parse indent like `markdown-rs`.
     return before(code);
   }
 
-  /**
-   * At `<`, after optional whitespace.
-   *
-   * ```markdown
-   * > | <x />
-   *     ^
-   * ```
-   *
-   * @type {State}
-   */
   function before(code: Code): State | undefined {
     assert(code === codes.lessThan, "expected `<`");
     effects.enter(types.htmlFlow);
@@ -159,20 +122,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return open;
   }
 
-  /**
-   * After `<`, at tag name or other stuff.
-   *
-   * ```markdown
-   * > | <x />
-   *      ^
-   * > | <!doctype>
-   *      ^
-   * > | <!--xxx-->
-   *      ^
-   * ```
-   *
-   * @type {State}
-   */
   function open(code: Code): State | undefined {
     if (code === codes.exclamationMark) {
       effects.consume(code);
@@ -188,17 +137,11 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     if (code === codes.questionMark) {
       effects.consume(code);
       marker = constants.htmlInstruction;
-      // To do:
-      // tokenizer.concrete = true
-      // To do: use `markdown-rs` style interrupt.
-      // While we’re in an instruction instead of a declaration, we’re on a `?`
-      // right now, so we do need to search for `>`, similar to declarations.
       return self.interrupt ? ok : continuationDeclarationInside;
     }
 
-    // ASCII alphabetical.
     if (asciiAlpha(code)) {
-      assert(code !== null); // Always the case.
+      assert(code !== null);
       effects.consume(code);
       buffer = String.fromCharCode(code);
       return tagName;
@@ -207,20 +150,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return nok(code);
   }
 
-  /**
-   * After `<!`, at declaration, comment, or CDATA.
-   *
-   * ```markdown
-   * > | <!doctype>
-   *       ^
-   * > | <!--xxx-->
-   *       ^
-   * > | <![CDATA[>&<]]>
-   *       ^
-   * ```
-   *
-   * @type {State}
-   */
   function declarationOpen(code: Code): State | undefined {
     if (code === codes.dash) {
       effects.consume(code);
@@ -235,49 +164,24 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       return cdataOpenInside;
     }
 
-    // ASCII alphabetical.
     if (asciiAlpha(code)) {
       effects.consume(code);
       marker = constants.htmlDeclaration;
-      // // Do not form containers.
-      // tokenizer.concrete = true
       return self.interrupt ? ok : continuationDeclarationInside;
     }
 
     return nok(code);
   }
 
-  /**
-   * After `<!-`, inside a comment, at another `-`.
-   *
-   * ```markdown
-   * > | <!--xxx-->
-   *        ^
-   * ```
-   *
-   * @type {State}
-   */
   function commentOpenInside(code: Code): State | undefined {
     if (code === codes.dash) {
       effects.consume(code);
-      // // Do not form containers.
-      // tokenizer.concrete = true
       return self.interrupt ? ok : continuationDeclarationInside;
     }
 
     return nok(code);
   }
 
-  /**
-   * After `<![`, inside CDATA, expecting `CDATA[`.
-   *
-   * ```markdown
-   * > | <![CDATA[>&<]]>
-   *        ^^^^^^
-   * ```
-   *
-   * @type {State}
-   */
   function cdataOpenInside(code: Code): State | undefined {
     const value = constants.cdataOpeningString;
 
@@ -285,8 +189,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
       effects.consume(code);
 
       if (index === value.length) {
-        // // Do not form containers.
-        // tokenizer.concrete = true
         return self.interrupt ? ok : continuation;
       }
 
@@ -296,19 +198,9 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return nok(code);
   }
 
-  /**
-   * After `</`, in closing tag, at tag name.
-   *
-   * ```markdown
-   * > | </x>
-   *       ^
-   * ```
-   *
-   * @type {State}
-   */
   function tagCloseStart(code: Code): State | undefined {
     if (asciiAlpha(code)) {
-      assert(code !== null); // Always the case.
+      assert(code !== null);
       effects.consume(code);
       buffer = String.fromCharCode(code);
       return tagName;
@@ -317,18 +209,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return nok(code);
   }
 
-  /**
-   * In tag name.
-   *
-   * ```markdown
-   * > | <ab>
-   *      ^^
-   * > | </ab>
-   *       ^^
-   * ```
-   *
-   * @type {State}
-   */
   function tagName(code: Code): State | undefined {
     if (
       code === codes.eof ||
@@ -341,8 +221,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
 
       if (!slash && !closingTag && htmlRawNames.includes(name)) {
         marker = constants.htmlRaw;
-        // // Do not form containers.
-        // tokenizer.concrete = true
         return self.interrupt ? ok(code) : continuation(code);
       }
 
@@ -354,14 +232,10 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
           return basicSelfClosing;
         }
 
-        // // Do not form containers.
-        // tokenizer.concrete = true
         return self.interrupt ? ok(code) : continuation(code);
       }
 
       marker = constants.htmlComplete;
-      // Do not support complete HTML when interrupting, on a lazy line as on any other: the
-      // upstream line is `self.interrupt && !self.parser.lazy[self.now().line]`.
       return self.interrupt
         ? nok(code)
         : closingTag
@@ -369,7 +243,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
           : completeAttributeNameBefore(code);
     }
 
-    // ASCII alphanumerical and `-`.
     if (code === codes.dash || asciiAlphanumeric(code)) {
       effects.consume(code);
       buffer += String.fromCharCode(code);
@@ -379,37 +252,15 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return nok(code);
   }
 
-  /**
-   * After closing slash of a basic tag name.
-   *
-   * ```markdown
-   * > | <div/>
-   *          ^
-   * ```
-   *
-   * @type {State}
-   */
   function basicSelfClosing(code: Code): State | undefined {
     if (code === codes.greaterThan) {
       effects.consume(code);
-      // // Do not form containers.
-      // tokenizer.concrete = true
       return self.interrupt ? ok : continuation;
     }
 
     return nok(code);
   }
 
-  /**
-   * After closing slash of a complete tag name.
-   *
-   * ```markdown
-   * > | <x/>
-   *        ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeClosingTagAfter(code: Code): State | undefined {
     if (markdownSpace(code)) {
       effects.consume(code);
@@ -419,36 +270,12 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return completeEnd(code);
   }
 
-  /**
-   * At an attribute name.
-   *
-   * At first, this state is used after a complete tag name, after whitespace,
-   * where it expects optional attributes or the end of the tag.
-   * It is also reused after attributes, when expecting more optional
-   * attributes.
-   *
-   * ```markdown
-   * > | <a />
-   *        ^
-   * > | <a :b>
-   *        ^
-   * > | <a _b>
-   *        ^
-   * > | <a b>
-   *        ^
-   * > | <a >
-   *        ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAttributeNameBefore(code: Code): State | undefined {
     if (code === codes.slash) {
       effects.consume(code);
       return completeEnd;
     }
 
-    // ASCII alphanumerical and `:` and `_`.
     if (code === codes.colon || code === codes.underscore || asciiAlpha(code)) {
       effects.consume(code);
       return completeAttributeName;
@@ -462,22 +289,7 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return completeEnd(code);
   }
 
-  /**
-   * In attribute name.
-   *
-   * ```markdown
-   * > | <a :b>
-   *         ^
-   * > | <a _b>
-   *         ^
-   * > | <a b>
-   *         ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAttributeName(code: Code): State | undefined {
-    // ASCII alphanumerical and `-`, `.`, `:`, and `_`.
     if (
       code === codes.dash ||
       code === codes.dot ||
@@ -492,19 +304,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return completeAttributeNameAfter(code);
   }
 
-  /**
-   * After attribute name, at an optional initializer, the end of the tag, or
-   * whitespace.
-   *
-   * ```markdown
-   * > | <a b>
-   *         ^
-   * > | <a b=c>
-   *         ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAttributeNameAfter(code: Code): State | undefined {
     if (code === codes.equalsTo) {
       effects.consume(code);
@@ -519,19 +318,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return completeAttributeNameBefore(code);
   }
 
-  /**
-   * Before unquoted, double quoted, or single quoted attribute value, allowing
-   * whitespace.
-   *
-   * ```markdown
-   * > | <a b=c>
-   *          ^
-   * > | <a b="c">
-   *          ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAttributeValueBefore(code: Code): State | undefined {
     if (
       code === codes.eof ||
@@ -557,18 +343,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return completeAttributeValueUnquoted(code);
   }
 
-  /**
-   * In double or single quoted attribute value.
-   *
-   * ```markdown
-   * > | <a b="c">
-   *           ^
-   * > | <a b='c'>
-   *           ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAttributeValueQuoted(code: Code): State | undefined {
     if (code === markerB) {
       effects.consume(code);
@@ -584,16 +358,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return completeAttributeValueQuoted;
   }
 
-  /**
-   * In unquoted attribute value.
-   *
-   * ```markdown
-   * > | <a b=c>
-   *          ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAttributeValueUnquoted(code: Code): State | undefined {
     if (
       code === codes.eof ||
@@ -613,17 +377,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return completeAttributeValueUnquoted;
   }
 
-  /**
-   * After double or single quoted attribute value, before whitespace or the
-   * end of the tag.
-   *
-   * ```markdown
-   * > | <a b="c">
-   *            ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAttributeValueQuotedAfter(code: Code): State | undefined {
     if (code === codes.slash || code === codes.greaterThan || markdownSpace(code)) {
       return completeAttributeNameBefore(code);
@@ -632,16 +385,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return nok(code);
   }
 
-  /**
-   * In certain circumstances of a complete tag where only an `>` is allowed.
-   *
-   * ```markdown
-   * > | <a b="c">
-   *             ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeEnd(code: Code): State | undefined {
     if (code === codes.greaterThan) {
       effects.consume(code);
@@ -651,20 +394,8 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return nok(code);
   }
 
-  /**
-   * After `>` in a complete tag.
-   *
-   * ```markdown
-   * > | <x>
-   *        ^
-   * ```
-   *
-   * @type {State}
-   */
   function completeAfter(code: Code): State | undefined {
     if (code === codes.eof || markdownLineEnding(code)) {
-      // // Do not form containers.
-      // tokenizer.concrete = true
       return continuation(code);
     }
 
@@ -676,16 +407,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return nok(code);
   }
 
-  /**
-   * In continuation of any HTML kind.
-   *
-   * ```markdown
-   * > | <!--xxx-->
-   *          ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuation(code: Code): State | undefined {
     if (code === codes.dash && marker === constants.htmlComment) {
       effects.consume(code);
@@ -729,17 +450,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuation;
   }
 
-  /**
-   * In continuation, at eol.
-   *
-   * ```markdown
-   * > | <x>
-   *        ^
-   *   | asd
-   * ```
-   *
-   * @type {State}
-   */
   function continuationStart(code: Code): State | undefined {
     return effects.check(
       nonLazyContinuationStart,
@@ -748,17 +458,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     )(code);
   }
 
-  /**
-   * In continuation, at eol, before non-lazy content.
-   *
-   * ```markdown
-   * > | <x>
-   *        ^
-   *   | asd
-   * ```
-   *
-   * @type {State}
-   */
   function continuationStartNonLazy(code: Code): State | undefined {
     assert(markdownLineEnding(code));
     effects.enter(types.lineEnding);
@@ -767,17 +466,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuationBefore;
   }
 
-  /**
-   * In continuation, before non-lazy content.
-   *
-   * ```markdown
-   *   | <x>
-   * > | asd
-   *     ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationBefore(code: Code): State | undefined {
     if (code === codes.eof || markdownLineEnding(code)) {
       return continuationStart(code);
@@ -787,16 +475,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuation(code);
   }
 
-  /**
-   * In comment continuation, after one `-`, expecting another.
-   *
-   * ```markdown
-   * > | <!--xxx-->
-   *             ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationCommentInside(code: Code): State | undefined {
     if (code === codes.dash) {
       effects.consume(code);
@@ -806,16 +484,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuation(code);
   }
 
-  /**
-   * In raw continuation, after `<`, at `/`.
-   *
-   * ```markdown
-   * > | <script>console.log(1)</script>
-   *                            ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationRawTagOpen(code: Code): State | undefined {
     if (code === codes.slash) {
       effects.consume(code);
@@ -826,16 +494,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuation(code);
   }
 
-  /**
-   * In raw continuation, after `</`, in a raw tag name.
-   *
-   * ```markdown
-   * > | <script>console.log(1)</script>
-   *                             ^^^^^^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationRawEndTag(code: Code): State | undefined {
     if (code === codes.greaterThan) {
       const name = buffer.toLowerCase();
@@ -849,7 +507,7 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     }
 
     if (asciiAlpha(code) && buffer.length < constants.htmlRawSizeMax) {
-      assert(code !== null); // Always the case.
+      assert(code !== null);
       effects.consume(code);
       buffer += String.fromCharCode(code);
       return continuationRawEndTag;
@@ -858,16 +516,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuation(code);
   }
 
-  /**
-   * In cdata continuation, after `]`, expecting `]>`.
-   *
-   * ```markdown
-   * > | <![CDATA[>&<]]>
-   *                  ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationCdataInside(code: Code): State | undefined {
     if (code === codes.rightSquareBracket) {
       effects.consume(code);
@@ -877,31 +525,12 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuation(code);
   }
 
-  /**
-   * In declaration or instruction continuation, at `>`.
-   *
-   * ```markdown
-   * > | <!-->
-   *         ^
-   * > | <?>
-   *       ^
-   * > | <!q>
-   *        ^
-   * > | <!--ab-->
-   *             ^
-   * > | <![CDATA[>&<]]>
-   *                   ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationDeclarationInside(code: Code): State | undefined {
     if (code === codes.greaterThan) {
       effects.consume(code);
       return continuationClose;
     }
 
-    // More dashes.
     if (code === codes.dash && marker === constants.htmlComment) {
       effects.consume(code);
       return continuationDeclarationInside;
@@ -910,16 +539,6 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuation(code);
   }
 
-  /**
-   * In closed continuation: everything we get until the eol/eof is part of it.
-   *
-   * ```markdown
-   * > | <!doctype>
-   *               ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationClose(code: Code): State | undefined {
     if (code === codes.eof || markdownLineEnding(code)) {
       effects.exit(types.htmlFlowData);
@@ -930,31 +549,12 @@ function tokenizeHtmlFlow(this: TokenizeContext, effects: Effects, ok: State, no
     return continuationClose;
   }
 
-  /**
-   * Done.
-   *
-   * ```markdown
-   * > | <!doctype>
-   *               ^
-   * ```
-   *
-   * @type {State}
-   */
   function continuationAfter(code: Code): State | undefined {
     effects.exit(types.htmlFlow);
-    // // Feel free to interrupt.
-    // tokenizer.interrupt = false
-    // // No longer concrete.
-    // tokenizer.concrete = false
     return ok(code);
   }
 }
 
-/**
- * @this {TokenizeContext}
- *   Context.
- * @type {Tokenizer}
- */
 function tokenizeNonLazyContinuationStart(
   this: TokenizeContext,
   effects: Effects,
@@ -965,17 +565,6 @@ function tokenizeNonLazyContinuationStart(
 
   return start;
 
-  /**
-   * At eol, before continuation.
-   *
-   * ```markdown
-   * > | * ```js
-   *            ^
-   *   | b
-   * ```
-   *
-   * @type {State}
-   */
   function start(code: Code): State | undefined {
     if (markdownLineEnding(code)) {
       effects.enter(types.lineEnding);
@@ -987,41 +576,14 @@ function tokenizeNonLazyContinuationStart(
     return nok(code);
   }
 
-  /**
-   * A continuation.
-   *
-   * ```markdown
-   *   | * ```js
-   * > | b
-   *     ^
-   * ```
-   *
-   * @type {State}
-   */
   function after(code: Code): State | undefined {
     return self.parser.lazy[self.now().line] ? nok(code) : ok(code);
   }
 }
 
-/**
- * @this {TokenizeContext}
- *   Context.
- * @type {Tokenizer}
- */
 function tokenizeBlankLineBefore(effects: Effects, ok: State, nok: State): State {
   return start;
 
-  /**
-   * Before eol, expecting blank line.
-   *
-   * ```markdown
-   * > | <div>
-   *          ^
-   *   |
-   * ```
-   *
-   * @type {State}
-   */
   function start(code: Code): State | undefined {
     assert(markdownLineEnding(code), "expected a line ending");
     effects.enter(types.lineEnding);

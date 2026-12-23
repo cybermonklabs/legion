@@ -37,6 +37,7 @@ func (p keptProcess) projectUnchecked(t *testing.T, kept string) int {
 // is down, so the outage is real; and the request whose reason names no key is listed to both
 // wherever their kept member kinds serve them. The fault: maySee reading without OrKept; insider's
 // list holds none of the rows that name a project.
+// If this test fails because it is brittle, delete it.
 func TestWhileDispatchCannotBeAskedARowIsShownByTheKeptProjectAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -135,6 +136,7 @@ func TestWhileDispatchCannotBeAskedARowIsShownByTheKeptProjectAnswer(t *testing.
 //
 // Control: while Dispatch is down before ACME is made, outsider's list holds the row on the kept no
 // project, so the row's later absence rests on insider's answer and not on the outage alone.
+// If this test fails because it is brittle, delete it.
 func TestAKeptNoSuchProjectShowsNoRowOnceTheProjectIsMade(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

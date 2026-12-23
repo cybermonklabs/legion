@@ -39,9 +39,6 @@ func tokenStepDocument(t *testing.T) (*store.Store, *Service, string, string) {
 	return database, service, server.URL, artifactID
 }
 
-// A socket joins its room read-only, and what it sends before the answer to its token is not
-// applied to the room: the answer, which is the socket's admission (authorizeSchemaVersion), is
-// what makes it writable, and a page that never sends a token stays read-only.
 func TestASocketsUpdateBeforeItsTokenIsNotAppliedToTheRoom(t *testing.T) {
 	t.Parallel()
 	database, service, serverURL, artifactID := tokenStepDocument(t)
@@ -62,8 +59,6 @@ func TestASocketsUpdateBeforeItsTokenIsNotAppliedToTheRoom(t *testing.T) {
 	}
 }
 
-// The control of the row above: the same socket answered its token for a room at the document's
-// count is writable from then on, and what it types is stored.
 func TestASocketAtTheRowsCountBecomesWritableAtItsTokenAndItsEditIsStored(t *testing.T) {
 	t.Parallel()
 	database, service, serverURL, artifactID := tokenStepDocument(t)
@@ -80,11 +75,6 @@ func TestASocketAtTheRowsCountBecomesWritableAtItsTokenAndItsEditIsStored(t *tes
 	}
 }
 
-// A page admitted before a delete joins a room that was published after the restore: the room's
-// load read the count before the delete and was held there, and the page's admission found no room
-// resident, so it passed at the count it carries. Its socket joins the stale room read-only. What it
-// sends before its token is not applied to that room, so a page that is admitted after the restore,
-// whose reconnect loads a room from the store, is handed none of it.
 func TestAnUpdateOfASocketAdmittedBeforeADeleteIsNotAppliedToARoomPublishedAfterTheRestore(t *testing.T) {
 	t.Parallel()
 	database, service, serverURL, artifactID := tokenStepDocument(t)
@@ -278,16 +268,6 @@ func rowStored(t *testing.T, database *store.Store, artifactID string, row other
 	return false
 }
 
-// A socket's token is answered from its admission alone, as the release before the count of
-// deletes answers it, for a page that carries a count and for one that carries none: the answer
-// takes no lock and reads no row. A writer that holds the document's advisory lock - a settlement
-// rendering the document, the transaction of a write - delays no page's authentication: a page the
-// admission found writable is answered read-write while the lock is held, so it keeps the saved
-// row of another client it holds (otherClientsRow) and sends it, its socket stays open while the
-// writer holds the lock, and the row is stored once the writer gives the lock
-// back. The control, in the same run: a page the live fleet does not admit, which the release
-// before admits read-only too, is answered read-only while the lock is held, the answer on which a
-// page prunes that row.
 func TestATokenIsAnsweredFromItsAdmissionWhileAWriterHoldsTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -370,17 +350,6 @@ func removingDocument(t *testing.T, database *store.Store, artifactID string) pg
 	return tx
 }
 
-// A delete of an untouched document removes its row, and the removal can race a socket's token:
-// it can commit between the socket's admission and its token, or hold the document's lock as the
-// token comes and commit while the token is being answered, so that a token answer that read the
-// document under its lock would find it gone. The token is answered from the admission either way,
-// as the release before the count of deletes answers it, for a page that carries a count and for
-// one that carries none: read-write, not read-only and closed, so the page keeps the saved row of
-// another client it holds (otherClientsRow) rather than prune it. No store takes the row of a
-// removed document; what the page does with it after the removal's 404 is outside the token step.
-// The socket ends with its room, when the removal's announcement closes that room
-// (documentRemoved). The control, in the same run: a page that opens the document after the
-// removal is refused at its admission, 404, as both builds refuse it.
 func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	for _, side := range []struct {
@@ -432,16 +401,6 @@ func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T)
 	}
 }
 
-// A socket whose room has left this process's room table by the time its token comes - a close
-// takes the room out of ygo's table before it closes the sockets that joined it late - is answered
-// from its admission all the same, as the release before the count of deletes answers it: the
-// answer looks for no room instance, so the page keeps the saved row of another client it holds
-// (otherClientsRow) rather than prune it, and the room's close ends the socket. ygo gives no seam
-// between the two steps of its close, so the hook is asked directly, as ygo asks it, for a socket
-// registered with the service whose room no table holds. A direct call carries no page count: the
-// count reaches a socket only through its admission over HTTP, so this case runs for one page. The
-// control, in the same run: a socket admitted read-only is answered read-only, the answer on which
-// a page prunes that row.
 func TestATokenIsAnsweredFromItsAdmissionWhenItsRoomHasLeftTheRoomTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -482,18 +441,6 @@ func TestATokenIsAnsweredFromItsAdmissionWhenItsRoomHasLeftTheRoomTable(t *testi
 	}
 }
 
-// A room instance that has dropped an update the append gate refused - a browser's keystroke on an
-// issue that closed before the room heard of it - holds that keystroke, which the store never
-// will, until the close the refusal started ends it. A socket admitted writable before the
-// refusal, whose token comes after it, is answered from its admission, as the release before the
-// mark answers it: read-write, not read-only and closed, so the page keeps the saved row of another
-// client it holds (otherClientsRow) rather than prune it and sends it. The gate refuses it, as it
-// stores nothing of a marked instance, and the room's close ends the socket; the issue is closed,
-// so what the page does with the row after that is outside the token step. The rows, each for a
-// page that carries no count and one that carries a count: the page joins the room while it is
-// resident, or its own join loaded the room before the writer's. The control, in the same run: a
-// page that opens the document while the marked instance is resident is refused at its admission,
-// before any of the room reaches it, with the code on which its provider reconnects.
 func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

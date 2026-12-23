@@ -1,18 +1,3 @@
-// Package routefiles holds the rule that each route of the Dispatch server's package api is
-// declared in the file that internal/dispatch/routefile.Name names for its method and pattern,
-// and that file declares that route alone: a routeDecl at its /api/v1 pattern, and a routeRow at
-// /api/v2 and its version-free pattern (internal/dispatch/api/routes_table.go, routeDecl).
-//
-// The name is what makes two branches that add one route meet as one file added twice, which git
-// refuses to merge, rather than as two files that merge cleanly and leave the route declared
-// twice. The server's registries hold every declaration of the package's non-test files, so a
-// declaration outside a route file, and each declaration of a route file that holds more than
-// one, is reported too: either is a route of the registries that no file of its own declares. A
-// route declared a second time in a file of another route's name, where the file its own name
-// names declares it alone, is TestNoRouteIsDeclaredTwice's to refuse.
-//
-// The rule reads the declarations as package routes reads them, from the package's non-test
-// files; a declaration whose method or pattern it cannot read is reported, never passed over.
 package routefiles
 
 import (
@@ -27,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports each route of package api that is not declared alone in the file its name
-// names.
 var Analyzer = &analysis.Analyzer{
 	Name:     "routefiles",
 	Doc:      "reports a route declared in a non-test file of internal/dispatch/api that is not declared alone in the route file internal/dispatch/routefile.Name names for its method and pattern, and a declaration whose method or pattern the rule cannot read",
