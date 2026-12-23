@@ -47,6 +47,14 @@ exports_files(
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
+# The watchdog script of deploy/, which a test of infra/host runs on a host whose listener container
+# was removed (TestEachWatchdogRecreatesARemovedListenerWithA30SecondStopTimeout).
+# keep
+exports_files(
+    ["deploy/envoy-watchdog.sh"],
+    visibility = ["//packages/envoy/infra/host:__pkg__"],
+)
+
 # The configurations of the boundary check and the sleep check (//.github/scripts:dispatch_boundary,
 # //.github/scripts:check_test_sleeps).
 # keep
