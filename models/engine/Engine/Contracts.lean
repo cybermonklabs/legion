@@ -220,6 +220,15 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue attempt, Services r .daemon (· = .drain (.cancelStart issue attempt))) ∧
   (∀ attempt, Services r .daemon (· = .retireOlder attempt))
 
+/-- Dispatch may finish or abort. Service selects the owning issue and its
+active drain epoch, not a preferred conclusion or an assumed successful CAS. -/
+def DrainConclusionService {rules : Rules} (r : Runner rules) : Prop :=
+  ∀ issue epoch, Services r .dispatch fun event =>
+    (∃ target, event = .drain (.finishSwitch issue epoch target)) ∨
+    event = .drain (.abortSwitch issue epoch) ∨
+    ((r.state 0).modeIssue = some issue ∧
+      ((∃ target, event = .mode (.finishSwitch epoch target)) ∨ event = .mode (.abortSwitch epoch)))
+
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
   (∀ id, Services r .dispatch (fun e => timedEvent e = some (.base (.engine (.engine (.commitAsk id)))))) ∧
@@ -230,7 +239,8 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue, Services r .dispatch (· = .drain (.boot issue))) ∧
   (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot)) ∧
   (∀ key, Services r .dispatch fun e => ∃ owed, e = .openChoice key owed) ∧
-  (∀ issue attempt, Services r .dispatch (· = .drain (.authorizeStartCancellation issue attempt)))
+  (∀ issue attempt, Services r .dispatch (· = .drain (.authorizeStartCancellation issue attempt))) ∧
+  DrainConclusionService r
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
