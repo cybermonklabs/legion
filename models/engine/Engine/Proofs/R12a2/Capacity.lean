@@ -641,7 +641,8 @@ theorem contentionStopBoth (merge : OpaqueMerge.State) (bad : Bool) :
       some (grantedContender.withStop firstHold.key (.person 0)) := by
     change (prior.stopFamily firstHold.key grantedContender (.person 0)).dispatch.issues 0 = _
     simp [World.stopFamily, firstHold, put]
-  exact ⟨contentionStopRequest merge bad, contentionStopAnswer merge bad, stoppedRoot, stoppedChild⟩
+  refine ⟨contentionStopRequest merge bad, contentionStopAnswer merge bad, stoppedRoot, ?_⟩
+  cases bad <;> exact stoppedChild
 
 #print axioms contentionStopBoth
 
@@ -698,7 +699,7 @@ theorem configuredContentionReleasesBothSlots (merge : OpaqueMerge.State) (bad :
       cases bad
       · exact (contentionStopBoth merge false).2.2.1
       · exact (contentionStopBoth merge true).2.2.1
-    apply releaseContentionEdge (r := firstHold) _ _ found
+    refine releaseContentionEdge (r := firstHold) ?_ ?_ found ?_
     · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
     · cases bad <;> exact List.mem_cons_self ..
     · decide
@@ -877,7 +878,8 @@ private theorem contentionNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (
   have stoppedFields := (contentionStopBoth merge bad).2.2
   by_cases root : i = 0
   · subst i
-    have found : (world (contentionReleased merge bad)).dispatch.issues 0 = _ := by cases bad <;> exact stoppedFields.1
+    have found : (world (contentionReleased merge bad)).dispatch.issues 0 =
+        some (grantedContender.withStop firstHold.key (.person 0)) := by cases bad <;> exact stoppedFields.1
     have same := Option.some.inj (known.symm.trans found)
     subst row
     cases route with
@@ -885,7 +887,9 @@ private theorem contentionNoCandidate (merge : OpaqueMerge.State) (bad : Bool) (
     | alreadyWorking => rcases launch with h | h | h | h <;> cases h
   · by_cases child : i = 1
     · subst i
-      have found : (world (contentionReleased merge bad)).dispatch.issues 1 = _ := by cases bad <;> exact stoppedFields.2
+      have found : (world (contentionReleased merge bad)).dispatch.issues 1 =
+          some ((if bad then grantedContender else contender).withStop secondHold.key (.person 0)) := by
+        cases bad <;> exact stoppedFields.2
       have same := Option.some.inj (known.symm.trans found)
       subst row
       cases bad <;> cases route <;>
@@ -1128,9 +1132,9 @@ theorem contentionArmsCausal (merge : OpaqueMerge.State) (bad : Bool) :
     all_goals
       intro seen
       subst req
-      first | exact ⟨13, Nat.le_refl _, (by rintro impossible; cases impossible)⟩
-      | exact ⟨16, Nat.le_refl _, (by rintro impossible; cases impossible)⟩
-      | exact ⟨19, Nat.le_refl _, (by rintro impossible; cases impossible)⟩
+      refine ⟨_, Nat.le_refl _, ?_⟩
+      intro impossible
+      cases impossible
 
 #print axioms contentionArmsCausal
 
