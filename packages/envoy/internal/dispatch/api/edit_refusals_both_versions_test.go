@@ -9,7 +9,7 @@ import (
 // Both versions' edit routes run the one edit (applyEdits) and answer its refusals through one
 // writer (writeHandlerError), so POST /api/v2/artifacts/{id}/edits answers the doc-edit refusals
 // as POST /api/v1/artifacts/{id}/edits does: a find across a link's edge is
-// 400 FIND_CROSSES_SPAN, an insert a requirement cannot hold is 400 INSERT_DOES_NOT_FIT, and a
+// 400 FIND_CROSSES_SPAN, an insert an ask cannot hold is 400 INSERT_DOES_NOT_FIT, and a
 // marker delete guarded on its item's paragraph alone is 409 PRECONDITION_FAILED whose
 // unguarded_blocks names the nested list the delete would remove, at the token it carries now.
 // Each refusal leaves the document as it was.
@@ -42,9 +42,9 @@ func TestBothVersionsOfTheEditRouteAnswerTheEditRefusalsAlike(t *testing.T) {
 			}, http.StatusBadRequest, "FIND_CROSSES_SPAN")
 
 			typed := createInteractionIssue(t, handler, "TYPED", "Typed insert", typedInsertSpec)
-			refused("a heading inserted in a requirement", typed.PrimaryArtifactID, map[string]any{
+			refused("a heading inserted in an ask", typed.PrimaryArtifactID, map[string]any{
 				"ops": []map[string]any{{
-					"op": "insert", "after": "block:" + paragraphIDOf(t, handler, typed.PrimaryArtifactID, "The read succeeds."), "markdown": "## Latency",
+					"op": "insert", "after": "block:" + paragraphIDOf(t, handler, typed.PrimaryArtifactID, "Which transport?"), "markdown": "## Latency",
 				}},
 			}, http.StatusBadRequest, "INSERT_DOES_NOT_FIT")
 
