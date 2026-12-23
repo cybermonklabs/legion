@@ -41,7 +41,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Fatalf("makePollsPlan: %v", err)
 	}
 
-	// 300 block specs: 120×1 + 120×2 + 60×3 = 540 blocks.
 	if len(plan.blockSpecs) != 300 {
 		t.Fatalf("block specs = %d, want 300", len(plan.blockSpecs))
 	}
@@ -65,7 +64,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Errorf("plain docs = %d, want 700", len(plan.plainDocIDs))
 	}
 
-	// 60 copies, distinct issues.
 	if len(plan.copies) != 60 {
 		t.Fatalf("copies = %d, want 60", len(plan.copies))
 	}
@@ -77,7 +75,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		copyIssues[cp.issue.Key] = true
 	}
 
-	// 100 reply chains: 60 depth-1, 30 depth-5, 10 depth-50.
 	if len(plan.chains) != 100 {
 		t.Fatalf("chains = %d, want 100", len(plan.chains))
 	}
@@ -92,7 +89,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Errorf("chain depths = %v, want 1:60 5:30 50:10", depths)
 	}
 
-	// 100 unanchored + 100 anchored asks, 100 messages.
 	unanchored, anchored := 0, 0
 	for _, ak := range plan.asks {
 		if ak.anchored {
@@ -111,7 +107,6 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 		t.Errorf("messages = %d, want 100", len(plan.messages))
 	}
 
-	// 200 empty + 200 full answer windows, at least 20 passing max_chars=8000, disjoint session sets.
 	if len(plan.emptySessions) != 200 || len(plan.fullWindows) != 200 {
 		t.Fatalf("sessions: empty=%d full=%d, want 200 and 200", len(plan.emptySessions), len(plan.fullWindows))
 	}
