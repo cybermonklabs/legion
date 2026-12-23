@@ -45,27 +45,40 @@ var hostWithheld = []string{
 // snapshotRequests are the reviewed requests a snapshot user of kind runs: a listener's own and a
 // listener's host user run the listener's, a host's those but hostWithheld, the webhook listener's
 // host user the webhook listener's, a clickHouse user ClickHouse's reader's; none for a kind with
-// no reviewed operations, explicit permissions and the session user among them.
+// no reviewed operations, explicit permissions and the session user among them. A snapshot user is
+// static, so it runs none that staticRequestsOfKind leaves out.
 func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []apiRequest {
 	t.Helper()
 	switch {
 	case kind == core.KindListenerHost && githubWebhook:
-		return reviewedRequestsOfKind(t, natsgrant.KindWebhookListener)
+		return staticRequestsOfKind(t, natsgrant.KindWebhookListener)
 	case kind == core.KindListenerHost, kind == core.KindListener:
-		return reviewedRequestsOfKind(t, natsgrant.KindListener)
+		return staticRequestsOfKind(t, natsgrant.KindListener)
 	case kind == core.KindHost:
-		listener := reviewedRequestsOfKind(t, natsgrant.KindListener)
+		listener := staticRequestsOfKind(t, natsgrant.KindListener)
 		host := slices.DeleteFunc(slices.Clone(listener), func(r apiRequest) bool { return slices.Contains(hostWithheld, r.subject) })
 		require.Len(t, host, len(listener)-len(hostWithheld), "a request hostWithheld names is no reviewed request of the listener's")
 		return host
 	case kind == core.KindDispatch:
-		return reviewedRequestsOfKind(t, natsgrant.KindDispatch)
+		return staticRequestsOfKind(t, natsgrant.KindDispatch)
 	case kind == core.KindDaemon:
-		return reviewedRequestsOfKind(t, natsgrant.KindDaemon)
+		return staticRequestsOfKind(t, natsgrant.KindDaemon)
 	case kind == core.KindClickHouse:
-		return reviewedRequestsOfKind(t, natsgrant.KindClickHouse)
+		return staticRequestsOfKind(t, natsgrant.KindClickHouse)
 	}
 	return nil
+}
+
+// staticRequestsOfKind are kind's reviewed requests (reviewedRequestsOfKind) but those a call of
+// the private-projects bucket covers, which the auth service alone adds to an answer
+// (natsgrant.PrivateProjectsWrite, which holds natsgrant.PrivateProjectsRead) and no static grant
+// holds.
+func staticRequestsOfKind(t *testing.T, kind string) []apiRequest {
+	t.Helper()
+	calls := natsgrant.PrivateProjectsWrite()
+	return slices.DeleteFunc(reviewedRequestsOfKind(t, kind), func(r apiRequest) bool {
+		return slices.ContainsFunc(calls, func(call string) bool { return natsserver.SubjectMatchesFilter(r.subject, call) })
+	})
 }
 
 // reviewedRequestsOfKind are kind's reviewed request operations that apply with no layout step, in
@@ -94,7 +107,7 @@ type apiRequest struct {
 var apiVerbs = []string{
 	"INFO", "STREAM.NAMES", "STREAM.LIST",
 	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
-	"CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.",
+	"CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.",
 	"CONSUMER.LEADER.STEPDOWN.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "DIRECT.GET.",
 }
 
@@ -116,7 +129,7 @@ func parseAPIRequest(t *testing.T, subject string) apiRequest {
 		switch verb {
 		case "DIRECT.GET.":
 			r.rest = after
-		case "CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.", "CONSUMER.LEADER.STEPDOWN.":
+		case "CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.", "CONSUMER.LEADER.STEPDOWN.":
 			r.consumer, r.rest, _ = strings.Cut(after, ".")
 		}
 		return r

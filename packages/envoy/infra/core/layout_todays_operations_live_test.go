@@ -622,7 +622,11 @@ func (p todayPush) createSubject() string {
 // with the filter its intake takes, and its key watches: the webhook redelivery index's and
 // records' scans (internal/dispatch/redeliver) of the redelivery bucket in REDELIVERY, and in
 // CISTATE the CI records' watches (internal/cistore, internal/dispatch/delivery) of the CI state
-// bucket and the merge-state reads (internal/mergestate) of the merge-state bucket.
+// bucket, the merge-state reads (internal/mergestate) of the merge-state bucket and its
+// private-projects writer's listing (internal/bus/private_projects_writer.go) of the
+// private-projects bucket. A listener and a webhook listener, which are no edge listener, list
+// that bucket too (cmd/listener/private_projects.go), on nats.go's root, as Dispatch's writer
+// does. Each listing is KeyValue.HeldEntries' watch.
 func todayPushConsumers(kind string) []todayPush {
 	switch kind {
 	case natsgrant.KindDispatch:
@@ -633,7 +637,12 @@ func todayPushConsumers(kind string) []todayPush {
 			todayKeyWatch("watch-redelivery", natslayout.RedeliveryAccount, bus.WebhookRedeliveryBucket, "watch-dispatch-redelivery"),
 			todayKeyWatch("watch-ci-state", natslayout.CIStateAccount, bus.CIStateBucket, "watch-dispatch-ci-state"),
 			todayKeyWatch("watch-merge-state", natslayout.CIStateAccount, bus.MergeStateBucket, "watch-dispatch-merge-state"),
+			todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-dispatch-private-projects"),
 		}
+	case natsgrant.KindListener:
+		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-listener-private-projects")}
+	case natsgrant.KindWebhookListener:
+		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-webhook-private-projects")}
 	}
 	return nil
 }
@@ -813,7 +822,7 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		requireAPIAnswer(t, c.Conn, subject, nil)
 	case "STREAM.INFO":
 		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, nil).Data))
-	case "STREAM.PURGE":
+	case "STREAM.PURGE", "CONSUMER.DELETE":
 		answer := requireAPIAnswer(t, c.Conn, subject, nil)
 		require.True(t, succeeded(t, answer), "%s: %s", subject, answer.Data)
 	case "STREAM.MSG.GET":

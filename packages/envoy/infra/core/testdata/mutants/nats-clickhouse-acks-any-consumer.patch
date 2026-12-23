@@ -6,7 +6,7 @@
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/elsewhere/ENVOY_CI_EVENTS/ack/another-consumer
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -368,7 +368,7 @@
+@@ -370,7 +370,7 @@
  		consumer := durable.stream + "." + durable.name
  		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})
  		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.MSG.NEXT."+consumer, streamedResponse)

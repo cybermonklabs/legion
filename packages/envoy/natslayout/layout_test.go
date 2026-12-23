@@ -33,6 +33,7 @@ var containmentHolders = map[string]string{
 	"KV_envoy_roles":              "ROLECLAIMS",
 	"KV_envoy_ci_state":           "CISTATE",
 	"KV_envoy_merge_state":        "CISTATE",
+	"KV_envoy_private_projects":   "CISTATE",
 	"ENVOY_INTAKE_DELIVERIES":     "STORE",
 	"OBJ_envoy_intake_bodies":     "STORE",
 	"KV_envoy_role_leases":        "ROLELEASES",
@@ -41,7 +42,6 @@ var containmentHolders = map[string]string{
 	"KV_envoy_webhook_redelivery": "REDELIVERY",
 	"KV_envoy_listener":           "STORE",
 	"KV_envoy_last_seen":          "STORE",
-	"KV_envoy_private_projects":   "STORE",
 	"ENVOY_CI_REVISIONS":          "STORE",
 	"ENVOY_MEASURE":               "STORE",
 	"KV_legion_tasks":             "STORE",
@@ -784,8 +784,9 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 }
 
 // defaultInboxWords are the store accounts other than JETSTREAM, with their words, that hold a
-// bucket envoy-dispatch, a client on nats.go's default inbox, watches or scans through an ordered
-// push consumer: CISTATE (the CI state and merge-state buckets) and REDELIVERY (the webhook
+// bucket a client on nats.go's default inbox watches or scans through an ordered push consumer:
+// CISTATE (envoy-dispatch's CI state and merge-state buckets, and the private-projects bucket that
+// Dispatch's writer and every listener but an edge listener list) and REDELIVERY (the webhook
 // redelivery records). LEGACY and ROLECLAIMS are not among them: their watchers are the listener
 // family and the edge listeners, each under its own prefix.
 var defaultInboxWords = map[string]string{"CISTATE": "cistate", "REDELIVERY": "redelivery"}

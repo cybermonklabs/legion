@@ -245,6 +245,30 @@
   },
   {
     "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.p1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0",
     "crosses": true
@@ -451,6 +475,30 @@
   {
     "kind": "webhook-listener",
     "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.p1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
     "crosses": true
   },
@@ -549,6 +597,12 @@
   {
     "kind": "dispatch",
     "operation": "stored-publish",
+    "subject": "notifications.github.acme.repo.ci.repair",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.kept.role.r1",
     "crosses": true
   },
@@ -620,6 +674,12 @@
   },
   {
     "kind": "dispatch",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_private_projects.p1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
     "crosses": true
@@ -646,6 +706,30 @@
     "kind": "dispatch",
     "operation": "ack",
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.1.1.1.1.0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.1.1.1.1.0",
     "crosses": true
   },
   {

@@ -75,12 +75,12 @@ func stores() []store {
 	bucket(bus.RoleClaimBucket, RoleClaimsAccount, true)
 	bucket(bus.CIStateBucket, CIStateAccount, true)
 	bucket(bus.MergeStateBucket, CIStateAccount, true)
+	bucket(bus.PrivateProjectsBucket, CIStateAccount, true)
 	bucket(bus.RoleLeasesBucket, RoleLeasesAccount, false)
 	bucket(bus.RoleSuccessionBucket, RoleSuccessionAccount, false)
 	bucket(native.PresenceBucket, PresenceAccount, false)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, true)
 	bucket(bus.LastSeenBucket, StoreAccount, true)
-	bucket(bus.PrivateProjectsBucket, StoreAccount, true)
 	bucket(consumernames.SessionBucket, StoreAccount, true)
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
@@ -318,15 +318,17 @@ func declare(step Step, in Inputs) (Layout, error) {
 	}
 	// A push consumer delivers under its connection's inbox prefix, and from the containment cut its
 	// deliveries reach CLIENTS only under the per-account prefix its store account exports. So each
-	// store account other than JETSTREAM that holds a bucket envoy-dispatch, a client on nats.go's
-	// default inbox, watches or scans exports _INBOX.<account word>.> to CLIENTS: the CI state and
-	// merge-state buckets and the webhook redelivery records. LEGACY's and ROLECLAIMS' buckets are
-	// watched only by the listener family and edge listeners, which at the cut watch under their own
-	// prefixes, so a default-root export from those accounts would carry no client's
-	// deliveries.
+	// store account other than JETSTREAM that holds a bucket a client on nats.go's default inbox
+	// watches or scans exports _INBOX.<account word>.> to CLIENTS: envoy-dispatch's watches of the
+	// CI state and merge-state buckets and its scans of the webhook redelivery records, and the
+	// listings of the private-projects bucket (KeyValue.HeldEntries) that Dispatch's writer and every
+	// listener but an edge listener make, each through an ordered push consumer. LEGACY's and
+	// ROLECLAIMS' buckets are watched only by the listener family and edge listeners, which at the
+	// cut watch under their own prefixes, so a default-root export from those accounts would carry no
+	// client's deliveries.
 	if step == StepContainment {
 		var watched []string
-		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.WebhookRedeliveryBucket} {
+		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
 			watched = append(watched, kvStream+bucket)
 		}
 		for _, account := range storeAccounts {
@@ -551,11 +553,11 @@ func writerFamilies() []writerFamily {
 }
 
 // clientsKeyWrites are the buckets whose keys CLIENTS' grants write: the listener's buckets, the
-// listener state and last-seen buckets, Dispatch's redelivery bucket, the session consumers'
-// records and the claims of a session consumer's repair. A key write crosses as a service, so its
-// stored acknowledgement answers it.
+// listener state and last-seen buckets, Dispatch's redelivery and private-projects buckets, the
+// session consumers' records and the claims of a session consumer's repair. A key write crosses as
+// a service, so its stored acknowledgement answers it.
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
 }
 
 // flowControlPair is the listed disjoint pair of the context source's two flow-control forms in

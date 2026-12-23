@@ -4,12 +4,12 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-dispatch/default-roleclaims
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -324,7 +324,7 @@
- 	// deliveries.
+@@ -328,7 +328,7 @@
+ 	// client's deliveries.
  	if step == StepContainment {
  		var watched []string
--		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.WebhookRedeliveryBucket} {
-+		for _, bucket := range []string{bus.RoleClaimBucket, bus.CIStateBucket, bus.MergeStateBucket, bus.WebhookRedeliveryBucket} {
+-		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
++		for _, bucket := range []string{bus.RoleClaimBucket, bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
  			watched = append(watched, kvStream+bucket)
  		}
  		for _, account := range storeAccounts {

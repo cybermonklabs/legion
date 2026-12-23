@@ -6,7 +6,7 @@
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse/elsewhere/ENVOY_CI_EVENTS/consumer-msg-next/another-consumer
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -367,7 +367,7 @@
+@@ -369,7 +369,7 @@
  	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
  		consumer := durable.stream + "." + durable.name
  		b.service(holder(durable.stream), ClickHouseAccount, jsAPI+"CONSUMER.INFO."+consumer, Response{})

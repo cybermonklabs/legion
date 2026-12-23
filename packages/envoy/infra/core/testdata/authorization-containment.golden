@@ -215,8 +215,20 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_merge_state"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_merge_state.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_private_projects.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_private_projects.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_private_projects.*"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.*"}
+      {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_private_projects.*"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_private_projects"}
+      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_private_projects"}
+      {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_ci_state.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_merge_state.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
       {"accounts": ["READER_CISTATE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
       {"accounts": ["READER_CISTATE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.NAMES"}
       {"accounts": ["READER_CISTATE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.STREAM.LIST"}
@@ -316,16 +328,6 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_last_seen"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_last_seen"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_last_seen.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_private_projects.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_envoy_private_projects.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_envoy_private_projects.*"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.*"}
-      {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_private_projects.*"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_private_projects"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_private_projects"}
-      {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
@@ -565,6 +567,17 @@ accounts {
       {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_merge_state"}}
       {"service": {"account": "CISTATE", "subject": "$JS.ACK.KV_envoy_merge_state.>"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.FC.KV_envoy_private_projects.>"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.DIRECT.GET.KV_envoy_private_projects.>"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.>"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_private_projects.*"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.*"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_private_projects.*"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_private_projects"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_private_projects"}}
+      {"service": {"account": "CISTATE", "subject": "$JS.ACK.KV_envoy_private_projects.>"}}
       {"service": {"account": "ROLELEASES", "subject": "$JS.FC.KV_envoy_role_leases.>"}}
       {"service": {"account": "ROLESUCCESSION", "subject": "$JS.FC.KV_envoy_role_succession.>"}}
       {"service": {"account": "PRESENCE", "subject": "$JS.FC.KV_envoy_presence.>"}}
@@ -589,16 +602,6 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_last_seen"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_last_seen"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_last_seen.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_private_projects.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_private_projects.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_envoy_private_projects.*"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.*"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_private_projects.*"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_private_projects"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_private_projects"}}
-      {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_private_projects.>"}}
       {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_session_consumers.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
@@ -708,6 +711,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$KV.envoy_listener.>"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_last_seen.>"}}
       {"service": {"account": "REDELIVERY", "subject": "$KV.envoy_webhook_redelivery.>"}}
+      {"service": {"account": "CISTATE", "subject": "$KV.envoy_private_projects.>"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_session_consumers.>"}}
       {"service": {"account": "STORE", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}

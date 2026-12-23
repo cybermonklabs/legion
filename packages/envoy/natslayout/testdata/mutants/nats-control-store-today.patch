@@ -6,7 +6,7 @@
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -83,7 +83,7 @@
- 	bucket(bus.PrivateProjectsBucket, StoreAccount, true)
+ 	bucket(bus.LastSeenBucket, StoreAccount, true)
  	bucket(consumernames.SessionBucket, StoreAccount, true)
  	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 -	rows = append(rows, store{topology.ControlStream, StoreAccount, false})

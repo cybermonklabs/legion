@@ -7,12 +7,12 @@
 # must fail: TestTodaysOperationsWorkThroughCLIENTS
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -477,7 +477,7 @@
- // records and the claims of a session consumer's repair. A key write crosses as a service, so its
- // stored acknowledgement answers it.
+@@ -557,7 +557,7 @@
+ // session consumers' records and the claims of a session consumer's repair. A key write crosses as
+ // a service, so its stored acknowledgement answers it.
  func clientsKeyWrites() []string {
--	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
-+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, consumernames.SessionBucket)
+-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket)
++	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket)
  }
  
  // flowControlPair is the listed disjoint pair of the context source's two flow-control forms in

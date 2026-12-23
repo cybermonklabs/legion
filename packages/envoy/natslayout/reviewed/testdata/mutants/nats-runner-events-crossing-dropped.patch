@@ -4,7 +4,7 @@
 # must fail: TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount/containment
 --- a/packages/envoy/natslayout/reviewed/supported-operations.json
 +++ b/packages/envoy/natslayout/reviewed/supported-operations.json
-@@ -652,31 +652,31 @@
+@@ -736,31 +736,31 @@
      "kind": "dispatch",
      "operation": "request",
      "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",

@@ -3,7 +3,7 @@
 # must fail: TestTheReviewedFanoutGrantReadsItsBuckets/reviewed-grant
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -374,7 +374,7 @@
+@@ -376,7 +376,7 @@
  	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
  	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
  	// stored-message delete; and its wakes.

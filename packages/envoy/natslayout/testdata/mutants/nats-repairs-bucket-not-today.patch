@@ -6,8 +6,8 @@
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -82,7 +82,7 @@
+ 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, true)
  	bucket(bus.LastSeenBucket, StoreAccount, true)
- 	bucket(bus.PrivateProjectsBucket, StoreAccount, true)
  	bucket(consumernames.SessionBucket, StoreAccount, true)
 -	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 +	bucket(bus.ConsumerRepairsBucket, StoreAccount, false)
